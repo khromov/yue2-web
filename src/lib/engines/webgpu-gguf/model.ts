@@ -1,0 +1,704 @@
+// The YuE2 backbone on WebGPU: weights of the AR ("music") and NAR ("sound") towers, the KV cache
+// shared by both, and their forward passes. See docs/ENGINE_CONTRACT.md for the math.
+
+import type { GGUFFile } from './gguf';
+import { metaString } from './gguf';
+import { Gpu, p } from './gpu';
+import {
+	ADD_ROWS,
+	ATTN_COMBINE,
+	ATTN_DECODE,
+	ATTN_FLASH,
+	QKNORM_ROPE,
+	RMSNORM,
+	SILU,
+	SWIGLU,
+	embedKernel,
+	gemmKernel,
+	gemvKernel
+} from './kernels';
+import { WeightLoader, freeWeight, type QWeight } from './weights';
+
+export interface LMConfig {
+	layers: number;
+	hidden: number;
+	ffn: number;
+	heads: number;
+	kvHeads: number;
+	headDim: number;
+	vocab: number;
+	ropeTheta: number;
+	eps: number;
+	latentDim: number;
+}
+
+export function readConfig(f: GGUFFile): LMConfig {
+	const json = metaString(f, 'yue2.config_json');
+	const c = json ? (JSON.parse(json) as Record<string, number>) : {};
+	const cfg: LMConfig = {
+		layers: c.num_hidden_layers ?? Number(f.metadata.get('yue2.block_count') ?? 28),
+		hidden: c.hidden_size ?? 2048,
+		ffn: c.intermediate_size ?? 6144,
+		heads: c.num_attention_heads ?? 16,
+		kvHeads: c.num_key_value_heads ?? 8,
+		headDim: c.head_dim ?? 128,
+		vocab: c.vocab_size ?? 184704,
+		ropeTheta: c.rope_theta ?? 1e6,
+		eps: c.rms_norm_eps ?? 1e-6,
+		latentDim: c.latent_dim ?? 64
+	};
+	if (
+		cfg.hidden !== 2048 ||
+		cfg.heads !== 16 ||
+		cfg.kvHeads !== 8 ||
+		cfg.headDim !== 128 ||
+		cfg.ffn !== 6144 ||
+		cfg.latentDim !== 64
+	)
+		throw new Error(`Unsupported YuE2 shape ${JSON.stringify(cfg)}: the kernels assume the YuE2 backbone.`);
+	return cfg;
+}
+
+export interface Layer {
+	inNorm: GPUBuffer;
+	postNorm: GPUBuffer;
+	qkv: QWeight;
+	qNorm: GPUBuffer;
+	kNorm: GPUBuffer;
+	o: QWeight;
+	gateUp: QWeight;
+	down: QWeight;
+}
+
+export interface ARWeights {
+	embed: QWeight;
+	head: QWeight;
+	norm: GPUBuffer;
+	layers: Layer[];
+}
+
+export interface NARWeights {
+	layers: Layer[];
+	norm: GPUBuffer;
+	vae2llm: QWeight;
+	vae2llmB: GPUBuffer;
+	llm2vae: QWeight;
+	llm2vaeB: GPUBuffer;
+	t0: QWeight;
+	t0B: GPUBuffer;
+	t1: QWeight;
+	t1B: GPUBuffer;
+}
+
+function layerNames(l: number, nar: boolean) {
+	const pre = `model.layers.${l}.`;
+	const a = nar ? 'nar_self_attn.' : 'self_attn.';
+	const m = nar ? 'nar_mlp.' : 'mlp.';
+	return {
+		inNorm: pre + (nar ? 'nar_input_layernorm.weight' : 'input_layernorm.weight'),
+		postNorm: pre + (nar ? 'nar_pre_mlp_layernorm.weight' : 'post_attention_layernorm.weight'),
+		q: pre + a + 'q_proj.weight',
+		k: pre + a + 'k_proj.weight',
+		v: pre + a + 'v_proj.weight',
+		o: pre + a + 'o_proj.weight',
+		qNorm: pre + a + 'q_norm.weight',
+		kNorm: pre + a + 'k_norm.weight',
+		gate: pre + m + 'gate_proj.weight',
+		up: pre + m + 'up_proj.weight',
+		down: pre + m + 'down_proj.weight'
+	};
+}
+
+async function loadLayer(ld: WeightLoader, l: number, nar: boolean): Promise<Layer> {
+	const n = layerNames(l, nar);
+	const tag = `${nar ? 'nar' : 'ar'}${l}`;
+	return {
+		inNorm: await ld.vector(n.inNorm),
+		postNorm: await ld.vector(n.postNorm),
+		qkv: await ld.matrix([n.q, n.k, n.v], `${tag}.qkv`),
+		qNorm: await ld.vector(n.qNorm),
+		kNorm: await ld.vector(n.kNorm),
+		o: await ld.matrix([n.o], `${tag}.o`),
+		gateUp: await ld.matrix([n.gate, n.up], `${tag}.gate_up`),
+		down: await ld.matrix([n.down], `${tag}.down`)
+	};
+}
+
+function layerTensorNames(l: number, nar: boolean) {
+	return Object.values(layerNames(l, nar));
+}
+
+export async function loadARWeights(ld: WeightLoader, cfg: LMConfig): Promise<ARWeights> {
+	const names = ['model.embed_tokens.weight', 'lm_head.weight', 'model.norm.weight'];
+	for (let l = 0; l < cfg.layers; l++) names.push(...layerTensorNames(l, false));
+	ld.plan(names);
+	const embed = await ld.matrix(['model.embed_tokens.weight'], 'embed');
+	const layers: Layer[] = [];
+	for (let l = 0; l < cfg.layers; l++) layers.push(await loadLayer(ld, l, false));
+	const norm = await ld.vector('model.norm.weight');
+	const head = await ld.matrix(['lm_head.weight'], 'lm_head');
+	return { embed, head, norm, layers };
+}
+
+export async function loadNARWeights(ld: WeightLoader, cfg: LMConfig): Promise<NARWeights> {
+	const extra = [
+		'model.norm.weight',
+		'vae2llm.weight',
+		'vae2llm.bias',
+		'llm2vae.weight',
+		'llm2vae.bias',
+		'time_embedder.mlp.0.weight',
+		'time_embedder.mlp.0.bias',
+		'time_embedder.mlp.2.weight',
+		'time_embedder.mlp.2.bias'
+	];
+	const names = [...extra];
+	for (let l = 0; l < cfg.layers; l++) names.push(...layerTensorNames(l, true));
+	ld.plan(names);
+	const layers: Layer[] = [];
+	for (let l = 0; l < cfg.layers; l++) layers.push(await loadLayer(ld, l, true));
+	return {
+		layers,
+		norm: await ld.vector('model.norm.weight'),
+		vae2llm: await ld.matrix(['vae2llm.weight'], 'vae2llm'),
+		vae2llmB: await ld.vector('vae2llm.bias'),
+		llm2vae: await ld.matrix(['llm2vae.weight'], 'llm2vae'),
+		llm2vaeB: await ld.vector('llm2vae.bias'),
+		t0: await ld.matrix(['time_embedder.mlp.0.weight'], 't0'),
+		t0B: await ld.vector('time_embedder.mlp.0.bias'),
+		t1: await ld.matrix(['time_embedder.mlp.2.weight'], 't1'),
+		t1B: await ld.vector('time_embedder.mlp.2.bias')
+	};
+}
+
+function freeLayer(gpu: Gpu, l: Layer) {
+	for (const b of [l.inNorm, l.postNorm, l.qNorm, l.kNorm]) gpu.free(b);
+	for (const w of [l.qkv, l.o, l.gateUp, l.down]) freeWeight(gpu, w);
+}
+
+export function freeAR(gpu: Gpu, w: ARWeights) {
+	freeWeight(gpu, w.embed);
+	freeWeight(gpu, w.head);
+	gpu.free(w.norm);
+	w.layers.forEach((l) => freeLayer(gpu, l));
+}
+
+export function freeNAR(gpu: Gpu, w: NARWeights) {
+	w.layers.forEach((l) => freeLayer(gpu, l));
+	for (const b of [w.norm, w.vae2llmB, w.llm2vaeB, w.t0B, w.t1B]) gpu.free(b);
+	for (const m of [w.vae2llm, w.llm2vae, w.t0, w.t1]) freeWeight(gpu, m);
+}
+
+// ---------------------------------------------------------------------------------- KV cache
+
+const ROW_BYTES = 8 * 128 * 2; // one row of one layer's K (or V) for all 8 kv heads, f16
+const HEAD_ROW = 128 * 2;
+
+/**
+ * Per layer one K and one V buffer laid out [set][kv head][row][128] in f16 (head-major, so a
+ * head's keys are contiguous for attention).
+ */
+export class KvCache {
+	sets = 0;
+	rows = 0;
+	layers = 0;
+	lens: number[] = [];
+	k: GPUBuffer[] = [];
+	v: GPUBuffer[] = [];
+	private gpu: Gpu;
+	constructor(gpu: Gpu) {
+		this.gpu = gpu;
+	}
+
+	get allocated() {
+		return this.k.length > 0;
+	}
+
+	bytes(sets = this.sets, rows = this.rows, layers = this.layers) {
+		return 2 * layers * sets * rows * ROW_BYTES;
+	}
+
+	/** Resize to sets x rows, keeping each surviving set's rows; layers = 0 keeps the current count. */
+	configure(sets: number, rows: number, layers: number) {
+		if (layers && layers !== this.layers && this.allocated) this.free();
+		const L = layers || this.layers;
+		const oldSets = this.sets;
+		const oldRows = this.rows;
+		const lens = Array.from({ length: sets }, (_, s) => Math.min(this.lens[s] ?? 0, rows));
+		if (this.allocated && sets === oldSets && rows === oldRows) return;
+		this.sets = sets;
+		this.rows = rows;
+		this.lens = lens;
+		if (!L) return; // allocated once a tower tells the layer count
+		this.layers = L;
+		const size = sets * rows * ROW_BYTES;
+		if (size > this.gpu.maxBinding)
+			throw new Error(
+				`The KV cache layer (${(size / 2 ** 20).toFixed(0)} MiB) exceeds this GPU's binding limit; use fewer rows or streams.`
+			);
+		const had = this.allocated;
+		const keep = Math.min(oldSets, sets);
+		for (let l = 0; l < L; l++) {
+			for (const which of [this.k, this.v]) {
+				const nb = this.gpu.buffer(size, `kv${which === this.k ? 'k' : 'v'}${l}`);
+				if (had) {
+					const old = which[l];
+					for (let s = 0; s < keep; s++) {
+						const n = lens[s];
+						if (!n) continue;
+						for (let h = 0; h < 8; h++) {
+							this.gpu.copy(
+								old,
+								((s * 8 + h) * oldRows) * HEAD_ROW,
+								nb,
+								((s * 8 + h) * rows) * HEAD_ROW,
+								n * HEAD_ROW
+							);
+						}
+					}
+					this.gpu.submit();
+					this.gpu.free(old);
+				}
+				which[l] = nb;
+			}
+		}
+	}
+
+	/** Allocate the configured shape once the layer count is known. */
+	ensure(layers: number) {
+		if (this.allocated && this.layers === layers) return;
+		if (!this.sets || !this.rows) throw new Error('kvConfigure was not called');
+		const sets = this.sets;
+		const rows = this.rows;
+		if (this.allocated) this.free();
+		this.sets = 0;
+		this.rows = 0;
+		this.configure(sets, rows, layers);
+	}
+
+	/** Row offset (in head rows) of a set's first head: Info base for the kernels. */
+	base(set: number) {
+		return set * 8 * this.rows;
+	}
+
+	copySet(src: number, dst: number) {
+		const size = 8 * this.rows * HEAD_ROW;
+		for (const bufs of [this.k, this.v])
+			for (const b of bufs) this.gpu.copy(b, src * size, b, dst * size, size);
+		this.gpu.submit();
+		this.lens[dst] = this.lens[src];
+	}
+
+	free() {
+		for (const b of [...this.k, ...this.v]) this.gpu.free(b);
+		this.k = [];
+		this.v = [];
+	}
+
+	reset() {
+		this.free();
+		this.sets = 0;
+		this.rows = 0;
+		this.lens = [];
+	}
+}
+
+// ---------------------------------------------------------------------------------- forward
+
+/** cos/sin of NEOX RoPE for each position: [pos][64][cos, sin], computed in float64. */
+export function ropeTable(positions: ArrayLike<number>, theta: number): Float32Array {
+	const out = new Float32Array(positions.length * 128);
+	const inv = new Float64Array(64);
+	for (let i = 0; i < 64; i++) inv[i] = Math.pow(theta, (-2 * i) / 128);
+	for (let k = 0; k < positions.length; k++) {
+		const pos = positions[k];
+		for (let i = 0; i < 64; i++) {
+			const a = pos * inv[i];
+			out[k * 128 + 2 * i] = Math.cos(a);
+			out[k * 128 + 2 * i + 1] = Math.sin(a);
+		}
+	}
+	return out;
+}
+
+/** Sinusoidal frame embedding of the NAR block (nar_pos_features), float32 like yue2.cpp. */
+export function posTable(N: number, H: number): Float32Array {
+	const out = new Float32Array(N * H);
+	const c = Math.fround(-Math.log(10000) / H);
+	const div = new Float32Array(H / 2);
+	for (let i = 0; i < H / 2; i++) div[i] = Math.fround(Math.exp(Math.fround(2 * i * c)));
+	for (let q = 0; q < N; q++) {
+		for (let i = 0; i < H / 2; i++) {
+			const x = Math.fround(q * div[i]);
+			out[q * H + 2 * i] = Math.sin(x);
+			out[q * H + 2 * i + 1] = Math.cos(x);
+		}
+	}
+	return out;
+}
+
+/** Sinusoidal time features (nar_time_features): cosines first. */
+export function timeFeatures(t: number): Float32Array {
+	const out = new Float32Array(256);
+	for (let i = 0; i < 128; i++) {
+		const f = Math.exp((-Math.log(10000) * i) / 128);
+		out[i] = Math.cos(t * f);
+		out[128 + i] = Math.sin(t * f);
+	}
+	return out;
+}
+
+const H = 2048;
+const QKV = 4096;
+const FF = 6144;
+/** Rows per chunk of the row-wise work (prefill tokens, NAR MLP rows). */
+const PREFILL_CHUNK = 512;
+const NAR_CHUNK = 1024;
+const DECODE_CHUNK = 256;
+/** Activation rows up to which the matrix-vector kernel is used instead of the tiled GEMM. */
+const GEMV_MAX = 8;
+
+export interface ForwardTimes {
+	gpuMs?: number;
+}
+
+export class Backbone {
+	gpu: Gpu;
+	cfg: LMConfig | null = null;
+	ar: ARWeights | null = null;
+	nar: NARWeights | null = null;
+	kv: KvCache;
+	private scratch = new Map<string, GPUBuffer>();
+	private narCache: { key: string; pe: GPUBuffer; rope: GPUBuffer; info: GPUBuffer } | null = null;
+	private dummy: GPUBuffer;
+
+	constructor(gpu: Gpu) {
+		this.gpu = gpu;
+		this.kv = new KvCache(gpu);
+		this.dummy = gpu.buffer(256, 'dummy');
+	}
+
+	buf(name: string, bytes: number): GPUBuffer {
+		const b = this.scratch.get(name);
+		if (b && b.size >= bytes) return b;
+		this.gpu.free(b);
+		const nb = this.gpu.buffer(bytes, name);
+		this.scratch.set(name, nb);
+		return nb;
+	}
+
+	freeScratch() {
+		for (const b of this.scratch.values()) this.gpu.free(b);
+		this.scratch.clear();
+		if (this.narCache) {
+			this.gpu.free(this.narCache.pe);
+			this.gpu.free(this.narCache.rope);
+			this.gpu.free(this.narCache.info);
+			this.narCache = null;
+		}
+	}
+
+	private upload(name: string, data: ArrayBufferView): GPUBuffer {
+		const b = this.buf(name, Math.max(16, data.byteLength));
+		this.gpu.write(b, 0, data);
+		return b;
+	}
+
+	// ---------------------------------------------------------------- primitives
+
+	/**
+	 * Y rows (yoff + m*ldy + col) for m < M, col over the weight's row window [r0, r0 + rows):
+	 * Y (+)= X W^T (+ bias).
+	 */
+	mm(
+		w: QWeight,
+		x: GPUBuffer,
+		xoff: number,
+		ldx: number,
+		M: number,
+		y: GPUBuffer,
+		yoff: number,
+		ldy: number,
+		o: { bias?: GPUBuffer; acc?: boolean; r0?: number; rows?: number } = {}
+	) {
+		const r0 = o.r0 ?? 0;
+		const r1 = r0 + (o.rows ?? w.N);
+		const flags = (o.bias ? 1 : 0) | (o.acc ? 2 : 0);
+		const gemv = M <= GEMV_MAX;
+		const code = gemv
+			? gemvKernel(w.fmt, M, this.useSubgroups)
+			: gemmKernel(w.fmt);
+		for (const part of w.parts) {
+			const a = Math.max(r0, part.row0);
+			const b = Math.min(r1, part.row0 + part.rows);
+			if (a >= b) continue;
+			const N = b - a;
+			const params = p(M, N, w.K, w.rw, ldx, ldy, xoff, yoff, a - r0, flags, a - part.row0, 0);
+			const bufs = [part.buf, x, y, o.bias ?? this.dummy];
+			if (gemv) {
+				const wgs = Math.ceil(N / 8);
+				const gx = Math.min(wgs, 32768);
+				this.gpu.dispatch(code, bufs, params, [gx, Math.ceil(wgs / gx)], `gemv.${w.fmt}`);
+			} else {
+				this.gpu.dispatch(code, bufs, params, [Math.ceil(N / 64), Math.ceil(M / 64)], `gemm.${w.fmt}`);
+			}
+		}
+	}
+
+	get useSubgroups() {
+		const i = this.gpu.info;
+		return i.subgroups && i.subgroupMin === 32 && i.subgroupMax === 32;
+	}
+
+	rmsnorm(x: GPUBuffer, xoff: number, rows: number, w: GPUBuffer, y: GPUBuffer, yoff: number) {
+		const gx = Math.min(rows, 32768);
+		this.gpu.dispatch(
+			RMSNORM,
+			[x, w, y],
+			p(H, H, H, xoff, yoff, ['f', this.cfg!.eps], 0, 0),
+			[gx, Math.ceil(rows / gx)],
+			'rmsnorm'
+		);
+	}
+
+	private swiglu(x: GPUBuffer, y: GPUBuffer, M: number) {
+		const n = Math.ceil((M * FF) / 256);
+		const gx = Math.min(n, 32768);
+		this.gpu.dispatch(SWIGLU, [x, y], p(M, FF), [gx, Math.ceil(n / gx)], 'swiglu');
+	}
+
+	/** One layer's attention + MLP sub-blocks around an attention callback. */
+	private mlp(ly: Layer, h: GPUBuffer, n: GPUBuffer, rowOff: number, M: number) {
+		const gu = this.buf('gu', M * 2 * FF * 4);
+		const f = this.buf('ff', M * FF * 4);
+		this.rmsnorm(h, rowOff * H, M, ly.postNorm, n, 0);
+		this.mm(ly.gateUp, n, 0, H, M, gu, 0, 2 * FF);
+		this.swiglu(gu, f, M);
+		this.mm(ly.down, f, 0, FF, M, h, rowOff * H, H, { acc: true });
+	}
+
+	// ---------------------------------------------------------------- AR
+
+	/**
+	 * Run tokens through the AR tower. info[2i], info[2i+1] = (cache base of the token's set,
+	 * the row it lands in = its position). `prefill` = all tokens belong to one set and form a
+	 * causal block starting at row p0. Returns logits of the selected rows (`lastOnly`: only the
+	 * final token) for vocabulary rows [row0, row0 + rows).
+	 */
+	async arTokens(
+		tokens: ArrayLike<number>,
+		info: Uint32Array,
+		prefill: { set: number; p0: number } | null,
+		row0: number,
+		rows: number,
+		lastOnly: boolean
+	): Promise<Float32Array> {
+		const w = this.ar!;
+		const S = tokens.length;
+		const cfg = this.cfg!;
+		const kv = this.kv;
+		kv.ensure(cfg.layers);
+		const h = this.buf('h', S * H * 4);
+		const n = this.buf('n', S * H * 4);
+		const qkv = this.buf('qkv', S * QKV * 4);
+		const q = this.buf('q', S * H * 4);
+		const att = this.buf('att', S * H * 4);
+		const ids = this.upload('ids', Uint32Array.from(tokens));
+		const inf = this.upload('info', info);
+		const pos = new Float64Array(S);
+		for (let i = 0; i < S; i++) pos[i] = info[2 * i + 1];
+		const rope = this.upload('rope', ropeTable(pos, cfg.ropeTheta));
+		for (const part of w.embed.parts)
+			this.gpu.dispatch(
+				embedKernel(w.embed.fmt),
+				[part.buf, ids, h],
+				p(H, w.embed.rw, part.row0, part.rows),
+				S,
+				'embed'
+			);
+		const maxLen = prefill ? prefill.p0 + S : Math.max(...Array.from({ length: S }, (_, i) => info[2 * i + 1] + 1));
+		const nchunks = Math.ceil(maxLen / DECODE_CHUNK);
+		const part = prefill && S > 1 ? null : this.buf('part', S * 16 * nchunks * 130 * 4);
+		for (let l = 0; l < cfg.layers; l++) {
+			const ly = w.layers[l];
+			this.rmsnorm(h, 0, S, ly.inNorm, n, 0);
+			this.mm(ly.qkv, n, 0, H, S, qkv, 0, QKV);
+			this.gpu.dispatch(
+				QKNORM_ROPE,
+				[qkv, ly.qNorm, ly.kNorm, rope, inf, q, kv.k[l], kv.v[l]],
+				p(S, QKV, 0, kv.rows, ['f', cfg.eps], 0, 0, 0),
+				[32, S],
+				'qknorm_rope'
+			);
+			if (part) {
+				this.gpu.dispatch(
+					ATTN_DECODE,
+					[q, kv.k[l], kv.v[l], inf, part],
+					p(DECODE_CHUNK, nchunks, kv.rows, ['f', 1 / Math.sqrt(128)]),
+					[nchunks, 8, S],
+					'attn_decode'
+				);
+				this.gpu.dispatch(ATTN_COMBINE, [part, att], p(nchunks, 0, 0, 0), [16, S], 'attn_combine');
+			} else {
+				const pf = prefill!;
+				this.gpu.dispatch(
+					ATTN_FLASH,
+					[q, kv.k[l], kv.v[l], kv.k[l], kv.v[l], att],
+					p(S, pf.p0 + S, 0, kv.base(pf.set), kv.rows, 0, pf.p0, 0, 0, ['f', 1 / Math.sqrt(128)], 0, 0),
+					[Math.ceil(S / 8), 8],
+					'attn_flash'
+				);
+			}
+			this.mm(ly.o, att, 0, H, S, h, 0, H, { acc: true });
+			this.mlp(ly, h, n, 0, S);
+		}
+		const M = lastOnly ? 1 : S;
+		const first = lastOnly ? S - 1 : 0;
+		this.rmsnorm(h, first * H, M, w.norm, n, 0);
+		const logits = this.buf('logits', M * rows * 4);
+		this.mm(w.head, n, 0, H, M, logits, 0, rows, { r0: row0, rows });
+		return this.gpu.readF32(logits, 0, M * rows);
+	}
+
+	/** Prefill `tokens` into `set` (chunked), returning the logits of the last token. */
+	async prefill(set: number, tokens: Int32Array, row0: number, rows: number): Promise<Float32Array> {
+		const kv = this.kv;
+		let p0 = kv.lens[set] ?? 0;
+		if (p0 + tokens.length > kv.rows)
+			throw new Error(`KV set ${set} overflows: ${p0} + ${tokens.length} > ${kv.rows} rows`);
+		let out: Float32Array | null = null;
+		for (let c = 0; c < tokens.length; c += PREFILL_CHUNK) {
+			const chunk = tokens.subarray(c, Math.min(tokens.length, c + PREFILL_CHUNK));
+			const S = chunk.length;
+			const info = new Uint32Array(2 * S);
+			for (let i = 0; i < S; i++) {
+				info[2 * i] = kv.base(set);
+				info[2 * i + 1] = p0 + i;
+			}
+			const last = c + PREFILL_CHUNK >= tokens.length;
+			// intermediate chunks skip the LM head: one row of logits costs nothing worth saving
+			out = await this.arTokens(chunk, info, { set, p0 }, row0, last ? rows : 1, true);
+			p0 += S;
+			kv.lens[set] = p0;
+		}
+		return out!;
+	}
+
+	async decode(tokens: Int32Array, sets: Int32Array, row0: number, rows: number) {
+		const kv = this.kv;
+		const S = tokens.length;
+		const info = new Uint32Array(2 * S);
+		for (let i = 0; i < S; i++) {
+			const s = sets[i];
+			if (kv.lens[s] + 1 > kv.rows) throw new Error(`KV set ${s} is full (${kv.rows} rows)`);
+			info[2 * i] = kv.base(s);
+			info[2 * i + 1] = kv.lens[s];
+		}
+		const out = await this.arTokens(tokens, info, null, row0, rows, false);
+		for (let i = 0; i < S; i++) kv.lens[sets[i]]++;
+		return out;
+	}
+
+	// ---------------------------------------------------------------- NAR
+
+	async narVelocity(x: Float32Array, T: number, arLen: number, set: number, t: number) {
+		const w = this.nar!;
+		const cfg = this.cfg!;
+		const kv = this.kv;
+		kv.ensure(cfg.layers);
+		if (arLen > kv.rows || arLen > (kv.lens[set] ?? 0))
+			throw new Error(`NAR prefix ${arLen} exceeds what KV set ${set} holds (${kv.lens[set] ?? 0})`);
+		const N = T + 2;
+		const key = `${N}/${arLen}`;
+		if (this.narCache?.key !== key) {
+			if (this.narCache) {
+				this.gpu.free(this.narCache.pe);
+				this.gpu.free(this.narCache.rope);
+				this.gpu.free(this.narCache.info);
+			}
+			const pe = this.gpu.buffer(N * H * 4, 'nar.pe');
+			this.gpu.write(pe, 0, posTable(N, H));
+			const pos = new Float64Array(N);
+			for (let i = 0; i < N; i++) pos[i] = arLen + i;
+			const rope = this.gpu.buffer(N * 128 * 4, 'nar.rope');
+			this.gpu.write(rope, 0, ropeTable(pos, cfg.ropeTheta));
+			const info = new Uint32Array(2 * N);
+			for (let i = 0; i < N; i++) info[2 * i + 1] = i;
+			const ib = this.gpu.buffer(info.byteLength, 'nar.info');
+			this.gpu.write(ib, 0, info);
+			this.narCache = { key, pe, rope, info: ib };
+		}
+		const { pe, rope, info } = this.narCache;
+		const xin = new Float32Array(N * 64);
+		xin.set(x.subarray(0, T * 64), 64);
+		const xb = this.upload('nar.x', xin);
+		const tf = this.upload('nar.tf', timeFeatures(t));
+		const temb0 = this.buf('nar.temb0', H * 4);
+		const temb = this.buf('nar.temb', H * 4);
+		this.mm(w.t0, tf, 0, 256, 1, temb0, 0, H, { bias: w.t0B });
+		this.gpu.dispatch(SILU, [temb0], p(H, 0, 0, 0), Math.ceil(H / 256), 'silu');
+		this.mm(w.t1, temb0, 0, H, 1, temb, 0, H, { bias: w.t1B });
+
+		const h = this.buf('nar.h', N * H * 4);
+		const n = this.buf('nar.n', N * H * 4);
+		const q = this.buf('nar.q', N * H * 4);
+		const att = this.buf('nar.att', N * H * 4);
+		const kb = this.buf('nar.kb', N * 8 * 128 * 2);
+		const vb = this.buf('nar.vb', N * 8 * 128 * 2);
+		const C = Math.min(N, NAR_CHUNK);
+		const qkv = this.buf('nar.qkv', C * QKV * 4);
+		this.mm(w.vae2llm, xb, 0, 64, N, h, 0, H, { bias: w.vae2llmB });
+		const ne = Math.ceil((N * H) / 256);
+		const gx = Math.min(ne, 32768);
+		this.gpu.dispatch(ADD_ROWS, [temb, pe, h], p(N, H, 1, 1), [gx, Math.ceil(ne / gx)], 'add_rows');
+
+		for (let l = 0; l < cfg.layers; l++) {
+			const ly = w.layers[l];
+			this.rmsnorm(h, 0, N, ly.inNorm, n, 0);
+			for (let c0 = 0; c0 < N; c0 += C) {
+				const M = Math.min(C, N - c0);
+				this.mm(ly.qkv, n, c0 * H, H, M, qkv, 0, QKV);
+				this.gpu.dispatch(
+					QKNORM_ROPE,
+					[qkv, ly.qNorm, ly.kNorm, rope, info, q, kb, vb],
+					p(M, QKV, 0, N, ['f', cfg.eps], c0, 0, 0),
+					[32, M],
+					'qknorm_rope'
+				);
+			}
+			this.gpu.dispatch(
+				ATTN_FLASH,
+				[q, kv.k[l], kv.v[l], kb, vb, att],
+				p(N, arLen, N, kv.base(set), kv.rows, N, 0xffffffff, 0, 0, ['f', 1 / Math.sqrt(128)], 0, 0),
+				[Math.ceil(N / 8), 8],
+				'attn_flash'
+			);
+			this.mm(ly.o, att, 0, H, N, h, 0, H, { acc: true });
+			for (let c0 = 0; c0 < N; c0 += C) this.mlp(ly, h, n, c0, Math.min(C, N - c0));
+			if ((l & 3) === 3) this.gpu.submit();
+		}
+		this.rmsnorm(h, H, T, w.norm, n, 0);
+		const v = this.buf('nar.v', T * 64 * 4);
+		this.mm(w.llm2vae, n, 0, H, T, v, 0, 64, { bias: w.llm2vaeB });
+		return this.gpu.readF32(v, 0, T * 64);
+	}
+
+	freeAR() {
+		if (this.ar) freeAR(this.gpu, this.ar);
+		this.ar = null;
+		this.freeScratch();
+	}
+
+	freeNAR() {
+		if (this.nar) freeNAR(this.gpu, this.nar);
+		this.nar = null;
+		this.freeScratch();
+	}
+
+	dispose() {
+		this.freeAR();
+		this.freeNAR();
+		this.kv.reset();
+		this.gpu.free(this.dummy);
+	}
+}

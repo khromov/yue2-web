@@ -75,7 +75,7 @@ export function tensorBytes(type: number, elements: number): number {
 }
 
 class ChunkReader {
-	private buf = new Uint8Array(0);
+	private buf: Uint8Array = new Uint8Array(0);
 	private view = new DataView(this.buf.buffer);
 	private bufStart = 0;
 	pos = 0;
@@ -178,9 +178,10 @@ async function readValue(r: ChunkReader, type: number, keep: boolean): Promise<G
 			const et = await r.u32();
 			const n = await r.u64();
 			const out: GGUFValue[] = [];
+			const k = keep || n <= 1024;
 			for (let i = 0; i < n; i++) {
-				const v = await readValue(r, et, keep);
-				if (keep) out.push(v);
+				const v = await readValue(r, et, k);
+				if (k) out.push(v);
 			}
 			return out;
 		}
@@ -196,8 +197,8 @@ async function readValue(r: ChunkReader, type: number, keep: boolean): Promise<G
 }
 
 /**
- * Parse the header of a GGUF file. Large arrays (the tokenizer vocab and merges) are skipped
- * unless `keepArrays` is set: the engine never needs them.
+ * Parse the header of a GGUF file. Large arrays (over 1024 entries: the tokenizer vocab and
+ * merges) are skipped unless `keepArrays` is set: the engine never needs them.
  */
 export async function parseGGUF(src: ByteSource, keepArrays = false): Promise<GGUFFile> {
 	const r = new ChunkReader(src);
