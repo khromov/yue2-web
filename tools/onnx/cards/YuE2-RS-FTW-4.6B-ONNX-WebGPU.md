@@ -1,16 +1,16 @@
 ---
 license: cc-by-nc-sa-4.0
 base_model:
-- goldhub/YuE2-RS-FTW-4.6B
+  - goldhub/YuE2-RS-FTW-4.6B
 library_name: onnxruntime
 pipeline_tag: text-to-audio
 tags:
-- onnx
-- webgpu
-- onnxruntime-web
-- music-generation
-- lyrics-to-song
-- yue2
+  - onnx
+  - webgpu
+  - onnxruntime-web
+  - music-generation
+  - lyrics-to-song
+  - yue2
 ---
 
 # YuE2-RS-FTW-4.6B · ONNX for onnxruntime-web (WebGPU)
@@ -31,12 +31,12 @@ The authors advise against quantizations below 6 bits for this model: these grap
 
 ## Files (`q8/`)
 
-| graphs | what |
-| --- | --- |
-| `ar_embed` | token embedding, 8-bit (GatherBlockQuantized) |
-| `ar_s0 … ar_s5` | music tower (AR), 7 layers each (the last 3): MatMulNBits 8-bit, GroupQueryAttention over an external float16 KV cache (three sequences per call, one batch-1 attention each) |
-| `ar_head_abc`, `ar_head_semantic` | final norm + only the LM-head rows a phase samples from |
-| `nar_s0 … nar_s37` | sound tower (NAR), one layer each; float16 matmuls with float32 accumulation, float32 residual stream |
+| graphs                            | what                                                                                                                                                                          |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ar_embed`                        | token embedding, 8-bit (GatherBlockQuantized)                                                                                                                                 |
+| `ar_s0 … ar_s5`                   | music tower (AR), 7 layers each (the last 3): MatMulNBits 8-bit, GroupQueryAttention over an external float16 KV cache (three sequences per call, one batch-1 attention each) |
+| `ar_head_abc`, `ar_head_semantic` | final norm + only the LM-head rows a phase samples from                                                                                                                       |
+| `nar_s0 … nar_s37`                | sound tower (NAR), one layer each; float16 matmuls with float32 accumulation, float32 residual stream                                                                         |
 
 Each `<graph>.onnx` keeps its weights in `<graph>.onnx.data`; `manifest.json` lists every file with
 its size and sha256. About 3.00 GB (music tower) + 2.05 GB (sound tower). Decoders:

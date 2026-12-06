@@ -1,16 +1,16 @@
 ---
 license: cc-by-nc-4.0
 base_model:
-- m-a-p/YuE2-3B
+  - m-a-p/YuE2-3B
 library_name: onnxruntime
 pipeline_tag: text-to-audio
 tags:
-- onnx
-- webgpu
-- onnxruntime-web
-- music-generation
-- lyrics-to-song
-- yue2
+  - onnx
+  - webgpu
+  - onnxruntime-web
+  - music-generation
+  - lyrics-to-song
+  - yue2
 ---
 
 # YuE2-3B · ONNX for onnxruntime-web (WebGPU)
@@ -25,12 +25,12 @@ non-commercial use only** (see `LICENSE` and `THIRD_PARTY_NOTICES.md`, copied fr
 
 ## Files (`q8/`)
 
-| graphs | what |
-| --- | --- |
-| `ar_embed` | token embedding, 8-bit (GatherBlockQuantized) |
-| `ar_s0 … ar_s3` | music tower (AR), 7 layers each: MatMulNBits 8-bit (blocks of 32), GroupQueryAttention over an external float16 KV cache (three sequences per call, one batch-1 attention each) |
-| `ar_head_abc`, `ar_head_semantic` | final norm + only the LM-head rows a phase samples from (score text + score end; music codes + music end) |
-| `nar_s0 … nar_s27` | sound tower (NAR), one layer each: flow-matching velocity of the latent frames over the AR cache; float16 matmuls with float32 accumulation, float32 residual stream |
+| graphs                            | what                                                                                                                                                                            |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ar_embed`                        | token embedding, 8-bit (GatherBlockQuantized)                                                                                                                                   |
+| `ar_s0 … ar_s3`                   | music tower (AR), 7 layers each: MatMulNBits 8-bit (blocks of 32), GroupQueryAttention over an external float16 KV cache (three sequences per call, one batch-1 attention each) |
+| `ar_head_abc`, `ar_head_semantic` | final norm + only the LM-head rows a phase samples from (score text + score end; music codes + music end)                                                                       |
+| `nar_s0 … nar_s27`                | sound tower (NAR), one layer each: flow-matching velocity of the latent frames over the AR cache; float16 matmuls with float32 accumulation, float32 residual stream            |
 
 Each `<graph>.onnx` keeps its weights in `<graph>.onnx.data`. `manifest.json` lists every file with
 its size and sha256. About 2.44 GB (music tower) + 1.52 GB (sound tower). The decoders are in

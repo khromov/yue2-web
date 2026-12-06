@@ -11,7 +11,7 @@ const NH = 16,
 	HD = 128;
 
 function toF32(a: ArrayLike<number> | Uint16Array): Float32Array {
-	if (!(a instanceof Uint16Array)) return Float32Array.from(a as ArrayLike<number>);
+	if (!(a instanceof Uint16Array)) return Float32Array.from(a);
 	const out = new Float32Array(a.length);
 	for (let i = 0; i < a.length; i++) {
 		const h = a[i],

@@ -20,11 +20,11 @@ import { openSource } from '../../yue2/storage';
 import { DECODER_GRAPHS, LM_VARIANTS, type GraphEntry, type LmVariant } from './catalog';
 import { ONNX_REPOS } from './descriptor';
 import { KvCache } from './kv';
+import { framePosEmbed, ropeRows, timestepFeatures } from './math';
 import { loadOrt, type Ort, type OrtSession, type OrtTensor } from './ort';
 
 const H = 2048;
 const HD = 128;
-const ROPE_THETA = 1e6;
 /** Prefill chunk: bounds the activations (and attention scores) of one AR call. */
 const PREFILL_CHUNK = 512;
 /** Sequences one AR graph call carries (SLOTS in tools/onnx/export_lm.py). */
@@ -38,6 +38,14 @@ const PROBE_MODEL =
 	'CAo6OQoOCgF4CgF4EgF5IgNBZGQSBXByb2JlWg8KAXgSCgoICAESBAoCCAFiDwoBeRIKCggIARIECgIIAUIECgAQFQ==';
 
 type Feeds = Record<string, OrtTensor>;
+
+/**
+ * Session config entries of every session (the first one creates onnxruntime's WebGPU context,
+ * which reads its buffer-cache settings from them). Dev override: globalThis.__onnxExtra.
+ */
+function sessionExtra(): Record<string, string> {
+	return (globalThis as { __onnxExtra?: Record<string, string> }).__onnxExtra ?? {};
+}
 
 /** WebGPU EP options of every session (dev override: globalThis.__onnxEpOptions). */
 function epOptions(): Record<string, unknown> {
@@ -71,57 +79,6 @@ function b64(s: string): Uint8Array {
 	return out;
 }
 
-/** cos/sin rows [n, 64] for positions p0 .. p0+n-1 (computed in float64, as the reference). */
-function ropeRows(positions: ArrayLike<number>) {
-	const n = positions.length;
-	const half = HD / 2;
-	const cos = new Float32Array(n * half);
-	const sin = new Float32Array(n * half);
-	const inv = new Float64Array(half);
-	for (let i = 0; i < half; i++) inv[i] = 1 / Math.pow(ROPE_THETA, (2 * i) / HD);
-	for (let r = 0; r < n; r++) {
-		const p = positions[r];
-		for (let i = 0; i < half; i++) {
-			const a = p * inv[i];
-			cos[r * half + i] = Math.cos(a);
-			sin[r * half + i] = Math.sin(a);
-		}
-	}
-	return { cos, sin };
-}
-
-const f32 = Math.fround;
-
-/** TimestepEmbedder features (cosine half first), float32 arithmetic as torch does it. */
-export function timestepFeatures(t: number): Float32Array {
-	const half = 128;
-	const out = new Float32Array(2 * half);
-	const c = f32(-Math.log(10000));
-	for (let i = 0; i < half; i++) {
-		const freq = f32(Math.exp(f32(f32(c * i) / half)));
-		const a = f32(f32(t) * freq);
-		out[i] = Math.cos(a);
-		out[half + i] = Math.sin(a);
-	}
-	return out;
-}
-
-/** AudioPositionEmbedding rows 0..n-1 [n, 2048]: sin on even channels, cos on odd ones. */
-export function framePosEmbed(n: number): Float32Array {
-	const out = new Float32Array(n * H);
-	const c = f32(-Math.log(10000) / H);
-	const div = new Float32Array(H / 2);
-	for (let i = 0; i < H / 2; i++) div[i] = f32(Math.exp(f32(2 * i * c)));
-	for (let p = 0; p < n; p++) {
-		for (let i = 0; i < H / 2; i++) {
-			const a = f32(p * div[i]);
-			out[p * H + 2 * i] = Math.sin(a);
-			out[p * H + 2 * i + 1] = Math.cos(a);
-		}
-	}
-	return out;
-}
-
 class OnnxBackend implements YuE2Backend {
 	readonly id: BackendId = 'onnx-webgpu';
 	private ort!: Ort;
@@ -146,9 +103,10 @@ class OnnxBackend implements YuE2Backend {
 		// Kept open: onnxruntime drops its WebGPU device when its last session is released, and our
 		// buffers (the KV cache) must live on the device every later session uses.
 		this.probe = await this.ort.InferenceSession.create(b64(PROBE_MODEL), {
-			executionProviders: [{ name: 'webgpu', ...epOptions() }]
+			executionProviders: [{ name: 'webgpu', ...epOptions() }],
+			extra: sessionExtra()
 		});
-		this.device = (await this.ort.env.webgpu.device) as GPUDevice;
+		this.device = await this.ort.env.webgpu.device;
 		if (!this.device) throw new Error('onnxruntime-web could not create a WebGPU device.');
 		const info = (this.device as GPUDevice & { adapterInfo?: GPUAdapterInfo }).adapterInfo;
 		const limits: Record<string, number> = {};
@@ -224,6 +182,7 @@ class OnnxBackend implements YuE2Backend {
 			onProgress?.({ label: `${what}: uploading ${g.name}`, loaded: base, total });
 			const session = await this.ort.InferenceSession.create(modelBytes, {
 				executionProviders: [{ name: 'webgpu', ...epOptions(), ...ep }],
+				extra: sessionExtra(),
 				graphOptimizationLevel: 'all',
 				preferredOutputLocation: 'gpu-buffer',
 				externalData
@@ -379,7 +338,7 @@ class OnnxBackend implements YuE2Backend {
 		const Tn = this.ort.Tensor;
 		if (calls.length > SLOTS) throw new Error(`At most ${SLOTS} sequences per AR call.`);
 		const slots = calls.map((c) => ({
-			set: c.set as number | null,
+			set: c.set,
 			tokens: c.tokens,
 			len: kv.len[c.set]
 		}));

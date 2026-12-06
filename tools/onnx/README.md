@@ -14,12 +14,12 @@ uv sync --python 3.13        # numpy, onnx, onnxruntime, safetensors; torch + tr
 
 Sources (pinned revisions, the same as `src/lib/yue2/models.ts`), e.g. under `~/yue2-models/onnx-src/`:
 
-| checkpoint | file | revision |
-| --- | --- | --- |
-| m-a-p/YuE2-3B | `model.safetensors`, `config.json`, `modeling_yue2.py` | `8f24312f187763b9854adeec87e437e2b03bbff1` |
-| goldhub/YuE2-RS-FTW-4.6B | `model.safetensors`, `config.json`, `modeling_yue2.py` | `32da3a2bec7c6316cdbc43b62129171420be7c43` |
-| m-a-p/YuE2-Vae | `model.safetensors`, `config.json`, `modeling_vae.py` | `152733a19ad43aa67e367f9b5503ef8075bb5126` |
-| goldhub/YuE2-VAE-RS-x3 | `VAE-RS/YuE2-VAE-RS-x3_v1.safetensors`, `VAE-RS/kit/yue2_vae_rs.py` (+ `reference/`) | `34fffc5d08d7f0595a0ec6b9405b4e1aded70803` |
+| checkpoint               | file                                                                                 | revision                                   |
+| ------------------------ | ------------------------------------------------------------------------------------ | ------------------------------------------ |
+| m-a-p/YuE2-3B            | `model.safetensors`, `config.json`, `modeling_yue2.py`                               | `8f24312f187763b9854adeec87e437e2b03bbff1` |
+| goldhub/YuE2-RS-FTW-4.6B | `model.safetensors`, `config.json`, `modeling_yue2.py`                               | `32da3a2bec7c6316cdbc43b62129171420be7c43` |
+| m-a-p/YuE2-Vae           | `model.safetensors`, `config.json`, `modeling_vae.py`                                | `152733a19ad43aa67e367f9b5503ef8075bb5126` |
+| goldhub/YuE2-VAE-RS-x3   | `VAE-RS/YuE2-VAE-RS-x3_v1.safetensors`, `VAE-RS/kit/yue2_vae_rs.py` (+ `reference/`) | `34fffc5d08d7f0595a0ec6b9405b4e1aded70803` |
 
 ```sh
 R=https://huggingface.co/m-a-p/YuE2-3B/resolve/8f24312f187763b9854adeec87e437e2b03bbff1
@@ -53,11 +53,11 @@ graph at a time (so a load never holds more than one segment, ~400–600 MB, in 
 
 **AR (music tower)**, run in order for one forward:
 
-| graph | inputs → outputs |
-| --- | --- |
-| `ar_embed` | `ids [1,T]` int32 → `hidden [1,T,2048]` (GatherBlockQuantized, 8-bit) |
-| `ar_s0 … ar_sK` | `hidden`, `position_ids [1,T]`, `cos/sin [T,64]`, `slot_tokens [3]`, per slot `seqlens_k.i`, `total_sequence_length.i`, per layer and slot `past_key.l.i / past_value.l.i [1,8,R,128]` f16 → `hidden_out`, `present_key.l.i / present_value.l.i` |
-| `ar_head_abc`, `ar_head_semantic` | `hidden`, `last [n]` int64 → `logits [n,151849]` / `[n,32769]`: final norm + only the phase's LM-head rows |
+| graph                             | inputs → outputs                                                                                                                                                                                                                                 |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ar_embed`                        | `ids [1,T]` int32 → `hidden [1,T,2048]` (GatherBlockQuantized, 8-bit)                                                                                                                                                                            |
+| `ar_s0 … ar_sK`                   | `hidden`, `position_ids [1,T]`, `cos/sin [T,64]`, `slot_tokens [3]`, per slot `seqlens_k.i`, `total_sequence_length.i`, per layer and slot `past_key.l.i / past_value.l.i [1,8,R,128]` f16 → `hidden_out`, `present_key.l.i / present_value.l.i` |
+| `ar_head_abc`, `ar_head_semantic` | `hidden`, `last [n]` int64 → `logits [n,151849]` / `[n,32769]`: final norm + only the phase's LM-head rows                                                                                                                                       |
 
 One AR call carries up to three sequences ("slots", the guidance streams) concatenated along the
 token axis: the projections and the MLP run on all tokens at once (the weights are read once per
@@ -115,3 +115,35 @@ node tools/onnx/browser/run.mjs song    '"http://localhost:8091"' '"yue2-3b"' '"
 ```
 
 `dev/` holds the capability and performance probes used to choose the design.
+
+### Results (q8, 2026-12-06)
+
+The case: 348 tokens (prompt 99, score to 147, 200 seeded music codes, music end), 200 latent frames,
+NAR at t = 0.97 and 0.21. "cos" is the cosine similarity of the whole output vector (151,849 or
+32,769 logits; 200×64 velocities), "max" the largest absolute difference, "argmax" how many logit
+vectors pick the same top token. The PyTorch reference runs the bf16 checkpoint in float32.
+
+|      | stage                       | ORT CPU vs PyTorch                    | Chrome WebGPU vs PyTorch          | Chrome WebGPU vs ORT CPU   |
+| ---- | --------------------------- | ------------------------------------- | --------------------------------- | -------------------------- |
+| 3B   | prefill (3)                 | cos ≥ 0.999983, max 0.083, argmax 3/3 | cos ≥ 0.999983, max 0.080, 3/3    | cos 1.000000, max 0.0042   |
+|      | decode (12)                 | cos ≥ 0.999963, max 0.150, 11/12¹     | cos ≥ 0.999963, max 0.147, 11/12¹ | cos 1.000000, max 0.023    |
+|      | continuation (3)            | cos ≥ 0.999949, max 0.088, 3/3        | cos ≥ 0.999950, max 0.088, 3/3    | cos 1.000000, max 0.0057   |
+|      | batched decode, 3 sets (15) | cos ≥ 0.999937, max 0.086, 15/15      | cos ≥ 0.999938, max 0.085, 15/15  | cos 1.000000, max 0.0056   |
+|      | NAR velocity (2)            | cos ≥ 0.999876, max 0.170             | cos ≥ 0.999877, max 0.180         | cos ≥ 0.999998, max 0.018  |
+| 4.6B | prefill (3)                 | cos ≥ 0.999989, max 0.067, 3/3        | cos ≥ 0.999989, max 0.068, 3/3    | cos 1.000000, max 0.0037   |
+|      | decode (12)                 | cos ≥ 0.999964, max 0.267, 12/12      | cos ≥ 0.999966, max 0.261, 12/12  | cos 1.000000, max 0.028    |
+|      | continuation (3)            | cos ≥ 0.999958, max 0.088, 3/3        | cos ≥ 0.999958, max 0.086, 3/3    | cos 1.000000, max 0.0061   |
+|      | batched decode, 3 sets (15) | cos ≥ 0.999974, max 0.062, 15/15      | cos ≥ 0.999974, max 0.061, 15/15  | cos 1.000000, max 0.0031   |
+|      | NAR velocity (2)            | cos ≥ 0.999806, max 0.043             | cos ≥ 0.999805, max 0.046         | cos ≥ 0.999997, max 0.0042 |
+
+¹ the one miss is a near-tie in the reference itself (top two logits 7.7444 and 7.7386).
+
+Decoders (seeded latents, tiles with the exact halo so the seams are checked; audio peak ≈ 0.9):
+
+| decoder               | ORT CPU vs PyTorch (whole / tiled) | Chrome WebGPU tiled vs PyTorch | reference of the authors                                                           |
+| --------------------- | ---------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------- |
+| map-vae (160 frames)  | max 1.2e-5 / 1.2e-5                | max 1.1e-5                     | —                                                                                  |
+| rs-x3-v1 (200 frames) | max 3.5e-6 / 3.5e-6                | max 1.5e-5                     | Ruach Studio's `verify.py` excerpts (1600 frames, core 750): max 1.3e-6 (bar 1e-4) |
+
+A tile with a halo shorter than the receptive field misses by 0.14 (map-vae) and 0.034 (RS x3):
+the halo is load-bearing, the recorded one exact.

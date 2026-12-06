@@ -10,7 +10,7 @@ let device: GPUDevice | null = null;
 
 export async function gpuDevice(): Promise<GPUDevice> {
 	if (device) return device;
-	device = (await ort.env.webgpu.device) as GPUDevice;
+	device = await ort.env.webgpu.device;
 	return device;
 }
 
@@ -46,7 +46,7 @@ async function loadCap(base: string) {
 
 function f16ToF32(u: Uint16Array): Float32Array {
 	// onnxruntime-web returns a Float16Array when the platform has one
-	if (!(u instanceof Uint16Array)) return Float32Array.from(u as ArrayLike<number>);
+	if (!(u instanceof Uint16Array)) return Float32Array.from(u);
 	const out = new Float32Array(u.length);
 	for (let i = 0; i < u.length; i++) {
 		const h = u[i];
@@ -128,7 +128,6 @@ export async function capGqa(base: string) {
 	for (let i = 0; i < meta.steps.length; i++) {
 		const st = meta.steps[i];
 		const B = st.sets.length;
-		const S = st.S[0];
 		// sets must be 0..B-1 in this probe except single-set steps on set>0 (moved through set 0)
 		const single = B === 1 && st.sets[0] !== 0;
 		const enc = dev.createCommandEncoder();

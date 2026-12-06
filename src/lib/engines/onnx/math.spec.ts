@@ -1,0 +1,50 @@
+// Reference values from tools/onnx/common.py (rope_tables, timestep_features, frame_pos_embed),
+// which the exported graphs were validated with.
+import { describe, expect, it } from 'vitest';
+import { framePosEmbed, ropeRows, timestepFeatures } from './math';
+
+describe('onnx engine math', () => {
+	it('RoPE rows match the float64 tables (theta 1e6, rotate-half)', () => {
+		const { cos, sin } = ropeRows([0, 1, 1500, 24575]);
+		const at = (r: number, i: number) => [cos[r * 64 + i], sin[r * 64 + i]];
+		expect(at(0, 0)).toEqual([1, 0]);
+		expect(at(1, 0)[0]).toBeCloseTo(0.5403022766113281, 6);
+		expect(at(1, 0)[1]).toBeCloseTo(0.8414709568023682, 6);
+		expect(at(1, 63)[1]).toBeCloseTo(1.2409377632138785e-6, 9);
+		expect(at(2, 5)[0]).toBeCloseTo(0.701540470123291, 6);
+		expect(at(2, 5)[1]).toBeCloseTo(0.7126296162605286, 6);
+		expect(at(3, 0)[0]).toBeCloseTo(0.10831975936889648, 5);
+		expect(at(3, 63)[1]).toBeCloseTo(0.030491318553686142, 6);
+	});
+
+	it('time features: cosine half first, float32 as torch', () => {
+		const f = timestepFeatures(0.7310585786);
+		const want: [number, number][] = [
+			[0, 0.7444680333137512],
+			[1, 0.7773823738098145],
+			[63, 0.9999691247940063],
+			[127, 1.0],
+			[128, 0.6676580905914307],
+			[129, 0.6290283799171448],
+			[200, 0.004111032467335463],
+			[255, 7.856010779505596e-5]
+		];
+		for (const [i, v] of want) expect(f[i]).toBeCloseTo(v, 6);
+	});
+
+	it('frame embedding: sin on even, cos on odd channels', () => {
+		const pe = framePosEmbed(4502);
+		const want: [number, number, number][] = [
+			[0, 0, 0],
+			[0, 1, 1],
+			[1, 0, 0.8414710164070129],
+			[1, 1, 0.5403022766113281],
+			[17, 100, -0.988333523273468],
+			[4501, 0, 0.7847375273704529],
+			[4501, 1, -0.6198281645774841],
+			[4501, 2047, 0.8986270427703857],
+			[3000, 513, -0.02212712913751602]
+		];
+		for (const [p, c, v] of want) expect(pe[p * 2048 + c]).toBeCloseTo(v, 5);
+	});
+});

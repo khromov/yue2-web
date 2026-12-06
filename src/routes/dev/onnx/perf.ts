@@ -21,7 +21,7 @@ export async function perfChain(base: string, names: string[], Ms: number[], rep
 		const s = await load(base, name);
 		const f16 = name.includes('f16');
 		out[name] = {};
-		const dev = (await ort.env.webgpu.device) as GPUDevice;
+		const dev = await ort.env.webgpu.device;
 		for (const M of Ms) {
 			const buf = dev.createBuffer({
 				size: M * 2048 * (f16 ? 2 : 4),
@@ -61,7 +61,7 @@ export async function perfGqa(
 			preferredOutputLocation: 'gpu-buffer'
 		})
 	);
-	const dev = (await ort.env.webgpu.device) as GPUDevice;
+	const dev = await ort.env.webgpu.device;
 	const res: unknown[] = [];
 	for (const { B, S, R, len } of cases) {
 		const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
@@ -114,7 +114,7 @@ export async function perfSegment(
 	reps = 10
 ) {
 	const s = await load(dir, name);
-	const dev = (await ort.env.webgpu.device) as GPUDevice;
+	const dev = await ort.env.webgpu.device;
 	const res: unknown[] = [];
 	for (const { B, S, R, len, fresh, fill, lens } of cases) {
 		const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;

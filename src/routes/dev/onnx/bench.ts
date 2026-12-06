@@ -173,35 +173,45 @@ export async function bench(
 	const narT = opts.narT ?? [250, 1500, 4500];
 	const maxT = Math.max(...narT);
 	if (!opts.skipAR) {
-		// prefill
+		// prefill: twice, the faster kept (other GPU work on the machine adds noise)
 		await b.kvConfigure(3, Math.ceil((P + steps + 8) / 256) * 256);
 		const prompt = rnd(P, 0, 150000);
 		await b.arForward(0, prompt.slice(0, 64), sem.row0, sem.rows); // warm-up
-		b.kvTrim(0, 0);
-		t0 = performance.now();
-		await b.arForward(0, prompt, sem.row0, sem.rows);
-		const prefillMs = performance.now() - t0;
-		res.prefill = { tokens: P, ms: prefillMs, tokPerS: (P / prefillMs) * 1000 };
+		const prefills: number[] = [];
+		for (let r = 0; r < 2; r++) {
+			b.kvTrim(0, 0);
+			t0 = performance.now();
+			await b.arForward(0, prompt, sem.row0, sem.rows);
+			prefills.push(performance.now() - t0);
+		}
+		const prefillMs = Math.min(...prefills);
+		res.prefill = { tokens: P, ms: prefills, tokPerS: (P / prefillMs) * 1000 };
 		await b.kvCopy(0, 1);
 		await b.kvCopy(0, 2);
-		// decode, 1 set (sets 0) and 3 sets
+		// decode, 1 set (set 0) and 3 sets: per-step times, median and best window of 8 steps
 		for (const n of [1, 3]) {
 			const sets = Int32Array.from({ length: n }, (_, i) => i);
 			const tok = new Int32Array(n).fill(sem.row0 + 1 + 5);
 			await b.arForwardBatch(tok, sets, sem.row0, sem.rows); // warm-up
-			t0 = performance.now();
+			const per: number[] = [];
 			for (let s = 0; s < steps; s++) {
 				tok.fill(sem.row0 + 1 + ((s * 31) % 30000));
+				const t1 = performance.now();
 				await b.arForwardBatch(tok, sets, sem.row0, sem.rows);
+				per.push(performance.now() - t1);
 			}
-			const ms = (performance.now() - t0) / steps;
-			const g = globalThis as { __onnxTrace?: number[][] };
-			g.__onnxTrace = [];
-			const t2 = performance.now();
-			await b.arForwardBatch(tok, sets, sem.row0, sem.rows);
-			const one = performance.now() - t2;
-			res[`decode${n}`] = { msPerStep: ms, steps, traced: { total: one, runs: g.__onnxTrace } };
-			delete g.__onnxTrace;
+			const sorted = [...per].sort((a, c) => a - c);
+			let best = Infinity;
+			for (let a = 0; a + 8 <= per.length; a++) {
+				best = Math.min(best, per.slice(a, a + 8).reduce((x, y) => x + y, 0) / 8);
+			}
+			res[`decode${n}`] = {
+				medianMs: sorted[sorted.length >> 1],
+				meanMs: per.reduce((x, y) => x + y, 0) / per.length,
+				bestWindowOf8Ms: best,
+				steps,
+				context: P
+			};
 			for (let s = 0; s < 3; s++) b.kvTrim(s, P);
 		}
 	}

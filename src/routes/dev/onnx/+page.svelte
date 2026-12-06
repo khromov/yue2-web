@@ -12,13 +12,15 @@
 		const perf = await import('./perf');
 		const perfmha = await import('./perfmha');
 		const e2e = await import('./e2e');
+		const perfslot = await import('./perfslot');
 		(window as unknown as Record<string, unknown>).yue2onnx = {
 			...cap,
 			...bench,
 			...prof,
 			...perf,
 			...perfmha,
-			...e2e
+			...e2e,
+			...perfslot
 		};
 		status = 'ready';
 	});
