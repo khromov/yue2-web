@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { app } from './app.svelte';
 	import { EXAMPLES, SECTION_TAGS, STYLE_WORDS } from './examples';
 	import { formatDuration } from './format';
@@ -58,7 +59,7 @@
 			before && !before.endsWith('\n') ? '\n\n' : before.endsWith('\n\n') || !before ? '' : '\n';
 		const insert = `${prefix}${tag}\n`;
 		app.request.lyrics = before + insert + text.slice(at);
-		requestAnimationFrame(() => {
+		void tick().then(() => {
 			el?.focus();
 			const pos = before.length + insert.length;
 			el?.setSelectionRange(pos, pos);

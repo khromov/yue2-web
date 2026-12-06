@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { app } from './app.svelte';
 	import {
 		CATEGORY_LABELS,
@@ -67,7 +68,8 @@
 		app.request.style = next;
 		const pos = before.length + lead.length + t.tag.length + tail.length;
 		active = -1;
-		requestAnimationFrame(() => {
+		// Place the caret as soon as the new value is in the input, before the next key arrives
+		void tick().then(() => {
 			input?.focus();
 			input?.setSelectionRange(pos, pos);
 			caret = pos;
