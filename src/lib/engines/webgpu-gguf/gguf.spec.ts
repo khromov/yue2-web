@@ -99,7 +99,9 @@ describe('GGUF parser', () => {
 
 	it('rejects a truncated file', async () => {
 		const { bytes } = buildGGUF([], [{ name: 'x', dims: [32], type: GGML.F32, bytes: 128 }]);
-		await expect(parseGGUF(source(bytes.slice(0, bytes.length - 64)))).rejects.toThrow(/past the end/);
+		await expect(parseGGUF(source(bytes.slice(0, bytes.length - 64)))).rejects.toThrow(
+			/past the end/
+		);
 	});
 });
 
@@ -147,7 +149,7 @@ describe('position tables', () => {
 		expect(t[128]).toBeCloseTo(Math.cos(3), 6);
 		expect(t[129]).toBeCloseTo(Math.sin(3), 6);
 		const i = 10;
-		expect(t[128 + 2 * i]).toBeCloseTo(Math.cos(3 * Math.pow(1e6, -2 * i / 128)), 6);
+		expect(t[128 + 2 * i]).toBeCloseTo(Math.cos(3 * Math.pow(1e6, (-2 * i) / 128)), 6);
 	});
 
 	it('NAR frame embedding: interleaved sin/cos', () => {

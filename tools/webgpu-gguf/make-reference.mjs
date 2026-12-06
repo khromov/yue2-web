@@ -31,7 +31,10 @@ const ONLY = new Set((args.only ?? 'lm,nar,vae,rs').split(','));
 mkdirSync(OUT, { recursive: true });
 
 const MODEL_FILES = {
-	'yue2-3b': { Q6_K: 'Serveurperso/YuE2-GGUF/YuE2-3B-Q6_K.gguf', Q8_0: 'Serveurperso/YuE2-GGUF/YuE2-3B-Q8_0.gguf' },
+	'yue2-3b': {
+		Q6_K: 'Serveurperso/YuE2-GGUF/YuE2-3B-Q6_K.gguf',
+		Q8_0: 'Serveurperso/YuE2-GGUF/YuE2-3B-Q8_0.gguf'
+	},
 	'ftw-4.6b': {
 		Q6_K: 'goldhub/YuE2-RS-FTW-4.6B/YuE2-RS-FTW-4.6B-Q6_K.gguf',
 		Q8_0: 'goldhub/YuE2-RS-FTW-4.6B/YuE2-RS-FTW-4.6B-Q8_0.gguf'
@@ -64,7 +67,8 @@ function ints(seed, n, lo, hi) {
 	return Int32Array.from(x, (v, i) => lo + (Math.abs(Math.floor(v * 1e6) + i * 7919) % (hi - lo)));
 }
 
-const save = (name, arr) => writeFileSync(join(OUT, name), Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength));
+const save = (name, arr) =>
+	writeFileSync(join(OUT, name), Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength));
 const manifest = existsSync(join(OUT, 'manifest.json'))
 	? JSON.parse(readFileSync(join(OUT, 'manifest.json'), 'utf8'))
 	: { lm: [], nar: [], vae: [], rs: [] };
@@ -85,14 +89,24 @@ const run = (exe, argv, outputs = []) => {
 };
 
 // The prompt of yue2.cpp's tests/test-lm.py: EOD, short text, empty score, codec tokens
-const IDS = [151643, 22574, 11, 33897, 2220, 3122, 11, 8205, 2990, 25407, 198, 151847, 151848, 151851, 153087, 161729];
+const IDS = [
+	151643, 22574, 11, 33897, 2220, 3122, 11, 8205, 2990, 25407, 198, 151847, 151848, 151851, 153087,
+	161729
+];
 const IDS2 = [151643, 22574, 11, 33897, 198, 151847, 151848, 151851, 161729, 153087];
 
 function lmCases(model, quant) {
 	const gguf = join(MODELS, MODEL_FILES[model][quant]);
 	if (!existsSync(gguf)) return console.log(`skip lm ${model} ${quant}: no ${gguf}`);
 	// A longer prompt too (text + codes), so the prefill crosses several attention tiles
-	const long = [151643, ...ints(11, 300, 200, 150000), 151847, 151848, 151851, ...ints(12, 200, 151853, 184621)];
+	const long = [
+		151643,
+		...ints(11, 300, 200, 150000),
+		151847,
+		151848,
+		151851,
+		...ints(12, 200, 151853, 184621)
+	];
 	const seqs = [IDS, IDS2, long];
 	const name = `lm-${model}-${quant}`;
 	// One run per sequence: upstream test-lm gives every set the whole 24,576-row context
@@ -100,7 +114,11 @@ function lmCases(model, quant) {
 	// Outputs: <name>-s<i>_prefill_0_logits.bin (all ids but the last), _decode_0_ (the last id).
 	seqs.forEach((s, i) => {
 		const pre = join(OUT, `${name}-s${i}`);
-		run('test-lm', [gguf, pre, ...s.map(String)], [`${pre}_prefill_0_logits.bin`, `${pre}_decode_0_logits.bin`]);
+		run(
+			'test-lm',
+			[gguf, pre, ...s.map(String)],
+			[`${pre}_prefill_0_logits.bin`, `${pre}_decode_0_logits.bin`]
+		);
 		save(`${name}_ids_${i}.i32`, Int32Array.from(s));
 	});
 	put('lm', { name, model, quant, seqs: seqs.length, vocab: 184704 });
@@ -121,7 +139,20 @@ function narCases(model, quant) {
 		save(`${name}_ids.i32`, ids);
 		save(`${name}_x.f32`, x);
 		const v = join(OUT, `${name}_v.f32`);
-		run('test-nar', [gguf, join(OUT, `${name}_ids.i32`), join(OUT, `${name}_x.f32`), String(T), '1', 'velocity', String(rawT), v], [v]);
+		run(
+			'test-nar',
+			[
+				gguf,
+				join(OUT, `${name}_ids.i32`),
+				join(OUT, `${name}_x.f32`),
+				String(T),
+				'1',
+				'velocity',
+				String(rawT),
+				v
+			],
+			[v]
+		);
 		put('nar', { name, model, quant, T, arLen: ids.length, t: 1 / (1 + Math.exp(-rawT)), rawT });
 	}
 }
@@ -167,10 +198,22 @@ function readNpz(path) {
 		const hl = raw.readUInt16LE(8);
 		const header = raw.toString('latin1', 10, 10 + hl);
 		const descr = /'descr':\s*'([^']+)'/.exec(header)[1];
-		const shape = /'shape':\s*\(([^)]*)\)/.exec(header)[1].split(',').map((s) => s.trim()).filter(Boolean).map(Number);
+		const shape = /'shape':\s*\(([^)]*)\)/
+			.exec(header)[1]
+			.split(',')
+			.map((s) => s.trim())
+			.filter(Boolean)
+			.map(Number);
 		const body = raw.subarray(10 + hl);
 		const ab = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
-		const arr = descr === '<f4' ? new Float32Array(ab) : descr === '<i8' ? new BigInt64Array(ab) : descr === '<f8' ? new Float64Array(ab) : new Uint8Array(ab);
+		const arr =
+			descr === '<f4'
+				? new Float32Array(ab)
+				: descr === '<i8'
+					? new BigInt64Array(ab)
+					: descr === '<f8'
+						? new Float64Array(ab)
+						: new Uint8Array(ab);
 		out[name.replace(/\.npy$/, '')] = { descr, shape, arr };
 	}
 	return out;
@@ -178,7 +221,8 @@ function readNpz(path) {
 
 function rsCases() {
 	const path = tilde(args['rs-npz'] ?? '');
-	if (!path || !existsSync(path)) return console.log('skip rs: pass --rs-npz yue2_vae_rs_reference.npz');
+	if (!path || !existsSync(path))
+		return console.log('skip rs: pass --rs-npz yue2_vae_rs_reference.npz');
 	const z = readNpz(path);
 	const [, C, T] = z.latents.shape; // [1, 64, T]
 	const lat = new Float32Array(T * C);
@@ -190,7 +234,13 @@ function rsCases() {
 		if (!e) continue;
 		save(`rs_${which}_excerpts.f32`, e.arr); // [5, 2, 4096]
 	}
-	put('rs', { name: 'rs-reference', T, offsets, win: 4096, decoders: { 'rs-x3-v1': 'v1', 'map-vae': 'standard' } });
+	put('rs', {
+		name: 'rs-reference',
+		T,
+		offsets,
+		win: 4096,
+		decoders: { 'rs-x3-v1': 'v1', 'map-vae': 'standard' }
+	});
 }
 
 const MODELS_SEL = (args.model ?? Object.keys(MODEL_FILES).join(',')).split(',');

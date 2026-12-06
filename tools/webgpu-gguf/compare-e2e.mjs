@@ -18,13 +18,20 @@ const a = ours.score.trimEnd();
 const b = refAbc.trimEnd();
 let i = 0;
 while (i < a.length && i < b.length && a[i] === b[i]) i++;
-console.log(`score: ${a === b ? 'IDENTICAL' : `differs at char ${i} of ${b.length}`} (ours ${a.length} chars, yue2.cpp ${b.length})`);
-if (a !== b) console.log(`  ours: ${JSON.stringify(a.slice(Math.max(0, i - 40), i + 40))}\n  ref:  ${JSON.stringify(b.slice(Math.max(0, i - 40), i + 40))}`);
+console.log(
+	`score: ${a === b ? 'IDENTICAL' : `differs at char ${i} of ${b.length}`} (ours ${a.length} chars, yue2.cpp ${b.length})`
+);
+if (a !== b)
+	console.log(
+		`  ours: ${JSON.stringify(a.slice(Math.max(0, i - 40), i + 40))}\n  ref:  ${JSON.stringify(b.slice(Math.max(0, i - 40), i + 40))}`
+	);
 
 const t = ours.tokens;
 let k = 0;
 while (k < t.length && k < refTok.length && t[k] === refTok[k]) k++;
-console.log(`music tokens: first ${k} of the ${t.length} returned match yue2.cpp (it wrote ${refTok.length})`);
+console.log(
+	`music tokens: first ${k} of the ${t.length} returned match yue2.cpp (it wrote ${refTok.length})`
+);
 
 function wav(path) {
 	const buf = readFileSync(path);
@@ -54,7 +61,9 @@ try {
 		xx += x[j] * x[j];
 		yy += y[j] * y[j];
 	}
-	console.log(`audio: correlation ${(d / Math.sqrt(xx * yy)).toFixed(4)} over ${n} samples (rms ours ${Math.sqrt(xx / n).toFixed(4)}, yue2.cpp ${Math.sqrt(yy / n).toFixed(4)})`);
+	console.log(
+		`audio: correlation ${(d / Math.sqrt(xx * yy)).toFixed(4)} over ${n} samples (rms ours ${Math.sqrt(xx / n).toFixed(4)}, yue2.cpp ${Math.sqrt(yy / n).toFixed(4)})`
+	);
 } catch (e) {
 	console.log(`audio: not compared (${e.message})`);
 }

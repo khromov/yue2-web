@@ -6,6 +6,7 @@
 	import { onMount } from 'svelte';
 	import type { DecoderId, ModelFamily } from '../../../lib/yue2/backend';
 	import { getModelBaseOverride } from '../../../lib/yue2/models';
+	import type { GemmShape } from '../../../lib/engines/webgpu-gguf/kernels';
 
 	let lines = $state<string[]>([]);
 	let status = $state('idle');
@@ -49,7 +50,8 @@
 				let last = '';
 				const t0 = performance.now();
 				const res = await client.generate(sel, req, (e) => {
-					if (e.type === 'stage' || e.type === 'log') log(`[${e.type}] ${'label' in e ? e.label : e.message}`);
+					if (e.type === 'stage' || e.type === 'log')
+						log(`[${e.type}] ${'label' in e ? e.label : e.message}`);
 					else if (e.type === 'progress') {
 						const k = `${e.stage} ${Math.floor((10 * e.done) / e.total)}`;
 						if (k !== last) log(`  ${e.stage} ${e.done}/${e.total}`);
@@ -93,7 +95,9 @@
 			const { WebGpuGgufBackend } = await import('../../../lib/engines/webgpu-gguf/engine');
 			const b = new WebGpuGgufBackend();
 			const info = await b.init();
-			log(`adapter ${info.adapter}; f16 ${b.gpu.info.f16}; subgroups ${b.gpu.info.subgroups} (${b.gpu.info.subgroupMin}-${b.gpu.info.subgroupMax})`);
+			log(
+				`adapter ${info.adapter}; f16 ${b.gpu.info.f16}; subgroups ${b.gpu.info.subgroups} (${b.gpu.info.subgroupMin}-${b.gpu.info.subgroupMax})`
+			);
 			results.device = { adapter: info.adapter, limits: info.limits };
 			for (const r of run) {
 				const t0 = performance.now();
@@ -122,11 +126,16 @@
 						[3, 6144, 2048],
 						[1, 2048, 32769]
 					]);
-				}
-				else if (r === 'tune-gemm')
-					results.tuneGemm = await v.benchGemm(b, log, undefined, JSON.parse(q.get('tiles') ?? '[]'));
+				} else if (r === 'tune-gemm')
+					results.tuneGemm = await v.benchGemm(
+						b,
+						log,
+						undefined,
+						JSON.parse(q.get('tiles') ?? '[]') as GemmShape[]
+					);
 				else if (r === 'bench-ar') results.benchAR = await v.benchAR(b, model, quant, log);
-				else if (r === 'bench-decode-ab') results.decodeAB = await v.benchDecodeAB(b, model, quant, log);
+				else if (r === 'bench-decode-ab')
+					results.decodeAB = await v.benchDecodeAB(b, model, quant, log);
 				else if (r === 'bench-nar')
 					results.benchNAR = await v.benchNAR(b, model, quant, narT, prefix, log);
 				else if (r === 'bench-vae')
@@ -140,7 +149,9 @@
 					await b.kvCopy(0, 2);
 					const sets = Int32Array.from([0, 1, 2]);
 					const tok = Int32Array.from([160000, 160000, 160000]);
-					results.profileDecode = await v.profileOnce(b, () => b.arForwardBatch(tok, sets, 151852, 32769));
+					results.profileDecode = await v.profileOnce(b, () =>
+						b.arForwardBatch(tok, sets, 151852, 32769)
+					);
 					b.kvTrim(0, 0);
 					results.profilePrefill = await v.profileOnce(b, () => b.arForward(0, ids, 151852, 32769));
 					log(JSON.stringify(results.profileDecode));
@@ -149,7 +160,12 @@
 					const T = narT[0];
 					await b.loadAR(model, quant);
 					await b.kvConfigure(1, Math.ceil(prefix / 256) * 256);
-					await b.arForward(0, Int32Array.from({ length: prefix }, (_, i) => 1000 + i), 151852, 32769);
+					await b.arForward(
+						0,
+						Int32Array.from({ length: prefix }, (_, i) => 1000 + i),
+						151852,
+						32769
+					);
 					await b.unloadAR();
 					await b.loadNAR(model, quant);
 					const x = new Float32Array(T * 64).map((_, i) => Math.sin(i));
@@ -162,7 +178,9 @@
 					await b.unloadVAE();
 					await b.kvFree();
 				}
-				log(`   ${r}: ${((performance.now() - t0) / 1000).toFixed(1)} s, GPU now ${(b.gpu.bytes / 2 ** 20).toFixed(0)} MiB, peak ${(b.gpu.peak / 2 ** 20).toFixed(0)} MiB`);
+				log(
+					`   ${r}: ${((performance.now() - t0) / 1000).toFixed(1)} s, GPU now ${(b.gpu.bytes / 2 ** 20).toFixed(0)} MiB, peak ${(b.gpu.peak / 2 ** 20).toFixed(0)} MiB`
+				);
 			}
 			results.peakGpuMB = Math.round(b.gpu.peak / 2 ** 20);
 			await b.dispose();

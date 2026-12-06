@@ -13,7 +13,8 @@ export type WFormat = 'q6k' | 'q8' | 'f32';
 
 /** Repeat a snippet with i = 0..n-1: kernels unroll in source so private accumulators stay in
  * registers (a private array indexed in a loop the compiler does not unroll lives in memory). */
-const U = (n: number, f: (i: number) => string, sep = '\n') => Array.from({ length: n }, (_, i) => f(i)).join(sep);
+const U = (n: number, f: (i: number) => string, sep = '\n') =>
+	Array.from({ length: n }, (_, i) => f(i)).join(sep);
 const XYZW = 'xyzw';
 
 /** u32 words per row of K elements. */
@@ -332,12 +333,15 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let m0 = wid.y * ${BM}u;
   let n0 = wid.x * ${BN}u;
 ${U(TM, (i) => U(nb, (q) => `  var acc${i}_${q} = vec4<f32>(0.0);`))}
-${U(aPer, (r) => `  let arow${r} = (li + ${r * 256}u) / ${aVecRow}u;
+${U(
+	aPer,
+	(r) => `  let arow${r} = (li + ${r * 256}u) / ${aVecRow}u;
   let acol${r} = (li + ${r * 256}u) % ${aVecRow}u;
   let aok${r} = m0 + arow${r} < pr.M;
   let abase${r} = ((pr.xoff + (m0 + arow${r}) * pr.ldx) >> 2u) + acol${r};
   var areg${r} = vec4<f32>(0.0);
-  if (aok${r}) { areg${r} = X[abase${r}]; }`)}
+  if (aok${r}) { areg${r} = X[abase${r}]; }`
+)}
   let br = li / ${BK / 16}u;
   let bg = li % ${BK / 16}u;
   let bok = li < ${bThreads}u && n0 + br < pr.N;
@@ -361,15 +365,21 @@ ${U(aPer, (r) => `      if (aok${r}) { areg${r} = X[abase${r} + (kn >> 2u)]; }`)
     }
     for (var kk = 0u; kk < ${BK / 4}u; kk++) {
 ${U(TN, (j) => `      let b${j} = Bs[(tx * ${TN}u + ${j}u) * ${P}u + kk];`)}
-${U(TM, (i) => `      { let a = As[(ty * ${TM}u + ${i}u) * ${P}u + kk];
-${U(nb, (q) => `        acc${i}_${q} += vec4<f32>(dot(a, b${4 * q}), dot(a, b${4 * q + 1}), dot(a, b${4 * q + 2}), dot(a, b${4 * q + 3}));`)} }`)}
+${U(
+	TM,
+	(i) => `      { let a = As[(ty * ${TM}u + ${i}u) * ${P}u + kk];
+${U(nb, (q) => `        acc${i}_${q} += vec4<f32>(dot(a, b${4 * q}), dot(a, b${4 * q + 1}), dot(a, b${4 * q + 2}), dot(a, b${4 * q + 3}));`)} }`
+)}
     }
     workgroupBarrier();
   }
-${U(TM, (i) => `  { let m = m0 + ty * ${TM}u + ${i}u;
+${U(
+	TM,
+	(i) => `  { let m = m0 + ty * ${TM}u + ${i}u;
     if (m < pr.M) {
 ${U(TN, (j) => `      { let n = n0 + tx * ${TN}u + ${j}u; if (n < pr.N) { store(m, n, acc${i}_${j >> 2}.${XYZW[j & 3]}); } }`)}
-    } }`)}
+    } }`
+)}
 }`;
 }
 
@@ -866,10 +876,13 @@ ${U(4, (j) => `      { let k = vec4<f32>(Ks[(4u * kq + ${j}u) * PAD + d]); s0${j
     }
     var ma = -3.0e38;
     var mb = -3.0e38;
-${U(4, (j) => `    { let key = kb + 4u * kq + ${j}u;
+${U(
+	4,
+	(j) => `    { let key = kb + 4u * kq + ${j}u;
       if (key >= total || key > lima || pa >= pr.S) { s0${j} = -3.0e38; }
       if (key >= total || key > limb || pb >= pr.S) { s1${j} = -3.0e38; }
-      ma = max(ma, s0${j}); mb = max(mb, s1${j}); }`)}
+      ma = max(ma, s0${j}); mb = max(mb, s1${j}); }`
+)}
     part[ra * 8u + kq] = ma;
     part[rb * 8u + kq] = mb;
     workgroupBarrier();
@@ -879,9 +892,12 @@ ${U(4, (j) => `    { let key = kb + 4u * kq + ${j}u;
     workgroupBarrier();
     var la = 0.0;
     var lb = 0.0;
-${U(4, (j) => `    { let ea = select(exp(s0${j} - na), 0.0, s0${j} <= -1.0e38);
+${U(
+	4,
+	(j) => `    { let ea = select(exp(s0${j} - na), 0.0, s0${j} <= -1.0e38);
       let eb = select(exp(s1${j} - nb), 0.0, s1${j} <= -1.0e38);
-      Ps[(4u * kq + ${j}u) * 32u + rp] = vec2<f16>(f16(ea), f16(eb)); la += ea; lb += eb; }`)}
+      Ps[(4u * kq + ${j}u) * 32u + rp] = vec2<f16>(f16(ea), f16(eb)); la += ea; lb += eb; }`
+)}
     part[ra * 8u + kq] = la;
     part[rb * 8u + kq] = lb;
     if (kq == 0u) { mnew[ra] = na; mnew[rb] = nb; }
@@ -914,7 +930,9 @@ ${U(4, (i) => `    { let a = rowa[4u * rg + ${i}u]; o${i}a *= a; o${i}b *= a; }`
     }
     workgroupBarrier();
   }
-${U(4, (i) => `  { let r = 4u * rg + ${i}u;
+${U(
+	4,
+	(i) => `  { let r = 4u * rg + ${i}u;
     let p = p0 + (r & 31u);
     if (p < pr.S) {
       let l = rowl[r];
@@ -922,7 +940,8 @@ ${U(4, (i) => `  { let r = 4u * rg + ${i}u;
       let yo = (pr.yoff + p) * 512u + (2u * h + (r >> 5u)) * 32u + 2u * dg;
       Y[yo] = o${i}a * inv;
       Y[yo + 1u] = o${i}b * inv;
-    } }`)}
+    } }`
+)}
 }`;
 
 /**
@@ -1009,10 +1028,13 @@ ${U(4, (j) => `      { let k = vec4<f32>(Ks[(4u * kq + ${j}u) * PAD + d]); s0${j
     // mask, partial maxima
     var ma = -3.0e38;
     var mb = -3.0e38;
-${U(4, (j) => `    { let key = kb + 4u * kq + ${j}u;
+${U(
+	4,
+	(j) => `    { let key = kb + 4u * kq + ${j}u;
       if (key >= total || key > lima || pa >= pr.S) { s0${j} = -3.0e38; }
       if (key >= total || key > limb || pb >= pr.S) { s1${j} = -3.0e38; }
-      ma = max(ma, s0${j}); mb = max(mb, s1${j}); }`)}
+      ma = max(ma, s0${j}); mb = max(mb, s1${j}); }`
+)}
     part[ra * 8u + kq] = ma;
     part[rb * 8u + kq] = mb;
     workgroupBarrier();
@@ -1022,9 +1044,12 @@ ${U(4, (j) => `    { let key = kb + 4u * kq + ${j}u;
     workgroupBarrier();
     var la = 0.0;
     var lb = 0.0;
-${U(4, (j) => `    { let ea = select(exp(s0${j} - na), 0.0, s0${j} <= -1.0e38);
+${U(
+	4,
+	(j) => `    { let ea = select(exp(s0${j} - na), 0.0, s0${j} <= -1.0e38);
       let eb = select(exp(s1${j} - nb), 0.0, s1${j} <= -1.0e38);
-      Ps[ra * 32u + 4u * kq + ${j}u] = ea; Ps[rb * 32u + 4u * kq + ${j}u] = eb; la += ea; lb += eb; }`)}
+      Ps[ra * 32u + 4u * kq + ${j}u] = ea; Ps[rb * 32u + 4u * kq + ${j}u] = eb; la += ea; lb += eb; }`
+)}
     part[ra * 8u + kq] = la;
     part[rb * 8u + kq] = lb;
     if (kq == 0u) { mnew[ra] = na; mnew[rb] = nb; }
@@ -1052,7 +1077,9 @@ ${U(4, (i) => `      { let pj = Ps[(4u * rg + ${i}u) * 32u + j]; o${i}a += pj * 
     }
     workgroupBarrier();
   }
-${U(4, (i) => `  { let r = 4u * rg + ${i}u;
+${U(
+	4,
+	(i) => `  { let r = 4u * rg + ${i}u;
     let p = p0 + (r & 15u);
     if (p < pr.S) {
       let l = rowl[r];
@@ -1060,7 +1087,8 @@ ${U(4, (i) => `  { let r = 4u * rg + ${i}u;
       let yo = (pr.yoff + p) * 512u + (2u * h + (r >> 4u)) * 32u + 2u * dg;
       Y[yo] = o${i}a * inv;
       Y[yo + 1u] = o${i}b * inv;
-    } }`)}
+    } }`
+)}
 }`;
 
 // ---------------------------------------------------------------------------------- VAE
@@ -1127,12 +1155,18 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
 ${U(TM, (i) => `  var acc${i} = vec4<f32>(0.0);`)}
   let ksteps = pr.C / ${BK}u;
   let steps = pr.taps * ksteps;
-${U(aPer, (r) => `  let arow${r} = (li + ${r * 256}u) / ${vrow}u;
+${U(
+	aPer,
+	(r) => `  let arow${r} = (li + ${r * 256}u) / ${vrow}u;
   let acol${r} = (li + ${r * 256}u) % ${vrow}u;
-  var areg${r} = aload(m0 + arow${r}, 0u, 0u, acol${r});`)}
-${U(bPer, (r) => `  let brow${r} = (li + ${r * 256}u) / ${vrow}u;
+  var areg${r} = aload(m0 + arow${r}, 0u, 0u, acol${r});`
+)}
+${U(
+	bPer,
+	(r) => `  let brow${r} = (li + ${r * 256}u) / ${vrow}u;
   let bcol${r} = (li + ${r * 256}u) % ${vrow}u;
-  var breg${r} = bload(n0 + brow${r}, 0u, 0u, bcol${r});`)}
+  var breg${r} = bload(n0 + brow${r}, 0u, 0u, bcol${r});`
+)}
   for (var st = 0u; st < steps; st++) {
 ${U(aPer, (r) => `    As[arow${r} * ${P}u + acol${r}] = areg${r};`)}
 ${U(bPer, (r) => `    Bs[brow${r} * ${P}u + bcol${r}] = breg${r};`)}
@@ -1150,10 +1184,13 @@ ${U(TM, (i) => `      { let a = As[(ty * ${TM}u + ${i}u) * ${P}u + kk]; acc${i} 
     }
     workgroupBarrier();
   }
-${U(TM, (i) => `  { let m = m0 + ty * ${TM}u + ${i}u;
+${U(
+	TM,
+	(i) => `  { let m = m0 + ty * ${TM}u + ${i}u;
     if (m < pr.M) {
       let row = (m * pr.oa + pr.ob) * pr.ldy;
 ${U(TN, (j) => `      { let n = n0 + tx * ${TN}u + ${j}u; if (n < pr.N) { cstore(row + n, n, acc${i}.${XYZW[j]}); } }`)}
-    } }`)}
+    } }`
+)}
 }`;
 })();

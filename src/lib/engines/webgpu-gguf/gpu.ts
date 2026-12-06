@@ -58,24 +58,30 @@ export class Gpu {
 		const want: GPUFeatureName[] = [];
 		const has = (f: string) => adapter.features.has(f);
 		if (has('shader-f16')) want.push('shader-f16');
-		if (has('subgroups')) want.push('subgroups' as GPUFeatureName);
+		if (has('subgroups')) want.push('subgroups');
 		if (has('timestamp-query')) want.push('timestamp-query');
 		const requiredLimits: Record<string, number> = {};
-		for (const k of LIMIT_KEYS) requiredLimits[k] = (adapter.limits as unknown as Record<string, number>)[k];
+		for (const k of LIMIT_KEYS)
+			requiredLimits[k] = (adapter.limits as unknown as Record<string, number>)[k];
 		this.device = await adapter.requestDevice({ requiredFeatures: want, requiredLimits });
-		this.device.lost.then((i) => {
+		void this.device.lost.then((i) => {
 			this.lost = i.message || i.reason || 'device lost';
 		});
 		this.device.addEventListener('uncapturederror', (e) => {
-			const msg = (e as GPUUncapturedErrorEvent).error.message;
+			const msg = e.error.message;
 			console.error(`WebGPU error: ${msg}`);
 			this.error ??= msg;
 		});
 		const limits: Record<string, number> = {};
-		for (const k of LIMIT_KEYS) limits[k] = (this.device.limits as unknown as Record<string, number>)[k];
-		const ai = adapter.info as GPUAdapterInfo & { subgroupMinSize?: number; subgroupMaxSize?: number };
+		for (const k of LIMIT_KEYS)
+			limits[k] = (this.device.limits as unknown as Record<string, number>)[k];
+		const ai = adapter.info as GPUAdapterInfo & {
+			subgroupMinSize?: number;
+			subgroupMaxSize?: number;
+		};
 		this.info = {
-			adapter: [ai?.vendor, ai?.architecture, ai?.description].filter(Boolean).join(' / ') || 'unknown',
+			adapter:
+				[ai?.vendor, ai?.architecture, ai?.description].filter(Boolean).join(' / ') || 'unknown',
 			features: [...this.device.features],
 			limits,
 			f16: this.device.features.has('shader-f16'),
@@ -90,7 +96,10 @@ export class Gpu {
 	bindingLimit: number | null = null;
 
 	get maxBinding(): number {
-		const m = Math.min(this.info.limits.maxStorageBufferBindingSize, this.info.limits.maxBufferSize);
+		const m = Math.min(
+			this.info.limits.maxStorageBufferBindingSize,
+			this.info.limits.maxBufferSize
+		);
 		return this.bindingLimit ? Math.min(m, this.bindingLimit) : m;
 	}
 
@@ -101,9 +110,7 @@ export class Gpu {
 		const b = this.device.createBuffer({
 			size: sz,
 			label,
-			usage:
-				usage ||
-				GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+			usage: usage || GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
 		});
 		this.live.set(b, sz);
 		this.bytes += sz;
@@ -318,7 +325,7 @@ export class Gpu {
 		if (this.transient.length) {
 			const t = this.transient;
 			this.transient = [];
-			this.device.queue.onSubmittedWorkDone().then(() => t.forEach((b) => b.destroy()));
+			void this.device.queue.onSubmittedWorkDone().then(() => t.forEach((b) => b.destroy()));
 		}
 		if (this.pendingReads.length) {
 			const r = this.pendingReads;

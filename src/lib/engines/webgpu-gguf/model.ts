@@ -63,7 +63,9 @@ export function readConfig(f: GGUFFile): LMConfig {
 		cfg.ffn !== 6144 ||
 		cfg.latentDim !== 64
 	)
-		throw new Error(`Unsupported YuE2 shape ${JSON.stringify(cfg)}: the kernels assume the YuE2 backbone.`);
+		throw new Error(
+			`Unsupported YuE2 shape ${JSON.stringify(cfg)}: the kernels assume the YuE2 backbone.`
+		);
 	return cfg;
 }
 
@@ -257,9 +259,9 @@ export class KvCache {
 						for (let h = 0; h < 8; h++) {
 							this.gpu.copy(
 								old,
-								((s * 8 + h) * oldRows) * HEAD_ROW,
+								(s * 8 + h) * oldRows * HEAD_ROW,
 								nb,
-								((s * 8 + h) * rows) * HEAD_ROW,
+								(s * 8 + h) * rows * HEAD_ROW,
 								n * HEAD_ROW
 							);
 						}
@@ -474,7 +476,13 @@ export class Backbone {
 				const gx = Math.min(wgs, 32768);
 				this.gpu.dispatch(code, bufs, params, [gx, Math.ceil(wgs / gx)], `gemv.${w.fmt}`);
 			} else {
-				this.gpu.dispatch(code, bufs, params, [Math.ceil(N / sh.BN), Math.ceil(M / sh.BM)], `gemm.${w.fmt}`);
+				this.gpu.dispatch(
+					code,
+					bufs,
+					params,
+					[Math.ceil(N / sh.BN), Math.ceil(M / sh.BM)],
+					`gemm.${w.fmt}`
+				);
 			}
 		}
 	}
@@ -509,10 +517,33 @@ export class Backbone {
 		causal0: number
 	) {
 		const v = this.gpu.info.f16 ? this.flashVariant : 'f32';
-		const params = p(S, nA, nB, aBase, aStride, bStride, causal0, 0, 0, ['f', 1 / Math.sqrt(128)], 0, 0);
+		const params = p(
+			S,
+			nA,
+			nB,
+			aBase,
+			aStride,
+			bStride,
+			causal0,
+			0,
+			0,
+			['f', 1 / Math.sqrt(128)],
+			0,
+			0
+		);
 		const [code, positions] =
-			v === 'f16x64' ? [ATTN_FLASH_F16_64, 32] : v === 'f16x32' ? [ATTN_FLASH_F16, 16] : [ATTN_FLASH, 8];
-		this.gpu.dispatch(code, [q, kc, vc, kb, vb, y], params, [Math.ceil(S / positions), 8], `attn_${v}`);
+			v === 'f16x64'
+				? [ATTN_FLASH_F16_64, 32]
+				: v === 'f16x32'
+					? [ATTN_FLASH_F16, 16]
+					: [ATTN_FLASH, 8];
+		this.gpu.dispatch(
+			code,
+			[q, kc, vc, kb, vb, y],
+			params,
+			[Math.ceil(S / positions), 8],
+			`attn_${v}`
+		);
 	}
 
 	/** Flash attention kernel: f16 tiles with 64 or 32 query rows a workgroup (needs shader-f16), or f32. */
@@ -540,12 +571,14 @@ export class Backbone {
 		const gu = this.buf('gu', M * 2 * FF * 4);
 		const small = M <= GEMV_MAX;
 		// decode (GEMV) path: post-attention norm fused into gate/up, SwiGLU fused into down
-		if (small && this.fuse.norm) this.mm(ly.gateUp, h, rowOff * H, H, M, gu, 0, 2 * FF, { norm: ly.postNorm });
+		if (small && this.fuse.norm)
+			this.mm(ly.gateUp, h, rowOff * H, H, M, gu, 0, 2 * FF, { norm: ly.postNorm });
 		else {
 			this.rmsnorm(h, rowOff * H, M, ly.postNorm, n, 0);
 			this.mm(ly.gateUp, n, 0, H, M, gu, 0, 2 * FF);
 		}
-		if (small && this.fuse.swiglu) this.mm(ly.down, gu, 0, 2 * FF, M, h, rowOff * H, H, { acc: true, swiglu: true });
+		if (small && this.fuse.swiglu)
+			this.mm(ly.down, gu, 0, 2 * FF, M, h, rowOff * H, H, { acc: true, swiglu: true });
 		else {
 			const f = this.buf('ff', M * FF * 4);
 			this.swiglu(gu, f, M);
@@ -592,12 +625,15 @@ export class Backbone {
 				S,
 				'embed'
 			);
-		const maxLen = prefill ? prefill.p0 + S : Math.max(...Array.from({ length: S }, (_, i) => info[2 * i + 1] + 1));
+		const maxLen = prefill
+			? prefill.p0 + S
+			: Math.max(...Array.from({ length: S }, (_, i) => info[2 * i + 1] + 1));
 		const nchunks = Math.ceil(maxLen / DECODE_CHUNK);
 		const part = prefill && S > 1 ? null : this.buf('part', S * 16 * nchunks * 130 * 4);
 		for (let l = 0; l < cfg.layers; l++) {
 			const ly = w.layers[l];
-			if (S <= GEMV_MAX && this.fuse.norm) this.mm(ly.qkv, h, 0, H, S, qkv, 0, QKV, { norm: ly.inNorm });
+			if (S <= GEMV_MAX && this.fuse.norm)
+				this.mm(ly.qkv, h, 0, H, S, qkv, 0, QKV, { norm: ly.inNorm });
 			else {
 				this.rmsnorm(h, 0, S, ly.inNorm, n, 0);
 				this.mm(ly.qkv, n, 0, H, S, qkv, 0, QKV);
@@ -620,7 +656,21 @@ export class Backbone {
 				this.gpu.dispatch(ATTN_COMBINE, [part, att], p(nchunks, 0, 0, 0), [16, S], 'attn_combine');
 			} else {
 				const pf = prefill!;
-				this.flash(q, kv.k[l], kv.v[l], kv.k[l], kv.v[l], att, S, pf.p0 + S, 0, kv.base(pf.set), kv.rows, 0, pf.p0);
+				this.flash(
+					q,
+					kv.k[l],
+					kv.v[l],
+					kv.k[l],
+					kv.v[l],
+					att,
+					S,
+					pf.p0 + S,
+					0,
+					kv.base(pf.set),
+					kv.rows,
+					0,
+					pf.p0
+				);
 			}
 			this.mm(ly.o, att, 0, H, S, h, 0, H, { acc: true });
 			this.mlp(ly, h, n, 0, S);
@@ -638,7 +688,12 @@ export class Backbone {
 	}
 
 	/** Prefill `tokens` into `set` (chunked), returning the logits of the last token. */
-	async prefill(set: number, tokens: Int32Array, row0: number, rows: number): Promise<Float32Array> {
+	async prefill(
+		set: number,
+		tokens: Int32Array,
+		row0: number,
+		rows: number
+	): Promise<Float32Array> {
 		const kv = this.kv;
 		let p0 = kv.lens[set] ?? 0;
 		if (p0 + tokens.length > kv.rows)
@@ -684,7 +739,9 @@ export class Backbone {
 		const kv = this.kv;
 		kv.ensure(cfg.layers);
 		if (arLen > kv.rows || arLen > (kv.lens[set] ?? 0))
-			throw new Error(`NAR prefix ${arLen} exceeds what KV set ${set} holds (${kv.lens[set] ?? 0})`);
+			throw new Error(
+				`NAR prefix ${arLen} exceeds what KV set ${set} holds (${kv.lens[set] ?? 0})`
+			);
 		const N = T + 2;
 		const key = `${N}/${arLen}`;
 		if (this.narCache?.key !== key) {
@@ -743,7 +800,21 @@ export class Backbone {
 					'qknorm_rope'
 				);
 			}
-			this.flash(q, kv.k[l], kv.v[l], kb, vb, att, N, arLen, N, kv.base(set), kv.rows, N, 0xffffffff);
+			this.flash(
+				q,
+				kv.k[l],
+				kv.v[l],
+				kb,
+				vb,
+				att,
+				N,
+				arLen,
+				N,
+				kv.base(set),
+				kv.rows,
+				N,
+				0xffffffff
+			);
 			this.mm(ly.o, att, 0, H, N, h, 0, H, { acc: true });
 			for (let c0 = 0; c0 < N; c0 += C) this.mlp(ly, h, n, c0, Math.min(C, N - c0));
 			if ((l & 3) === 3) this.gpu.submit();

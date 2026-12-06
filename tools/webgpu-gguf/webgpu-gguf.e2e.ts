@@ -40,18 +40,29 @@ async function mirrorUp() {
 async function run(page: Page, runs: string) {
 	const q = new URLSearchParams({ models: MODELS, run: runs, model: MODEL, quant: QUANT });
 	await page.goto(`/dev/webgpu-gguf?${q}`);
-	await page.waitForFunction(() => (window as unknown as { __wg?: { done: boolean } }).__wg?.done, null, {
-		timeout: 25 * 60_000,
-		polling: 1000
-	});
+	await page.waitForFunction(
+		() => (window as unknown as { __wg?: { done: boolean } }).__wg?.done,
+		null,
+		{
+			timeout: 25 * 60_000,
+			polling: 1000
+		}
+	);
 	const res = await page.evaluate(
-		() => (window as unknown as { __wg: { results: Record<string, Record<string, M>>; error?: string } }).__wg
+		() =>
+			(
+				window as unknown as {
+					__wg: { results: Record<string, Record<string, M>>; error?: string };
+				}
+			).__wg
 	);
 	expect(res.error ?? null).toBeNull();
 	return res.results;
 }
 
-test('weight formats, split weights, LM, NAR and both decoders match the references', async ({ page }) => {
+test('weight formats, split weights, LM, NAR and both decoders match the references', async ({
+	page
+}) => {
 	test.skip(!(await mirrorUp()), `no model mirror at ${MODELS}`);
 	const r = await run(page, 'formats,lm,nar,rs');
 	for (const [k, m] of Object.entries(r.formats)) expect(m.relRms, k).toBeLessThan(1e-5);

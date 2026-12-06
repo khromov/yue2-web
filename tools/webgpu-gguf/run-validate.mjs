@@ -24,7 +24,24 @@ for (let i = 2; i < process.argv.length; i++) {
 const url = args.url ?? 'http://localhost:5199';
 const models = args.models ?? 'http://localhost:8090';
 const q = new URLSearchParams({ models });
-for (const k of ['run', 'model', 'quant', 'decoders', 'narT', 'prefix', 'vaeSec', 'ref', 'tiles', 'preset', 'duration', 'lmSeed', 'seed', 'steps', 'cot']) if (args[k]) q.set(k, args[k]);
+for (const k of [
+	'run',
+	'model',
+	'quant',
+	'decoders',
+	'narT',
+	'prefix',
+	'vaeSec',
+	'ref',
+	'tiles',
+	'preset',
+	'duration',
+	'lmSeed',
+	'seed',
+	'steps',
+	'cot'
+])
+	if (args[k]) q.set(k, args[k]);
 const timeout = Number(args.timeout ?? 3600) * 1000;
 
 // --quiet-gpu [pct]: wait (up to 20 min) until the GPU's "Device Utilization %" (ioreg) stays
@@ -43,7 +60,9 @@ if (args['quiet-gpu']) {
 		calm = util() < limit ? calm + 1 : 0;
 		await new Promise((r) => setTimeout(r, 1000));
 	}
-	console.log(`GPU quiet check: ${calm >= 5 ? 'quiet' : 'still busy, running anyway'} after ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+	console.log(
+		`GPU quiet check: ${calm >= 5 ? 'quiet' : 'still busy, running anyway'} after ${((Date.now() - t0) / 1000).toFixed(0)} s`
+	);
 }
 
 const browser = await chromium.launch({
@@ -58,7 +77,10 @@ try {
 	page.on('pageerror', (e) => console.log(`[pageerror] ${e.message}`));
 	await page.goto(`${url}/dev/webgpu-gguf?${q}`);
 	await page.waitForFunction(() => window.__wg?.done, null, { timeout, polling: 1000 });
-	const res = await page.evaluate(() => ({ results: window.__wg.results, error: window.__wg.error }));
+	const res = await page.evaluate(() => ({
+		results: window.__wg.results,
+		error: window.__wg.error
+	}));
 	if (res.results?.songWav) {
 		if (args.wav) writeFileSync(args.wav, Buffer.from(res.results.songWav, 'base64'));
 		delete res.results.songWav;

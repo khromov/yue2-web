@@ -26,6 +26,8 @@ for (const t of f.tensors.values()) {
 	const tn = GGML_TYPE_NAMES[t.type] ?? String(t.type);
 	counts[tn] = (counts[tn] ?? 0) + 1;
 	if (t.name.includes(filter))
-		console.log(`${t.name.padEnd(60)} ${tn.padEnd(5)} [${t.dims.join(', ')}] @${t.offset} ${t.bytes}`);
+		console.log(
+			`${t.name.padEnd(60)} ${tn.padEnd(5)} [${t.dims.join(', ')}] @${t.offset} ${t.bytes}`
+		);
 }
 console.log(counts);

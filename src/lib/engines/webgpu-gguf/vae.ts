@@ -82,7 +82,11 @@ function count(f: GGUFFile, re: RegExp): number {
 	return seen.size;
 }
 
-export async function loadVae(ld: WeightLoader, f: GGUFFile, onLabel?: (s: string) => void): Promise<VaeWeights> {
+export async function loadVae(
+	ld: WeightLoader,
+	f: GGUFFile,
+	onLabel?: (s: string) => void
+): Promise<VaeWeights> {
 	const gpu = ld.gpu;
 	const names = [...f.tensors.keys()].filter((n) => n.startsWith('decoder.'));
 	ld.plan(names);
@@ -151,7 +155,8 @@ export async function loadVae(ld: WeightLoader, f: GGUFFile, onLabel?: (s: strin
 		const bp = `decoder.block.${b}`;
 		const nUnits = count(f, new RegExp(`^decoder\\.block\\.${b}\\.res_unit(\\d+)\\.`));
 		const units: Unit[] = [];
-		for (let u = 0; u < nUnits; u++) units.push(await unit(`${bp}.res_unit${u + 1}`, DILATIONS[u % 3]));
+		for (let u = 0; u < nUnits; u++)
+			units.push(await unit(`${bp}.res_unit${u + 1}`, DILATIONS[u % 3]));
 		blocks.push({ snake: await snake(bp + '.snake1'), convT: await convT(bp + '.conv_t1'), units });
 	}
 	const fin = await snake('decoder.snake1');
@@ -218,7 +223,7 @@ export class VaeRunner {
 		let m = T * this.w.conv1.N;
 		for (const b of this.w.blocks) {
 			t *= b.convT.stride;
-			m = Math.max(m, t * b.convT.OC, t * b.convT.IC / b.convT.stride);
+			m = Math.max(m, t * b.convT.OC, (t * b.convT.IC) / b.convT.stride);
 		}
 		return Math.max(m, t * 2);
 	}
@@ -229,7 +234,11 @@ export class VaeRunner {
 		const bytes = floats * 4;
 		if (bytes > this.gpu.maxBinding)
 			throw new Error(`VAE tile too large for this GPU (${(bytes / 2 ** 20).toFixed(0)} MiB)`);
-		this.bufs = [this.gpu.buffer(bytes, 'vae.a'), this.gpu.buffer(bytes, 'vae.b'), this.gpu.buffer(64 * 1024 * 4, 'vae.in')];
+		this.bufs = [
+			this.gpu.buffer(bytes, 'vae.a'),
+			this.gpu.buffer(bytes, 'vae.b'),
+			this.gpu.buffer(64 * 1024 * 4, 'vae.in')
+		];
 		this.cap = floats;
 	}
 
@@ -240,10 +249,35 @@ export class VaeRunner {
 		x: GPUBuffer,
 		y: GPUBuffer,
 		snake: Snake | null,
-		a: { M: number; N: number; C: number; taps: number; Tin: number; ia: number; ib: number; ic: number; oa: number; ob: number; acc?: boolean }
+		a: {
+			M: number;
+			N: number;
+			C: number;
+			taps: number;
+			Tin: number;
+			ia: number;
+			ib: number;
+			ic: number;
+			oa: number;
+			ob: number;
+			acc?: boolean;
+		}
 	) {
 		const flags = (bias ? 1 : 0) | (a.acc ? 2 : 0) | (snake ? 4 : 0);
-		const params = p(a.M, a.N, a.C, a.taps, a.Tin, ['i', a.ia], ['i', a.ib], ['i', a.ic], a.oa, a.ob, a.N, flags);
+		const params = p(
+			a.M,
+			a.N,
+			a.C,
+			a.taps,
+			a.Tin,
+			['i', a.ia],
+			['i', a.ib],
+			['i', a.ic],
+			a.oa,
+			a.ob,
+			a.N,
+			flags
+		);
 		this.gpu.dispatch(
 			CONV_GEMM,
 			[w, x, y, bias ?? this.dummy, snake?.a ?? this.dummy, snake?.ib ?? this.dummy],
@@ -326,7 +360,11 @@ export class VaeRunner {
 	 * Tiled decode with an exact halo crop (vae_ggml_decode_tiled): each tile decodes
 	 * [start - halo, end + halo) and keeps its core. Returns planar [2 * T * 1920].
 	 */
-	async decode(latents: Float32Array, T: number, onProgress?: (done: number, total: number) => void) {
+	async decode(
+		latents: Float32Array,
+		T: number,
+		onProgress?: (done: number, total: number) => void
+	) {
 		const total = T * HOP;
 		const out = new Float32Array(2 * total);
 		const core = this.core;

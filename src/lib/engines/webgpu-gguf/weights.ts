@@ -50,7 +50,8 @@ export function denseToF32(type: number, bytes: Uint8Array): Float32Array {
 		return out;
 	}
 	const out = new Float32Array(bytes.byteLength / 2);
-	if (type === GGML.F16) for (let i = 0; i < out.length; i++) out[i] = halfToFloat(dv.getUint16(2 * i, true));
+	if (type === GGML.F16)
+		for (let i = 0; i < out.length; i++) out[i] = halfToFloat(dv.getUint16(2 * i, true));
 	else if (type === GGML.BF16) {
 		const u = new Uint32Array(1);
 		const f = new Float32Array(u.buffer);
@@ -174,14 +175,16 @@ export class WeightLoader {
 		chunkRows -= chunkRows % 2;
 		// Build the list of (source row range, part) pieces, then read them with one read ahead
 		const pieces: { r: number; n: number; part: WeightPart }[] = [];
-		for (let r = 0; r < rowsT; ) {
+		for (let r = 0; r < rowsT;) {
 			const g = rowBase + r;
 			const part = parts.find((q) => g >= q.row0 && g < q.row0 + q.rows)!;
 			const n = Math.min(chunkRows, rowsT - r, part.row0 + part.rows - g);
 			pieces.push({ r, n, part });
 			r += n;
 		}
-		let next = pieces.length ? this.readTimed(t.offset + pieces[0].r * rowBytes, pieces[0].n * rowBytes) : null;
+		let next = pieces.length
+			? this.readTimed(t.offset + pieces[0].r * rowBytes, pieces[0].n * rowBytes)
+			: null;
 		for (let i = 0; i < pieces.length; i++) {
 			const { r, n, part } = pieces[i];
 			const bytes = await next!;
@@ -219,7 +222,13 @@ export class WeightLoader {
 		const groups = Math.ceil(n / 64);
 		const gx = Math.min(groups, 32768);
 		const gy = Math.ceil(groups / gx);
-		this.gpu.dispatch(repackKernel(kind), [this.staging, dst], p(n, dstWord, 0, 0), [gx, gy], 'repack');
+		this.gpu.dispatch(
+			repackKernel(kind),
+			[this.staging, dst],
+			p(n, dstWord, 0, 0),
+			[gx, gy],
+			'repack'
+		);
 	}
 
 	dispose() {

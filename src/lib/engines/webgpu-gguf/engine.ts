@@ -81,7 +81,8 @@ export class WebGpuGgufBackend implements YuE2Backend {
 	}
 
 	private setConfig(cfg: LMConfig) {
-		if (this.lm.cfg && this.lm.cfg.layers !== cfg.layers && this.lm.kv.allocated) this.lm.kv.reset();
+		if (this.lm.cfg && this.lm.cfg.layers !== cfg.layers && this.lm.kv.allocated)
+			this.lm.kv.reset();
 		this.lm.cfg = cfg;
 		this.layersHint = cfg.layers;
 	}
@@ -139,7 +140,11 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		await this.unloadVAE();
 		const o = await this.open(GGUF_DECODERS[decoder], onProgress);
 		const t0 = performance.now();
-		const ld = this.loader(o, `Uploading the decoder (${o.file.path.split('/').pop()})`, onProgress);
+		const ld = this.loader(
+			o,
+			`Uploading the decoder (${o.file.path.split('/').pop()})`,
+			onProgress
+		);
 		const w = await loadVae(ld, o.gguf);
 		await this.gpu.sync();
 		this.stats.load = { bytes: ld.done, readMs: ld.readMs, ms: performance.now() - t0 };
@@ -176,7 +181,8 @@ export class WebGpuGgufBackend implements YuE2Backend {
 
 	async kvCopy(src: number, dst: number) {
 		const kv = this.lm.kv;
-		if (src >= kv.sets || dst >= kv.sets) throw new Error(`kvCopy: sets ${src} -> ${dst} out of range`);
+		if (src >= kv.sets || dst >= kv.sets)
+			throw new Error(`kvCopy: sets ${src} -> ${dst} out of range`);
 		if (src === dst) return;
 		if (kv.allocated) kv.copySet(src, dst);
 		else kv.lens[dst] = kv.lens[src];
@@ -206,7 +212,11 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		return this.lm.narVelocity(x, T, arLen, set, t);
 	}
 
-	async vaeDecode(latents: Float32Array, T: number, onProgress?: (done: number, total: number) => void) {
+	async vaeDecode(
+		latents: Float32Array,
+		T: number,
+		onProgress?: (done: number, total: number) => void
+	) {
 		if (!this.vae) throw new Error('vaeDecode: no decoder loaded');
 		return this.vae.decode(latents, T, onProgress);
 	}
