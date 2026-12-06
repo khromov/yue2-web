@@ -11,6 +11,7 @@ import {
 	DECODE_CHUNK,
 	ATTN_FLASH,
 	ATTN_FLASH_F16,
+	ATTN_FLASH_F16_64,
 	GEMM_SHAPE,
 	type GemmShape,
 	QKNORM_ROPE,
@@ -483,19 +484,15 @@ export class Backbone {
 		bStride: number,
 		causal0: number
 	) {
-		const f16 = this.gpu.info.f16 && this.flashF16;
+		const v = this.gpu.info.f16 ? this.flashVariant : 'f32';
 		const params = p(S, nA, nB, aBase, aStride, bStride, causal0, 0, 0, ['f', 1 / Math.sqrt(128)], 0, 0);
-		this.gpu.dispatch(
-			f16 ? ATTN_FLASH_F16 : ATTN_FLASH,
-			[q, kc, vc, kb, vb, y],
-			params,
-			[Math.ceil(S / (f16 ? 16 : 8)), 8],
-			f16 ? 'attn_flash16' : 'attn_flash'
-		);
+		const [code, positions] =
+			v === 'f16x64' ? [ATTN_FLASH_F16_64, 32] : v === 'f16x32' ? [ATTN_FLASH_F16, 16] : [ATTN_FLASH, 8];
+		this.gpu.dispatch(code, [q, kc, vc, kb, vb, y], params, [Math.ceil(S / positions), 8], `attn_${v}`);
 	}
 
-	/** Use the f16-tile flash attention when shader-f16 is available. */
-	flashF16 = true;
+	/** Flash attention kernel: f16 tiles with 64 or 32 query rows a workgroup (needs shader-f16), or f32. */
+	flashVariant: 'f16x64' | 'f16x32' | 'f32' = 'f16x64';
 
 	rmsnorm(x: GPUBuffer, xoff: number, rows: number, w: GPUBuffer, y: GPUBuffer, yoff: number) {
 		const gx = Math.min(rows, 32768);
