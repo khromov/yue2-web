@@ -17,6 +17,7 @@ texts = [
     "X:1\nL:1/8\nM:4/4\nK:Dmin\n|: \"Dm\" A2 AG F2 E2 | \"C\" G4- G2 z2 :|\n",
     "中文歌词，测试。日本語の歌詞です！Ελληνικά, עברית, 1234  spaces   end\t\ttabs\r\n\r\n",
     "It's we're they've I'm you'll he'd DON'T   \n  ",
+    "a \ufeffb c\u0085d e\u00a0 f\u3000\u3000g\u2028h \u0085\n i\ufeff\ufeff j",
 ]
 seeds = [(0, 32), (42, 64 * 7), (1234567, 64 * 3 + 5), (2**33 + 17, 40)]
 fixtures = {

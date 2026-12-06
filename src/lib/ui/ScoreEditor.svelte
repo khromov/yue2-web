@@ -1,12 +1,10 @@
 <script lang="ts">
-	import type { TuneObjectArray } from 'abcjs';
 	import type { Cot } from '../yue2/prompt';
 	import { chordsOf, headerField, replaceChord } from './abc-tools';
 	import { app } from './app.svelte';
 
 	const ABC_PLACEHOLDER = 'X:1\nM:4/4\nL:1/8\nQ:1/4=84\nK:Dmin\n"Dm" A2 AG F2 E2 | "C" G4- G2 z2 |';
 	let paper: HTMLDivElement | undefined = $state();
-	let visual: TuneObjectArray | null = null;
 	let renderError = $state('');
 	let view = $state<'sheet' | 'text'>('sheet');
 	let abcjs: typeof import('abcjs') | null = $state(null);
@@ -40,7 +38,7 @@
 		const handle = setTimeout(
 			() => {
 				try {
-					visual = lib.renderAbc(paper!, abc || 'X:1\nT:\nK:C\n', {
+					lib.renderAbc(paper!, abc || 'X:1\nT:\nK:C\n', {
 						responsive: 'resize',
 						// ink on the paper sheet
 						foregroundColor: '#1b1a17',
@@ -62,12 +60,11 @@
 
 	function transpose(steps: number) {
 		if (!abcjs || !app.request.abc) return;
-		let vis = visual;
-		if (!vis) {
-			const div = document.createElement('div');
-			vis = abcjs.renderAbc(div, app.request.abc);
-		}
-		app.request.abc = abcjs.strTranspose(app.request.abc, vis, steps);
+		// strTranspose splices at the character offsets of the parse it is given: always parse
+		// the exact text being transposed (the sheet's cached parse may be stale or debounced)
+		const text = app.request.abc;
+		const vis = abcjs.renderAbc(document.createElement('div'), text);
+		app.request.abc = abcjs.strTranspose(text, vis, steps);
 	}
 
 	function startEdit(chord: string) {
@@ -76,14 +73,17 @@
 	}
 
 	function commitEdit() {
-		if (editing && editValue.trim() && editValue.trim() !== editing) {
-			app.request.abc = replaceChord(
-				app.request.abc,
-				editing,
-				editValue.trim().replaceAll('"', '')
-			);
+		const next = editValue.trim().replaceAll('"', '');
+		// An empty name would leave an empty chord symbol ""
+		if (editing && next && next !== editing) {
+			app.request.abc = replaceChord(app.request.abc, editing, next);
 		}
 		editing = null;
+	}
+
+	function focusOnMount(el: HTMLInputElement) {
+		el.focus();
+		el.select();
 	}
 
 	function clearScore() {
@@ -192,6 +192,7 @@
 								class="chord-input mono"
 								type="text"
 								bind:value={editValue}
+								use:focusOnMount
 								onblur={commitEdit}
 								onkeydown={(e) => {
 									if (e.key === 'Enter') commitEdit();

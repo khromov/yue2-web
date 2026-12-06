@@ -37,7 +37,9 @@
 						<tr>
 							<td class="name">{app.titleOf(t.request)}</td>
 							<td>{ENGINES[t.selection.engine]?.label ?? t.selection.engine}</td>
-							<td>{MODELS[t.selection.model].params} · {t.selection.weights}</td>
+							<td>
+								{MODELS[t.selection.model]?.params ?? t.selection.model} · {t.selection.weights}
+							</td>
 							<td class="mono">{formatDuration(t.seconds)}</td>
 							<td class="mono">{fmt(s.scoreTokS)}</td>
 							<td class="mono">

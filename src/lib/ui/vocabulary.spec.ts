@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { parseVocabulary, searchTags, segmentAt, styleTags, suggestNext } from './vocabulary';
+import {
+	parseVocabulary,
+	searchTags,
+	segmentAt,
+	styleTags,
+	suggestNext,
+	topByCategory
+} from './vocabulary';
 
 const vocab = parseVocabulary({
 	meta: { tracks: 1000, hours: 60 },
@@ -72,5 +79,22 @@ describe('vocabulary', () => {
 		expect(segmentAt(s, 0)).toEqual({ start: 0, end: 7, text: 'English' });
 		expect(segmentAt('English, ', 9)).toEqual({ start: 8, end: 9, text: '' });
 		expect(styleTags(' English, , pop ')).toEqual(['English', 'pop']);
+	});
+
+	it('handles the caret at the very start of a line that opens with a comma', () => {
+		expect(segmentAt(', pop', 0)).toEqual({ start: 0, end: 0, text: '' });
+	});
+
+	it('never suggests two spellings of one tag', () => {
+		const dup = parseVocabulary({
+			meta: { tracks: 10, hours: 1 },
+			tags: [
+				{ tag: 'English', category: 'language', tracks: 9 },
+				{ tag: 'english', category: 'language', tracks: 5 },
+				{ tag: 'Instrumental', category: 'instrumental', tracks: 3 }
+			]
+		});
+		expect(suggestNext(dup, []).map((t) => t.lower)).toEqual(['english', 'instrumental']);
+		expect(topByCategory(dup, 'language').map((t) => t.tag)).toEqual(['English', 'Instrumental']);
 	});
 });

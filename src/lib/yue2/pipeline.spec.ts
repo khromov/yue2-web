@@ -197,6 +197,41 @@ describe('pipeline', () => {
 		expect(backend.narArgs[0].arLen).toBe(Number(forward[0].match(/,(\d+)\)/)![1]));
 	});
 
+	it('frees the KV cache when a run is cancelled mid-stage', async () => {
+		const backend = new MockBackend(tok.encode(SCORE), 500);
+		const ctl = new AbortController();
+		const run = generate(
+			session(backend),
+			sel,
+			request({ semanticSampling: { ...request().semanticSampling, topK: 1, minTokens: 0 } }),
+			(e) => {
+				if (e.type === 'progress' && e.stage === 'music' && e.done === 20) ctl.abort();
+			},
+			ctl.signal
+		);
+		await expect(run).rejects.toThrow();
+		expect(backend.calls.at(-1)).toBe('kvFree');
+		expect(backend.narArgs.length).toBe(0);
+	});
+
+	it('uses the protocol guidance (1.01, two streams) in off mode when asked for the default', async () => {
+		const backend = new MockBackend([], 30);
+		await generate(
+			session(backend),
+			sel,
+			request({ cot: 'off', cfgScale: -1, cfgLyrics: null }),
+			() => {}
+		);
+		expect(backend.calls).toContain('kvConfigure(2)');
+	});
+
+	it('refuses replay tokens outside the codec range', async () => {
+		const backend = new MockBackend([], 0);
+		await expect(
+			generate(session(backend), sel, request({ cot: 'off', semanticTokens: [1, 40000] }), () => {})
+		).rejects.toThrow(/codec/);
+	});
+
 	it('the score guard rejects a plan without a key', () => {
 		expect(scoreProblem('X:1\nM:4/4\nC D E F|')).toMatch(/key/);
 	});

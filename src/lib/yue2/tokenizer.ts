@@ -6,8 +6,15 @@
 // Matched alternative by alternative at each position, the first that matches winning:
 // contractions | optional non-letter + letters | one digit | optional space + symbols + line
 // breaks | whitespace up to the last line break | whitespace minus its last char | whitespace
-const PRE_TOKENIZE =
-	/'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD]|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+/gu;
+// "Whitespace" is Unicode White_Space, as yue2.cpp's uni_is_space and tiktoken define it: unlike JS
+// \s it includes U+0085 and excludes U+FEFF.
+const WS =
+	'\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000';
+const PRE_TOKENIZE = new RegExp(
+	"'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD]|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}|" +
+		` ?[^${WS}\\p{L}\\p{N}]+[\\r\\n]*|[${WS}]*[\\r\\n]+|[${WS}]+(?![^${WS}])|[${WS}]+`,
+	'gu'
+);
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: false });

@@ -4,11 +4,12 @@ import { DEFAULT_ENGINE, ENGINES } from '../engines';
 import type { BackendDescriptor, BackendId, DecoderId, ModelFamily } from '../yue2/backend';
 import { CancelledError, EngineClient, checkWebGPU } from '../yue2/client';
 import { FRAME_RATE, SAMPLE_RATE } from '../yue2/constants';
-import { getModelBaseOverride, setModelBaseOverride } from '../yue2/models';
+import { MODELS, getModelBaseOverride, setModelBaseOverride } from '../yue2/models';
 import type { GenerateResult, PipelineEvent, Selection, Stage } from '../yue2/pipeline';
 import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '../yue2/request';
 import { randomSeed } from '../yue2/rng';
-import { encodeWav, softStart } from '../yue2/wav';
+import { encodeWav, normalizeAudio, softStart } from '../yue2/wav';
+import { forgetPeaks } from './peaks';
 import { deleteTake, loadTakes, saveTake, type Take } from './takes-db';
 import { loadVocabulary, type Vocabulary } from './vocabulary';
 
@@ -82,6 +83,10 @@ interface Persisted {
 	keepSeeds: boolean;
 }
 
+export function defaultSelection(): Selection {
+	return { engine: DEFAULT_ENGINE, model: 'ftw-4.6b', weights: 'Q6_K', decoder: 'map-vae' };
+}
+
 export function defaultWeights(engine: BackendId, model: ModelFamily): string | null {
 	const opts = ENGINES[engine].models[model];
 	if (!opts?.length) return null;
@@ -110,12 +115,7 @@ function titleOf(req: GenerateRequest): string {
 
 class App {
 	mode = $state<Mode>('simple');
-	selection = $state<Selection>({
-		engine: DEFAULT_ENGINE,
-		model: 'ftw-4.6b',
-		weights: 'Q6_K',
-		decoder: 'map-vae'
-	});
+	selection = $state<Selection>(defaultSelection());
 	request = $state<GenerateRequest>(defaultRequest());
 	/** Keep the seeds of the form (pro mode) instead of drawing new ones each run. */
 	keepSeeds = $state(false);
@@ -130,6 +130,8 @@ class App {
 	/** ?mock in the URL offers the stand-in engine (UI development and tests). */
 	showMock = $state(false);
 	wavUrls = new Map<string, string>();
+	/** Saves still writing to IndexedDB, by take id. */
+	private saving = new Map<string, Promise<void>>();
 
 	busy = $derived(this.run !== null && !this.run.finished);
 
@@ -139,29 +141,53 @@ class App {
 	async init() {
 		if (this.initialized) return;
 		this.initialized = true;
+		this.showMock = new URLSearchParams(location.search).has('mock');
 		try {
 			const raw = localStorage.getItem(SETTINGS_KEY);
-			if (raw) {
-				const p = JSON.parse(raw) as Partial<Persisted>;
-				if (p.mode) this.mode = p.mode;
-				if (p.selection && ENGINES[p.selection.engine]) this.selection = p.selection;
-				if (p.request)
-					this.request = { ...defaultRequest(), ...p.request, semanticTokens: undefined };
-				if (typeof p.keepSeeds === 'boolean') this.keepSeeds = p.keepSeeds;
-			}
+			if (raw) this.restore(JSON.parse(raw) as Partial<Persisted>);
 		} catch {
 			/* corrupt settings: keep the defaults */
 		}
-		this.showMock = new URLSearchParams(location.search).has('mock');
 		if (this.showMock) this.selection.engine = 'mock';
-		else if (this.selection.engine === 'mock') this.selection.engine = DEFAULT_ENGINE;
-		this.fixSelection();
+		try {
+			this.fixSelection();
+		} catch {
+			this.selection = defaultSelection();
+		}
 		this.modelBase = getModelBaseOverride();
 		void loadVocabulary()
 			.then((v) => (this.vocab = v))
 			.catch((e) => console.warn('Style vocabulary unavailable:', e));
-		this.gpu = await checkWebGPU();
+		this.gpu = await checkWebGPU().catch((e: unknown) => ({
+			ok: false,
+			reason: e instanceof Error ? e.message : String(e)
+		}));
 		this.takes = await loadTakes();
+	}
+
+	/** Settings saved by an earlier visit, checked field by field (they may be stale or corrupt). */
+	private restore(p: Partial<Persisted>) {
+		if (p.mode === 'simple' || p.mode === 'pro') this.mode = p.mode;
+		const sel = p.selection;
+		if (sel && typeof sel === 'object' && Object.hasOwn(ENGINES, sel.engine)) {
+			this.selection = {
+				engine: sel.engine,
+				model: Object.hasOwn(MODELS, sel.model) ? sel.model : 'ftw-4.6b',
+				weights: typeof sel.weights === 'string' ? sel.weights : '',
+				decoder: sel.decoder === 'rs-x3-v1' ? 'rs-x3-v1' : 'map-vae'
+			};
+		}
+		if (p.request && typeof p.request === 'object') {
+			const d = defaultRequest();
+			const merged: GenerateRequest = { ...d, ...p.request, semanticTokens: undefined };
+			for (const k of ['abcSampling', 'semanticSampling'] as const) {
+				const v = merged[k] as unknown;
+				merged[k] = { ...d[k], ...(v && typeof v === 'object' ? v : {}) };
+			}
+			if (validateRequest({ ...merged, style: merged.style || 'x' }) === null)
+				this.request = merged;
+		}
+		if (typeof p.keepSeeds === 'boolean') this.keepSeeds = p.keepSeeds;
 	}
 
 	persist() {
@@ -181,6 +207,9 @@ class App {
 	/** Keep weights/decoder valid for the chosen engine and model. */
 	fixSelection() {
 		const s = this.selection;
+		if (!Object.hasOwn(ENGINES, s.engine) || (s.engine === 'mock' && !this.showMock)) {
+			s.engine = DEFAULT_ENGINE;
+		}
 		if (!engineReady(ENGINES[s.engine])) s.engine = DEFAULT_ENGINE;
 		const d = ENGINES[s.engine];
 		if (!d.models[s.model]?.length) {
@@ -222,12 +251,16 @@ class App {
 				seed: randomSeed()
 			};
 		}
-		if (!this.keepSeeds || r.lmSeed < 0) r.lmSeed = randomSeed();
-		if (!this.keepSeeds || r.seed < 0) r.seed = randomSeed();
+		// An emptied number field binds null; NaN from a cleared lyrics guidance means "same"
+		const okSeed = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 0;
+		if (!this.keepSeeds || !okSeed(r.lmSeed)) r.lmSeed = randomSeed();
+		if (!this.keepSeeds || !okSeed(r.seed)) r.seed = randomSeed();
+		if (r.cfgLyrics !== null && !Number.isFinite(r.cfgLyrics)) r.cfgLyrics = null;
 		return r;
 	}
 
 	private ensureClient(): EngineClient {
+		if (this.client?.dead) this.client = null;
 		if (!this.client) {
 			this.client = new EngineClient();
 			void this.client.configure(this.modelBase);
@@ -339,9 +372,8 @@ class App {
 		}
 	};
 
-	private finish(error: unknown) {
-		const run = this.run;
-		if (!run) return;
+	private finish(error: unknown, run: RunState | null = this.run) {
+		if (!run || run !== this.run || run.finished) return;
 		const now = performance.now();
 		for (const s of run.stages) {
 			if (s.status === 'active') {
@@ -349,8 +381,12 @@ class App {
 				s.endedAt = now;
 			}
 		}
-		if (error)
-			run.error = error instanceof CancelledError ? 'Cancelled.' : (error as Error).message;
+		if (error) {
+			run.error =
+				error instanceof CancelledError
+					? 'Cancelled.'
+					: (error instanceof Error ? error.message : JSON.stringify(error)) || 'Unknown error.';
+		}
 		run.finished = true;
 	}
 
@@ -364,20 +400,22 @@ class App {
 			this.finish(new Error(problem));
 			return;
 		}
-		this.startRun('plan', req);
+		const run = this.startRun('plan', req);
+		void this.requestPersistence();
 		try {
 			const plan = await this.ensureClient().plan(
 				$state.snapshot(this.selection),
 				{ ...req, abc: '' },
 				this.onEvent
 			);
+			if (run !== this.run) return; // superseded (engine restarted)
 			this.planned = { text: plan.score, ids: plan.abcIds, lmSeed: plan.lmSeed };
 			this.request.abc = plan.score;
 			if (this.keepSeeds) this.request.lmSeed = plan.lmSeed;
-			if (plan.truncated) this.run?.log.push('The score hit its token budget before its end.');
-			this.finish(null);
+			if (plan.truncated) run.log.push('The score hit its token budget before its end.');
+			this.finish(null, run);
 		} catch (e) {
-			this.finish(e);
+			this.finish(e, run);
 		}
 	}
 
@@ -394,28 +432,47 @@ class App {
 				lmSeed: from.lmSeed,
 				seed: randomSeed()
 			};
+			if (!Object.hasOwn(ENGINES, from.selection.engine)) {
+				const run = this.startRun('generate', req, true);
+				this.finish(
+					new Error('This take was made with an engine this version no longer has.'),
+					run
+				);
+				return;
+			}
 			selection = { ...from.selection };
 		} else {
 			req = this.effectiveRequest();
 			selection = $state.snapshot(this.selection);
 		}
 		const problem = validateRequest(req);
-		this.startRun('generate', req, !!from);
+		const run = this.startRun('generate', req, !!from);
 		if (problem) {
-			this.finish(new Error(problem));
+			this.finish(new Error(problem), run);
 			return;
 		}
-		const abcIds =
-			!from && this.planned && req.abc === this.planned.text ? [...this.planned.ids] : undefined;
+		void this.requestPersistence();
+		// The exact score tokens of a planned score or an earlier take keep the prompt identical
+		const abcIds = from?.abcIds
+			? [...from.abcIds]
+			: !from && this.planned && req.abc === this.planned.text
+				? [...this.planned.ids]
+				: undefined;
 		const t0 = performance.now();
 		try {
 			const result = await this.ensureClient().generate(selection, req, this.onEvent, abcIds);
+			if (run !== this.run) return; // superseded (engine restarted)
 			const take = this.makeTake(result, selection, req, performance.now() - t0, from?.id);
 			this.takes = [take, ...this.takes];
-			this.finish(null);
-			void saveTake(take).catch((e) => this.run?.log.push(`Not saved: ${(e as Error).message}`));
+			this.finish(null, run);
+			const saving = saveTake(take)
+				.catch((e: unknown) => {
+					run.log.push(`Not saved: ${e instanceof Error ? e.message : String(e)}`);
+				})
+				.finally(() => this.saving.delete(take.id));
+			this.saving.set(take.id, saving);
 		} catch (e) {
-			this.finish(e);
+			this.finish(e, run);
 		}
 	}
 
@@ -426,6 +483,8 @@ class App {
 		totalMs: number,
 		parent?: string
 	): Take {
+		// yue2.cpp's audio_normalize (99.999th-percentile peak to full scale), then the 10 ms fade-in
+		normalizeAudio(r.audio);
 		softStart(r.audio, 2, SAMPLE_RATE);
 		const wav = encodeWav(r.audio, 2, SAMPLE_RATE, 'wav24');
 		return {
@@ -434,6 +493,7 @@ class App {
 			selection,
 			request: { ...req, semanticTokens: undefined, lmSeed: r.lmSeed, seed: r.seed },
 			score: r.score,
+			abcIds: r.abcIds.length ? r.abcIds : undefined,
 			tokens: r.tokens,
 			lmSeed: r.lmSeed,
 			seed: r.seed,
@@ -461,7 +521,19 @@ class App {
 	restartEngine() {
 		this.client?.terminate();
 		this.client = null;
-		if (this.run && !this.run.finished) this.finish(new Error('The engine was restarted.'));
+		if (this.run && !this.run.finished)
+			this.finish(new Error('The engine was restarted.'), this.run);
+	}
+
+	/** Ask the browser to keep the multi-GB model cache (a window-only API, so not in the worker). */
+	private async requestPersistence() {
+		try {
+			if (navigator.storage?.persist && !(await navigator.storage.persisted())) {
+				await navigator.storage.persist();
+			}
+		} catch {
+			/* not granted: the cache stays best-effort */
+		}
 	}
 
 	wavUrl(take: Take): string {
@@ -478,7 +550,10 @@ class App {
 		const url = this.wavUrls.get(id);
 		if (url) URL.revokeObjectURL(url);
 		this.wavUrls.delete(id);
-		await deleteTake(id);
+		forgetPeaks(id);
+		// A save still in flight would otherwise bring the take back after a reload
+		await this.saving.get(id);
+		await deleteTake(id).catch((e) => console.warn('Deleting the take failed:', e));
 	}
 
 	/** Load a take's settings back into the form. */

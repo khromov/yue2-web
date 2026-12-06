@@ -5,9 +5,23 @@
 // Stages: tokenizer → AR (score, then music tokens) → NAR (flow matching) → VAE.
 
 import type { BackendId, DecoderId, ModelFamily, ProgressFn, YuE2Backend } from './backend';
-import { CODEC_OFFSET, CONTEXT, FRAME_RATE, LATENT_DIM, MUSIC_END, PHASES } from './constants';
+import {
+	CODEC_OFFSET,
+	CODEC_SIZE,
+	CONTEXT,
+	FRAME_RATE,
+	LATENT_DIM,
+	MUSIC_END,
+	PHASES
+} from './constants';
 import type { Phase } from './constants';
-import { buildLyriclessIds, buildNegativeIds, buildPromptIds, type Cot } from './prompt';
+import {
+	buildLyriclessIds,
+	buildNegativeIds,
+	buildPromptIds,
+	defaultGuidance,
+	type Cot
+} from './prompt';
 import type { GenerateRequest } from './request';
 import { randomSeed, torchRandn } from './rng';
 import { distribution, draw, mixGuidance, type SamplingParams } from './sampling';
@@ -109,12 +123,13 @@ export class Session {
 	constructor(private createBackend: (id: BackendId) => Promise<YuE2Backend>) {}
 
 	async useEngine(id: BackendId, emit: Emit): Promise<YuE2Backend> {
-		if (this.backend && this.engine === id) return this.backend;
-		if (this.backend) {
-			await this.backend.dispose();
-			this.backend = null;
-			this.resident = { ar: '', nar: '', vae: '' };
+		if (this.backend?.lost) {
+			// A lost device never comes back: start over with a fresh backend
+			emit({ type: 'log', message: 'The GPU device was lost; restarting the engine.' });
+			await this.dispose();
 		}
+		if (this.backend && this.engine === id) return this.backend;
+		if (this.backend) await this.dispose();
 		emit({ type: 'stage', stage: 'engine', label: 'Starting the engine' });
 		const backend = await this.createBackend(id);
 		const info = await backend.init();
@@ -142,32 +157,32 @@ export class Session {
 		return (p) => emit({ type: 'load', stage, ...p });
 	}
 
-	async useAR(sel: Selection, emit: Emit) {
+	async useAR(sel: Selection, emit: Emit, signal?: AbortSignal) {
 		const b = this.backend!;
 		const key = `${sel.model}/${sel.weights}`;
 		if (this.resident.ar === key) return;
 		await this.release(['nar', 'vae', 'ar']);
 		emit({ type: 'stage', stage: 'load-ar', label: 'Loading the music tower' });
-		await b.loadAR(sel.model, sel.weights, this.progress('load-ar', emit));
+		await b.loadAR(sel.model, sel.weights, this.progress('load-ar', emit), signal);
 		this.resident.ar = key;
 	}
 
-	async useNAR(sel: Selection, emit: Emit) {
+	async useNAR(sel: Selection, emit: Emit, signal?: AbortSignal) {
 		const b = this.backend!;
 		const key = `${sel.model}/${sel.weights}`;
 		if (this.resident.nar === key) return;
 		await this.release(['ar', 'vae', 'nar']);
 		emit({ type: 'stage', stage: 'load-nar', label: 'Loading the sound tower' });
-		await b.loadNAR(sel.model, sel.weights, this.progress('load-nar', emit));
+		await b.loadNAR(sel.model, sel.weights, this.progress('load-nar', emit), signal);
 		this.resident.nar = key;
 	}
 
-	async useVAE(sel: Selection, emit: Emit) {
+	async useVAE(sel: Selection, emit: Emit, signal?: AbortSignal) {
 		const b = this.backend!;
 		if (this.resident.vae === sel.decoder) return;
 		await this.release(['ar', 'nar', 'vae']);
 		emit({ type: 'stage', stage: 'load-vae', label: 'Loading the decoder' });
-		await b.loadVAE(sel.decoder, this.progress('load-vae', emit));
+		await b.loadVAE(sel.decoder, this.progress('load-vae', emit), signal);
 		this.resident.vae = sel.decoder;
 	}
 
@@ -184,10 +199,18 @@ export class Session {
 	}
 
 	async dispose() {
-		await this.backend?.dispose();
+		const b = this.backend;
 		this.backend = null;
 		this.engine = null;
 		this.resident = { ar: '', nar: '', vae: '' };
+		await b?.dispose().catch((e) => console.warn('Engine dispose failed:', e));
+	}
+
+	/** After a failed or cancelled run: free the KV cache (towers stay resident for the next run). */
+	async cleanUpAfterFailure() {
+		const b = this.backend;
+		if (!b || b.lost) return;
+		await b.kvFree().catch((e) => console.warn('Freeing the KV cache failed:', e));
 	}
 }
 
@@ -322,7 +345,27 @@ async function planOnce(
 	return { run, text };
 }
 
-export async function planScore(
+/** Run `fn`; on any failure or cancellation free the KV cache before rethrowing. */
+async function withCleanUp<T>(session: Session, fn: () => Promise<T>): Promise<T> {
+	try {
+		return await fn();
+	} catch (e) {
+		await session.cleanUpAfterFailure();
+		throw e;
+	}
+}
+
+export function planScore(
+	session: Session,
+	sel: Selection,
+	req: GenerateRequest,
+	emit: Emit,
+	signal?: AbortSignal
+): Promise<PlanResult> {
+	return withCleanUp(session, () => planScoreInner(session, sel, req, emit, signal));
+}
+
+async function planScoreInner(
 	session: Session,
 	sel: Selection,
 	req: GenerateRequest,
@@ -332,7 +375,7 @@ export async function planScore(
 	if (req.cot === 'off') throw new Error('No score is written in “off” mode.');
 	const b = await session.useEngine(sel.engine, emit);
 	const tok = await session.useTokenizer(emit, signal);
-	await session.useAR(sel, emit);
+	await session.useAR(sel, emit, signal);
 	const baseSeed = req.lmSeed >= 0 ? req.lmSeed : randomSeed();
 	const timings: PlanResult['timings'] = {};
 	const retries = req.scoreGuard ? Math.max(0, Math.min(8, req.planRetries)) : 0;
@@ -374,13 +417,24 @@ export interface GenerateOptions {
 	releaseAfter?: boolean;
 }
 
-export async function generate(
+export function generate(
 	session: Session,
 	sel: Selection,
 	req: GenerateRequest,
 	emit: Emit,
 	signal?: AbortSignal,
 	opts: GenerateOptions = {}
+): Promise<GenerateResult> {
+	return withCleanUp(session, () => generateInner(session, sel, req, emit, signal, opts));
+}
+
+async function generateInner(
+	session: Session,
+	sel: Selection,
+	req: GenerateRequest,
+	emit: Emit,
+	signal: AbortSignal | undefined,
+	opts: GenerateOptions
 ): Promise<GenerateResult> {
 	const b = await session.useEngine(sel.engine, emit);
 	const tok = await session.useTokenizer(emit, signal);
@@ -401,7 +455,7 @@ export async function generate(
 			score = req.abc;
 			abcIds = opts.abcIds ?? encode(req.abc);
 		} else {
-			const plan = await planScore(session, sel, { ...req, lmSeed }, emit, signal);
+			const plan = await planScoreInner(session, sel, { ...req, lmSeed }, emit, signal);
 			score = plan.score;
 			abcIds = plan.abcIds;
 			lmSeed = plan.lmSeed;
@@ -415,9 +469,20 @@ export async function generate(
 	if (window < 1) throw new Error('The prompt leaves no room for music in the context.');
 
 	let codes: number[];
-	await session.useAR(sel, emit);
+	await session.useAR(sel, emit, signal);
 	if (replay) {
-		codes = req.semanticTokens!.slice(0, window).map((c) => c + CODEC_OFFSET);
+		const given = req.semanticTokens!;
+		if (given.some((c) => !Number.isInteger(c) || c < 0 || c >= CODEC_SIZE)) {
+			throw new Error('The music tokens to replay are not valid codec values (0–32767).');
+		}
+		if (given.length > window) {
+			emit({
+				type: 'log',
+				message: `The replay holds ${given.length} frames; one window of the sound stage holds ${window}, so the end is cut.`
+			});
+			truncated = true;
+		}
+		codes = given.slice(0, window).map((c) => c + CODEC_OFFSET);
 	} else {
 		const s: SamplingParams = { ...req.semanticSampling };
 		const budget = Math.floor(req.duration * FRAME_RATE);
@@ -431,9 +496,11 @@ export async function generate(
 		}
 		s.minTokens = Math.min(s.minTokens, s.maxTokens);
 
-		const lyricsScale = req.cfgLyrics ?? req.cfgScale;
-		const split = lyricsScale >= 0 && lyricsScale !== req.cfgScale;
-		const guided = req.cfgScale !== 1 || split;
+		// A negative guidance means the protocol default (yue2_default_guidance: 1.01 in off mode)
+		const cfgScale = req.cfgScale < 0 ? defaultGuidance(cot) : req.cfgScale;
+		const lyricsScale = req.cfgLyrics ?? cfgScale;
+		const split = lyricsScale >= 0 && lyricsScale !== cfgScale;
+		const guided = cfgScale !== 1 || split;
 		const prefixes = [prompt];
 		if (guided) prefixes.push(buildNegativeIds(encode, cot, cot === 'off' ? null : abcIds));
 		if (split)
@@ -447,7 +514,7 @@ export async function generate(
 		const run = await runStage(
 			b,
 			prefixes,
-			req.cfgScale,
+			cfgScale,
 			lyricsScale,
 			s,
 			lmSeed,
@@ -482,7 +549,8 @@ export async function generate(
 	}
 
 	// Sound: flow matching from noise, one velocity evaluation per network call
-	await session.useNAR(sel, emit);
+	signal?.throwIfAborted();
+	await session.useNAR(sel, emit, signal);
 	emit({ type: 'stage', stage: 'sound', label: 'Painting the sound' });
 	const latents = torchRandn(seed, T * LATENT_DIM);
 	const total = evaluations(req.solver, req.steps);
@@ -501,15 +569,20 @@ export async function generate(
 		signal
 	);
 	timings.sound = { ms: performance.now() - t2, units: evals };
+	signal?.throwIfAborted();
 
 	await session.release(['nar']);
 	await b.kvFree();
-	await session.useVAE(sel, emit);
+	await session.useVAE(sel, emit, signal);
 	emit({ type: 'stage', stage: 'decode', label: 'Decoding the audio' });
 	const t3 = performance.now();
-	const audio = await b.vaeDecode(latents, T, (done, all) =>
-		emit({ type: 'progress', stage: 'decode', done, total: all })
+	const audio = await b.vaeDecode(
+		latents,
+		T,
+		(done, all) => emit({ type: 'progress', stage: 'decode', done, total: all }),
+		signal
 	);
+	signal?.throwIfAborted();
 	timings.decode = { ms: performance.now() - t3, units: T };
 	if (opts.releaseAfter) await session.release(['vae']);
 

@@ -122,12 +122,26 @@ function readOverride(): string | null {
 	if (overrideRead) return override;
 	overrideRead = true;
 	try {
+		// A link's ?models= only counts for a mirror on this machine: a crafted link must not send
+		// the app to someone else's weights. A mirror set in the Storage dialog is the user's own.
 		const q = new URL(globalThis.location?.href ?? 'http://x/').searchParams.get('models');
-		override = q || globalThis.localStorage?.getItem(OVERRIDE_KEY) || null;
+		const local = q && isLoopback(q) ? q : null;
+		const saved = globalThis.localStorage?.getItem(OVERRIDE_KEY) || null;
+		override = (local ?? saved)?.replace(/\/+$/, '') || null;
 	} catch {
 		override = null;
 	}
 	return override;
+}
+
+/** Is this URL on this machine (localhost, 127.0.0.0/8 or [::1])? */
+export function isLoopback(url: string): boolean {
+	try {
+		const host = new URL(url).hostname;
+		return host === 'localhost' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host);
+	} catch {
+		return false;
+	}
 }
 
 /** Point every model URL at a local mirror (`${base}/${repo}/${path}`); null restores Hugging Face. */

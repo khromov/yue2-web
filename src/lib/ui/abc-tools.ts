@@ -2,6 +2,16 @@
 
 const HEADER = /^\s*[A-Za-z]:/;
 
+/** A line without its % comment (a % inside a quoted chord or annotation is kept). */
+function stripComment(line: string): string {
+	let quoted = false;
+	for (let i = 0; i < line.length; i++) {
+		if (line[i] === '"') quoted = !quoted;
+		else if (line[i] === '%' && !quoted && line[i - 1] !== '\\') return line.slice(0, i);
+	}
+	return line;
+}
+
 /** Is this a music line (not a header, lyric `w:` line or comment)? */
 function isMusicLine(line: string): boolean {
 	return !!line.trim() && !HEADER.test(line) && !line.trimStart().startsWith('%');
@@ -23,7 +33,7 @@ export function chordsOf(abc: string): ChordUse[] {
 	let n = 0;
 	for (const line of abc.split('\n')) {
 		if (!isMusicLine(line)) continue;
-		for (const m of line.matchAll(QUOTED)) {
+		for (const m of stripComment(line).matchAll(QUOTED)) {
 			if (!isChord(m[1])) continue;
 			const u = uses.get(m[1]);
 			if (u) u.count++;
@@ -40,7 +50,13 @@ export function replaceChord(abc: string, from: string, to: string): string {
 		.split('\n')
 		.map((line) =>
 			isMusicLine(line)
-				? line.replace(QUOTED, (all, inner: string) => (inner === from ? `"${to}"` : all))
+				? (() => {
+						const code = stripComment(line);
+						const fixed = code.replace(QUOTED, (all, inner: string) =>
+							inner === from ? `"${to}"` : all
+						);
+						return fixed + line.slice(code.length);
+					})()
 				: line
 		)
 		.join('\n');
@@ -51,7 +67,7 @@ export function progression(abc: string, maxBars = 64): string[][] {
 	const bars: string[][] = [];
 	for (const line of abc.split('\n')) {
 		if (!isMusicLine(line)) continue;
-		for (const seg of line.split(/\|+:?|:\|/)) {
+		for (const seg of stripComment(line).split(/\|+:?|:\|/)) {
 			const chords = [...seg.matchAll(QUOTED)].map((m) => m[1]).filter(isChord);
 			if (chords.length) bars.push(chords);
 			if (bars.length >= maxBars) return bars;

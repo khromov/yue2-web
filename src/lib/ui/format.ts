@@ -1,7 +1,7 @@
 export function formatBytes(n: number): string {
 	if (!Number.isFinite(n) || n <= 0) return '0 B';
 	const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-	const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1000)));
+	const i = Math.max(0, Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1000))));
 	const v = n / 1000 ** i;
 	return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(v >= 10 ? 1 : 2)} ${units[i]}`;
 }
@@ -26,9 +26,9 @@ export function slug(text: string, max = 48): string {
 	return (
 		text
 			.toLowerCase()
-			.normalize('NFKD')
-			.replace(/[^\p{L}\p{N}]+/gu, '-')
-			.replace(/^-+|-+$/g, '')
-			.slice(0, max) || 'song'
+			.normalize('NFC') // keep letters whole (é, が): file names handle Unicode
+			.replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
+			.slice(0, max)
+			.replace(/^-+|-+$/g, '') || 'song'
 	);
 }

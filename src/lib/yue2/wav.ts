@@ -45,15 +45,53 @@ export function encodeWav(
 	return new Blob([buf], { type: 'audio/wav' });
 }
 
-/** Peak-safe gain so the loudest sample sits at -1 dBFS when the decoder overshoots. */
-export function peakNormalize(planar: Float32Array, ceiling = 0.891): Float32Array {
-	let peak = 0;
-	for (let i = 0; i < planar.length; i++) peak = Math.max(peak, Math.abs(planar[i]));
-	if (peak <= ceiling || peak === 0) return planar;
-	const g = ceiling / peak;
-	const out = new Float32Array(planar.length);
-	for (let i = 0; i < planar.length; i++) out[i] = planar[i] * g;
-	return out;
+/**
+ * yue2.cpp's audio_normalize (src/audio-io.h): scale so the (1 - peakClip / 1e6) percentile of
+ * |sample| reaches full scale and hard-clip the rest (default: the top 0.001 % clip). Non-finite
+ * samples are zeroed first, as its wav_sanitize does. In place.
+ */
+export function normalizeAudio(audio: Float32Array, peakClip = 10): Float32Array {
+	const n = audio.length;
+	if (n === 0) return audio;
+	for (let i = 0; i < n; i++) if (!Number.isFinite(audio[i])) audio[i] = 0;
+	const clip = Math.max(0, Math.min(999, peakClip));
+	const idx = Math.floor((n - 1) * (1 - clip / 1e6));
+	const ref = nthAbs(audio, idx);
+	if (ref < 1e-6) return audio;
+	const gain = Math.fround(1 / ref);
+	for (let i = 0; i < n; i++) {
+		const v = Math.fround(audio[i] * gain);
+		audio[i] = v > 1 ? 1 : v < -1 ? -1 : v;
+	}
+	return audio;
+}
+
+/** The idx-th smallest |x| (0-based), like std::nth_element, without sorting the copy fully. */
+function nthAbs(x: Float32Array, idx: number): number {
+	// Histogram on the float bits of |x| (monotonic for non-negative floats), then refine
+	const bits = new Uint32Array(Float32Array.from(x, Math.abs).buffer);
+	let lo = 0;
+	let hi = 0x7f800000; // +Inf: every finite |x| is below
+	let k = idx;
+	let pool: Uint32Array = bits;
+	for (let pass = 0; pass < 4 && hi - lo > 1; pass++) {
+		const buckets = 4096;
+		const width = Math.max(1, Math.ceil((hi - lo) / buckets));
+		const counts = new Uint32Array(buckets);
+		for (const b of pool) if (b >= lo && b < hi) counts[Math.floor((b - lo) / width)]++;
+		let acc = 0;
+		let bucket = 0;
+		while (bucket < buckets && acc + counts[bucket] <= k) acc += counts[bucket++];
+		k -= acc;
+		const nlo = lo + bucket * width;
+		const nhi = Math.min(hi, nlo + width);
+		pool = pool.filter((b) => b >= nlo && b < nhi);
+		lo = nlo;
+		hi = nhi;
+		if (pool.length <= 4096) break;
+	}
+	const rest = Array.from(pool).sort((a, b) => a - b);
+	return new Float32Array(Uint32Array.of(rest[Math.min(k, rest.length - 1)]).buffer)[0];
 }
 
 /** A short fade-in against the decoder's first-millisecond click (yue-server does 10 ms). */

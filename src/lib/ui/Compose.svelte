@@ -6,7 +6,7 @@
 	import StyleInput from './StyleInput.svelte';
 	import {
 		BROWSE_ORDER,
-		CATEGORY_LABELS,
+		categoryLabel,
 		VOCABULARY_PAGE,
 		formatCount,
 		topByCategory
@@ -17,6 +17,8 @@
 	const MIN_LEN = 10;
 	const MAX_LEN = 480;
 	let lyricsEl: HTMLTextAreaElement | undefined = $state();
+	/** Caret position in the lyrics when the field last lost focus (null: never focused). */
+	let lyricsCaret: number | null = null;
 	let showWords = $state(false);
 	let wordGroup = $state('language');
 
@@ -25,7 +27,7 @@
 		app.vocab
 			? BROWSE_ORDER.filter((c) => app.vocab!.categories.includes(c)).map((c) => ({
 					id: c,
-					label: CATEGORY_LABELS[c] ?? c,
+					label: categoryLabel(c),
 					words: topByCategory(app.vocab!, c, c === 'language' ? 40 : 48).map(
 						(t): { tag: string; tracks: number | null } => ({ tag: t.tag, tracks: t.tracks })
 					)
@@ -53,15 +55,17 @@
 	function insertTag(tag: string) {
 		const el = lyricsEl;
 		const text = app.request.lyrics;
-		const at = el ? el.selectionStart : text.length;
+		// Where the caret was when the lyrics were last edited; before that, at the end
+		const at = Math.min(lyricsCaret ?? text.length, text.length);
 		const before = text.slice(0, at);
 		const prefix =
 			before && !before.endsWith('\n') ? '\n\n' : before.endsWith('\n\n') || !before ? '' : '\n';
 		const insert = `${prefix}${tag}\n`;
 		app.request.lyrics = before + insert + text.slice(at);
+		const pos = before.length + insert.length;
+		lyricsCaret = pos;
 		void tick().then(() => {
 			el?.focus();
-			const pos = before.length + insert.length;
 			el?.setSelectionRange(pos, pos);
 		});
 	}
@@ -71,6 +75,7 @@
 		if (!ex) return;
 		app.request.style = ex.style;
 		app.request.lyrics = ex.lyrics;
+		lyricsCaret = null;
 		app.request.duration = ex.duration;
 		app.request.abc = '';
 		app.planned = null;
@@ -188,6 +193,7 @@
 		<textarea
 			id="lyrics"
 			bind:this={lyricsEl}
+			onblur={(e) => (lyricsCaret = e.currentTarget.selectionStart)}
 			bind:value={app.request.lyrics}
 			rows="12"
 			spellcheck="false"

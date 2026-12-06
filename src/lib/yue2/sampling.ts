@@ -141,7 +141,8 @@ export function distribution(
 		for (const i of order) sum += Math.exp(Math.fround(scores[i] - top));
 		let cumulative = 0;
 		for (let r = 0; r < order.length; r++) {
-			if (r > 0 && cumulative > s.topP) {
+			// yue2.cpp compares against the float top_p widened to double
+			if (r > 0 && cumulative > Math.fround(s.topP)) {
 				kept = r;
 				break;
 			}
@@ -165,6 +166,9 @@ const philoxOut = new Uint32Array(4);
  * stage's generator offset, one per token.
  */
 export function draw(c: Candidates, seed: number, drawIndex: number): number {
+	if (c.length === 0) {
+		throw new Error('The model produced invalid logits (NaN): no token can be drawn.');
+	}
 	const top = c.scores[0];
 	let sum = 0;
 	for (let i = 0; i < c.length; i++) sum += Math.exp(Math.fround(c.scores[i] - top));

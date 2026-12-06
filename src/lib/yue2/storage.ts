@@ -4,7 +4,10 @@
 //   const src = await openSource(hfUrl(file), { size: file.size, onProgress });
 //   const header = await src.read(0, 1 << 20);
 //
-// Downloads resume after an interruption (HTTP Range from the bytes already on disk).
+// A download writes straight into its final file, next to a `<name>.partial` marker that exists
+// until every byte is in. In a worker the bytes go through a sync access handle, so they land in
+// place as they arrive: a reload or a crash resumes from the bytes already on disk (HTTP Range).
+// A Web Lock per file keeps two tabs (or two calls) from downloading the same file at once.
 //
 // Local testing without filling OPFS: set a model base override (see setModelBaseOverride in
 // models.ts). Overridden URLs are read with HTTP Range requests directly and never cached.
@@ -12,7 +15,7 @@
 export interface RandomAccessSource {
 	readonly url: string;
 	readonly size: number;
-	/** Read [offset, offset + length). */
+	/** Read [offset, offset + length). Throws unless exactly that many bytes come back. */
 	read(offset: number, length: number): Promise<Uint8Array>;
 	/** The whole file as a Blob when it is cached locally (cheap, lazily read), else null. */
 	blob(): Promise<Blob | null>;
@@ -29,10 +32,23 @@ export interface OpenOptions {
 }
 
 const DIR = 'yue2-models';
-const CHUNK_LOG_INTERVAL = 4 << 20;
+const MARKER = '.partial';
+const LEGACY_PART = '.part';
+const REPORT_EVERY = 4 << 20;
+const FLUSH_EVERY = 64 << 20;
+const MAX_RETRIES = 6;
+
+function storageManager(): StorageManager {
+	if (!globalThis.navigator?.storage?.getDirectory) {
+		throw new Error(
+			'This browser offers no private file storage here (OPFS needs a secure https or localhost page).'
+		);
+	}
+	return navigator.storage;
+}
 
 async function cacheDir(): Promise<FileSystemDirectoryHandle> {
-	const root = await navigator.storage.getDirectory();
+	const root = await storageManager().getDirectory();
 	return root.getDirectoryHandle(DIR, { create: true });
 }
 
@@ -44,13 +60,32 @@ export async function cacheKey(url: string): Promise<string> {
 	return `${hex.slice(0, 16)}-${name}`;
 }
 
+async function exists(dir: FileSystemDirectoryHandle, name: string): Promise<boolean> {
+	try {
+		await dir.getFileHandle(name);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 async function fileSize(dir: FileSystemDirectoryHandle, name: string): Promise<number> {
 	try {
-		const h = await dir.getFileHandle(name);
-		return (await h.getFile()).size;
+		return (await (await dir.getFileHandle(name)).getFile()).size;
 	} catch {
 		return -1;
 	}
+}
+
+async function remove(dir: FileSystemDirectoryHandle, name: string) {
+	await dir.removeEntry(name).catch(() => {});
+}
+
+function exact(buf: Uint8Array, length: number, what: string): Uint8Array {
+	if (buf.byteLength !== length) {
+		throw new Error(`Short read of ${what}: got ${buf.byteLength} of ${length} bytes.`);
+	}
+	return buf;
 }
 
 class RangeSource implements RandomAccessSource {
@@ -60,14 +95,17 @@ class RangeSource implements RandomAccessSource {
 	) {}
 	async read(offset: number, length: number): Promise<Uint8Array> {
 		if (length === 0) return new Uint8Array(0);
+		if (offset < 0 || offset + length > this.size)
+			throw new Error(`Read past the end of ${this.url}`);
 		const res = await fetch(this.url, {
 			headers: { Range: `bytes=${offset}-${offset + length - 1}` }
 		});
 		if (res.status !== 206 && res.status !== 200)
-			throw new Error(`${res.status} reading ${this.url}`);
+			throw new Error(`HTTP ${res.status} reading ${this.url}`);
 		const buf = new Uint8Array(await res.arrayBuffer());
 		// A server that ignores Range returns the whole file
-		return res.status === 200 ? buf.subarray(offset, offset + length) : buf;
+		const part = res.status === 200 ? buf.subarray(offset, offset + length) : buf;
+		return exact(part, length, this.url);
 	}
 	async blob(): Promise<Blob | null> {
 		return null;
@@ -83,88 +121,218 @@ class FileSource implements RandomAccessSource {
 		return this.file.size;
 	}
 	async read(offset: number, length: number): Promise<Uint8Array> {
-		return new Uint8Array(await this.file.slice(offset, offset + length).arrayBuffer());
+		const buf = new Uint8Array(await this.file.slice(offset, offset + length).arrayBuffer());
+		return exact(buf, length, this.url);
 	}
 	async blob(): Promise<Blob | null> {
 		return this.file;
 	}
 }
 
-async function remoteSize(url: string, signal?: AbortSignal): Promise<number> {
-	const res = await fetch(url, { headers: { Range: 'bytes=0-0' }, signal });
-	const range = res.headers.get('Content-Range');
-	await res.body?.cancel();
-	if (range) return Number(range.split('/')[1]);
-	const len = res.headers.get('Content-Length');
-	if (len) return Number(len);
-	throw new Error(`Cannot determine the size of ${url}`);
+class HttpError extends Error {
+	constructor(
+		readonly status: number,
+		url: string
+	) {
+		super(`HTTP ${status} for ${url}`);
+	}
 }
 
-/** Download url into OPFS (resuming a partial file), then return the cached File. */
-async function download(url: string, opts: OpenOptions): Promise<File> {
+/** Errors worth another attempt: network failures, 5xx, 408 and 429. */
+function retryable(e: unknown): boolean {
+	if (e instanceof HttpError) return e.status >= 500 || e.status === 408 || e.status === 429;
+	if (e instanceof DOMException) {
+		return !['QuotaExceededError', 'AbortError', 'NotAllowedError', 'SecurityError'].includes(
+			e.name
+		);
+	}
+	return e instanceof TypeError; // fetch's network error
+}
+
+function sleep(ms: number, signal?: AbortSignal) {
+	return new Promise<void>((resolve, reject) => {
+		const t = setTimeout(resolve, ms);
+		signal?.addEventListener(
+			'abort',
+			() => {
+				clearTimeout(t);
+				reject(signal.reason instanceof Error ? signal.reason : new Error('Aborted'));
+			},
+			{ once: true }
+		);
+	});
+}
+
+async function remoteSize(url: string, signal?: AbortSignal): Promise<number> {
+	const res = await fetch(url, { headers: { Range: 'bytes=0-0' }, signal });
+	await res.body?.cancel().catch(() => {});
+	if (res.status !== 206 && res.status !== 200) throw new HttpError(res.status, url);
+	const range = res.headers.get('Content-Range');
+	const total = range ? Number(range.split('/')[1]) : NaN;
+	if (Number.isFinite(total) && total >= 0) return total;
+	// A 200 means the server ignored Range, so Content-Length is the whole file
+	const len = res.status === 200 ? Number(res.headers.get('Content-Length')) : NaN;
+	if (Number.isFinite(len) && len >= 0) return len;
+	throw new Error(`Cannot determine the size of ${url} (the server exposes no Content-Range).`);
+}
+
+type SyncHandle = {
+	write(buf: Uint8Array, opts: { at: number }): number;
+	truncate(size: number): void;
+	getSize(): number;
+	flush(): void;
+	close(): void;
+};
+
+/** Writes bytes at increasing offsets of an OPFS file; in place when the context allows it. */
+interface Sink {
+	size(): Promise<number>;
+	truncate(size: number): Promise<void>;
+	write(at: number, data: Uint8Array): Promise<void>;
+	flush(): Promise<void>;
+	close(): Promise<void>;
+}
+
+async function openSink(handle: FileSystemFileHandle): Promise<Sink> {
+	const h = handle as FileSystemFileHandle & { createSyncAccessHandle?: () => Promise<SyncHandle> };
+	if (typeof h.createSyncAccessHandle === 'function' && typeof window === 'undefined') {
+		const sync = await h.createSyncAccessHandle();
+		return {
+			size: async () => sync.getSize(),
+			truncate: async (n) => sync.truncate(n),
+			write: async (at, data) => {
+				let done = 0;
+				while (done < data.byteLength) done += sync.write(data.subarray(done), { at: at + done });
+			},
+			flush: async () => sync.flush(),
+			close: async () => sync.close()
+		};
+	}
+	// Window fallback: a writable stream only commits on close(), so a reload loses this session
+	const size = (await handle.getFile()).size;
+	const w = await handle.createWritable({ keepExistingData: true });
+	return {
+		size: async () => size,
+		truncate: (n) => w.truncate(n),
+		write: async (at, data) => {
+			await w.seek(at);
+			await w.write(data as Uint8Array<ArrayBuffer>);
+		},
+		flush: async () => {},
+		close: () => w.close()
+	};
+}
+
+/** Download url into OPFS (resuming what is on disk), then return the cached File. */
+async function downloadLocked(url: string, opts: OpenOptions): Promise<File> {
 	const dir = await cacheDir();
 	const name = await cacheKey(url);
-	const partName = name + '.part';
+	const marker = name + MARKER;
+	await remove(dir, name + LEGACY_PART); // left by earlier versions
+
 	const total = opts.size ?? (await remoteSize(url, opts.signal));
-
 	const have = await fileSize(dir, name);
-	if (have === total) return (await dir.getFileHandle(name)).getFile();
-	if (have >= 0) await dir.removeEntry(name); // wrong size: stale or corrupt
+	const partial = await exists(dir, marker);
+	if (have === total && !partial) return (await dir.getFileHandle(name)).getFile();
 
-	let offset = Math.max(0, await fileSize(dir, partName));
-	if (offset > total) offset = 0;
-	const part = await dir.getFileHandle(partName, { create: true });
-	const writable = await part.createWritable({ keepExistingData: offset > 0 });
+	await dir.getFileHandle(marker, { create: true });
+	const handle = await dir.getFileHandle(name, { create: true });
+	const sink = await openSink(handle);
 	try {
-		if (offset > 0) await writable.seek(offset);
-		else await writable.truncate(0);
-		let retries = 0;
+		let offset = partial ? await sink.size() : 0;
+		if (offset > total) offset = 0;
+		await sink.truncate(offset);
+		let failures = 0;
+		let sinceFlush = 0;
 		while (offset < total) {
+			opts.signal?.throwIfAborted();
+			const before = offset;
 			try {
 				const res = await fetch(url, {
 					headers: { Range: `bytes=${offset}-${total - 1}` },
 					signal: opts.signal
 				});
-				if (res.status !== 206 && !(res.status === 200 && offset === 0)) {
-					throw new Error(`HTTP ${res.status} for ${url}`);
+				if (res.status === 200 && offset > 0) {
+					// The server ignored Range: start over rather than append the file's head
+					await res.body?.cancel().catch(() => {});
+					offset = 0;
+					await sink.truncate(0);
+					continue;
+				}
+				if (res.status !== 206 && res.status !== 200) {
+					await res.body?.cancel().catch(() => {});
+					throw new HttpError(res.status, url);
+				}
+				const range = res.headers.get('Content-Range');
+				if (range && !range.startsWith(`bytes ${offset}-`)) {
+					await res.body?.cancel().catch(() => {});
+					throw new Error(`The server sent ${range} for a request from byte ${offset}.`);
 				}
 				const reader = res.body!.getReader();
 				let sinceReport = 0;
 				for (;;) {
 					const { done, value } = await reader.read();
 					if (done) break;
-					await writable.write(value);
+					if (offset + value.byteLength > total) {
+						await reader.cancel().catch(() => {});
+						throw new Error(`${url} is larger than the expected ${total} bytes.`);
+					}
+					await sink.write(offset, value);
 					offset += value.byteLength;
 					sinceReport += value.byteLength;
-					if (sinceReport >= CHUNK_LOG_INTERVAL || offset === total) {
+					sinceFlush += value.byteLength;
+					if (sinceFlush >= FLUSH_EVERY) {
+						sinceFlush = 0;
+						await sink.flush();
+					}
+					if (sinceReport >= REPORT_EVERY || offset === total) {
 						sinceReport = 0;
 						opts.onProgress?.(offset, total);
 					}
 				}
-				retries = 0;
+				if (offset > before) failures = 0;
+				else if (++failures > MAX_RETRIES) throw new Error(`${url} stopped sending data.`);
 			} catch (e) {
-				if (opts.signal?.aborted || ++retries > 5) throw e;
-				await new Promise((r) => setTimeout(r, 1000 * retries));
+				if (opts.signal?.aborted) throw opts.signal.reason;
+				if (e instanceof DOMException && e.name === 'QuotaExceededError') {
+					throw new Error(
+						'The browser ran out of storage for the model files. Free some space (Storage…) and try again.',
+						{ cause: e }
+					);
+				}
+				if (!retryable(e) || ++failures > MAX_RETRIES) throw e;
+				await sleep(1000 * failures, opts.signal);
 			}
 		}
-		await writable.close();
-	} catch (e) {
-		await writable.close().catch(() => {});
-		throw e;
+		await sink.flush();
+	} finally {
+		await sink.close();
 	}
-	// OPFS has no rename for file handles in every browser: move() where available, else copy.
-	const partHandle = part as FileSystemFileHandle & {
-		move?: (dir: FileSystemDirectoryHandle, name: string) => Promise<void>;
-	};
-	if (partHandle.move) {
-		await partHandle.move(dir, name);
-	} else {
-		const dst = await (await dir.getFileHandle(name, { create: true })).createWritable();
-		await (await part.getFile()).stream().pipeTo(dst);
-		await dir.removeEntry(partName);
-	}
+	if ((await fileSize(dir, name)) !== total)
+		throw new Error(`The download of ${url} is incomplete.`);
+	await remove(dir, marker);
 	opts.onProgress?.(total, total);
 	return (await dir.getFileHandle(name)).getFile();
+}
+
+const inflight = new Map<string, Promise<File>>();
+
+/** One download per URL at a time: per context with a map, across tabs with a Web Lock. */
+function download(url: string, opts: OpenOptions): Promise<File> {
+	let p = inflight.get(url);
+	if (!p) {
+		const run = async () => {
+			const locks = (globalThis.navigator as Navigator | undefined)?.locks;
+			if (!locks) return downloadLocked(url, opts);
+			const key = await cacheKey(url);
+			return locks.request(`yue2-download:${key}`, { signal: opts.signal }, () =>
+				downloadLocked(url, opts)
+			);
+		};
+		p = run().finally(() => inflight.delete(url));
+		inflight.set(url, p);
+	}
+	return p;
 }
 
 /** Open a model file for random access, downloading it into the cache first if needed. */
@@ -175,7 +343,6 @@ export async function openSource(url: string, opts: OpenOptions = {}): Promise<R
 		const size = opts.size ?? (await remoteSize(url, opts.signal));
 		return new RangeSource(url, size);
 	}
-	if (navigator.storage.persist) await navigator.storage.persist().catch(() => false);
 	return new FileSource(url, await download(url, opts));
 }
 
@@ -187,24 +354,33 @@ export interface CachedEntry {
 
 export async function listCached(): Promise<CachedEntry[]> {
 	const dir = await cacheDir();
-	const out: CachedEntry[] = [];
+	const files = new Map<string, number>();
+	const markers = new Set<string>();
 	for await (const [name, handle] of dir.entries() as AsyncIterable<[string, FileSystemHandle]>) {
 		if (handle.kind !== 'file') continue;
-		const file = await (handle as FileSystemFileHandle).getFile();
-		out.push({ name, size: file.size, partial: name.endsWith('.part') });
+		if (name.endsWith(MARKER)) markers.add(name.slice(0, -MARKER.length));
+		else files.set(name, (await (handle as FileSystemFileHandle).getFile()).size);
 	}
-	return out;
+	return [...files].map(([name, size]) => ({
+		name,
+		size,
+		partial: markers.has(name) || name.endsWith(LEGACY_PART)
+	}));
 }
 
 export async function isCached(url: string, size: number): Promise<boolean> {
-	return (await fileSize(await cacheDir(), await cacheKey(url))) === size;
+	const dir = await cacheDir();
+	const name = await cacheKey(url);
+	return (await fileSize(dir, name)) === size && !(await exists(dir, name + MARKER));
 }
 
 export async function deleteCached(name: string): Promise<void> {
-	await (await cacheDir()).removeEntry(name);
+	const dir = await cacheDir();
+	await dir.removeEntry(name);
+	await remove(dir, name + MARKER);
 }
 
 export async function clearCache(): Promise<void> {
-	const root = await navigator.storage.getDirectory();
+	const root = await storageManager().getDirectory();
 	await root.removeEntry(DIR, { recursive: true });
 }

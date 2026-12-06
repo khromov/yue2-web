@@ -25,14 +25,37 @@
 		})
 	);
 
+	/** The take as a yue2.cpp / Ruach Studio request (yue-synth --request): it replays the take. */
 	function downloadJson() {
+		const r = take.request;
+		const sampling = (s: typeof r.abcSampling) => ({
+			temperature: s.temperature,
+			top_p: s.topP,
+			top_k: s.topK,
+			repetition_penalty: s.repetitionPenalty,
+			penalty_window: s.penaltyWindow,
+			min_tokens: s.minTokens,
+			max_tokens: s.maxTokens
+		});
 		const replay = {
-			model: take.selection,
-			...take.request,
+			style: r.style,
+			lyrics: r.lyrics,
+			cot: r.cot,
 			abc: take.score,
+			duration: r.duration,
+			cfg_scale: r.cfgScale,
+			cfg_lyrics: r.cfgLyrics ?? -1,
+			abc_sampling: sampling(r.abcSampling),
+			semantic_sampling: sampling(r.semanticSampling),
+			steps: r.steps,
+			solver: r.solver,
 			lm_seed: take.lmSeed,
 			seed: take.seed,
-			semantic_tokens: take.tokens.join(',')
+			score_guard: r.scoreGuard,
+			plan_retries: r.planRetries,
+			semantic_tokens: take.tokens.join(','),
+			// not read by yue2.cpp: where this take came from
+			yue2_web: { ...take.selection, made: new Date(take.createdAt).toISOString() }
 		};
 		const blob = new Blob([JSON.stringify(replay, null, 2)], { type: 'application/json' });
 		const a = document.createElement('a');
@@ -59,11 +82,11 @@
 	</div>
 
 	<div class="meta">
-		<span class="chip">{MODELS[take.selection.model].label}</span>
+		<span class="chip">{MODELS[take.selection.model]?.label ?? take.selection.model}</span>
 		<span class="chip">
 			{ENGINES[take.selection.engine]?.label ?? take.selection.engine} · {take.selection.weights}
 		</span>
-		<span class="chip">{DECODERS[take.selection.decoder].label}</span>
+		<span class="chip">{DECODERS[take.selection.decoder]?.label ?? take.selection.decoder}</span>
 		<span class="chip mono" title="Music seed · sound seed">{take.lmSeed} · {take.seed}</span>
 		{#if take.truncated}<span class="chip warn" title="A stage hit its token budget">
 				cut at the limit
@@ -105,7 +128,13 @@
 			</svg>
 			New take
 		</button>
-		<button type="button" class="ghost small" onclick={() => app.reuse(take)}>
+		<button
+			type="button"
+			class="ghost small"
+			disabled={app.busy}
+			title={app.busy ? 'Wait for the current run to finish' : undefined}
+			onclick={() => app.reuse(take)}
+		>
 			Edit &amp; reuse
 		</button>
 		<button type="button" class="ghost small" onclick={downloadJson}>Replay JSON</button>

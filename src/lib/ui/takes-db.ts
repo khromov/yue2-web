@@ -10,6 +10,8 @@ export interface Take {
 	/** The request as run (seeds resolved). */
 	request: GenerateRequest;
 	score: string;
+	/** The score's exact token ids (a re-render reuses them instead of re-encoding the text). */
+	abcIds?: number[];
 	/** Music tokens, codec values. */
 	tokens: number[];
 	lmSeed: number;
@@ -32,6 +34,7 @@ function open(): Promise<IDBDatabase> {
 	return new Promise((resolve, reject) => {
 		const req = indexedDB.open(DB, 1);
 		req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id' });
+		req.onblocked = () => reject(new Error('The takes database is open in an older tab.'));
 		req.onsuccess = () => resolve(req.result);
 		req.onerror = () => reject(new Error(req.error?.message ?? 'IndexedDB is unavailable'));
 	});
@@ -43,16 +46,25 @@ async function tx<T>(
 ): Promise<T> {
 	const db = await open();
 	return new Promise<T>((resolve, reject) => {
-		const t = db.transaction(STORE, mode);
-		const req = fn(t.objectStore(STORE));
-		t.oncomplete = () => {
+		const fail = (what: string) => {
 			db.close();
-			resolve(req.result);
+			reject(new Error(t?.error?.message || what));
 		};
-		t.onerror = () => {
+		let t: IDBTransaction | undefined;
+		try {
+			t = db.transaction(STORE, mode);
+			const req = fn(t.objectStore(STORE));
+			t.oncomplete = () => {
+				db.close();
+				resolve(req.result);
+			};
+			t.onerror = () => fail('IndexedDB transaction failed');
+			// A commit that fails (e.g. QuotaExceededError) may only fire abort
+			t.onabort = () => fail('IndexedDB transaction aborted (out of storage?)');
+		} catch (e) {
 			db.close();
-			reject(new Error(t.error?.message ?? 'IndexedDB transaction failed'));
-		};
+			reject(e instanceof Error ? e : new Error(String(e)));
+		}
 	});
 }
 

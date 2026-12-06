@@ -74,13 +74,26 @@ export interface YuE2Backend {
 	// the VAE) and unloads it after its stage. A backend that can afford to keep several resident
 	// may treat unload as a hint, but must free memory when asked to load something that won't fit.
 
+	// `signal` (optional on every long call): abort downloads and work as soon as it fires, then
+	// reject with signal.reason; a load that is aborted or fails must free what it allocated.
+
 	/** Music tower: embeddings, AR layers, final norm, LM head. */
-	loadAR(model: ModelFamily, weights: string, onProgress?: ProgressFn): Promise<void>;
+	loadAR(
+		model: ModelFamily,
+		weights: string,
+		onProgress?: ProgressFn,
+		signal?: AbortSignal
+	): Promise<void>;
 	unloadAR(): Promise<void>;
 	/** Sound tower: nar_* layers, final norm, vae2llm, llm2vae, time embedder. */
-	loadNAR(model: ModelFamily, weights: string, onProgress?: ProgressFn): Promise<void>;
+	loadNAR(
+		model: ModelFamily,
+		weights: string,
+		onProgress?: ProgressFn,
+		signal?: AbortSignal
+	): Promise<void>;
 	unloadNAR(): Promise<void>;
-	loadVAE(decoder: DecoderId, onProgress?: ProgressFn): Promise<void>;
+	loadVAE(decoder: DecoderId, onProgress?: ProgressFn, signal?: AbortSignal): Promise<void>;
 	unloadVAE(): Promise<void>;
 
 	// ---------------------------------------------------------------- KV cache
@@ -153,8 +166,15 @@ export interface YuE2Backend {
 	vaeDecode(
 		latents: Float32Array,
 		T: number,
-		onProgress?: (done: number, total: number) => void
+		onProgress?: (done: number, total: number) => void,
+		signal?: AbortSignal
 	): Promise<Float32Array>;
+
+	/**
+	 * True once the GPU device is lost (driver reset, out of memory, crash). The session then
+	 * disposes the backend and creates a fresh one for the next request.
+	 */
+	readonly lost?: boolean;
 
 	/** Release everything (device included). */
 	dispose(): Promise<void>;

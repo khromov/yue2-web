@@ -15,7 +15,7 @@ export function computePeaks(channels: Float32Array[], bins = PEAK_BINS): Float3
 		for (const ch of channels) {
 			for (let i = start; i < end && i < n; i++) {
 				const v = ch[i] < 0 ? -ch[i] : ch[i];
-				if (v > m) m = v;
+				if (v > m && Number.isFinite(v)) m = v;
 			}
 		}
 		out[b] = m;
@@ -44,13 +44,21 @@ export function barsFrom(peaks: Float32Array, count: number): number[] {
 const cache = new Map<string, Float32Array>();
 const pending = new Map<string, Promise<Float32Array>>();
 
+/** Decodes run one at a time: a long take's PCM is hundreds of MB while it decodes. */
+let decodeChain: Promise<unknown> = Promise.resolve();
+
+/** Drop a deleted take's peaks. */
+export function forgetPeaks(key: string) {
+	cache.delete(key);
+}
+
 /** Decode a take's audio with Web Audio, once per key, and keep its peaks. */
 export function loadPeaks(key: string, blob: Blob): Promise<Float32Array> {
 	const hit = cache.get(key);
 	if (hit) return Promise.resolve(hit);
 	let p = pending.get(key);
 	if (!p) {
-		p = (async () => {
+		const run = async () => {
 			if (typeof OfflineAudioContext === 'undefined') throw new Error('No Web Audio');
 			const data = await blob.arrayBuffer();
 			const ctx = new OfflineAudioContext(1, 1, 48000);
@@ -61,7 +69,9 @@ export function loadPeaks(key: string, blob: Blob): Promise<Float32Array> {
 			const peaks = computePeaks(channels);
 			cache.set(key, peaks);
 			return peaks;
-		})();
+		};
+		p = decodeChain.then(run, run);
+		decodeChain = p.catch(() => {});
 		pending.set(key, p);
 		void p.finally(() => pending.delete(key)).catch(() => {});
 	}

@@ -4,6 +4,11 @@
 	import { formatBytes, formatDuration } from './format';
 
 	let now = $state(performance.now());
+	// A new run starts its clock at once, not at the next tick (a run that fails validation never ticks)
+	$effect(() => {
+		void app.run?.startedAt;
+		now = performance.now();
+	});
 	$effect(() => {
 		if (!app.busy) return;
 		const id = setInterval(() => (now = performance.now()), 250);

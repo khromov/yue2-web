@@ -109,6 +109,19 @@
 		</div>
 	{/if}
 
+	{#if app.modelBase}
+		<div class="notice" role="status">
+			<span class="led" aria-hidden="true"></span>
+			<span>
+				<strong>Model files come from a mirror:</strong>
+				<span class="mono">{app.modelBase}</span>, not Hugging Face.
+				<button type="button" class="ghost small" onclick={() => app.setModelBase(null)}>
+					Use Hugging Face
+				</button>
+			</span>
+		</div>
+	{/if}
+
 	<main class="grid">
 		<div class="col left">
 			<Compose />

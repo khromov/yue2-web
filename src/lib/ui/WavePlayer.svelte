@@ -60,6 +60,8 @@
 		if (wave) io.observe(wave);
 		return () => {
 			io.disconnect();
+			// A detached <audio> keeps playing: stop it when the take goes away
+			audio?.pause();
 			if (playingNow === audio) playingNow = null;
 		};
 	});

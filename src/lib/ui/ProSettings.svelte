@@ -5,14 +5,12 @@
 	import { SOLVERS } from '../yue2/solver';
 	import { app } from './app.svelte';
 
-	const streams = $derived(
-		app.request.cfgScale === 1 &&
-			(app.request.cfgLyrics === null || app.request.cfgLyrics === app.request.cfgScale)
-			? 1
-			: app.request.cfgLyrics !== null && app.request.cfgLyrics !== app.request.cfgScale
-				? 3
-				: 2
+	// −1 is the protocol default: 1.01 without a score, none with one
+	const cfg = $derived(
+		app.request.cfgScale < 0 ? (app.request.cot === 'off' ? 1.01 : 1) : app.request.cfgScale
 	);
+	const lyricsCfg = $derived(app.request.cfgLyrics ?? cfg);
+	const streams = $derived(cfg === 1 && lyricsCfg === cfg ? 1 : lyricsCfg !== cfg ? 3 : 2);
 	const evals = $derived(
 		app.request.steps * (SOLVERS.find((s) => s.id === app.request.solver)?.evalsPerStep ?? 1)
 	);
@@ -86,14 +84,20 @@
 		</div>
 		<div class="grid-2">
 			<div>
-				<label for="cfg">Music (style) <span class="faint">· 1 = off</span></label>
+				<label for="cfg">
+					Music (style) <span class="faint">· 1 = off · −1 = protocol default</span>
+				</label>
 				<input
 					id="cfg"
 					type="number"
-					min="0.1"
+					min="-1"
 					max="10"
 					step="0.1"
-					bind:value={app.request.cfgScale}
+					value={app.request.cfgScale}
+					oninput={(e) => {
+						const v = e.currentTarget.valueAsNumber;
+						if (Number.isFinite(v)) app.request.cfgScale = v;
+					}}
 				/>
 			</div>
 			<div>
@@ -107,7 +111,11 @@
 						step="0.1"
 						disabled={sameLyrics}
 						value={app.request.cfgLyrics ?? app.request.cfgScale}
-						oninput={(e) => (app.request.cfgLyrics = e.currentTarget.valueAsNumber)}
+						oninput={(e) => {
+							// keep the last valid value while the field is being retyped
+							const v = e.currentTarget.valueAsNumber;
+							if (Number.isFinite(v)) app.request.cfgLyrics = v;
+						}}
 					/>
 					<label class="check">
 						<input

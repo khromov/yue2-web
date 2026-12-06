@@ -51,14 +51,19 @@ interface RawVocabulary {
 }
 
 export function parseVocabulary(raw: RawVocabulary): Vocabulary {
-	const tags: VocabTag[] = raw.tags.map((t) => ({
-		tag: t.tag,
-		lower: t.tag.toLowerCase(),
-		category: t.category,
-		tracks: t.tracks,
-		sung: t.with_lyrics ?? 0,
-		with: t.with ?? []
-	}));
+	if (!raw || !Array.isArray(raw.tags) || typeof raw.meta?.tracks !== 'number') {
+		throw new Error('The vocabulary file is not in the expected format.');
+	}
+	const tags: VocabTag[] = raw.tags
+		.filter((t) => t && typeof t.tag === 'string' && typeof t.tracks === 'number')
+		.map((t) => ({
+			tag: t.tag,
+			lower: t.tag.toLowerCase(),
+			category: t.category,
+			tracks: t.tracks,
+			sung: t.with_lyrics ?? 0,
+			with: Array.isArray(t.with) ? t.with : []
+		}));
 	tags.sort((a, b) => b.tracks - a.tracks);
 	const byLower = new Map<string, VocabTag>();
 	// Several spellings can share a lowercase form ("Electronic", "electronic"): keep the most used
@@ -83,15 +88,27 @@ export function loadVocabulary(): Promise<Vocabulary> {
 		// Not a model file: always from Hugging Face, never from a local model mirror
 		const f = VOCABULARY_FILE;
 		const url = `https://huggingface.co/${f.repo}/resolve/${f.revision}/${f.path}`;
-		let res: Response | undefined;
-		const cache = 'caches' in globalThis ? await caches.open('yue2-vocabulary') : null;
-		res = await cache?.match(url);
-		if (!res) {
-			res = await fetch(url);
-			if (!res.ok) throw new Error(`HTTP ${res.status} fetching the vocabulary`);
-			await cache?.put(url, res.clone()).catch(() => {});
+		// Cache Storage can be missing or refuse (private browsing): then fetch every visit
+		const cache = await (globalThis.caches?.open('yue2-vocabulary') ?? Promise.resolve(null)).catch(
+			() => null
+		);
+		const cached = await cache?.match(url).catch(() => undefined);
+		if (cached) {
+			try {
+				return parseVocabulary((await cached.json()) as RawVocabulary);
+			} catch {
+				await cache?.delete(url).catch(() => false); // a bad entry: fetch it again
+			}
 		}
-		return parseVocabulary((await res.json()) as RawVocabulary);
+		const res = await fetch(url);
+		if (!res.ok) throw new Error(`HTTP ${res.status} fetching the vocabulary`);
+		const text = await res.text();
+		const vocab = parseVocabulary(JSON.parse(text) as RawVocabulary);
+		// Only a body that parsed is kept (a captive portal's HTML page must not stick)
+		await cache
+			?.put(url, new Response(text, { headers: { 'Content-Type': 'application/json' } }))
+			.catch(() => {});
+		return vocab;
 	})();
 	loading.catch(() => (loading = null));
 	return loading;
@@ -102,7 +119,8 @@ export function segmentAt(
 	text: string,
 	caret: number
 ): { start: number; end: number; text: string } {
-	const start = text.lastIndexOf(',', caret - 1) + 1;
+	// lastIndexOf with a negative position still looks at index 0
+	const start = caret > 0 ? text.lastIndexOf(',', caret - 1) + 1 : 0;
 	const next = text.indexOf(',', caret);
 	const end = next < 0 ? text.length : next;
 	return { start, end, text: text.slice(start, end).trim() };
@@ -161,12 +179,15 @@ export function suggestNext(v: Vocabulary, present: string[], limit = 10): Vocab
 	const known = present
 		.map((p) => v.byLower.get(p.toLowerCase()))
 		.filter((t): t is VocabTag => !!t);
-	const hasLanguage = known.some((t) => t.category === 'language' || t.category === 'instrumental');
+	const hasLanguage = known.some((t) => isLanguage(t.category));
 	if (!hasLanguage) {
+		const seen = new Set<string>();
 		return v.tags
-			.filter(
-				(t) => (t.category === 'language' || t.category === 'instrumental') && !have.has(t.lower)
-			)
+			.filter((t) => {
+				if (!isLanguage(t.category) || have.has(t.lower) || seen.has(t.lower)) return false;
+				seen.add(t.lower);
+				return true;
+			})
 			.slice(0, limit);
 	}
 	const score = new Map<string, number>();
@@ -184,8 +205,26 @@ export function suggestNext(v: Vocabulary, present: string[], limit = 10): Vocab
 		.slice(0, limit);
 }
 
+/** A style line starts with a language, or "Instrumental" (its own one-tag category). */
+export function isLanguage(category: string): boolean {
+	return category === 'language' || category === 'instrumental';
+}
+
+/** The most used tags of a category (the language tab includes "Instrumental"). */
 export function topByCategory(v: Vocabulary, category: string, limit = 40): VocabTag[] {
-	return v.tags.filter((t) => t.category === category).slice(0, limit);
+	const seen = new Set<string>();
+	return v.tags
+		.filter((t) => {
+			const match = category === 'language' ? isLanguage(t.category) : t.category === category;
+			if (!match || seen.has(t.lower)) return false;
+			seen.add(t.lower);
+			return true;
+		})
+		.slice(0, limit);
+}
+
+export function categoryLabel(category: string): string {
+	return Object.hasOwn(CATEGORY_LABELS, category) ? CATEGORY_LABELS[category] : category;
 }
 
 export const CATEGORY_LABELS: Record<string, string> = {
@@ -218,6 +257,7 @@ export const BROWSE_ORDER = [
 	'sound',
 	'theme',
 	'form',
+	'trigger',
 	'other'
 ];
 

@@ -27,6 +27,10 @@ export class EngineClient {
 	private worker: Worker;
 	private nextId = 1;
 	private pending = new Map<number, Pending>();
+	/** The long-running request (plan, generate, probe) that cancel() targets. */
+	private active: number | null = null;
+	/** The worker crashed or was stopped: make a new client. */
+	dead = false;
 
 	constructor() {
 		this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
@@ -45,17 +49,29 @@ export class EngineClient {
 			}
 		};
 		this.worker.onerror = (e) => {
-			const err = new Error(e.message || 'The engine worker crashed.');
-			for (const p of this.pending.values()) p.reject(err);
-			this.pending.clear();
+			e.preventDefault();
+			this.fail(new Error(e.message || 'The engine worker crashed.'));
 		};
+		this.worker.onmessageerror = () =>
+			this.fail(new Error('The engine worker sent a broken message.'));
 	}
 
-	private call<T>(req: Request, onEvent?: (e: PipelineEvent) => void): Promise<T> {
+	private fail(err: Error) {
+		this.dead = true;
+		this.worker.terminate();
+		for (const p of this.pending.values()) p.reject(err);
+		this.pending.clear();
+	}
+
+	private call<T>(req: Request, onEvent?: (e: PipelineEvent) => void, long = false): Promise<T> {
+		if (this.dead) return Promise.reject(new Error('The engine worker has stopped.'));
 		const id = this.nextId++;
+		if (long) this.active = id;
 		return new Promise<T>((resolve, reject) => {
 			this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, onEvent });
 			this.worker.postMessage({ ...req, id });
+		}).finally(() => {
+			if (this.active === id) this.active = null;
 		});
 	}
 
@@ -64,11 +80,11 @@ export class EngineClient {
 	}
 
 	probe(engine: BackendId, onEvent?: (e: PipelineEvent) => void) {
-		return this.call<{ engine: BackendId }>({ type: 'probe', engine }, onEvent);
+		return this.call<{ engine: BackendId }>({ type: 'probe', engine }, onEvent, true);
 	}
 
 	plan(selection: Selection, request: GenerateRequest, onEvent?: (e: PipelineEvent) => void) {
-		return this.call<PlanResult>({ type: 'plan', selection, request }, onEvent);
+		return this.call<PlanResult>({ type: 'plan', selection, request }, onEvent, true);
 	}
 
 	generate(
@@ -77,21 +93,25 @@ export class EngineClient {
 		onEvent?: (e: PipelineEvent) => void,
 		abcIds?: number[]
 	) {
-		return this.call<GenerateResult>({ type: 'generate', selection, request, abcIds }, onEvent);
+		return this.call<GenerateResult>(
+			{ type: 'generate', selection, request, abcIds },
+			onEvent,
+			true
+		);
 	}
 
 	release() {
 		return this.call<null>({ type: 'release' });
 	}
 
+	/** Cancel the running (or queued) plan / generation. */
 	cancel() {
-		this.worker.postMessage({ id: 0, type: 'cancel' } satisfies WorkerRequest);
+		if (this.active === null || this.dead) return;
+		this.worker.postMessage({ id: 0, type: 'cancel', target: this.active } satisfies WorkerRequest);
 	}
 
 	terminate() {
-		this.worker.terminate();
-		for (const p of this.pending.values()) p.reject(new Error('The engine was stopped.'));
-		this.pending.clear();
+		this.fail(new Error('The engine was stopped.'));
 	}
 }
 

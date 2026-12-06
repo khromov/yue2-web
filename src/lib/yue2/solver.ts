@@ -68,10 +68,12 @@ export async function solve(
 		} else if (solver === 'midpoint') {
 			const half = Math.fround(dt * 0.5);
 			for (let i = 0; i < n; i++) tmp[i] = x[i] - v1[i] * half;
+			signal?.throwIfAborted();
 			const v2 = await velocity(tmp, Math.fround(t - half));
 			for (let i = 0; i < n; i++) x[i] -= v2[i] * dt;
 		} else {
 			for (let i = 0; i < n; i++) tmp[i] = x[i] - v1[i] * dt;
+			signal?.throwIfAborted();
 			const v2 = await velocity(tmp, Math.fround(t - dt));
 			for (let i = 0; i < n; i++) x[i] -= 0.5 * (v1[i] + v2[i]) * dt;
 		}

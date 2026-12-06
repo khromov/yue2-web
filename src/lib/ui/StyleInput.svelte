@@ -2,7 +2,8 @@
 	import { tick } from 'svelte';
 	import { app } from './app.svelte';
 	import {
-		CATEGORY_LABELS,
+		categoryLabel,
+		isLanguage,
 		formatCount,
 		searchTags,
 		segmentAt,
@@ -45,7 +46,7 @@
 	const heading = $derived(
 		segment.text
 			? null
-			: others.length && vocab && suggestNext(vocab, others, 1)[0]?.category !== 'language'
+			: results[0] && !isLanguage(results[0].category)
 				? 'Often together with your tags'
 				: 'A style line starts with the language'
 	);
@@ -54,7 +55,10 @@
 	);
 
 	function sync() {
-		caret = input?.selectionStart ?? app.request.style.length;
+		const next = input?.selectionStart ?? app.request.style.length;
+		// Moving to another tag changes the list: nothing stays highlighted by accident
+		if (segmentAt(app.request.style, next).start !== segment.start) active = -1;
+		caret = next;
 	}
 
 	function accept(t: VocabTag) {
@@ -63,7 +67,8 @@
 		const before = s.slice(0, start);
 		const after = s.slice(end);
 		const lead = start > 0 ? ' ' : '';
-		const tail = after.trim() ? '' : ', ';
+		const mid = !!after.trim();
+		const tail = mid ? '' : ', ';
 		const next = `${before}${lead}${t.tag}${tail}${after}`;
 		app.request.style = next;
 		const pos = before.length + lead.length + t.tag.length + tail.length;
@@ -73,7 +78,8 @@
 			input?.focus();
 			input?.setSelectionRange(pos, pos);
 			caret = pos;
-			open = true;
+			// At the end, offer what comes next; in the middle of the line, stay out of the way
+			open = !mid;
 		});
 	}
 
@@ -143,7 +149,13 @@
 		{onkeydown}
 	/>
 	{#if showing}
-		<ul class="list" id={listId} role="listbox" aria-label="Tags from the training data">
+		<ul
+			class="list"
+			id={listId}
+			role="listbox"
+			aria-label="Tags from the training data"
+			onmousedown={(e) => e.preventDefault()}
+		>
 			{#if heading}<li class="heading faint" role="presentation">{heading}</li>{/if}
 			{#each results as t, i (t.lower)}
 				{@const [a, b, c] = highlight(t.tag, segment.text)}
@@ -154,12 +166,12 @@
 					class:active={i === active}
 					onmousedown={(e) => {
 						e.preventDefault();
-						accept(t);
+						if (e.button === 0) accept(t);
 					}}
 					onmouseenter={() => (active = i)}
 				>
 					<span class="tag">{a}<mark>{b}</mark>{c}</span>
-					<span class="cat">{CATEGORY_LABELS[t.category] ?? t.category}</span>
+					<span class="cat">{categoryLabel(t.category)}</span>
 					<span class="count mono" title={`${formatCount(t.sung)} of them with sung lyrics`}>
 						{formatCount(t.tracks)}
 					</span>
@@ -175,7 +187,7 @@
 			{#if c.known}
 				<span
 					class="chip ok"
-					title={`${CATEGORY_LABELS[c.known.category] ?? c.known.category} · ${formatCount(c.known.tracks)} training tracks, ${formatCount(c.known.sung)} with lyrics`}
+					title={`${categoryLabel(c.known.category)} · ${formatCount(c.known.tracks)} training tracks, ${formatCount(c.known.sung)} with lyrics`}
 				>
 					{c.text}<span class="n mono">{formatCount(c.known.tracks)}</span>
 				</span>

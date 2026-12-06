@@ -18,14 +18,18 @@
 		} catch {
 			entries = [];
 		}
-		estimate = (await navigator.storage?.estimate?.()) ?? {};
-		persisted = (await navigator.storage?.persisted?.()) ?? null;
+		estimate = (await navigator.storage?.estimate?.().catch(() => undefined)) ?? {};
+		persisted = (await navigator.storage?.persisted?.().catch(() => null)) ?? null;
 	}
+
+	// Files are read and written while a song is made: no deleting until it is done
+	const locked = $derived(busy || app.busy);
 
 	$effect(() => {
 		if (!dialog) return;
 		if (open && !dialog.open) {
 			dialog.showModal();
+			base = app.modelBase ?? '';
 			void refresh();
 		} else if (!open && dialog.open) {
 			dialog.close();
@@ -33,20 +37,28 @@
 	});
 
 	async function remove(name: string) {
+		if (locked) return;
 		busy = true;
-		await deleteCached(name).catch(() => {});
-		await refresh();
-		busy = false;
+		try {
+			await deleteCached(name).catch(() => {});
+			await refresh();
+		} finally {
+			busy = false;
+		}
 	}
 
 	async function removeAll() {
 		if (!confirm('Delete every downloaded model file? They will be downloaded again when needed.'))
 			return;
+		if (locked) return;
 		busy = true;
-		await app.releaseGpu();
-		await clearCache().catch(() => {});
-		await refresh();
-		busy = false;
+		try {
+			await app.releaseGpu().catch(() => {});
+			await clearCache().catch(() => {});
+			await refresh();
+		} finally {
+			busy = false;
+		}
 	}
 
 	const total = $derived(entries.reduce((a, e) => a + e.size, 0));
@@ -91,7 +103,7 @@
 					<button
 						type="button"
 						class="small ghost danger"
-						disabled={busy}
+						disabled={locked}
 						onclick={() => remove(e.name)}
 					>
 						Delete
@@ -103,7 +115,7 @@
 			<span class="muted">
 				<span class="lcd total">{formatBytes(total)}</span> in {entries.length} files
 			</span>
-			<button type="button" class="danger small" disabled={busy} onclick={removeAll}>
+			<button type="button" class="danger small" disabled={locked} onclick={removeAll}>
 				Delete all
 			</button>
 		</div>
