@@ -145,15 +145,21 @@ class OnnxBackend implements YuE2Backend {
 		onBytes: (n: number) => void
 	): Promise<Uint8Array> {
 		const f: HFFile = { repo: repo.repo, revision: repo.revision, path, size };
-		const src = await openSource(hfUrl(f), { size, onProgress: (n) => onBytes(n) });
-		// Range reads of at most 64 MB so a local mirror streams with progress
-		const out = new Uint8Array(size);
-		const step = 64 << 20;
-		for (let o = 0; o < size; o += step) {
-			out.set(await src.read(o, Math.min(step, size - o)), o);
-			onBytes(Math.min(size, o + step));
+		try {
+			const src = await openSource(hfUrl(f), { size, onProgress: (n) => onBytes(n) });
+			// Range reads of at most 64 MB so a local mirror streams with progress
+			const out = new Uint8Array(size);
+			const step = 64 << 20;
+			for (let o = 0; o < size; o += step) {
+				out.set(await src.read(o, Math.min(step, size - o)), o);
+				onBytes(Math.min(size, o + step));
+			}
+			return out;
+		} catch (e) {
+			throw new Error(`Could not read ${f.repo}/${path}: ${e instanceof Error ? e.message : e}`, {
+				cause: e
+			});
 		}
-		return out;
 	}
 
 	private async loadGraphs(

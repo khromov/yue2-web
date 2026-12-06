@@ -137,7 +137,15 @@ node tools/onnx/browser/run.mjs runCase '"http://localhost:8091"' '"http://local
 node tools/onnx/browser/run.mjs runVae  '"http://localhost:8091"' '"http://localhost:8091/onnx-dev/val/vae-map"' '"map-vae"'
 node tools/onnx/browser/run.mjs bench   '"http://localhost:8091"' '"yue2-3b"' '"q8"' '{"decoder":"map-vae"}'
 node tools/onnx/browser/run.mjs song    '"http://localhost:8091"' '"yue2-3b"' '"q8"' '"map-vae"' '{"duration":10}'
+# the deployed path: production build under /yue2-web, files from Hugging Face cached in OPFS,
+# the pipeline in the app's engine worker; two songs, the second loading from the cache
+BASE_PATH=/yue2-web npm run build && BASE_PATH=/yue2-web npx vite preview --port 5190 &
+node tools/onnx/browser/run.mjs --persistent --url http://localhost:5190/yue2-web/dev/onnx \
+  workerSong null '"yue2-3b"' '"q8"' '"map-vae"' '{"duration":10,"steps":24}' 2
 ```
+
+`--persistent` runs Chrome on a real profile in a temp folder (deleted at the end): Playwright's
+default contexts are incognito-like, keep OPFS in memory, and stall after about 1 GB of downloads.
 
 `dev/` holds the capability and performance probes used to choose the design.
 

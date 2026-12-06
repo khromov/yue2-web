@@ -1,15 +1,20 @@
 // Drives /dev/onnx in Chrome (Playwright) and prints the JSON result of one call on
 // window.yue2onnx. Usage:
-//   node tools/onnx/browser/run.mjs [--headed] [--gpumem] [--jspi|--asyncify]
+//   node tools/onnx/browser/run.mjs [--headed] [--gpumem] [--persistent] [--jspi|--asyncify]
 //        [--url http://localhost:5180/dev/onnx] <fn> [json args...]
 // The dev server must be running (npm run dev -- --port 5180), and the local model mirror on 8091.
 // --gpumem samples the footprint of Chrome's GPU process (Metal allocations land there on macOS)
 // every 0.5 s and reports the peak as gpuProcessPeakMB.
 import { chromium } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const argv = process.argv.slice(2);
 let headed = false;
+// --persistent: a real on-disk profile (OPFS on disk, as for a user) in a temp dir, deleted at the end
+let persistent = false;
 let gpumem = false;
 let build = null;
 let ep = null;
@@ -19,6 +24,7 @@ let timeout = 30 * 60_000;
 while (argv[0]?.startsWith('--')) {
 	const a = argv.shift();
 	if (a === '--headed') headed = true;
+	else if (a === '--persistent') persistent = true;
 	else if (a === '--gpumem') gpumem = true;
 	else if (a === '--jspi') build = 'jspi';
 	else if (a === '--asyncify') build = 'asyncify';
@@ -44,11 +50,18 @@ const before = new Set(
 		.map((p) => p.pid)
 );
 
-const browser = await chromium.launch({
-	channel: 'chrome',
-	headless: !headed,
-	args: ['--enable-unsafe-webgpu', '--enable-features=WebGPUExperimentalFeatures']
-});
+const launchArgs = ['--enable-unsafe-webgpu', '--enable-features=WebGPUExperimentalFeatures'];
+const profile = persistent ? mkdtempSync(join(tmpdir(), 'yue2-onnx-profile-')) : null;
+const context = profile
+	? await chromium.launchPersistentContext(profile, {
+			channel: 'chrome',
+			headless: !headed,
+			args: launchArgs
+		})
+	: null;
+const browser = context
+	? context.browser()
+	: await chromium.launch({ channel: 'chrome', headless: !headed, args: launchArgs });
 // our Chrome: the main process that was not there before the launch (other agents run Chrome too)
 const mainPid = processes().find((p) => isMain(p) && !before.has(p.pid))?.pid;
 
@@ -75,7 +88,9 @@ if (gpumem) {
 
 let code = 0;
 try {
-	const page = await browser.newPage();
+	const page = context
+		? (context.pages()[0] ?? (await context.newPage()))
+		: await browser.newPage();
 	page.on('console', (m) => {
 		const t = m.text();
 		if (!t.includes('[vite]')) console.error(`[page:${m.type()}] ${t}`);
@@ -112,6 +127,8 @@ try {
 	if (!res.ok) code = 1;
 } finally {
 	if (sampler) clearInterval(sampler);
-	await browser.close();
+	if (context) await context.close();
+	else await browser.close();
+	if (profile) rmSync(profile, { recursive: true, force: true });
 }
 process.exit(code);

@@ -14,6 +14,7 @@
 		const e2e = await import('./e2e');
 		const perfslot = await import('./perfslot');
 		const worker = await import('./worker');
+		const opfs = await import('./opfs');
 		(window as unknown as Record<string, unknown>).yue2onnx = {
 			...cap,
 			...bench,
@@ -22,7 +23,8 @@
 			...perfmha,
 			...e2e,
 			...perfslot,
-			...worker
+			...worker,
+			...opfs
 		};
 		status = 'ready';
 	});
