@@ -1,0 +1,162 @@
+// The generation request, its presets and validation.
+
+import type { DecoderId, ModelFamily } from './backend';
+import type { Cot } from './prompt';
+import type { SamplingParams } from './sampling';
+import type { Solver } from './solver';
+import { validateSampling } from './sampling';
+
+export interface GenerateRequest {
+	style: string;
+	lyrics: string;
+	cot: Cot;
+	/** A score of your own (ABC), sung as given instead of one the model writes (full/melody). */
+	abc: string;
+	/** Seconds asked: caps the music tokens at 25 a second; never raises them. */
+	duration: number;
+	/** Guidance of the music tokens. Exactly 1 turns guidance off. */
+	cfgScale: number;
+	/** The lyrics' own guidance. null or equal to cfgScale = single guidance. */
+	cfgLyrics: number | null;
+	abcSampling: SamplingParams;
+	semanticSampling: SamplingParams;
+	steps: number;
+	solver: Solver;
+	/** Seed of the score and the music tokens. */
+	lmSeed: number;
+	/** Seed of the sound's noise. */
+	seed: number;
+	/** A broken score (no key, no meter) stops the run, or is planned again plan_retries times. */
+	scoreGuard: boolean;
+	planRetries: number;
+	/** Replay: music tokens (codec values 0..32767) to render again, skipping both AR stages. */
+	semanticTokens?: number[];
+}
+
+export interface ModelSelection {
+	engine: import('./backend').BackendId;
+	model: ModelFamily;
+	weights: string;
+	decoder: DecoderId;
+}
+
+/** Ruach Studio's preset «Music · up to 8:00» (INFERENCE.md §5). */
+export const RUACH_ABC: SamplingParams = {
+	temperature: 0.98,
+	topP: 0.95,
+	topK: 50,
+	repetitionPenalty: 1.005,
+	penaltyWindow: 100,
+	minTokens: 200,
+	maxTokens: 6144
+};
+export const RUACH_SEMANTIC: SamplingParams = {
+	temperature: 0.92,
+	topP: 0.95,
+	topK: 100,
+	repetitionPenalty: 1.3,
+	penaltyWindow: 100,
+	minTokens: 750,
+	maxTokens: 12000
+};
+
+/** m-a-p's own defaults (yue2_generation_config.json). */
+export const MAP_ABC: SamplingParams = {
+	temperature: 0.7,
+	topP: 0.9,
+	topK: 30,
+	repetitionPenalty: 1.005,
+	penaltyWindow: 100,
+	minTokens: 32,
+	maxTokens: 4096
+};
+export const MAP_SEMANTIC: SamplingParams = {
+	temperature: 1.0,
+	topP: 0.95,
+	topK: 100,
+	repetitionPenalty: 1.2,
+	penaltyWindow: 50,
+	minTokens: 200,
+	maxTokens: 9000
+};
+
+export interface Preset {
+	id: string;
+	label: string;
+	description: string;
+	values: Pick<
+		GenerateRequest,
+		'cfgScale' | 'cfgLyrics' | 'abcSampling' | 'semanticSampling' | 'steps' | 'solver'
+	>;
+}
+
+export const PRESETS: Preset[] = [
+	{
+		id: 'ruach',
+		label: 'Ruach Studio · Music up to 8:00',
+		description: 'The 4.6B authors’ preset: dual guidance 2.4 / 1.6, 48 multistep steps.',
+		values: {
+			cfgScale: 2.4,
+			cfgLyrics: 1.6,
+			abcSampling: RUACH_ABC,
+			semanticSampling: RUACH_SEMANTIC,
+			steps: 48,
+			solver: 'multistep'
+		}
+	},
+	{
+		id: 'fast',
+		label: 'Fast draft',
+		description: 'Single guidance 2.0 (two streams), 24 multistep steps.',
+		values: {
+			cfgScale: 2.0,
+			cfgLyrics: null,
+			abcSampling: RUACH_ABC,
+			semanticSampling: RUACH_SEMANTIC,
+			steps: 24,
+			solver: 'multistep'
+		}
+	},
+	{
+		id: 'map',
+		label: 'm-a-p reference',
+		description: 'YuE2-3B’s own defaults: no guidance in full mode, 32 midpoint steps.',
+		values: {
+			cfgScale: 1.0,
+			cfgLyrics: null,
+			abcSampling: MAP_ABC,
+			semanticSampling: MAP_SEMANTIC,
+			steps: 32,
+			solver: 'midpoint'
+		}
+	}
+];
+
+export function defaultRequest(): GenerateRequest {
+	return {
+		style: 'English, indie folk, warm male vocal, acoustic guitar, cello, soft frame drum, 84 BPM',
+		lyrics:
+			'[Verse]\nI left the lamp burning by the open door\nThe wind came in and read the letters on the floor\n\n[Chorus]\nBreathe on me, breathe on me\nLike the morning on the sea\n',
+		cot: 'full',
+		abc: '',
+		duration: 60,
+		...structuredClone(PRESETS[0].values),
+		lmSeed: -1,
+		seed: -1,
+		scoreGuard: true,
+		planRetries: 2
+	};
+}
+
+export function validateRequest(r: GenerateRequest): string | null {
+	if (!r.style.trim() && !r.lyrics.trim()) return 'Write a style line, lyrics, or both.';
+	if (!(r.duration > 0)) return 'The length must be positive.';
+	if (!(r.steps >= 1 && r.steps <= 200 && Number.isInteger(r.steps)))
+		return 'Steps must be an integer from 1 to 200.';
+	if (!(r.cfgScale > 0 && r.cfgScale <= 10)) return 'Guidance must be in (0, 10].';
+	if (r.cfgLyrics !== null && !(r.cfgLyrics >= 0 && r.cfgLyrics <= 10))
+		return 'Lyrics guidance must be in [0, 10].';
+	return (
+		validateSampling(r.abcSampling, 'Score') ?? validateSampling(r.semanticSampling, 'Music token')
+	);
+}

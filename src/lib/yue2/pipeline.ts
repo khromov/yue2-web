@@ -1,0 +1,528 @@
+// The generation pipeline shared by every engine: port of yue2.cpp src/generate.h and
+// src/pipeline.h (single song, single variation), with Ruach Studio's dual guidance, KV cache
+// sized to the song, one sound window per song, score guard and replay.
+//
+// Stages: tokenizer → AR (score, then music tokens) → NAR (flow matching) → VAE.
+
+import type { BackendId, DecoderId, ModelFamily, ProgressFn, YuE2Backend } from './backend';
+import { CODEC_OFFSET, CONTEXT, FRAME_RATE, LATENT_DIM, MUSIC_END, PHASES } from './constants';
+import type { Phase } from './constants';
+import { buildLyriclessIds, buildNegativeIds, buildPromptIds, type Cot } from './prompt';
+import type { GenerateRequest } from './request';
+import { randomSeed, torchRandn } from './rng';
+import { distribution, draw, mixGuidance, type SamplingParams } from './sampling';
+import { evaluations, networkTime, solve } from './solver';
+import { StreamDecoder, Tokenizer } from './tokenizer';
+import { TOKENIZER, hfUrl } from './models';
+import { openSource } from './storage';
+
+export type Stage =
+	| 'engine'
+	| 'tokenizer'
+	| 'load-ar'
+	| 'score'
+	| 'music'
+	| 'load-nar'
+	| 'sound'
+	| 'load-vae'
+	| 'decode';
+
+export type PipelineEvent =
+	| { type: 'stage'; stage: Stage; label: string }
+	| { type: 'load'; stage: Stage; label: string; loaded: number; total: number }
+	| { type: 'progress'; stage: Stage; done: number; total: number }
+	| { type: 'score'; text: string }
+	| { type: 'log'; message: string };
+
+export interface Selection {
+	engine: BackendId;
+	model: ModelFamily;
+	weights: string;
+	decoder: DecoderId;
+}
+
+export interface StageTiming {
+	/** Wall time of the stage in ms. */
+	ms: number;
+	/** Units processed (tokens, ODE evaluations, frames). */
+	units?: number;
+	/** Prefill tokens and time, AR stages only. */
+	prefillTokens?: number;
+	prefillMs?: number;
+}
+
+export interface PlanResult {
+	score: string;
+	abcIds: number[];
+	lmSeed: number;
+	truncated: boolean;
+	attempts: number;
+	timings: Partial<Record<Stage, StageTiming>>;
+}
+
+export interface GenerateResult {
+	score: string;
+	abcIds: number[];
+	/** Music tokens as codec values (0..32767). */
+	tokens: number[];
+	/** Acoustic latents [T, 64], time-major. */
+	latents: Float32Array;
+	/** Planar stereo, 48 kHz: [left..., right...]. */
+	audio: Float32Array;
+	frames: number;
+	lmSeed: number;
+	seed: number;
+	truncated: boolean;
+	timings: Partial<Record<Stage, StageTiming>>;
+}
+
+export type Emit = (e: PipelineEvent) => void;
+
+const roundUp = (n: number, m: number) => Math.ceil(n / m) * m;
+const sameIds = (a: number[], b: number[]) =>
+	a.length === b.length && a.every((v, i) => v === b[i]);
+
+/** The score guard: a plan with no key or no meter, or no music line, is broken. */
+export function scoreProblem(abc: string): string | null {
+	if (!/^\s*K:/m.test(abc)) return 'the score has no key (K:)';
+	if (!/^\s*M:/m.test(abc)) return 'the score has no meter (M:)';
+	const body = abc.split('\n').filter((l) => l.trim() && !/^\s*[A-Za-z]:/.test(l) && !/^%/.test(l));
+	if (body.length === 0) return 'the score has no music';
+	return null;
+}
+
+/** Seed of the k-th re-plan of a broken score (k ≥ 1). */
+export function replanSeed(lmSeed: number, k: number): number {
+	return (lmSeed + 1000003 * k) % 2147483648;
+}
+
+/**
+ * Holds the engine, the tokenizer and what is resident on the GPU between requests. Lives in the
+ * engine worker.
+ */
+export class Session {
+	backend: YuE2Backend | null = null;
+	engine: BackendId | null = null;
+	tokenizer: Tokenizer | null = null;
+	private resident = { ar: '', nar: '', vae: '' };
+
+	constructor(private createBackend: (id: BackendId) => Promise<YuE2Backend>) {}
+
+	async useEngine(id: BackendId, emit: Emit): Promise<YuE2Backend> {
+		if (this.backend && this.engine === id) return this.backend;
+		if (this.backend) {
+			await this.backend.dispose();
+			this.backend = null;
+			this.resident = { ar: '', nar: '', vae: '' };
+		}
+		emit({ type: 'stage', stage: 'engine', label: 'Starting the engine' });
+		const backend = await this.createBackend(id);
+		const info = await backend.init();
+		emit({ type: 'log', message: `GPU: ${info.adapter}` });
+		this.backend = backend;
+		this.engine = id;
+		return backend;
+	}
+
+	async useTokenizer(emit: Emit, signal?: AbortSignal): Promise<Tokenizer> {
+		if (this.tokenizer) return this.tokenizer;
+		emit({ type: 'stage', stage: 'tokenizer', label: 'Loading the tokenizer' });
+		const src = await openSource(hfUrl(TOKENIZER), {
+			size: TOKENIZER.size,
+			signal,
+			onProgress: (loaded, total) =>
+				emit({ type: 'load', stage: 'tokenizer', label: 'qwen.tiktoken', loaded, total })
+		});
+		const text = new TextDecoder().decode(await src.read(0, src.size));
+		this.tokenizer = new Tokenizer(text);
+		return this.tokenizer;
+	}
+
+	private progress(stage: Stage, emit: Emit): ProgressFn {
+		return (p) => emit({ type: 'load', stage, ...p });
+	}
+
+	async useAR(sel: Selection, emit: Emit) {
+		const b = this.backend!;
+		const key = `${sel.model}/${sel.weights}`;
+		if (this.resident.ar === key) return;
+		await this.release(['nar', 'vae', 'ar']);
+		emit({ type: 'stage', stage: 'load-ar', label: 'Loading the music tower' });
+		await b.loadAR(sel.model, sel.weights, this.progress('load-ar', emit));
+		this.resident.ar = key;
+	}
+
+	async useNAR(sel: Selection, emit: Emit) {
+		const b = this.backend!;
+		const key = `${sel.model}/${sel.weights}`;
+		if (this.resident.nar === key) return;
+		await this.release(['ar', 'vae', 'nar']);
+		emit({ type: 'stage', stage: 'load-nar', label: 'Loading the sound tower' });
+		await b.loadNAR(sel.model, sel.weights, this.progress('load-nar', emit));
+		this.resident.nar = key;
+	}
+
+	async useVAE(sel: Selection, emit: Emit) {
+		const b = this.backend!;
+		if (this.resident.vae === sel.decoder) return;
+		await this.release(['ar', 'nar', 'vae']);
+		emit({ type: 'stage', stage: 'load-vae', label: 'Loading the decoder' });
+		await b.loadVAE(sel.decoder, this.progress('load-vae', emit));
+		this.resident.vae = sel.decoder;
+	}
+
+	async release(which: ('ar' | 'nar' | 'vae')[]) {
+		const b = this.backend;
+		if (!b) return;
+		for (const w of which) {
+			if (!this.resident[w]) continue;
+			if (w === 'ar') await b.unloadAR();
+			if (w === 'nar') await b.unloadNAR();
+			if (w === 'vae') await b.unloadVAE();
+			this.resident[w] = '';
+		}
+	}
+
+	async dispose() {
+		await this.backend?.dispose();
+		this.backend = null;
+		this.engine = null;
+		this.resident = { ar: '', nar: '', vae: '' };
+	}
+}
+
+interface TokenRun {
+	tokens: number[];
+	truncated: boolean;
+	prefillTokens: number;
+	prefillMs: number;
+	decodeMs: number;
+	steps: number;
+}
+
+/**
+ * One AR stage over 1–3 guidance streams decoded in lockstep (yue2_generate, B = 1).
+ * Streams: [conditional, unconditional?, lyricless?]. Each set ends holding its whole sequence,
+ * end token included, which is what the NAR reads.
+ */
+async function runStage(
+	b: YuE2Backend,
+	prefixes: number[][],
+	cfgScale: number,
+	cfgLyrics: number,
+	s: SamplingParams,
+	seed: number,
+	phase: Phase,
+	onToken: (id: number, count: number) => void,
+	signal?: AbortSignal
+): Promise<TokenRun> {
+	const N = prefixes.length;
+	const { row0, rows, end } = PHASES[phase];
+	const longest = Math.max(...prefixes.map((p) => p.length));
+	if (longest + s.maxTokens + 1 > CONTEXT) {
+		throw new Error(
+			`The prompt (${longest} tokens) plus the budget (${s.maxTokens}) exceeds the context of ${CONTEXT}.`
+		);
+	}
+	await b.kvConfigure(N, Math.min(CONTEXT, roundUp(longest + s.maxTokens + 1, 256)));
+
+	const logits = new Float32Array(N * rows);
+	const t0 = performance.now();
+	let prefillTokens = 0;
+	for (let i = 0; i < N; i++) {
+		signal?.throwIfAborted();
+		const j = prefixes.findIndex((p, k) => k < i && sameIds(p, prefixes[i]));
+		if (j >= 0) {
+			await b.kvCopy(j, i);
+			logits.copyWithin(i * rows, j * rows, (j + 1) * rows);
+			continue;
+		}
+		b.kvTrim(i, 0);
+		logits.set(await b.arForward(i, Int32Array.from(prefixes[i]), row0, rows), i * rows);
+		prefillTokens += prefixes[i].length;
+	}
+	const prefillMs = performance.now() - t0;
+
+	const cond = logits.subarray(0, rows);
+	const uncond = N >= 2 ? logits.subarray(rows, 2 * rows) : null;
+	const styled = N >= 3 ? logits.subarray(2 * rows, 3 * rows) : null;
+	const mixed = new Float32Array(rows);
+	const sets = Int32Array.from({ length: N }, (_, i) => i);
+	const batch = new Int32Array(N);
+	const tokens: number[] = [];
+	let truncated = true;
+	let owed = -1; // forwards still owed once the stage stops drawing; 0 = sealed
+	const t1 = performance.now();
+	let step = 0;
+	for (; ; step++) {
+		signal?.throwIfAborted();
+		let token = end;
+		if (owed < 0) {
+			mixGuidance(mixed, cond, uncond, styled, cfgScale, cfgLyrics);
+			token = draw(distribution(mixed, s, tokens, step, phase), seed, step);
+			if (token === end) {
+				truncated = false;
+				owed = 1;
+			} else {
+				tokens.push(token);
+				onToken(token, tokens.length);
+				if (tokens.length >= s.maxTokens) owed = 2;
+			}
+		}
+		if (owed === 0) break;
+		batch.fill(token);
+		logits.set(await b.arForwardBatch(batch, sets, row0, rows));
+		if (owed > 0) owed--;
+	}
+	return {
+		tokens,
+		truncated,
+		prefillTokens,
+		prefillMs,
+		decodeMs: performance.now() - t1,
+		steps: step
+	};
+}
+
+/** Stage 1: the model writes the ABC score. AR must be resident. */
+async function planOnce(
+	b: YuE2Backend,
+	tok: Tokenizer,
+	req: GenerateRequest,
+	lmSeed: number,
+	emit: Emit,
+	signal?: AbortSignal
+) {
+	const open = buildPromptIds((t) => tok.encode(t), req.cot, req.style, req.lyrics, null);
+	const stream = new StreamDecoder(tok);
+	let text = '';
+	let lastEmit = 0;
+	const s = req.abcSampling;
+	const run = await runStage(
+		b,
+		[open],
+		1,
+		1,
+		s,
+		lmSeed,
+		'abc',
+		(id, count) => {
+			text += stream.push(id);
+			emit({ type: 'progress', stage: 'score', done: count, total: s.maxTokens });
+			const now = performance.now();
+			if (now - lastEmit > 100) {
+				lastEmit = now;
+				emit({ type: 'score', text });
+			}
+		},
+		signal
+	);
+	text += stream.flush();
+	emit({ type: 'score', text });
+	return { run, text };
+}
+
+export async function planScore(
+	session: Session,
+	sel: Selection,
+	req: GenerateRequest,
+	emit: Emit,
+	signal?: AbortSignal
+): Promise<PlanResult> {
+	if (req.cot === 'off') throw new Error('No score is written in “off” mode.');
+	const b = await session.useEngine(sel.engine, emit);
+	const tok = await session.useTokenizer(emit, signal);
+	await session.useAR(sel, emit);
+	const baseSeed = req.lmSeed >= 0 ? req.lmSeed : randomSeed();
+	const timings: PlanResult['timings'] = {};
+	const retries = req.scoreGuard ? Math.max(0, Math.min(8, req.planRetries)) : 0;
+	for (let attempt = 0; ; attempt++) {
+		const seed = attempt === 0 ? baseSeed : replanSeed(baseSeed, attempt);
+		emit({
+			type: 'stage',
+			stage: 'score',
+			label: attempt === 0 ? 'Writing the score' : `Writing the score again (try ${attempt + 1})`
+		});
+		const t0 = performance.now();
+		const { run, text } = await planOnce(b, tok, req, seed, emit, signal);
+		timings.score = {
+			ms: performance.now() - t0,
+			units: run.tokens.length,
+			prefillTokens: run.prefillTokens,
+			prefillMs: run.prefillMs
+		};
+		const problem = req.scoreGuard ? scoreProblem(text) : null;
+		if (!problem) {
+			return {
+				score: text,
+				abcIds: run.tokens,
+				lmSeed: baseSeed,
+				truncated: run.truncated,
+				attempts: attempt + 1,
+				timings
+			};
+		}
+		emit({ type: 'log', message: `Score guard: ${problem}.` });
+		if (attempt >= retries) throw new Error(`The score guard stopped the run: ${problem}.`);
+	}
+}
+
+export interface GenerateOptions {
+	/** Ids of a score planned earlier whose text is req.abc (avoids a decode/encode round trip). */
+	abcIds?: number[];
+	/** Free every GPU buffer at the end (default: keep the decoder resident). */
+	releaseAfter?: boolean;
+}
+
+export async function generate(
+	session: Session,
+	sel: Selection,
+	req: GenerateRequest,
+	emit: Emit,
+	signal?: AbortSignal,
+	opts: GenerateOptions = {}
+): Promise<GenerateResult> {
+	const b = await session.useEngine(sel.engine, emit);
+	const tok = await session.useTokenizer(emit, signal);
+	const encode = (t: string) => tok.encode(t);
+	const timings: GenerateResult['timings'] = {};
+	let lmSeed = req.lmSeed >= 0 ? req.lmSeed : randomSeed();
+	const seed = req.seed >= 0 ? req.seed : randomSeed();
+	const replay = !!req.semanticTokens?.length;
+
+	// The score: supplied, planned now, or absent
+	let cot: Cot = req.cot;
+	if (replay && !req.abc.trim()) cot = 'off';
+	let score = '';
+	let abcIds: number[] = [];
+	let truncated = false;
+	if (cot !== 'off') {
+		if (req.abc.trim()) {
+			score = req.abc;
+			abcIds = opts.abcIds ?? encode(req.abc);
+		} else {
+			const plan = await planScore(session, sel, { ...req, lmSeed }, emit, signal);
+			score = plan.score;
+			abcIds = plan.abcIds;
+			lmSeed = plan.lmSeed;
+			truncated = plan.truncated;
+			Object.assign(timings, plan.timings);
+		}
+	}
+	const prompt = buildPromptIds(encode, cot, req.style, req.lyrics, cot === 'off' ? null : abcIds);
+	// One window of the sound stage holds the prompt, the codes and their latent frames
+	const window = Math.floor((CONTEXT - prompt.length - 3) / 2);
+	if (window < 1) throw new Error('The prompt leaves no room for music in the context.');
+
+	let codes: number[];
+	await session.useAR(sel, emit);
+	if (replay) {
+		codes = req.semanticTokens!.slice(0, window).map((c) => c + CODEC_OFFSET);
+	} else {
+		const s: SamplingParams = { ...req.semanticSampling };
+		const budget = Math.floor(req.duration * FRAME_RATE);
+		if (budget > 0 && budget < s.maxTokens) s.maxTokens = budget;
+		if (s.maxTokens > window) {
+			emit({
+				type: 'log',
+				message: `Music budget held to ${window} frames (${(window / FRAME_RATE).toFixed(0)} s): one window of the sound stage.`
+			});
+			s.maxTokens = window;
+		}
+		s.minTokens = Math.min(s.minTokens, s.maxTokens);
+
+		const lyricsScale = req.cfgLyrics ?? req.cfgScale;
+		const split = lyricsScale >= 0 && lyricsScale !== req.cfgScale;
+		const guided = req.cfgScale !== 1 || split;
+		const prefixes = [prompt];
+		if (guided) prefixes.push(buildNegativeIds(encode, cot, cot === 'off' ? null : abcIds));
+		if (split)
+			prefixes.push(buildLyriclessIds(encode, cot, req.style, cot === 'off' ? null : abcIds));
+		emit({
+			type: 'stage',
+			stage: 'music',
+			label: `Writing the music tokens (${prefixes.length} stream${prefixes.length > 1 ? 's' : ''})`
+		});
+		const t0 = performance.now();
+		const run = await runStage(
+			b,
+			prefixes,
+			req.cfgScale,
+			lyricsScale,
+			s,
+			lmSeed,
+			'semantic',
+			(_id, count) => emit({ type: 'progress', stage: 'music', done: count, total: s.maxTokens }),
+			signal
+		);
+		timings.music = {
+			ms: performance.now() - t0,
+			units: run.tokens.length,
+			prefillTokens: run.prefillTokens,
+			prefillMs: run.prefillMs
+		};
+		codes = run.tokens;
+		truncated ||= run.truncated;
+		emit({
+			type: 'log',
+			message: `${codes.length} music tokens (${(codes.length / FRAME_RATE).toFixed(1)} s), ${(run.decodeMs / Math.max(1, run.steps)).toFixed(1)} ms/step over ${prefixes.length} stream(s).`
+		});
+	}
+	const T = codes.length;
+	if (T < 1) throw new Error('The model wrote no music tokens.');
+
+	// The NAR reads set 0: prompt + codes + MUSIC_END
+	const arLen = prompt.length + T + 1;
+	await b.kvConfigure(1, Math.min(CONTEXT, roundUp(arLen, 256)));
+	if (replay || b.kvLength(0) !== arLen) {
+		const sequence = Int32Array.from([...prompt, ...codes, MUSIC_END]);
+		b.kvTrim(0, 0);
+		emit({ type: 'stage', stage: 'music', label: 'Reading the music tokens' });
+		await b.arForward(0, sequence, PHASES.semantic.row0, PHASES.semantic.rows);
+	}
+
+	// Sound: flow matching from noise, one velocity evaluation per network call
+	await session.useNAR(sel, emit);
+	emit({ type: 'stage', stage: 'sound', label: 'Painting the sound' });
+	const latents = torchRandn(seed, T * LATENT_DIM);
+	const total = evaluations(req.solver, req.steps);
+	let evals = 0;
+	const t2 = performance.now();
+	await solve(
+		latents,
+		req.steps,
+		req.solver,
+		async (x, t) => {
+			const v = await b.narVelocity(x, T, arLen, 0, networkTime(t));
+			emit({ type: 'progress', stage: 'sound', done: ++evals, total });
+			return v;
+		},
+		undefined,
+		signal
+	);
+	timings.sound = { ms: performance.now() - t2, units: evals };
+
+	await session.release(['nar']);
+	await b.kvFree();
+	await session.useVAE(sel, emit);
+	emit({ type: 'stage', stage: 'decode', label: 'Decoding the audio' });
+	const t3 = performance.now();
+	const audio = await b.vaeDecode(latents, T, (done, all) =>
+		emit({ type: 'progress', stage: 'decode', done, total: all })
+	);
+	timings.decode = { ms: performance.now() - t3, units: T };
+	if (opts.releaseAfter) await session.release(['vae']);
+
+	return {
+		score,
+		abcIds,
+		tokens: codes.map((c) => c - CODEC_OFFSET),
+		latents,
+		audio,
+		frames: T,
+		lmSeed,
+		seed,
+		truncated,
+		timings
+	};
+}
