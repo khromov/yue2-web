@@ -47,6 +47,11 @@ function sessionExtra(): Record<string, string> {
 	return (globalThis as { __onnxExtra?: Record<string, string> }).__onnxExtra ?? {};
 }
 
+/** WebGPU EP options that configure onnxruntime's context (see openContext). */
+function contextOptions(mode: 'lm' | 'vae'): Record<string, unknown> {
+	return mode === 'vae' ? { storageBufferCacheMode: 'lazyRelease' } : {};
+}
+
 /** WebGPU EP options of every session (dev override: globalThis.__onnxEpOptions). */
 function epOptions(): Record<string, unknown> {
 	return (globalThis as { __onnxEpOptions?: Record<string, unknown> }).__onnxEpOptions ?? {};
@@ -115,6 +120,7 @@ class OnnxBackend implements YuE2Backend {
 	/** GPU-resident constant inputs of the NAR for the current shape: pe, cos, sin. */
 	private narConst: { key: string; tensors: Feeds; buffers: GPUBuffer[] } | null = null;
 	private isLost = false;
+	private ctxMode: 'lm' | 'vae' | null = null;
 
 	/** True once onnxruntime's WebGPU device is lost; the session then builds a new backend. */
 	get lost(): boolean {
@@ -128,21 +134,8 @@ class OnnxBackend implements YuE2Backend {
 		// dev/bench override: globalThis.__onnxOrtBuild = 'jspi' | 'asyncify'
 		const pref = (globalThis as { __onnxOrtBuild?: 'jspi' | 'asyncify' }).__onnxOrtBuild;
 		this.ort = await loadOrt(pref ?? 'auto');
-		// Kept open: onnxruntime drops its WebGPU device when its last session is released, and our
-		// buffers (the KV cache) must live on the device every later session uses.
-		this.probe = await this.ort.InferenceSession.create(b64(PROBE_MODEL), {
-			executionProviders: [{ name: 'webgpu', ...epOptions() }],
-			extra: sessionExtra()
-		});
-		this.device = await this.ort.env.webgpu.device;
-		if (!this.device) throw new Error('onnxruntime-web could not create a WebGPU device.');
-		const device = this.device;
-		void device.lost.then((info) => {
-			if (this.device !== device) return; // disposed deliberately
-			this.isLost = true;
-			console.warn(`The WebGPU device was lost (${info.reason}): ${info.message}`);
-		});
-		const info = (this.device as GPUDevice & { adapterInfo?: GPUAdapterInfo }).adapterInfo;
+		await this.openContext('lm');
+		const info = (this.dev as GPUDevice & { adapterInfo?: GPUAdapterInfo }).adapterInfo;
 		const limits: Record<string, number> = {};
 		for (const k of [
 			'maxBufferSize',
@@ -150,13 +143,56 @@ class OnnxBackend implements YuE2Backend {
 			'maxComputeWorkgroupStorageSize',
 			'maxComputeInvocationsPerWorkgroup'
 		] as const) {
-			limits[k] = this.device.limits[k];
+			limits[k] = this.dev.limits[k];
 		}
 		return {
 			adapter: info ? `${info.vendor} / ${info.architecture}` : 'webgpu',
-			features: [...this.device.features],
+			features: [...this.dev.features],
 			limits
 		};
+	}
+
+	/**
+	 * onnxruntime's WebGPU context: its device and its buffer cache. The probe session keeps it open
+	 * (onnxruntime drops the device when its last session is released, and our buffers, the KV cache,
+	 * must live on the device every later session uses). The cache never shrinks while the context
+	 * lives: the AR stage's prefill intermediates, the sound tower's, the decoder's tiles (several GB)
+	 * would all stay. So when nothing is resident (no tower, no KV cache) and the next load wants
+	 * another kind of context, the context is closed and a new one opened, which frees the whole
+	 * cache. 'lm': the default bucket cache (fast AR decoding). 'vae': buffers released after each
+	 * run, so the decoder's memory is that of one stage of one tile.
+	 */
+	private async openContext(mode: 'lm' | 'vae') {
+		if (this.probe) {
+			this.device = null; // the old device's loss (it is being destroyed) is not a failure
+			for (const [k, v] of this.dummies.values()) {
+				k.destroy();
+				v.destroy();
+			}
+			this.dummies.clear();
+			await releaseAll([this.probe]);
+			this.probe = null;
+		}
+		this.probe = await this.ort.InferenceSession.create(b64(PROBE_MODEL), {
+			executionProviders: [{ name: 'webgpu', ...epOptions(), ...contextOptions(mode) }],
+			extra: sessionExtra()
+		});
+		const device = await this.ort.env.webgpu.device;
+		if (!device) throw new Error('onnxruntime-web could not create a WebGPU device.');
+		this.device = device;
+		this.ctxMode = mode;
+		void device.lost.then((info) => {
+			if (this.device !== device) return; // replaced or disposed deliberately
+			this.isLost = true;
+			console.warn(`The WebGPU device was lost (${info.reason}): ${info.message}`);
+		});
+	}
+
+	/** Switch to a context of `mode` if nothing lives on the current one (else keep it). */
+	private async useContext(mode: 'lm' | 'vae') {
+		if (this.ctxMode === mode) return;
+		if (this.ar || this.nar || this.vae || this.kv) return;
+		await this.openContext(mode);
 	}
 
 	private get dev(): GPUDevice {
@@ -260,6 +296,7 @@ class OnnxBackend implements YuE2Backend {
 		const key = `${model}/${weights}`;
 		if (this.ar?.key === key) return;
 		await this.unloadAR();
+		await this.useContext('lm');
 		const v = this.variant(model, weights);
 		this.setLayers(v.layers);
 		const repo = ONNX_REPOS[model];
@@ -295,6 +332,7 @@ class OnnxBackend implements YuE2Backend {
 		const key = `${model}/${weights}`;
 		if (this.nar?.key === key) return;
 		await this.unloadNAR();
+		await this.useContext('lm');
 		const v = this.variant(model, weights);
 		this.setLayers(v.layers);
 		// fp16 matmuls of the sound tower accumulate in fp32 (dev override: __onnxNarFp32Acc = false)
@@ -304,7 +342,7 @@ class OnnxBackend implements YuE2Backend {
 			v.nar.segments,
 			'Sound tower',
 			onProgress,
-			{ enableMatmulFp32Accumulation: acc },
+			{ ...contextOptions(this.ctxMode ?? 'lm'), enableMatmulFp32Accumulation: acc },
 			signal
 		);
 		this.nar = {
@@ -327,12 +365,13 @@ class OnnxBackend implements YuE2Backend {
 		await this.unloadVAE();
 		const d = DECODER_GRAPHS[decoder];
 		if (!d) throw new Error(`No ONNX export of the decoder ${decoder}.`);
+		await this.useContext('vae');
 		const stages = await this.loadGraphs(
 			ONNX_REPOS.decoders,
 			d.graphs,
 			'Decoder',
 			onProgress,
-			{},
+			contextOptions(this.ctxMode ?? 'lm'),
 			signal
 		);
 		this.vae = { id: decoder, stages, receptive: d.receptive };
@@ -745,9 +784,10 @@ class OnnxBackend implements YuE2Backend {
 			v.destroy();
 		}
 		this.dummies.clear();
+		this.device = null;
 		if (this.probe) await releaseAll([this.probe]);
 		this.probe = null;
-		this.device = null;
+		this.ctxMode = null;
 	}
 }
 
