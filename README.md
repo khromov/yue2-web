@@ -1,0 +1,41 @@
+# YuE2 in the browser
+
+Lyrics-to-song generation that runs entirely in your browser on WebGPU: style + lyrics in,
+a 48 kHz stereo song out. No server, no account: the model weights are downloaded once from
+Hugging Face and cached on your machine.
+
+Models:
+
+- [goldhub/YuE2-RS-FTW-4.6B](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B) (CC BY-NC-SA 4.0)
+- [m-a-p/YuE2-3B](https://huggingface.co/m-a-p/YuE2-3B), the base model (CC BY-NC 4.0)
+
+Two inference engines can be compared side by side:
+
+- **WebGPU · GGUF**: hand-written WGSL kernels running the official GGUF quantizations.
+- **ONNX Runtime Web**: onnxruntime-web (WebGPU EP) running ONNX exports of the models.
+
+Both share one pipeline (tokenizer, prompts, sampling, guidance, ODE solver), ported from
+[yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp). See [docs/ENGINE_CONTRACT.md](docs/ENGINE_CONTRACT.md).
+
+## Requirements
+
+A browser with WebGPU (Chrome/Edge 113+, Safari 26+, Firefox 141+ on Windows) and a GPU with
+roughly 6 GB or more of free memory; several GB of disk for the cached weights.
+
+## Development
+
+```sh
+npm install
+npm run dev
+```
+
+`?models=http://localhost:8090` points the app at a local mirror of the model files laid out as
+`<repo>/<path>` (served with CORS and Range support) instead of Hugging Face.
+
+Deployment: every push to `main` builds the static site (`@sveltejs/adapter-static`) and
+publishes it to GitHub Pages.
+
+## License
+
+The app's code is MIT. The model weights are not part of this repository and keep their own
+non-commercial licenses.

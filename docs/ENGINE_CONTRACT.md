@@ -1,0 +1,118 @@
+# Engine contract
+
+The app runs YuE2 in the browser through one of two interchangeable engines:
+
+| id            | engine                                     | weights                                                    |
+| ------------- | ------------------------------------------ | ---------------------------------------------------------- |
+| `webgpu-gguf` | hand-written TypeScript + WGSL             | the official GGUF files, streamed from Hugging Face        |
+| `onnx-webgpu` | onnxruntime-web, WebGPU execution provider | ONNX exports made by `tools/onnx/`, hosted on Hugging Face |
+
+Both engines implement `YuE2Backend` (`src/lib/yue2/backend.ts`). Everything that is not a
+forward pass is shared and lives in `src/lib/yue2/` so that both engines run the identical
+algorithm: tokenizer, prompt assembly, sampling (incl. the Philox draw), classifier-free
+guidance (single and dual), the noise RNG, the ODE solvers and the stage orchestration.
+
+The reference implementation is **yue2.cpp**, ServeurpersoCom/yue2.cpp @ `e646d5228911ae1b81ac2a261115a255848ce85f`
+(MIT). The weights' own code is `modeling_yue2.py` in m-a-p/YuE2-3B (identical in goldhub/YuE2-RS-FTW-4.6B).
+
+## Model
+
+One Qwen3-style stack of `L` layers (28 for YuE2-3B, 38 for FTW-4.6B; read `num_hidden_layers`),
+hidden 2048, 16 query heads and 8 KV heads of 128, MLP 6144, RMSNorm eps 1e-6, RoPE NEOX
+(rotate-half) with theta 1,000,000, vocabulary 184,704, untied embedding and LM head.
+Every layer index holds two weight sets: the **AR** ("music") tower and the **NAR** ("sound") tower.
+
+### AR tower: `arForward` / `arForwardBatch`
+
+```
+h = embed_tokens[ids]                                   # no scaling
+for l in 0..L-1:
+    n = rmsnorm(h) * input_layernorm
+    q,k,v = n @ q_proj, n @ k_proj, n @ v_proj          # [S,16,128], [S,8,128], [S,8,128], no bias
+    q = rmsnorm_over_head_dim(q) * q_norm               # QK-norm before RoPE
+    k = rmsnorm_over_head_dim(k) * k_norm
+    q,k = rope_neox(q, pos), rope_neox(k, pos)          # pos = the row the token lands in
+    cache[l].append(k, v)                               # yue2.cpp keeps the cache in F16
+    a = softmax(q k^T / sqrt(128) + causal) v           # GQA: query head h reads kv head h/2
+    h = h + a @ o_proj
+    n = rmsnorm(h) * post_attention_layernorm
+    h = h + (silu(n @ gate_proj) * (n @ up_proj)) @ down_proj
+logits = (rmsnorm(h_last) * model.norm) @ lm_head[row0 : row0+rows]^T
+```
+
+Only the LM-head rows of the phase are computed (`PHASES` in `src/lib/yue2/constants.ts`):
+`abc` → rows [0, 151849), `semantic` → rows [151852, 184621). Return float32.
+
+yue2.cpp: `src/qwen3-lm.h` (`qw3lm_build_attn`, `qw3lm_forward`, `qw3lm_forward_batch`).
+
+### NAR tower: `narVelocity`
+
+Inputs: `x` [T, 64] (the ODE state of T content frames), `arLen`, cache `set`, flow time `t`.
+
+```
+N = T + 2; X = [zeros(64); x; zeros(64)]                # LATENT_START, frames, LATENT_END
+temb = (silu(timefeat(t) @ time_embedder.mlp.0 + b0)) @ time_embedder.mlp.2 + b2
+       timefeat(t)[i] = cos(t * f_i), timefeat(t)[128 + i] = sin(t * f_i), f_i = exp(-ln(1e4) * i / 128)
+pe[p][2i] = sin(p * d_i), pe[p][2i+1] = cos(p * d_i), d_i = exp(2i * -ln(1e4) / 2048)   # p = 0..N-1
+h = X @ vae2llm + vae2llm.bias + temb + pe
+for l in 0..L-1:                                        # nar_* weights
+    n = rmsnorm(h) * nar_input_layernorm
+    q,k,v = n @ nar_q/k/v_proj; QK-norm with nar_q_norm/nar_k_norm; RoPE at positions arLen + p
+    K = concat(cache[set][l].k[0:arLen], k); V = concat(cache[set][l].v[0:arLen], v)
+    a = softmax(q K^T / sqrt(128)) V                     # NO mask: frames see the prefix and each other
+    h = h + a @ nar_o_proj
+    n = rmsnorm(h) * nar_pre_mlp_layernorm
+    h = h + swiglu_mlp_nar(n)
+v = (rmsnorm(h) * model.norm) @ llm2vae + llm2vae.bias  # [N, 64]
+return v[1 : N-1]                                       # drop START/END
+```
+
+The NAR never writes the cache. yue2.cpp: `src/nar.h` (`nar_build_graph`, `nar_build_attn`).
+The pipeline passes `t` already shifted (`nar_shift_t(nar_logit_clamped(t_grid))`; with
+`timestep_shift` 1.0 that is `sigmoid(clamp(logit(t_grid), ±20))`).
+
+### VAE: `vaeDecode`
+
+Oobleck decoder, 64-channel latents at 25 Hz → 48 kHz stereo (×1920):
+`conv1(64→2048, k=7)` → 6 × [snake → ConvTranspose (upsample, padding ceil(stride/2)) → 3 × ResUnit]
+→ snake → `conv2(→2, k=7, pad 3)`. ResUnit(dil): `x + conv1x1(snake(conv7_dil(snake(x))))`.
+Snake: `x + 1/exp(beta) * sin(exp(alpha) * x)^2` (alpha, beta stored as logs).
+Decode in tiles with an exact halo crop (yue2.cpp: core 512 frames, halo 16; any tiling whose halo
+covers the receptive field gives the same samples). Two decoders exist with the same interface:
+m-a-p's YuE2-Vae and Ruach Studio's RS x3 v1 (wider, no encoder). yue2.cpp: `src/vae.h`.
+
+### KV cache
+
+Per set and layer: K and V of [rows, 8, 128]. F16 storage matches the reference; the guidance
+streams are 2–3 sets. Size per token per set: `L × 2 × 8 × 128 × 2 B` (152 KiB for 38 layers).
+The pipeline sizes `rows` to the stage (prompt + budget + end token, rounded up to 256) and
+shrinks to one set before the NAR (see the 4.6B's INTEGRATION.md §7).
+
+## What the shared pipeline does (not the backend)
+
+- **Prompt** (`prompt.h`): `[EOD] + bpe(instruction + "\n[Tags]\n" + style + "\n[Lyrics]\n" + lyrics + "\n") + [ABC_START] + score + [ABC_END, MUSIC_START]`;
+  unconditional stream `[EOD] + bpe(instruction) + [ABC_START] + score + [ABC_END, MUSIC_START]`;
+  dual guidance adds the style-only stream (lyrics section left empty).
+- **Score stage**: no guidance, one set, prefix up to ABC_START.
+- **Music stage**: sets = 1 (no guidance), 2 (`cfg_scale`), 3 (`cfg_scale` + `cfg_lyrics`), decoded in lockstep with `arForwardBatch`.
+  `logits = U + g·(C − U)` or `U + g_music·(S − U) + g_lyrics·(C − S)`.
+- **Sampler** (`sampling.h`): phase window, end-token ban below `min_tokens`, windowed frequency repetition penalty, temperature, top-k with ties, top-p, then the Philox-4x32-10 exponential-race draw keyed on `(seed + song, step, token id)`.
+- **NAR**: after the music stage the cache keeps set 0 with `prompt + codes + MUSIC_END` (`arLen = prompt + T + 1`);
+  noise = `torch.randn` on a CPU generator (mt19937, 24-bit uniforms, Box–Muller in blocks of 16) seeded with `seed`;
+  solver on the uniform grid t = 1 → 0: `midpoint` (m-a-p), `multistep` (Adams–Bashforth 2, Ruach Studio), `heun`, `euler`; `x ← x − v·dt`.
+- **VAE** → audio, WAV/MP3 export.
+
+## Validating an engine
+
+1. `yue2.cpp` builds natively on macOS (Metal) and dumps probes with its debug dumper (`tests/debug-nar-cossim.sh`,
+   `tests/test-lm.sh`, `tests/test-vae.sh`). Compare logits, NAR probes and VAE output for the same inputs
+   (cosine similarity ≥ 0.999 per probe for Q8_0 weights is a good bar).
+2. End to end: same request and seeds through the app and through `yue-synth`: the score and the first
+   music tokens should match exactly (argmax-stable steps), the audio should sound like the same take.
+
+## Local model mirror for tests
+
+Do not fill the browser's OPFS with multi-GB files during development: serve a local folder laid out as
+`<repo>/<path>` (e.g. `~/yue2-models/Serveurperso/YuE2-GGUF/YuE2-3B-Q6_K.gguf`) with CORS + Range,
+and open the app with `?models=http://localhost:8090`. `openSource()` then reads with Range requests
+and never caches (`src/lib/yue2/storage.ts`).
