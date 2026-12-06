@@ -53,11 +53,21 @@
 </script>
 
 <dialog bind:this={dialog} onclose={() => (open = false)} aria-labelledby="storage-title">
-	<div class="row head">
+	<div class="mod-head head">
+		<span class="idx">OPFS</span>
 		<h2 id="storage-title">Storage</h2>
-		<button type="button" class="ghost" onclick={() => (open = false)} aria-label="Close">✕</button>
+		<button type="button" class="ghost close" onclick={() => (open = false)} aria-label="Close">
+			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+				<path
+					d="m4 4 8 8M12 4l-8 8"
+					stroke="currentColor"
+					stroke-width="1.6"
+					stroke-linecap="round"
+				/>
+			</svg>
+		</button>
 	</div>
-	<p class="muted">
+	<p class="muted lead">
 		Model files are downloaded once and kept in this browser's private storage (OPFS) for this site.
 		{#if estimate.quota}
 			Using {formatBytes(estimate.usage ?? 0)} of {formatBytes(estimate.quota)} available.
@@ -66,13 +76,18 @@
 			<br /><span class="faint">The browser may evict them under storage pressure.</span>
 		{/if}
 	</p>
+	{#if estimate.quota}
+		<div class="meter" aria-hidden="true">
+			<span style:width="{Math.min(100, (100 * (estimate.usage ?? 0)) / estimate.quota)}%"></span>
+		</div>
+	{/if}
 
 	{#if entries.length}
 		<ul class="files">
 			{#each entries as e (e.name)}
-				<li class="row">
+				<li>
 					<span class="mono fname" title={e.name}>{e.name.replace(/^[0-9a-f]{16}-/, '')}</span>
-					<span class="faint">{e.partial ? 'partial · ' : ''}{formatBytes(e.size)}</span>
+					<span class="size mono">{e.partial ? 'partial · ' : ''}{formatBytes(e.size)}</span>
 					<button
 						type="button"
 						class="small ghost danger"
@@ -84,24 +99,26 @@
 				</li>
 			{/each}
 		</ul>
-		<div class="row foot">
-			<span class="muted">{formatBytes(total)} in {entries.length} files</span>
+		<div class="foot">
+			<span class="muted">
+				<span class="lcd total">{formatBytes(total)}</span> in {entries.length} files
+			</span>
 			<button type="button" class="danger small" disabled={busy} onclick={removeAll}>
 				Delete all
 			</button>
 		</div>
 	{:else}
-		<p class="faint">Nothing downloaded yet.</p>
+		<p class="nothing faint mono">Nothing downloaded yet.</p>
 	{/if}
 
 	<details class="advanced">
-		<summary class="faint">Advanced: local model mirror</summary>
-		<p class="faint small">
+		<summary class="disclose">Advanced: local model mirror</summary>
+		<p class="hint">
 			Read model files from a local server laid out as <span class="mono">
 				&lt;repo&gt;/&lt;path&gt;
 			</span> (with CORS and Range support) instead of Hugging Face. Files read this way are not cached.
 		</p>
-		<div class="row nowrap">
+		<div class="mirror">
 			<input type="url" placeholder="http://localhost:8090" bind:value={base} />
 			<button type="button" class="small" onclick={() => app.setModelBase(base.trim() || null)}>
 				Use
@@ -119,56 +136,122 @@
 				</button>
 			{/if}
 		</div>
-		{#if app.modelBase}<p class="small">Using <span class="mono">{app.modelBase}</span></p>{/if}
+		{#if app.modelBase}<p class="hint">Using <span class="mono">{app.modelBase}</span></p>{/if}
 	</details>
 </dialog>
 
 <style>
 	dialog {
-		width: min(640px, calc(100vw - 32px));
-		background: var(--panel);
+		width: min(640px, calc(100vw - 28px));
+		max-height: calc(100vh - 40px);
+		background: linear-gradient(180deg, #17171c, var(--panel));
 		color: var(--text);
 		border: 1px solid var(--line-2);
 		border-radius: var(--radius);
-		padding: 20px;
+		padding: 22px;
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.06),
+			0 40px 120px rgba(0, 0, 0, 0.8);
+	}
+	dialog[open] {
+		animation: pop 0.25s var(--ease-out);
+	}
+	@keyframes pop {
+		from {
+			opacity: 0;
+			transform: translateY(8px) scale(0.98);
+		}
 	}
 	dialog::backdrop {
-		background: rgba(0, 0, 0, 0.6);
-		backdrop-filter: blur(2px);
+		background: rgba(4, 4, 6, 0.7);
+		backdrop-filter: blur(6px);
 	}
-	.head {
-		justify-content: space-between;
+	.close {
+		width: 34px;
+		height: 34px;
+		padding: 0;
+		display: grid;
+		place-items: center;
+	}
+	.lead {
+		margin-top: 12px;
+		font-size: 0.88rem;
+	}
+	.meter {
+		height: 6px;
+		margin-top: 12px;
+		border-radius: 999px;
+		background: var(--line);
+		overflow: hidden;
+	}
+	.meter span {
+		display: block;
+		height: 100%;
+		min-width: 3px;
+		background: var(--signal);
 	}
 	.files {
 		list-style: none;
 		padding: 0;
-		margin: 12px 0;
-		display: grid;
-		gap: 4px;
+		margin: 16px 0;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-s);
+		background: var(--bg-2);
 	}
 	.files li {
-		justify-content: space-between;
-		flex-wrap: nowrap;
-		padding: 6px 0;
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 8px 8px 8px 14px;
 		border-bottom: 1px solid var(--line);
+	}
+	.files li:last-child {
+		border-bottom: none;
 	}
 	.fname {
 		flex: 1;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: 0.82rem;
+		font-size: 0.78rem;
+	}
+	.size {
+		font-size: 0.74rem;
+		color: var(--faint);
+		white-space: nowrap;
 	}
 	.foot {
+		display: flex;
 		justify-content: space-between;
+		align-items: center;
+		gap: 12px;
 	}
-	.advanced {
-		margin-top: 16px;
+	.total {
+		font-size: 1.2rem;
+		color: var(--text);
+		margin-right: 4px;
 	}
-	.small {
+	.nothing {
+		margin: 18px 0;
+		padding: 18px;
+		text-align: center;
+		border: 1px dashed var(--line-2);
+		border-radius: var(--radius-s);
 		font-size: 0.8rem;
 	}
-	.nowrap {
-		flex-wrap: nowrap;
+	.advanced {
+		margin-top: 18px;
+		padding-top: 14px;
+		border-top: 1px solid var(--line);
+	}
+	.advanced summary {
+		font-size: 0.85rem;
+		color: var(--muted);
+		width: max-content;
+	}
+	.mirror {
+		display: flex;
+		gap: 6px;
+		margin-top: 10px;
 	}
 </style>

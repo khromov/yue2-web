@@ -13,6 +13,8 @@
 
 	const LYRICS_PLACEHOLDER =
 		'[Verse]\nOne sung phrase per line\n\n[Chorus]\n…\n\nLeave empty for an instrumental.';
+	const MIN_LEN = 10;
+	const MAX_LEN = 480;
 	let lyricsEl: HTMLTextAreaElement | undefined = $state();
 	let showWords = $state(false);
 	let wordGroup = $state('language');
@@ -76,10 +78,15 @@
 	const lines = $derived(
 		app.request.lyrics.split('\n').filter((l) => l.trim() && !/^\[.*\]$/.test(l.trim())).length
 	);
+	const sections = $derived(
+		app.request.lyrics.split('\n').filter((l) => /^\[.*\]$/.test(l.trim())).length
+	);
+	const fill = $derived(`${(100 * (app.request.duration - MIN_LEN)) / (MAX_LEN - MIN_LEN)}%`);
 </script>
 
 <section class="panel compose" aria-label="Song">
-	<div class="head row">
+	<div class="mod-head">
+		<span class="idx">01</span>
 		<h2>Your song</h2>
 		<select
 			class="examples"
@@ -97,15 +104,24 @@
 		</select>
 	</div>
 
-	<div>
-		<div class="row between">
+	<div class="field">
+		<div class="field-head">
 			<label for="style">Style</label>
 			<button
 				type="button"
-				class="ghost small"
+				class="ghost small browse"
+				class:open={showWords}
 				onclick={() => (showWords = !showWords)}
 				aria-expanded={showWords}
 			>
+				<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+					<path
+						d="M2.5 3.5h4v4h-4zM9.5 3.5h4v4h-4zM2.5 10.5h4v4h-4zM9.5 10.5h4v4h-4z"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.4"
+					/>
+				</svg>
 				{showWords ? 'Hide' : 'Browse'} tags
 			</button>
 		</div>
@@ -130,7 +146,6 @@
 							type="button"
 							role="tab"
 							aria-selected={wordGroup === g.id}
-							class="ghost small"
 							class:on={wordGroup === g.id}
 							onclick={() => (wordGroup = g.id)}
 						>
@@ -147,7 +162,9 @@
 							onclick={() => addWord(w.tag)}
 							title={w.tracks ? `${formatCount(w.tracks)} training tracks` : undefined}
 						>
-							+ {w.tag}{#if w.tracks}<span class="n">{formatCount(w.tracks)}</span>{/if}
+							<span class="plus" aria-hidden="true">+</span>{w.tag}{#if w.tracks}<span class="n">
+									{formatCount(w.tracks)}
+								</span>{/if}
 						</button>
 					{/each}
 				</div>
@@ -155,14 +172,16 @@
 		{/if}
 	</div>
 
-	<div>
-		<div class="row between">
+	<div class="field">
+		<div class="field-head">
 			<label for="lyrics">Lyrics</label>
-			<span class="faint small-text">{lines} sung line{lines === 1 ? '' : 's'}</span>
+			<span class="counter mono">
+				{sections} section{sections === 1 ? '' : 's'} · {lines} sung line{lines === 1 ? '' : 's'}
+			</span>
 		</div>
-		<div class="row tags">
+		<div class="pads" role="group" aria-label="Insert a section tag">
 			{#each SECTION_TAGS as tag (tag)}
-				<button type="button" class="chip" onclick={() => insertTag(tag)}>{tag}</button>
+				<button type="button" class="pad" onclick={() => insertTag(tag)}>{tag}</button>
 			{/each}
 		</div>
 		<textarea
@@ -178,19 +197,23 @@
 		</p>
 	</div>
 
-	<div>
-		<div class="row between">
+	<div class="field length">
+		<div class="field-head">
 			<label for="duration">Length, at most</label>
-			<span class="mono">{formatDuration(app.request.duration)}</span>
+			<output class="lcd readout" for="duration">{formatDuration(app.request.duration)}</output>
 		</div>
 		<input
 			id="duration"
 			type="range"
-			min="10"
-			max="480"
+			min={MIN_LEN}
+			max={MAX_LEN}
 			step="5"
+			style:--fill={fill}
 			bind:value={app.request.duration}
 		/>
+		<div class="ticks mono" aria-hidden="true">
+			<span>{formatDuration(MIN_LEN)}</span><span>{formatDuration(MAX_LEN)}</span>
+		</div>
 		<p class="hint">
 			The model ends the song where the song ends; this only caps it. Every extra second costs
 			generation time.
@@ -201,65 +224,127 @@
 <style>
 	.compose {
 		display: grid;
-		gap: 18px;
-	}
-	.head {
-		justify-content: space-between;
+		gap: 24px;
 	}
 	.examples {
 		width: auto;
-		padding: 6px 10px;
-		font-size: 0.85rem;
+		max-width: 52%;
+		padding: 7px 34px 7px 12px;
+		font-size: 0.82rem;
+		border-radius: 999px;
 	}
-	.between {
+	.field-head {
+		display: flex;
 		justify-content: space-between;
-		margin-bottom: 2px;
+		align-items: center;
+		gap: 10px;
+		margin-bottom: 8px;
+		min-height: 28px;
 	}
-	.between label {
+	.field-head label {
 		margin: 0;
+		font-family: var(--mono);
+		font-size: 0.72rem;
+		font-weight: 500;
+		text-transform: uppercase;
+		letter-spacing: 0.14em;
 	}
-	.hint {
-		margin: 6px 0 0;
-		font-size: 0.78rem;
-		color: var(--faint);
+	.browse {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.browse.open {
+		color: var(--signal);
 	}
 	.words {
-		margin-top: 10px;
-		padding: 10px;
+		margin-top: 12px;
+		padding: 12px;
 		border: 1px solid var(--line);
-		border-radius: var(--radius-s);
+		border-radius: var(--radius-m);
 		background: var(--bg-2);
 	}
-	.tabs {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 2px;
-		margin-bottom: 8px;
-	}
-	.tabs .on {
-		color: var(--text);
-		background: var(--panel-2);
+	.words .tabs {
+		margin-bottom: 10px;
+		padding-bottom: 10px;
+		border-bottom: 1px solid var(--line);
 	}
 	.chips {
 		gap: 6px;
 		max-height: 220px;
 		overflow: auto;
 	}
+	.plus {
+		color: var(--signal);
+		font-weight: 700;
+	}
 	.n {
 		font-size: 0.68rem;
 		color: var(--faint);
-		margin-left: 3px;
+		margin-left: 2px;
 		font-family: var(--mono);
 	}
-	.tags {
-		gap: 6px;
-		margin-bottom: 8px;
+	.counter {
+		font-size: 0.72rem;
+		color: var(--faint);
 	}
-	.small-text {
-		font-size: 0.78rem;
+	/* section tags are drum-machine pads */
+	.pads {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-bottom: 10px;
+	}
+	.pad {
+		padding: 6px 10px;
+		border-radius: 8px;
+		font-family: var(--mono);
+		font-size: 0.74rem;
+		font-weight: 500;
+		color: var(--muted);
+		background: linear-gradient(180deg, #202026, #18181d);
+		border: 1px solid var(--line-2);
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.06),
+			0 2px 0 #050506;
+	}
+	.pad:hover:not(:disabled) {
+		color: var(--signal);
+		border-color: var(--signal-line);
+	}
+	.pad:active:not(:disabled) {
+		transform: translateY(2px);
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.04),
+			0 0 0 #050506;
 	}
 	textarea {
 		font-family: var(--mono);
-		font-size: 0.9rem;
+		font-size: 0.88rem;
+		padding: 14px 16px;
+		min-height: 240px;
+	}
+	.readout {
+		font-size: 1.9rem;
+		line-height: 1;
+		color: var(--signal);
+		text-shadow: 0 0 16px rgba(214, 255, 60, 0.35);
+	}
+	.ticks {
+		display: flex;
+		justify-content: space-between;
+		font-size: 0.64rem;
+		color: var(--faint);
+		padding: 0 2px;
+		margin-top: 2px;
+	}
+	@media (max-width: 520px) {
+		.examples {
+			max-width: 100%;
+			width: 100%;
+		}
+		textarea {
+			min-height: 200px;
+		}
 	}
 </style>

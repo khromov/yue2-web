@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { app } from '../lib/ui/app.svelte';
+	import Bars from '../lib/ui/Bars.svelte';
 	import CompareTable from '../lib/ui/CompareTable.svelte';
 	import Compose from '../lib/ui/Compose.svelte';
 	import ModelBar from '../lib/ui/ModelBar.svelte';
@@ -29,24 +30,27 @@
 	const usesScore = $derived(
 		app.mode === 'pro' && app.request.cot !== 'off' && !!app.request.abc.trim()
 	);
+	const pro = $derived(app.mode === 'pro');
 </script>
 
 <div class="page">
 	<header class="top">
 		<div class="brand">
-			<span class="logo" aria-hidden="true">♪</span>
-			<div>
-				<h1>YuE2 <span class="faint">in your browser</span></h1>
-				<p class="tag muted">Style and lyrics in, a full song out, made on your own GPU.</p>
-			</div>
+			<span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+			<span class="wordmark">YuE2</span>
+			<span class="where mono">in your browser</span>
 		</div>
-		<div class="row right">
+		<div class="controls">
 			{#if app.gpu}
-				<span class="chip gpu" class:bad={!app.gpu.ok} title={app.gpu.adapter ?? app.gpu.reason}>
-					{app.gpu.ok ? `WebGPU · ${app.gpu.adapter || 'ready'}` : 'No WebGPU'}
+				<span class="gpu mono" class:bad={!app.gpu.ok} title={app.gpu.adapter ?? app.gpu.reason}>
+					<span class="led" class:on={app.gpu.ok} class:bad={!app.gpu.ok}></span>
+					<span class="gpu-text">
+						{app.gpu.ok ? `WebGPU · ${app.gpu.adapter || 'ready'}` : 'No WebGPU'}
+					</span>
 				</span>
 			{/if}
 			<div class="modes" role="radiogroup" aria-label="Mode">
+				<span class="thumb" class:right={pro} aria-hidden="true"></span>
 				<button
 					type="button"
 					role="radio"
@@ -66,43 +70,77 @@
 					Pro
 				</button>
 			</div>
-			<a
-				class="gh faint"
-				href="https://github.com/khromov/yue2-web"
-				target="_blank"
-				rel="noreferrer"
-			>
-				GitHub
+			<a class="gh" href="https://github.com/khromov/yue2-web" target="_blank" rel="noreferrer">
+				<svg viewBox="0 0 16 16" aria-hidden="true">
+					<path
+						fill="currentColor"
+						d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"
+					/>
+				</svg>
+				<span class="gh-text">GitHub</span>
 			</a>
 		</div>
 	</header>
 
+	<section class="hero" aria-labelledby="hero-title">
+		<div class="hero-copy">
+			<p class="eyebrow mono">
+				<span class="led on" class:pulse={app.busy}></span>
+				Lyrics to song · WebGPU · in this tab
+			</p>
+			<h1 id="hero-title">
+				<span class="l1">Lyrics in.</span>
+				<span class="l2">A whole song out.</span>
+			</h1>
+			<p class="lede">
+				Full songs with vocals from a style line and your words, made by YuE2 on your own GPU. The
+				weights download once; nothing you write leaves this machine.
+			</p>
+		</div>
+		<div class="skyline" aria-hidden="true">
+			<Bars count={88} tone="ghost" live={app.busy} seed={5} />
+		</div>
+	</section>
+
 	{#if app.gpu && !app.gpu.ok}
-		<div class="notice error">
-			<strong>This browser can't run the model.</strong>
-			{app.gpu.reason}
+		<div class="notice error" role="status">
+			<span class="led bad" aria-hidden="true"></span>
+			<span><strong>This browser can't run the model.</strong> {app.gpu.reason}</span>
 		</div>
 	{/if}
 
 	<main class="grid">
 		<div class="col left">
-			<ModelBar onStorage={() => (storageOpen = true)} />
 			<Compose />
-			{#if app.mode === 'pro'}
+			{#if pro}
 				<ScoreEditor />
 				<ProSettings />
 			{/if}
-			<div class="actionbar panel" class:sticky={app.mode === 'pro'}>
+			<ModelBar index={pro ? '04' : '02'} onStorage={() => (storageOpen = true)} />
+			<div class="dock" class:sticky={pro}>
 				<button
 					type="button"
 					class="primary go"
 					disabled={!gpuOk || app.busy || !ready}
 					onclick={() => app.generate()}
 				>
-					{#if app.busy}Working…{:else if usesScore}Make the song from this score{:else}Make the
-						song{/if}
+					<span class="go-icon" aria-hidden="true">
+						{#if app.busy}
+							<span class="spinner"></span>
+						{:else}
+							<svg viewBox="0 0 24 24">
+								<path
+									d="M8 5.6v12.8a1 1 0 0 0 1.52.85l10.2-6.4a1 1 0 0 0 0-1.7L9.52 4.75A1 1 0 0 0 8 5.6Z"
+								/>
+							</svg>
+						{/if}
+					</span>
+					<span class="go-label">
+						{#if app.busy}Working…{:else if usesScore}Make the song from this score{:else}Make the
+							song{/if}
+					</span>
 				</button>
-				<p class="faint small">
+				<p class="caption">
 					{#if app.mode === 'simple'}
 						Ruach Studio's preset: dual guidance 2.4 / 1.6, 48 steps, new seeds every time.
 					{:else}
@@ -117,7 +155,12 @@
 			<RunPanel />
 			{#if app.takes.length}
 				<section class="takes" aria-label="Your takes">
-					<h2 class="section-title">Your takes</h2>
+					<div class="takes-head">
+						<h2 class="section-title">Your takes</h2>
+						<span class="count lcd" aria-hidden="true">
+							{String(app.takes.length).padStart(2, '0')}
+						</span>
+					</div>
 					{#each app.takes as take (take.id)}
 						<TakeCard {take} />
 					{/each}
@@ -125,22 +168,34 @@
 				<CompareTable />
 			{:else if !app.run}
 				<section class="panel empty">
-					<h2>How it works</h2>
+					<div class="mod-head">
+						<span class="idx">↳</span>
+						<h2>How it works</h2>
+					</div>
 					<ol>
 						<li>
-							<strong>The score.</strong> The music tower writes an ABC score of your song: key, meter,
-							tempo, sections, melody and chords.
+							<span class="num" aria-hidden="true">1</span>
+							<div>
+								<strong>The score.</strong> The music tower writes an ABC score of your song: key, meter,
+								tempo, sections, melody and chords.
+							</div>
 						</li>
 						<li>
-							<strong>The music tokens.</strong> Following the style, the lyrics and its score, it writes
-							25 semantic tokens per second.
+							<span class="num" aria-hidden="true">2</span>
+							<div>
+								<strong>The music tokens.</strong> Following the style, the lyrics and its score, it writes
+								25 semantic tokens per second.
+							</div>
 						</li>
 						<li>
-							<strong>The sound.</strong> The sound tower turns them into acoustic latents by flow matching,
-							and the decoder renders 48 kHz stereo.
+							<span class="num" aria-hidden="true">3</span>
+							<div>
+								<strong>The sound.</strong> The sound tower turns them into acoustic latents by flow matching,
+								and the decoder renders 48 kHz stereo.
+							</div>
 						</li>
 					</ol>
-					<p class="faint">
+					<p class="faint note">
 						Everything runs in this tab on WebGPU. The weights (3–5 GB) download from Hugging Face
 						on first use and stay cached. A GPU with 8 GB or more and a recent Chrome, Edge or
 						Safari work best.
@@ -150,7 +205,7 @@
 		</div>
 	</main>
 
-	<footer class="faint">
+	<footer>
 		<p>
 			Models: <a href="https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B">YuE2-RS-FTW-4.6B</a> by
 			Ruach Studio (CC BY-NC-SA 4.0) and <a href="https://huggingface.co/m-a-p/YuE2-3B">YuE2-3B</a>
@@ -166,133 +221,446 @@
 
 <style>
 	.page {
-		max-width: 1320px;
+		max-width: 1380px;
 		margin: 0 auto;
-		padding: 20px 20px 40px;
+		padding: 18px 28px 48px;
 		display: grid;
-		gap: 18px;
+		gap: 22px;
 	}
+
+	/* ---------- top bar ---------- */
 	.top {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
-		gap: 16px;
+		gap: 14px;
 		flex-wrap: wrap;
 	}
 	.brand {
 		display: flex;
-		gap: 12px;
 		align-items: center;
+		gap: 11px;
 	}
-	.logo {
-		width: 42px;
-		height: 42px;
-		display: grid;
-		place-items: center;
-		border-radius: 12px;
-		font-size: 1.4rem;
-		color: var(--accent-ink);
-		background: linear-gradient(135deg, var(--accent-2), var(--accent));
+	.mark {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		width: 38px;
+		height: 38px;
+		padding: 0 8px;
+		border-radius: 11px;
+		background: #000;
+		border: 1px solid var(--line-2);
 	}
-	h1 {
-		font-size: 1.35rem;
-		font-weight: 750;
+	.mark i {
+		flex: 1;
+		border-radius: 3px;
+		background: var(--signal);
 	}
-	.tag {
-		margin: 2px 0 0;
-		font-size: 0.85rem;
+	.mark i:nth-child(1) {
+		height: 40%;
 	}
-	.right {
+	.mark i:nth-child(2) {
+		height: 72%;
+	}
+	.mark i:nth-child(3) {
+		height: 54%;
+	}
+	.mark i:nth-child(4) {
+		height: 88%;
+	}
+	.wordmark {
+		font-family: var(--display);
+		font-weight: 800;
+		font-size: 1.32rem;
+		letter-spacing: -0.03em;
+	}
+	.where {
+		font-size: 0.72rem;
+		color: var(--faint);
+		letter-spacing: 0.06em;
+		padding-top: 3px;
+	}
+	.controls {
+		display: flex;
+		align-items: center;
 		gap: 12px;
 	}
 	.gpu {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
 		max-width: 280px;
+		padding: 5px 12px;
+		border-radius: 999px;
+		border: 1px solid var(--line-2);
+		background: var(--bg-2);
+		font-size: 0.72rem;
+		color: var(--muted);
+	}
+	.gpu-text {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		color: var(--ok);
-		border-color: rgba(111, 210, 154, 0.4);
 	}
 	.gpu.bad {
 		color: var(--err);
-		border-color: rgba(255, 107, 122, 0.4);
+		border-color: rgba(255, 111, 111, 0.35);
 	}
+
+	/* the mode switch: a two-way hardware toggle */
 	.modes {
-		display: flex;
-		background: var(--panel);
-		border: 1px solid var(--line-2);
+		position: relative;
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		padding: 4px;
 		border-radius: 999px;
-		padding: 3px;
+		background: var(--bg-2);
+		border: 1px solid var(--line-2);
+		box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.5);
+	}
+	.thumb {
+		position: absolute;
+		top: 4px;
+		bottom: 4px;
+		left: 4px;
+		width: calc(50% - 4px);
+		border-radius: 999px;
+		background: linear-gradient(180deg, #e4ff6e, var(--signal) 50%, var(--signal-2));
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.5),
+			0 4px 14px -4px rgba(214, 255, 60, 0.6);
+		transition: transform 0.35s var(--ease-out);
+	}
+	.thumb.right {
+		transform: translateX(100%);
 	}
 	.modes button {
+		position: relative;
+		z-index: 1;
 		border: none;
 		border-radius: 999px;
 		background: transparent;
+		box-shadow: none;
 		color: var(--muted);
-		padding: 5px 16px;
+		padding: 6px 18px;
+		font-size: 0.85rem;
+		min-width: 74px;
+		transition: color 0.25s;
 	}
-	.modes button.on {
-		background: var(--accent);
-		color: var(--accent-ink);
+	.modes button:hover:not(:disabled) {
+		background: transparent;
+		color: var(--text);
+	}
+	.modes button.on,
+	.modes button.on:hover:not(:disabled) {
+		color: var(--signal-ink);
 	}
 	.gh {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		padding: 7px 10px;
+		border-radius: 10px;
+		color: var(--muted);
 		font-size: 0.85rem;
+		text-decoration: none;
 	}
+	.gh:hover {
+		color: var(--text);
+		background: var(--panel-2);
+	}
+	.gh svg {
+		width: 17px;
+		height: 17px;
+	}
+
+	/* ---------- hero ---------- */
+	.hero {
+		position: relative;
+		padding: 26px 0 22px;
+		overflow: hidden;
+		isolation: isolate;
+	}
+	.hero-copy {
+		position: relative;
+		z-index: 1;
+		max-width: 920px;
+	}
+	.eyebrow {
+		display: inline-flex;
+		align-items: center;
+		gap: 10px;
+		font-size: 0.72rem;
+		letter-spacing: 0.16em;
+		text-transform: uppercase;
+		color: var(--muted);
+	}
+	h1 {
+		margin: 18px 0 0;
+		font-family: var(--display);
+		font-weight: 800;
+		font-size: clamp(2.3rem, 5.6vw, 4.6rem);
+		line-height: 0.98;
+		letter-spacing: -0.035em;
+		word-spacing: 0.08em;
+	}
+	h1 span {
+		display: block;
+		animation: rise 0.9s var(--ease-out) both;
+	}
+	.l2 {
+		color: var(--signal);
+		animation-delay: 0.08s;
+		text-shadow: 0 0 60px rgba(214, 255, 60, 0.25);
+	}
+	@keyframes rise {
+		from {
+			opacity: 0;
+			transform: translateY(0.35em);
+		}
+	}
+	.lede {
+		margin-top: 20px;
+		max-width: 560px;
+		font-size: 1.02rem;
+		line-height: 1.6;
+		color: var(--muted);
+	}
+	.skyline {
+		position: absolute;
+		z-index: 0;
+		right: -10px;
+		bottom: 0;
+		width: min(720px, 62%);
+		height: 78%;
+		opacity: 0.85;
+		mask-image: linear-gradient(90deg, transparent, #000 35%), linear-gradient(0deg, #000, #000);
+		mask-composite: intersect;
+		-webkit-mask-image: linear-gradient(90deg, transparent, #000 40%);
+	}
+
+	/* ---------- layout ---------- */
 	.grid {
 		display: grid;
-		grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-		gap: 18px;
+		grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+		gap: 22px;
 		align-items: start;
 	}
 	.col {
 		display: grid;
-		gap: 14px;
+		gap: 18px;
+		align-content: start;
 	}
-	.actionbar {
+	.right-col {
+		align-self: stretch;
+	}
+
+	/* ---------- the go button ---------- */
+	.dock {
 		display: grid;
-		gap: 6px;
+		gap: 10px;
+		padding: 14px;
+		border-radius: calc(var(--radius) + 4px);
+		border: 1px solid var(--line);
+		background: linear-gradient(180deg, #131316, #0d0d10);
+		box-shadow: var(--shadow-lift);
 	}
-	.actionbar.sticky {
+	.dock.sticky {
 		position: sticky;
-		bottom: 12px;
-		box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+		bottom: 14px;
+		z-index: 10;
+		background: rgba(14, 14, 17, 0.88);
+		backdrop-filter: blur(14px);
+		box-shadow:
+			0 -10px 40px -10px rgba(0, 0, 0, 0.8),
+			0 0 0 1px rgba(255, 255, 255, 0.03);
 	}
 	.go {
-		font-size: 1.05rem;
-		padding: 12px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 14px;
+		width: 100%;
+		min-height: 64px;
+		padding: 12px 20px;
+		border-radius: 16px;
+		font-family: var(--display);
+		font-size: 1.12rem;
+		font-weight: 700;
+		letter-spacing: -0.01em;
 	}
-	.small {
-		margin: 0;
-		font-size: 0.78rem;
+	.go-icon {
+		display: grid;
+		place-items: center;
+		width: 34px;
+		height: 34px;
+		border-radius: 50%;
+		background: var(--signal-ink);
+		color: var(--signal);
+		flex: none;
 	}
-	.section-title {
-		margin: 4px 2px 0;
+	.go:disabled .go-icon {
+		background: var(--line-2);
+		color: var(--faint);
 	}
+	.go-icon svg {
+		width: 17px;
+		height: 17px;
+		fill: currentColor;
+		margin-left: 2px;
+	}
+	.spinner {
+		width: 16px;
+		height: 16px;
+		border-radius: 50%;
+		border: 2px solid currentColor;
+		border-right-color: transparent;
+		animation: spin 0.8s linear infinite;
+	}
+	@keyframes spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+	.go-label {
+		text-align: left;
+	}
+	.caption {
+		font-size: 0.76rem;
+		color: var(--faint);
+		text-align: center;
+		padding: 0 8px 2px;
+	}
+
+	/* ---------- takes ---------- */
 	.takes {
 		display: grid;
-		gap: 12px;
+		gap: 16px;
+	}
+	.takes-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		padding: 8px 4px 0;
+	}
+	.section-title {
+		font-size: 1.25rem;
+		font-weight: 700;
+		letter-spacing: -0.02em;
+	}
+	.count {
+		font-size: 1.6rem;
+		color: var(--faint);
+	}
+
+	/* ---------- empty state ---------- */
+	.empty {
+		display: grid;
+		gap: 18px;
+		background:
+			radial-gradient(90% 70% at 100% 0%, rgba(120, 90, 255, 0.1), transparent 60%),
+			linear-gradient(180deg, #15151a, var(--panel));
+	}
+	@media (min-width: 1024px) {
+		.empty {
+			position: sticky;
+			top: 16px;
+		}
 	}
 	.empty ol {
-		padding-left: 20px;
+		list-style: none;
+		margin: 0;
+		padding: 0;
 		display: grid;
-		gap: 8px;
+		gap: 14px;
+	}
+	.empty li {
+		display: grid;
+		grid-template-columns: 44px 1fr;
+		gap: 14px;
+		align-items: start;
 		color: var(--muted);
 		font-size: 0.9rem;
+		line-height: 1.55;
+	}
+	.num {
+		display: grid;
+		place-items: center;
+		width: 44px;
+		height: 44px;
+		border-radius: 12px;
+		border: 1px solid var(--line-2);
+		background: var(--bg-2);
+		font-family: var(--display);
+		font-weight: 800;
+		font-size: 1.2rem;
+		color: var(--signal);
 	}
 	.empty strong {
 		color: var(--text);
 	}
-	footer {
-		font-size: 0.78rem;
-		border-top: 1px solid var(--line);
+	.note {
+		font-size: 0.8rem;
 		padding-top: 14px;
+		border-top: 1px solid var(--line);
+	}
+
+	footer {
+		font-size: 0.76rem;
+		color: var(--faint);
+		border-top: 1px solid var(--line);
+		padding-top: 18px;
+		margin-top: 10px;
+		max-width: 920px;
 	}
 	footer a {
 		color: var(--muted);
 	}
-	@media (max-width: 960px) {
+
+	@media (max-width: 1023px) {
 		.grid {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.right-col {
+			align-self: start;
+		}
+	}
+	@media (max-width: 720px) {
+		.page {
+			padding: 14px 14px 32px;
+			gap: 16px;
+		}
+		.hero {
+			padding: 20px 0 22px;
+		}
+		.skyline {
+			width: 100%;
+			height: 46%;
+			opacity: 0.55;
+		}
+		.lede {
+			font-size: 0.94rem;
+		}
+		.gh-text,
+		.where {
+			display: none;
+		}
+		.gpu {
+			max-width: 140px;
+		}
+	}
+	@media (max-width: 420px) {
+		.gpu {
+			display: none;
+		}
+		.modes button {
+			min-width: 0;
+			padding: 6px 14px;
+		}
+		.go {
+			font-size: 1rem;
+			min-height: 58px;
 		}
 	}
 </style>
