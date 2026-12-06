@@ -1,0 +1,29 @@
+{
+	"style": "English, indie folk, warm male vocal, acoustic guitar, cello, soft frame drum, 84 BPM",
+	"lyrics": "[Verse]\nI left the lamp burning by the open door\nThe wind came in and read the letters on the floor\n\n[Chorus]\nBreathe on me, breathe on me\nLike the morning on the sea\n",
+	"cot": "full",
+	"duration": 10,
+	"lm_seed": 42,
+	"seed": 42,
+	"steps": 32,
+	"cfg_scale": 1.0,
+	"abc_sampling": {
+		"temperature": 0.7,
+		"top_p": 0.9,
+		"top_k": 30,
+		"repetition_penalty": 1.005,
+		"penalty_window": 100,
+		"min_tokens": 32,
+		"max_tokens": 4096
+	},
+	"semantic_sampling": {
+		"temperature": 1.0,
+		"top_p": 0.95,
+		"top_k": 100,
+		"repetition_penalty": 1.2,
+		"penalty_window": 50,
+		"min_tokens": 200,
+		"max_tokens": 9000
+	},
+	"output_format": "wav16"
+}

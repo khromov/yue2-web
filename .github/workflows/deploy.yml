@@ -26,6 +26,8 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npx vitest --run
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
       - run: npm run build
         env:
           BASE_PATH: /${{ github.event.repository.name }}

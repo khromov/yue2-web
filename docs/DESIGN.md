@@ -1,0 +1,115 @@
+# Design: Night Session
+
+A studio console at midnight. The page is a dark graphite desk of hardware modules, and one
+acid-lime **signal** colour marks everything that is live: the LEDs, the go button, the part of a
+waveform that has played, the stage being worked on. A song takes minutes to make on a laptop GPU,
+so the interface should feel like an instrument doing real work, not a form waiting for a server.
+
+## Decisions
+
+**Colour.** Near-black surfaces (`#09090b` → `#222228`) with hairline borders and a faint inner
+highlight, like anodised faceplates. One signal colour, lime `#d6ff3c` (17:1 on the background),
+used sparingly so it always means "live" or "go". Colour beyond that comes from the takes
+themselves: each one gets generative cover art. Status colours (amber, coral) are reserved for
+warnings and errors. Every text colour is at least 4.5:1 on every surface
+(`--faint #8a8994` is the darkest, 5.0:1 on `--panel-2`).
+Inspired by the lime GENERATE key and black stage of
+[Higgsfield Audio](https://mobbin.com/screens/87ab0bf5-731d-474b-8084-c7943c407b8e?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
+and the dark, single-accent create page of
+[Suno](https://mobbin.com/screens/70399a73-5e51-4a54-9165-9494ab7cdfa3?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).
+
+**Type.** Four self-hosted faces (`@fontsource-variable/*`, latin subsets of about 116 KB in
+all, no font CDN), each with one job:
+
+- **Unbounded** (wide, heavy geometric) for the display voice: the hero, module titles, the go
+  button, the model sizes (`4.6B`). Poster-like, the way
+  [Suno's landing](https://mobbin.com/screens/062d091b-e4d3-4120-ab23-1e71401317f5?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
+  sets one huge line over the prompt.
+- **Geist** for everything you read.
+- **Geist Mono** for labels, data and section tags, uppercase and tracked for the console's
+  engraved labels, as in the `MODEL` plate of
+  [FLORA](https://mobbin.com/screens/08e9ad36-3602-45f8-b61c-fc7126ef1bac?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).
+- **Doto** (dot matrix) only for big LCD readouts: the run clock, the length fader, a take's
+  duration. Taken from the dot-matrix voice names of
+  [Higgsfield's voice picker](https://mobbin.com/screens/4a2d7c88-37f0-4bf7-b53c-6df66b836311?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).
+
+**Layout.** A hero band, then two columns: the composer on the left (numbered modules
+`01 Your song`, `02 Score & chords`, `03 Generation`, `Rig`, then the go dock) and the **stage**
+on the right (the run, then the takes). On wide screens the run panel sticks to the top while a
+song is being made, so progress stays in view from anywhere in the form; on one column it
+scrolls itself into view when a song starts. The song comes first and the rig (model, engine,
+weights) sits right above the button, the "what, then how, then go" order of Suno's stacked
+Lyrics / Styles / Create column.
+[Leonardo's settings column](https://mobbin.com/screens/93080b42-e2bc-4673-9141-502174ef84cc?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
+and [Krea's model cards](https://mobbin.com/screens/44f570d6-8df3-47a8-9808-08507687d42d?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
+shaped the rig: two model cartridges with a big parameter readout and an LED, a keyed engine
+selector, then the two file pickers and the download size.
+
+**The hero and the composer.** "Lyrics in. / A whole song out." in Unbounded, the second line
+lit, over a skyline of level bars, the equalizer backdrop of
+[Higgsfield](https://mobbin.com/screens/e0a255e4-3c79-4f44-b31d-acaf0d082a8d?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).
+The bars are still at rest and start to breathe while a run is live. In the composer, section
+tags are drum-machine **pads**, chords are keys you press (each shows its use count), the
+length is a lit **fader** with an LCD readout, and the style box keeps its training-data
+autocomplete with counts as lime badges, the way
+[Craft](https://mobbin.com/screens/8290c826-4173-4376-8172-a42f229d9824?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
+counts tags and
+[Contra](https://mobbin.com/screens/2cacff9c-4861-4e75-aaed-22f6c327336f?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
+drops suggestions under the field.
+The score is printed on cream **paper** lying on the dark desk: real notation reads best
+black on white, and it makes the score a physical object you are editing.
+
+**A running generation.** A cinematic panel, not a list: a status LED (`RENDERING`), the task
+in display type with the current stage (`5/9 Write the music tokens`), a large LCD clock, and a
+row of 72 level bars that light up left to right with the run's progress, the bars at the
+front edge jumping like a meter. Below it the stages form a **signal chain**: nodes joined by
+a wire that lights up as each stage finishes, the active one with its own thin meter and live
+numbers. From the step lists of
+[Chronicle](https://mobbin.com/screens/a86b7eff-7210-4fb7-8ae5-5a2caaa3b954?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
+(dark, one live step) and
+[Elicit](https://mobbin.com/screens/232b3136-ccbb-42e7-a45c-412ea436f330?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
+(steps with elapsed time). When the run is done the panel settles: the bars dim and shrink and
+the chain folds into "All 9 stages".
+
+**A finished take.** A track card: generative cover art, the title (the first sung line),
+the style line, a big round play key and a real **waveform**. The WAV is decoded with Web Audio
+(`OfflineAudioContext.decodeAudioData`, only when the card scrolls near the viewport, cached per
+take) and drawn on a canvas as mirrored bars; the played part is lime, hovering previews the
+seek point with a time tip, and clicking or dragging seeks. Follows the waveform rows of
+[SoundCloud](https://mobbin.com/screens/4eec3157-ac54-4f5c-92c6-6e9f815c8991?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp),
+the played-in-colour waveform of
+[SoundCloud's player](https://mobbin.com/screens/a8a13024-ecf7-493d-af07-7970ee15978b?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
+and the generation history cards of
+[ElevenLabs Music](https://mobbin.com/screens/81aa82cd-2491-42c0-881a-8341c4b98cd1?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).
+The cover art is generated from the take: its palette from the style and the music seed, its
+light and angle from the sound seed, so new takes of the same music are siblings with the same
+colours but never the same cover. A grain layer and faint record grooves finish it. From the
+gradient-orb covers of
+[ElevenLabs](https://mobbin.com/sites/sections/cd4ee36b-fbef-4a93-a2f9-e860f77039bb?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
+and the duration-on-artwork thumbnails of
+[Suno](https://mobbin.com/screens/2a5abfaf-8e98-4110-8796-b034b13f1983?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).
+Each card also takes a faint glow of its own cover colour.
+
+**Motion.** Few things move, and each movement means something: the hero lines rise in once,
+the mode toggle's lime thumb slides, the run's LEDs pulse and its bars play while work is
+happening, a new take arrives with a short rise. All of it stops under
+`prefers-reduced-motion`.
+
+## Accessibility
+
+- Focus is a 2 px lime ring (inputs get a lime border and glow) on every control.
+- The waveform is a `role="slider"` with `aria-valuetext` ("0:12 of 0:30"); arrow keys seek
+  ±5 s, Page Up/Down ±30 s, Home/End jump, Space plays or pauses. The play key names its take
+  ("Play “…”"). Where Web Audio is missing or a file will not decode, the browser's own
+  `<audio controls>` is shown instead.
+- Only the run's headline and current stage form the live region, not its ticking clock and
+  counters.
+- The decorative bars are `aria-hidden`; the text they stand beside carries the information.
+- Layout is checked at 360 px and 1440 px wide.
+
+## Files
+
+- `src/app.css`: tokens, module, control and button styles, LEDs, segmented keys, the fader.
+- `src/lib/ui/Bars.svelte`: the level-bar visualizer (hero and run).
+- `src/lib/ui/WavePlayer.svelte`, `src/lib/ui/peaks.ts`: the waveform player and its peaks.
+- `src/lib/ui/cover.ts`: generative cover art.

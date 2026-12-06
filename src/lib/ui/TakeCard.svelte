@@ -1,0 +1,378 @@
+<script lang="ts">
+	import { ENGINES } from '../engines';
+	import { MODELS, DECODERS } from '../yue2/models';
+	import { app } from './app.svelte';
+	import { coverStyle } from './cover';
+	import { formatDuration, formatMs, slug } from './format';
+	import { statsOf } from './stats';
+	import type { Take } from './takes-db';
+	import WavePlayer from './WavePlayer.svelte';
+
+	let { take }: { take: Take } = $props();
+
+	const title = $derived(app.titleOf(take.request));
+	const stats = $derived(statsOf(take));
+	const url = $derived(app.wavUrl(take));
+	const filename = $derived(`${slug(title)}-${take.lmSeed}-${take.seed}`);
+	const parent = $derived(take.parent ? app.takes.find((t) => t.id === take.parent) : undefined);
+	const cover = $derived(coverStyle(take.request.style, take.lmSeed, take.seed));
+	const made = $derived(
+		new Date(take.createdAt).toLocaleString(undefined, {
+			month: 'short',
+			day: 'numeric',
+			hour: '2-digit',
+			minute: '2-digit'
+		})
+	);
+
+	function downloadJson() {
+		const replay = {
+			model: take.selection,
+			...take.request,
+			abc: take.score,
+			lm_seed: take.lmSeed,
+			seed: take.seed,
+			semantic_tokens: take.tokens.join(',')
+		};
+		const blob = new Blob([JSON.stringify(replay, null, 2)], { type: 'application/json' });
+		const a = document.createElement('a');
+		a.href = URL.createObjectURL(blob);
+		a.download = `${filename}.json`;
+		a.click();
+		setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+	}
+</script>
+
+<article class="take" style={cover}>
+	<div class="art" aria-hidden="true">
+		<span class="grooves"></span>
+		<span class="len lcd">{formatDuration(take.seconds)}</span>
+	</div>
+
+	<header class="head">
+		<h3 class="title" {title}>{title}</h3>
+		<p class="style">{take.request.style || 'No style line'}</p>
+	</header>
+
+	<div class="player">
+		<WavePlayer id={take.id} src={url} blob={take.wav} seconds={take.seconds} {title} />
+	</div>
+
+	<div class="meta">
+		<span class="chip">{MODELS[take.selection.model].label}</span>
+		<span class="chip">
+			{ENGINES[take.selection.engine]?.label ?? take.selection.engine} · {take.selection.weights}
+		</span>
+		<span class="chip">{DECODERS[take.selection.decoder].label}</span>
+		<span class="chip mono" title="Music seed · sound seed">{take.lmSeed} · {take.seed}</span>
+		{#if take.truncated}<span class="chip warn" title="A stage hit its token budget">
+				cut at the limit
+			</span>{/if}
+		{#if parent}<span class="chip parent">new take of “{app.titleOf(parent.request)}”</span>{/if}
+	</div>
+
+	<div class="actions">
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a blob: download, not a route -->
+		<a class="button small" href={url} download={`${filename}.wav`}>
+			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+				<path
+					d="M8 2v8.2m0 0L4.8 7M8 10.2 11.2 7M3 13.5h10"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.6"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				/>
+			</svg>
+			Download WAV
+		</a>
+		<button
+			type="button"
+			class="small"
+			disabled={app.busy}
+			onclick={() => app.generate(take)}
+			title="Same music, new sound seed"
+		>
+			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+				<path
+					d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v2.8h-2.8"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.6"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				/>
+			</svg>
+			New take
+		</button>
+		<button type="button" class="ghost small" onclick={() => app.reuse(take)}>
+			Edit &amp; reuse
+		</button>
+		<button type="button" class="ghost small" onclick={downloadJson}>Replay JSON</button>
+		<button type="button" class="ghost small danger delete" onclick={() => app.removeTake(take.id)}>
+			Delete
+		</button>
+	</div>
+
+	<details class="more">
+		<summary class="disclose">Details</summary>
+		<dl class="stats">
+			<dt>Made</dt>
+			<dd>{made}</dd>
+			<dt>Made in</dt>
+			<dd>{formatDuration(stats.totalSec)} ({stats.realtime.toFixed(1)}× the song's length)</dd>
+			{#if stats.scoreTokS}<dt>Score</dt>
+				<dd>{take.timings.score?.units} tokens at {stats.scoreTokS.toFixed(1)} tok/s</dd>{/if}
+			{#if stats.musicMsPerStep}<dt>Music tokens</dt>
+				<dd>
+					{take.timings.music?.units} tokens, {stats.musicMsPerStep.toFixed(1)} ms/step over {stats.musicStreams}
+					stream{stats.musicStreams > 1 ? 's' : ''}
+				</dd>{/if}
+			{#if stats.prefillTokS}<dt>Prefill</dt>
+				<dd>{stats.prefillTokS.toFixed(0)} tok/s</dd>{/if}
+			{#if stats.soundSecPerEval}<dt>Sound</dt>
+				<dd>
+					{take.timings.sound?.units} evaluations, {formatMs(stats.soundSecPerEval * 1000)} each ({take
+						.request.solver}, {take.request.steps} steps)
+				</dd>{/if}
+			{#if stats.decodeSecPerMin}<dt>Decoder</dt>
+				<dd>{stats.decodeSecPerMin.toFixed(1)} s per minute of audio</dd>{/if}
+			<dt>Guidance</dt>
+			<dd>
+				{take.request.cfgScale}{take.request.cfgLyrics !== null
+					? ` / lyrics ${take.request.cfgLyrics}`
+					: ''}
+			</dd>
+		</dl>
+		{#if take.score}
+			<pre class="mono score">{take.score}</pre>
+		{/if}
+		{#if take.request.lyrics}
+			<pre class="mono lyrics">{take.request.lyrics}</pre>
+		{/if}
+	</details>
+</article>
+
+<style>
+	.take {
+		position: relative;
+		display: grid;
+		grid-template-columns: 116px minmax(0, 1fr);
+		grid-template-areas:
+			'art head'
+			'art player'
+			'meta meta'
+			'actions actions'
+			'more more';
+		column-gap: 18px;
+		row-gap: 12px;
+		padding: 18px;
+		border-radius: var(--radius);
+		border: 1px solid var(--line);
+		background:
+			radial-gradient(
+				420px 180px at 0% 0%,
+				color-mix(in srgb, var(--c1) 16%, transparent),
+				transparent 70%
+			),
+			linear-gradient(180deg, #15151a, var(--panel));
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.045),
+			var(--shadow-lift);
+		animation: arrive 0.6s var(--ease-out) both;
+	}
+	@keyframes arrive {
+		from {
+			opacity: 0;
+			transform: translateY(14px) scale(0.985);
+		}
+	}
+
+	/* generative cover: palette from the music, light from the sound seed */
+	.art {
+		grid-area: art;
+		position: relative;
+		align-self: start;
+		aspect-ratio: 1;
+		border-radius: 14px;
+		overflow: hidden;
+		background:
+			radial-gradient(circle at var(--x) var(--y), var(--c1), transparent 58%),
+			radial-gradient(
+				circle at calc(100% - var(--y)) calc(100% - var(--x)),
+				var(--c2),
+				transparent 62%
+			),
+			conic-gradient(from var(--a), var(--c3), var(--c2), var(--c1), var(--c3));
+		box-shadow:
+			inset 0 0 0 1px rgba(255, 255, 255, 0.14),
+			0 14px 30px -14px color-mix(in srgb, var(--c2) 70%, transparent);
+	}
+	.art::before {
+		/* film grain */
+		content: '';
+		position: absolute;
+		inset: 0;
+		opacity: 0.4;
+		mix-blend-mode: overlay;
+		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
+	}
+	.grooves {
+		/* a record's grooves, barely there */
+		position: absolute;
+		inset: 0;
+		background: repeating-radial-gradient(
+			circle at 50% 50%,
+			rgba(0, 0, 0, 0.1) 0 1px,
+			transparent 1px 5px
+		);
+		mask-image: radial-gradient(circle at 50% 50%, #000 0 64%, transparent 65%);
+	}
+	.len {
+		position: absolute;
+		left: 7px;
+		bottom: 7px;
+		padding: 3px 7px 2px;
+		border-radius: 7px;
+		background: rgba(9, 9, 11, 0.72);
+		backdrop-filter: blur(6px);
+		color: var(--text);
+		font-size: 0.9rem;
+		line-height: 1.1;
+	}
+
+	.head {
+		grid-area: head;
+		min-width: 0;
+		align-self: end;
+	}
+	.title {
+		font-family: var(--sans);
+		text-transform: none;
+		letter-spacing: -0.01em;
+		font-size: 1.12rem;
+		font-weight: 650;
+		color: var(--text);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.style {
+		margin: 3px 0 0;
+		font-size: 0.8rem;
+		color: var(--faint);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.player {
+		grid-area: player;
+		min-width: 0;
+		align-self: end;
+	}
+
+	.meta {
+		grid-area: meta;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		padding-top: 12px;
+		border-top: 1px solid var(--line);
+	}
+	.meta .chip {
+		font-size: 0.72rem;
+		padding: 2px 9px;
+	}
+	.warn {
+		color: var(--warn);
+		border-color: rgba(255, 203, 92, 0.45);
+	}
+	.parent {
+		color: var(--text);
+		border-color: color-mix(in srgb, var(--c1) 55%, transparent);
+	}
+
+	.actions {
+		grid-area: actions;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		align-items: center;
+	}
+	.delete {
+		margin-left: auto;
+	}
+
+	.more {
+		grid-area: more;
+	}
+	summary {
+		font-size: 0.8rem;
+		color: var(--faint);
+		width: max-content;
+	}
+	summary:hover {
+		color: var(--text);
+	}
+	.stats {
+		display: grid;
+		grid-template-columns: max-content 1fr;
+		gap: 5px 16px;
+		margin: 12px 0;
+		font-size: 0.82rem;
+	}
+	dt {
+		color: var(--faint);
+		font-family: var(--mono);
+		font-size: 0.72rem;
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
+		padding-top: 2px;
+	}
+	dd {
+		margin: 0;
+		color: var(--muted);
+	}
+	pre {
+		margin: 8px 0 0;
+		background: var(--bg-2);
+		border: 1px solid var(--line);
+		border-radius: var(--radius-s);
+		padding: 12px;
+		font-size: 0.74rem;
+		line-height: 1.55;
+		color: var(--muted);
+		max-height: 200px;
+		overflow: auto;
+		white-space: pre-wrap;
+	}
+
+	@media (max-width: 520px) {
+		.take {
+			grid-template-columns: 64px minmax(0, 1fr);
+			grid-template-areas:
+				'art head'
+				'player player'
+				'meta meta'
+				'actions actions'
+				'more more';
+			column-gap: 14px;
+			padding: 14px;
+		}
+		.art {
+			border-radius: 11px;
+		}
+		.len {
+			display: none;
+		}
+		.head {
+			align-self: center;
+		}
+		.title {
+			font-size: 1rem;
+		}
+		.delete {
+			margin-left: 0;
+		}
+	}
+</style>

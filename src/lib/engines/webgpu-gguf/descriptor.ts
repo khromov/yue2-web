@@ -1,6 +1,9 @@
 import type { BackendDescriptor } from '../../yue2/backend';
 import { GGUF, GGUF_DECODERS } from '../../yue2/models';
 
+// GPU memory below is what the engine allocates for the weights of one tower (the pipeline holds
+// one tower at a time), measured on Apple M3 / Chrome; the KV cache comes on top: 112 KiB per
+// row and stream for 28 layers, 152 KiB for 38 (F16).
 export const descriptor: BackendDescriptor = {
 	id: 'webgpu-gguf',
 	label: 'WebGPU · GGUF',
@@ -12,14 +15,14 @@ export const descriptor: BackendDescriptor = {
 				id: 'Q6_K',
 				label: 'Q6_K',
 				bytes: GGUF['ftw-4.6b'].Q6_K.size,
-				note: 'official quant, 8–12 GB GPUs',
+				note: 'official quant, up to 2.2 GB of weights on the GPU per tower; validated against yue2.cpp',
 				default: true
 			},
 			{
 				id: 'Q8_0',
 				label: 'Q8_0',
 				bytes: GGUF['ftw-4.6b'].Q8_0.size,
-				note: 'official quant, recommended by the authors, 12 GB+'
+				note: 'recommended by the authors, up to 3.0 GB per tower; Q8_0 path validated on synthetic tensors only'
 			}
 		],
 		'yue2-3b': [
@@ -27,10 +30,15 @@ export const descriptor: BackendDescriptor = {
 				id: 'Q6_K',
 				label: 'Q6_K',
 				bytes: GGUF['yue2-3b'].Q6_K.size,
-				note: 'Serveurperso GGUF',
+				note: 'Serveurperso GGUF, up to 1.8 GB of weights on the GPU per tower; validated against yue2.cpp',
 				default: true
 			},
-			{ id: 'Q8_0', label: 'Q8_0', bytes: GGUF['yue2-3b'].Q8_0.size, note: 'Serveurperso GGUF' }
+			{
+				id: 'Q8_0',
+				label: 'Q8_0',
+				bytes: GGUF['yue2-3b'].Q8_0.size,
+				note: 'Serveurperso GGUF, up to 2.4 GB per tower; Q8_0 path validated on synthetic tensors only'
+			}
 		]
 	},
 	decoders: [
@@ -38,13 +46,14 @@ export const descriptor: BackendDescriptor = {
 			id: 'map-vae',
 			label: 'YuE2-Vae (m-a-p)',
 			bytes: GGUF_DECODERS['map-vae'].size,
+			note: 'float32, ~0.25 GB of weights + ~0.55 GB of tile buffers',
 			default: true
 		},
 		{
 			id: 'rs-x3-v1',
 			label: 'VAE RS x3 v1',
 			bytes: GGUF_DECODERS['rs-x3-v1'].size,
-			note: 'Ruach Studio default'
+			note: 'Ruach Studio default; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers'
 		}
 	],
 	create: async () => {
