@@ -156,9 +156,12 @@ class OnnxBackend implements YuE2Backend {
 			}
 			return out;
 		} catch (e) {
-			throw new Error(`Could not read ${f.repo}/${path}: ${e instanceof Error ? e.message : e}`, {
-				cause: e
-			});
+			throw new Error(
+				`Could not read ${f.repo}/${path}: ${e instanceof Error ? e.message : String(e)}`,
+				{
+					cause: e
+				}
+			);
 		}
 	}
 
