@@ -17,7 +17,7 @@ dependencies = [
 # The PyTorch references (modeling_yue2.py, modeling_vae.py, yue2_vae_rs.py), for validation only
 reference = [
     "torch>=2.6",
-    "transformers>=4.57,<5",
+    "transformers>=4.57,<6",
     "einops",
 ]
 
