@@ -9,6 +9,8 @@ import {
 	ATTN_COMBINE,
 	ATTN_DECODE,
 	ATTN_FLASH,
+	GEMM_SHAPE,
+	type GemmShape,
 	QKNORM_ROPE,
 	RMSNORM,
 	SILU,
@@ -425,9 +427,8 @@ export class Backbone {
 		const r1 = r0 + (o.rows ?? w.N);
 		const flags = (o.bias ? 1 : 0) | (o.acc ? 2 : 0);
 		const gemv = M <= GEMV_MAX;
-		const code = gemv
-			? gemvKernel(w.fmt, M, this.useSubgroups)
-			: gemmKernel(w.fmt);
+		const sh = this.gemmShape;
+		const code = gemv ? gemvKernel(w.fmt, M, this.useSubgroups) : gemmKernel(w.fmt, sh);
 		for (const part of w.parts) {
 			const a = Math.max(r0, part.row0);
 			const b = Math.min(r1, part.row0 + part.rows);
@@ -440,10 +441,13 @@ export class Backbone {
 				const gx = Math.min(wgs, 32768);
 				this.gpu.dispatch(code, bufs, params, [gx, Math.ceil(wgs / gx)], `gemv.${w.fmt}`);
 			} else {
-				this.gpu.dispatch(code, bufs, params, [Math.ceil(N / 64), Math.ceil(M / 64)], `gemm.${w.fmt}`);
+				this.gpu.dispatch(code, bufs, params, [Math.ceil(N / sh.BN), Math.ceil(M / sh.BM)], `gemm.${w.fmt}`);
 			}
 		}
 	}
+
+	/** Tile shape of the GEMM kernel (overridable for tuning). */
+	gemmShape: GemmShape = GEMM_SHAPE;
 
 	get useSubgroups() {
 		const i = this.gpu.info;

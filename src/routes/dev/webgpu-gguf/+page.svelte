@@ -4,8 +4,8 @@
 	// `ref` defaults to <models>/_webgpu-gguf-ref (tools/webgpu-gguf/make-reference.mjs).
 	// Results land in window.__wg ({ done, error, results, log }) for tools/webgpu-gguf/run-validate.mjs.
 	import { onMount } from 'svelte';
-	import type { DecoderId, ModelFamily } from '#lib/yue2/backend';
-	import { getModelBaseOverride } from '#lib/yue2/models';
+	import type { DecoderId, ModelFamily } from '../../../lib/yue2/backend';
+	import { getModelBaseOverride } from '../../../lib/yue2/models';
 
 	let lines = $state<string[]>([]);
 	let status = $state('idle');
@@ -30,8 +30,8 @@
 		};
 		status = 'running';
 		try {
-			const v = await import('#lib/engines/webgpu-gguf/validate');
-			const { WebGpuGgufBackend } = await import('#lib/engines/webgpu-gguf/engine');
+			const v = await import('../../../lib/engines/webgpu-gguf/validate');
+			const { WebGpuGgufBackend } = await import('../../../lib/engines/webgpu-gguf/engine');
 			const b = new WebGpuGgufBackend();
 			const info = await b.init();
 			log(`adapter ${info.adapter}; f16 ${b.gpu.info.f16}; subgroups ${b.gpu.info.subgroups} (${b.gpu.info.subgroupMin}-${b.gpu.info.subgroupMax})`);
@@ -45,6 +45,9 @@
 				else if (r === 'rs')
 					for (const d of decoders) results[`rs-${d}`] = await v.validateRS(b, ref, d, log);
 				else if (r === 'kernels') results.kernels = await v.debugKernels(b, model, quant, log);
+				else if (r === 'bench-gemm') results.benchGemm = await v.benchGemm(b, log);
+				else if (r === 'tune-gemm')
+					results.tuneGemm = await v.benchGemm(b, log, undefined, JSON.parse(q.get('tiles') ?? '[]'));
 				else if (r === 'bench-ar') results.benchAR = await v.benchAR(b, model, quant, log);
 				else if (r === 'bench-nar')
 					results.benchNAR = await v.benchNAR(b, model, quant, narT, prefix, log);

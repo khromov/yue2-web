@@ -108,6 +108,19 @@ export async function validateLM(b: WebGpuGgufBackend, ref: string, model: Model
 		const m = compare(win.subarray(i * rows, (i + 1) * rows), got.subarray(i * V + row0, i * V + row0 + rows));
 		out[`window-${i} vs full`] = m;
 	}
+	// kvConfigure keeps the surviving sets' rows: step a copy of set 0 before resizing, then set 0
+	// itself after shrinking to one set and after growing again; all three must be identical.
+	const L0 = b.kvLength(0);
+	await b.kvCopy(0, 1);
+	const tok = Int32Array.of(160001);
+	const before = await b.arForwardBatch(tok, Int32Array.of(1), row0, rows);
+	await b.kvConfigure(1, 2048);
+	const shrunk = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
+	await b.kvConfigure(3, 4096);
+	b.kvTrim(0, L0);
+	const grown = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
+	out['kv resize: shrink keeps rows'] = compare(shrunk, before);
+	out['kv resize: grow keeps rows'] = compare(grown, before);
 	for (const [k, m] of Object.entries(out)) log(`  ${k}: ${fmt(m)}`);
 	return out;
 }
@@ -350,6 +363,61 @@ export async function debugKernels(b: WebGpuGgufBackend, model: ModelFamily, qua
 		}
 	}
 	for (const [k, m] of Object.entries(out)) log(`  ${k}: ${fmt(m)}`);
+	return out;
+}
+
+/** GFLOPS of the matrix kernels on synthetic weights (no model needed). */
+export async function benchGemm(
+	b: WebGpuGgufBackend,
+	log: Log,
+	shapes = [[1024, 2048, 4096], [16, 2048, 4096], [1, 2048, 12288], [3, 2048, 12288]],
+	tiles?: import('./kernels').GemmShape[]
+) {
+	if (tiles) {
+		const out: Record<string, number> = {};
+		for (const t of tiles) {
+			b.lm.gemmShape = t;
+			log(`tile ${JSON.stringify(t)}`);
+			Object.assign(out, await benchGemm(b, log, [[1024, 2048, 4096]]));
+		}
+		return out;
+	}
+	const { rowWords } = await import('./kernels');
+	const gpu = b.gpu;
+	const lm = b.lm;
+	const out: Record<string, number> = {};
+	for (const fmt of ['q6k', 'q8', 'f32'] as const) {
+		for (const [M, K, N] of shapes) {
+			const rw = rowWords(fmt, K);
+			const wb = gpu.buffer(N * rw * 4, 'bench.w');
+			// plausible bits: small scales, random quants
+			const words = new Uint32Array(N * rw);
+			for (let i = 0; i < words.length; i++) words[i] = (Math.random() * 2 ** 32) >>> 0;
+			if (fmt === 'q6k') for (let i = 52; i < words.length; i += 53) words[i] = 0x3a800000; // d = 2^-10
+			if (fmt === 'q8') for (let i = 8; i < words.length; i += 9) words[i] = 0x3a800000;
+			if (fmt === 'f32') for (let i = 0; i < words.length; i++) words[i] = 0x3c000000 + (words[i] & 0xffff);
+			gpu.write(wb, 0, words);
+			const w = { fmt, K, N, rw, parts: [{ buf: wb, row0: 0, rows: N }] };
+			const x = lm.buf('bench.x', M * K * 4);
+			const y = lm.buf('bench.y', M * N * 4);
+			lm.mm(w, x, 0, K, M, y, 0, N);
+			await gpu.sync();
+			// minimum over trials: the GPU is shared with the desktop and other jobs
+			const reps = M >= 256 ? 4 : 40;
+			let ms = Infinity;
+			for (let trial = 0; trial < 5; trial++) {
+				const t0 = performance.now();
+				for (let r = 0; r < reps; r++) lm.mm(w, x, 0, K, M, y, 0, N);
+				await gpu.sync();
+				ms = Math.min(ms, (performance.now() - t0) / reps);
+			}
+			const gflops = (2 * M * K * N) / ms / 1e6;
+			const gbs = (N * rw * 4) / ms / 1e6;
+			out[`${fmt} M=${M} K=${K} N=${N}`] = +ms.toFixed(3);
+			log(`  ${fmt} M=${M} K=${K} N=${N}: ${ms.toFixed(3)} ms, ${gflops.toFixed(0)} GFLOPS, weights ${gbs.toFixed(0)} GB/s`);
+			gpu.free(wb);
+		}
+	}
 	return out;
 }
 
