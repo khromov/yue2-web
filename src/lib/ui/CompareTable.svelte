@@ -1,0 +1,90 @@
+<script lang="ts">
+	import { ENGINES } from '../engines';
+	import { MODELS } from '../yue2/models';
+	import { app } from './app.svelte';
+	import { formatDuration, formatMs } from './format';
+	import { statsOf } from './stats';
+
+	const rows = $derived(app.takes.map((t) => ({ t, s: statsOf(t) })));
+	const fmt = (v: number | undefined, digits = 1) => (v === undefined ? '–' : v.toFixed(digits));
+</script>
+
+{#if rows.length > 1}
+	<details class="panel compare">
+		<summary><h2>Compare runs ▸</h2></summary>
+		<p class="faint note">
+			Speed of every take on this device, so the two engines and the quantizations can be compared.
+			Runs with the same settings compare best.
+		</p>
+		<div class="scroll">
+			<table>
+				<thead>
+					<tr>
+						<th>Take</th>
+						<th>Engine</th>
+						<th>Model</th>
+						<th>Length</th>
+						<th title="Score tokens per second">Score tok/s</th>
+						<th title="Milliseconds per music-token step (all guidance streams)">Music ms/step</th>
+						<th title="Prefill tokens per second">Prefill tok/s</th>
+						<th title="Seconds per evaluation of the sound tower">Sound /eval</th>
+						<th title="Decoder seconds per minute of audio">VAE s/min</th>
+						<th>Total</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each rows as { t, s } (t.id)}
+						<tr>
+							<td class="name">{app.titleOf(t.request)}</td>
+							<td>{ENGINES[t.selection.engine]?.label ?? t.selection.engine}</td>
+							<td>{MODELS[t.selection.model].params} · {t.selection.weights}</td>
+							<td class="mono">{formatDuration(t.seconds)}</td>
+							<td class="mono">{fmt(s.scoreTokS)}</td>
+							<td class="mono">
+								{fmt(s.musicMsPerStep)} <span class="faint">×{s.musicStreams}</span>
+							</td>
+							<td class="mono">{fmt(s.prefillTokS, 0)}</td>
+							<td class="mono">{s.soundSecPerEval ? formatMs(s.soundSecPerEval * 1000) : '–'}</td>
+							<td class="mono">{fmt(s.decodeSecPerMin)}</td>
+							<td class="mono">{formatDuration(s.totalSec)}</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+	</details>
+{/if}
+
+<style>
+	.compare summary h2 {
+		display: inline;
+	}
+	.note {
+		font-size: 0.8rem;
+		margin: 8px 0;
+	}
+	.scroll {
+		overflow-x: auto;
+	}
+	table {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: 0.8rem;
+	}
+	th,
+	td {
+		text-align: left;
+		padding: 6px 10px 6px 0;
+		border-bottom: 1px solid var(--line);
+		white-space: nowrap;
+	}
+	th {
+		color: var(--muted);
+		font-weight: 600;
+	}
+	.name {
+		max-width: 180px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+</style>

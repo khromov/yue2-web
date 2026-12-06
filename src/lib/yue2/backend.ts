@@ -5,7 +5,7 @@
 //
 // Full semantics, with pointers into yue2.cpp: docs/ENGINE_CONTRACT.md
 
-export type BackendId = 'webgpu-gguf' | 'onnx-webgpu';
+export type BackendId = 'webgpu-gguf' | 'onnx-webgpu' | 'mock';
 
 /** Logical model, independent of the engine's file format. */
 export type ModelFamily = 'ftw-4.6b' | 'yue2-3b';
