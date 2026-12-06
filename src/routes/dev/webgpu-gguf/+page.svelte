@@ -157,7 +157,11 @@
 					}
 				} else if (r === 'kernels') results.kernels = await v.debugKernels(b, model, quant, log);
 				else if (r === 'formats') results.formats = await v.validateFormats(b, log);
-				else if (r === 'bench-gemm') results.benchGemm = await v.benchGemm(b, log);
+				else if (r === 'robust') {
+					// last: it destroys the device
+					results.robust = await v.validateRobust(bk, model, quant, log);
+					break;
+				} else if (r === 'bench-gemm') results.benchGemm = await v.benchGemm(b, log);
 				else if (r.startsWith('bench-gemv')) {
 					// bench-gemv-<unroll>-<lanes>
 					const { GEMV_TUNE } = await import('../../../lib/engines/webgpu-gguf/kernels');

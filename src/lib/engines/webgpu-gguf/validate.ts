@@ -389,6 +389,98 @@ export async function benchVAE(
 	return r;
 }
 
+// ---------------------------------------------------------------------------------- robustness
+
+/**
+ * Error paths on a real device: an aborted load frees everything, bad inputs are refused and
+ * leave the engine usable, an impossible cache shape keeps the old cache, a lost device reports
+ * itself and disposes cleanly. Returns check name -> passed (and logs details). Destroys `b`.
+ */
+export async function validateRobust(
+	b: WebGpuGgufBackend,
+	model: ModelFamily,
+	quant: string,
+	log: Log
+) {
+	const out: Record<string, boolean> = {};
+	const ok = (k: string, v: boolean, detail = '') => {
+		out[k] = v;
+		log(`  ${v ? 'ok  ' : 'FAIL'} ${k}${detail ? ` (${detail})` : ''}`);
+	};
+	const rejects = async (f: () => Promise<unknown>) => {
+		try {
+			await f();
+			return '';
+		} catch (e) {
+			return e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+		}
+	};
+	// 1. abort a load half way: AbortError, nothing left allocated, a later load works
+	const before = b.gpu.bytes;
+	const ac = new AbortController();
+	const t = setTimeout(() => ac.abort(), 400);
+	const err = await rejects(() => b.loadAR(model, quant, undefined, ac.signal));
+	clearTimeout(t);
+	ok('aborted load rejects with AbortError', err.startsWith('AbortError'), err);
+	ok(
+		'aborted load frees what it uploaded',
+		b.gpu.bytes === before,
+		`${b.gpu.bytes - before} bytes left`
+	);
+	await b.loadAR(model, quant);
+	const { row0, rows } = PHASES.semantic;
+	await b.kvConfigure(2, 256);
+	b.kvTrim(0, 0);
+	const ids = Int32Array.from({ length: 20 }, (_, i) => 1000 + i);
+	await b.arForward(0, ids, row0, rows);
+	await b.kvCopy(0, 1);
+	const ref = await b.arForwardBatch(Int32Array.of(160000), Int32Array.of(1), row0, rows);
+	b.kvTrim(1, 20);
+	// 2. bad inputs are refused, the engine stays usable and exact
+	const bad: [string, () => Promise<unknown>][] = [
+		[
+			'duplicate sets',
+			() => b.arForwardBatch(Int32Array.of(1, 1), Int32Array.of(0, 0), row0, rows)
+		],
+		['set out of range', () => b.arForwardBatch(Int32Array.of(1), Int32Array.of(5), row0, rows)],
+		['negative set', () => b.arForward(-1, ids, row0, rows)],
+		[
+			'token count != set count',
+			() => b.arForwardBatch(Int32Array.of(1, 2), Int32Array.of(0), row0, rows)
+		],
+		['token outside the vocabulary', () => b.arForward(0, Int32Array.of(999999), row0, rows)],
+		['kvCopy out of range', () => b.kvCopy(0, 7)],
+		['logit window outside the vocabulary', () => b.arForward(0, ids, 184000, 1000)]
+	];
+	for (const [k, f] of bad) ok(`refuses ${k}`, (await rejects(f)) !== '');
+	ok('kvTrim refuses a negative set', (await rejects(async () => b.kvTrim(-1, 0))) !== '');
+	const again = await b.arForwardBatch(Int32Array.of(160000), Int32Array.of(1), row0, rows);
+	ok('still exact after refused calls', compare(again, ref).maxAbs === 0);
+	// 3. an impossible cache shape is refused and the cache is kept as it was
+	b.kvTrim(1, 20);
+	const huge = Math.ceil(b.gpu.maxBinding / (8 * 128 * 2)) + 256;
+	ok(
+		'refuses a cache past the binding limit',
+		(await rejects(() => b.kvConfigure(1, huge))) !== ''
+	);
+	const kept = await b.arForwardBatch(Int32Array.of(160000), Int32Array.of(1), row0, rows);
+	ok(
+		'cache intact after a refused resize',
+		compare(kept, ref).maxAbs === 0 && b.kvLength(0) === 20
+	);
+	// 4. a lost device reports itself and disposes cleanly
+	b.gpu.device.destroy();
+	await new Promise((r) => setTimeout(r, 200));
+	ok('lost device sets `lost`', b.lost === true);
+	ok(
+		'calls on a lost device reject',
+		(await rejects(() => b.arForward(0, ids, row0, rows))) !== ''
+	);
+	ok('dispose() on a lost device resolves', (await rejects(() => b.dispose())) === '');
+	ok('dispose() twice resolves', (await rejects(() => b.dispose())) === '');
+	return out;
+}
+
 // ---------------------------------------------------------------------------------- debugging
 
 /** GPU dequant (embedding gather) and matrix kernels against the CPU reference on real tensors. */

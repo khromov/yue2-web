@@ -98,3 +98,11 @@ test('a device with 24 KiB of workgroup memory (f16x32 attention, small tiles) m
 	for (const [k, m] of Object.entries(r.nar)) expect(m.cos, k).toBeGreaterThan(0.9999);
 	for (const [k, m] of Object.entries(r['rs-map-vae'])) expect(m.maxAbs, k).toBeLessThan(1e-4);
 });
+
+test('aborted loads, refused inputs, refused cache shapes and a lost device leave a sane engine', async ({
+	page
+}) => {
+	test.skip(!(await mirrorUp()), `no model mirror at ${MODELS}`);
+	const r = (await run(page, 'robust')) as unknown as { robust: Record<string, boolean> };
+	for (const [k, v] of Object.entries(r.robust)) expect(v, k).toBe(true);
+});
