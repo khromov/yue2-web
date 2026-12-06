@@ -33,3 +33,6 @@ test-results
 *.onnx
 *.onnx_data*
 *.onnx.data
+
+# Claude Code (agent worktrees)
+/.claude/
