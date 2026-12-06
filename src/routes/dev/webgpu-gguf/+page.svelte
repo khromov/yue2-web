@@ -104,6 +104,7 @@
 				else if (r === 'rs')
 					for (const d of decoders) results[`rs-${d}`] = await v.validateRS(b, ref, d, log);
 				else if (r === 'kernels') results.kernels = await v.debugKernels(b, model, quant, log);
+				else if (r === 'formats') results.formats = await v.validateFormats(b, log);
 				else if (r === 'bench-gemm') results.benchGemm = await v.benchGemm(b, log);
 				else if (r.startsWith('bench-gemv')) {
 					const { setGemvUnroll } = await import('../../../lib/engines/webgpu-gguf/kernels');

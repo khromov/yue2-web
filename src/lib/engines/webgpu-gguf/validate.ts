@@ -369,6 +369,155 @@ export async function debugKernels(b: WebGpuGgufBackend, model: ModelFamily, qua
 	return out;
 }
 
+/**
+ * Every weight format through the real loader (GGUF bytes -> GPU repack) and every matmul path
+ * (GEMV, small and large GEMM tiles) against the CPU dequantizer, on synthetic tensors: covers
+ * Q8_0, F16 and BF16 without their multi-GB files.
+ */
+export async function validateFormats(b: WebGpuGgufBackend, log: Log) {
+	const { parseGGUF, GGML } = await import('./gguf');
+	const { dequant } = await import('./cpuref');
+	const { WeightLoader } = await import('./weights');
+	let seed = 7;
+	const rnd = () => {
+		seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+		return seed / 2 ** 32;
+	};
+	const f16bits = (x: number) => {
+		const f = new Float32Array([x]);
+		const u = new Uint32Array(f.buffer)[0];
+		const s = (u >>> 16) & 0x8000;
+		const e = ((u >>> 23) & 255) - 127 + 15;
+		if (e <= 0) return s;
+		return s | (e << 10) | ((u >>> 13) & 1023);
+	};
+	const cases: { name: string; type: number; K: number; N: number }[] = [
+		{ name: 'q8', type: GGML.Q8_0, K: 2048, N: 200 },
+		{ name: 'q6k', type: GGML.Q6_K, K: 2048, N: 200 },
+		{ name: 'f16', type: GGML.F16, K: 64, N: 160 },
+		{ name: 'bf16', type: GGML.BF16, K: 64, N: 160 },
+		{ name: 'f32', type: GGML.F32, K: 256, N: 96 }
+	];
+	// tensor bytes
+	const datas = cases.map((c) => {
+		const n = c.K * c.N;
+		if (c.type === GGML.Q8_0) {
+			const out = new Uint8Array((n / 32) * 34);
+			const dv = new DataView(out.buffer);
+			for (let i = 0; i < n / 32; i++) {
+				dv.setUint16(i * 34, f16bits(0.001 + 0.01 * rnd()), true);
+				for (let k = 0; k < 32; k++) out[i * 34 + 2 + k] = (rnd() * 256) | 0;
+			}
+			return out;
+		}
+		if (c.type === GGML.Q6_K) {
+			const out = new Uint8Array((n / 256) * 210);
+			for (let i = 0; i < out.length; i++) out[i] = (rnd() * 256) | 0;
+			const dv = new DataView(out.buffer);
+			for (let i = 0; i < n / 256; i++) dv.setUint16(i * 210 + 208, f16bits(0.0005 + 0.001 * rnd()), true);
+			return out;
+		}
+		if (c.type === GGML.F32) {
+			const f = new Float32Array(n).map(() => rnd() - 0.5);
+			return new Uint8Array(f.buffer);
+		}
+		const u = new Uint16Array(n);
+		for (let i = 0; i < n; i++) {
+			const x = (rnd() - 0.5) * 2;
+			u[i] = c.type === GGML.F16 ? f16bits(x) : new Uint32Array(new Float32Array([x]).buffer)[0] >>> 16;
+		}
+		return new Uint8Array(u.buffer);
+	});
+	// a GGUF v3 file in memory
+	const bytes: number[] = [];
+	const u8 = (v: number) => bytes.push(v & 255);
+	const u32 = (v: number) => [0, 8, 16, 24].forEach((s) => u8(v >>> s));
+	const u64 = (v: number) => (u32(v >>> 0), u32(Math.floor(v / 2 ** 32)));
+	const str = (s: string) => {
+		const e = new TextEncoder().encode(s);
+		u64(e.length);
+		e.forEach(u8);
+	};
+	u32(0x46554747);
+	u32(3);
+	u64(cases.length);
+	u64(0);
+	let off = 0;
+	cases.forEach((c, i) => {
+		str(c.name);
+		u32(2);
+		u64(c.K);
+		u64(c.N);
+		u32(c.type);
+		u64(off);
+		off += Math.ceil(datas[i].length / 32) * 32;
+	});
+	while (bytes.length % 32) u8(0);
+	const file = new Uint8Array(bytes.length + off);
+	file.set(bytes);
+	let o = bytes.length;
+	datas.forEach((d) => {
+		file.set(d, o);
+		o += Math.ceil(d.length / 32) * 32;
+	});
+	const src = { size: file.length, read: async (a: number, n: number) => file.slice(a, a + n) };
+	const gg = await parseGGUF(src);
+	const ld = new WeightLoader(b.gpu, src, gg);
+	const out: Record<string, Metrics> = {};
+	for (let ci = 0; ci < cases.length; ci++) {
+		const c = cases[ci];
+		const w = await ld.matrix([c.name], c.name);
+		const ref = dequant(c.type, datas[ci]);
+		for (const M of [1, 3, 37, 300]) {
+			const x = new Float32Array(M * c.K).map(() => rnd() - 0.5);
+			const xb = b.lm.buf('fmt.x', x.byteLength);
+			b.gpu.write(xb, 0, x);
+			const yb = b.lm.buf('fmt.y', M * c.N * 4);
+			b.lm.mm(w, xb, 0, c.K, M, yb, 0, c.N);
+			const y = await b.gpu.readF32(yb, 0, M * c.N);
+			const r = new Float32Array(M * c.N);
+			for (let m = 0; m < M; m++)
+				for (let n = 0; n < c.N; n++) {
+					let s = 0;
+					for (let k = 0; k < c.K; k++) s += ref[n * c.K + k] * x[m * c.K + k];
+					r[m * c.N + n] = s;
+				}
+			out[`${c.name} K=${c.K} N=${c.N} M=${M}`] = compare(y, r);
+		}
+		const { freeWeight } = await import('./weights');
+		freeWeight(b.gpu, w);
+		// Split path: the same matrix in parts of ~1/3 of its rows, and a row window that
+		// crosses the part boundaries (the LM head's phase windows on small-limit GPUs)
+		if (c.K === 2048) {
+			b.gpu.bindingLimit = Math.ceil((c.N / 3) * w.rw * 4);
+			const ws = await ld.matrix([c.name], c.name + '.split');
+			b.gpu.bindingLimit = null;
+			const r0 = 31;
+			const rows = c.N - 50;
+			for (const M of [1, 3, 300]) {
+				const x = new Float32Array(M * c.K).map(() => rnd() - 0.5);
+				const xb = b.lm.buf('fmt.x', x.byteLength);
+				b.gpu.write(xb, 0, x);
+				const yb = b.lm.buf('fmt.y', M * rows * 4);
+				b.lm.mm(ws, xb, 0, c.K, M, yb, 0, rows, { r0, rows });
+				const y = await b.gpu.readF32(yb, 0, M * rows);
+				const r = new Float32Array(M * rows);
+				for (let m = 0; m < M; m++)
+					for (let n = 0; n < rows; n++) {
+						let s = 0;
+						for (let k = 0; k < c.K; k++) s += ref[(r0 + n) * c.K + k] * x[m * c.K + k];
+						r[m * rows + n] = s;
+					}
+				out[`${c.name} split in ${ws.parts.length} parts, rows [${r0}, ${r0 + rows}) M=${M}`] = compare(y, r);
+			}
+			freeWeight(b.gpu, ws);
+		}
+	}
+	ld.dispose();
+	for (const [k, m] of Object.entries(out)) log(`  ${k}: ${fmt(m)}`);
+	return out;
+}
+
 /** GFLOPS of the matrix kernels on synthetic weights (no model needed). */
 export async function benchGemm(
 	b: WebGpuGgufBackend,

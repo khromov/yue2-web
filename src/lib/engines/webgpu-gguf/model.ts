@@ -362,8 +362,11 @@ const H = 2048;
 const QKV = 4096;
 const FF = 6144;
 /** Rows per chunk of the row-wise work (prefill tokens, NAR MLP rows). */
-const PREFILL_CHUNK = 512;
+const PREFILL_CHUNK = 2048;
 const NAR_CHUNK = 1024;
+/** Workgroups below which a GEMM uses the 64 x 64 tile. */
+const SMALL_GRID = 320;
+const GEMM_SMALL: GemmShape = { BM: 64, BN: 64, TM: 4, TN: 4, BK: 32 };
 /** Activation rows up to which the matrix-vector kernel is used instead of the tiled GEMM. */
 const GEMV_MAX = 8;
 
@@ -434,7 +437,10 @@ export class Backbone {
 		const r1 = r0 + (o.rows ?? w.N);
 		const flags = (o.bias ? 1 : 0) | (o.acc ? 2 : 0);
 		const gemv = M <= GEMV_MAX;
-		const sh = this.gemmShape;
+		// a grid too small to fill the GPU (short NAR blocks, short prefills) takes smaller tiles
+		const big = this.gemmShape;
+		const sh =
+			Math.ceil(M / big.BM) * Math.ceil((o.rows ?? w.N) / big.BN) < SMALL_GRID ? GEMM_SMALL : big;
 		const code = gemv ? gemvKernel(w.fmt, M, this.useSubgroups) : gemmKernel(w.fmt, sh);
 		for (const part of w.parts) {
 			const a = Math.max(r0, part.row0);

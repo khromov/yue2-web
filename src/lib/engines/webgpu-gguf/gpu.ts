@@ -86,8 +86,12 @@ export class Gpu {
 		return this.info;
 	}
 
+	/** Lower the binding limit used for splitting weights (tests of the split path). */
+	bindingLimit: number | null = null;
+
 	get maxBinding(): number {
-		return Math.min(this.info.limits.maxStorageBufferBindingSize, this.info.limits.maxBufferSize);
+		const m = Math.min(this.info.limits.maxStorageBufferBindingSize, this.info.limits.maxBufferSize);
+		return this.bindingLimit ? Math.min(m, this.bindingLimit) : m;
 	}
 
 	buffer(size: number, label: string, usage = 0): GPUBuffer {
