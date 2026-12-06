@@ -20,13 +20,15 @@ import { openSource } from '../../yue2/storage';
 import { DECODER_GRAPHS, LM_VARIANTS, type GraphEntry, type LmVariant } from './catalog';
 import { ONNX_REPOS } from './descriptor';
 import { KvCache } from './kv';
-import { getOrt, type Ort, type OrtSession, type OrtTensor } from './ort';
+import { loadOrt, type Ort, type OrtSession, type OrtTensor } from './ort';
 
 const H = 2048;
 const HD = 128;
 const ROPE_THETA = 1e6;
 /** Prefill chunk: bounds the activations (and attention scores) of one AR call. */
 const PREFILL_CHUNK = 512;
+/** Sequences one AR graph call carries (SLOTS in tools/onnx/export_lm.py). */
+const SLOTS = 3;
 /** VAE tile core in latent frames (plus the decoder's receptive field each side). */
 const VAE_CORE = 256;
 
@@ -116,13 +118,14 @@ export function framePosEmbed(n: number): Float32Array {
 
 class OnnxBackend implements YuE2Backend {
 	readonly id: BackendId = 'onnx-webgpu';
-	private ort: Ort = getOrt();
+	private ort!: Ort;
 	private device: GPUDevice | null = null;
 	private ar: ArTower | null = null;
 	private nar: NarTower | null = null;
 	private vae: { id: DecoderId; session: OrtSession; receptive: number } | null = null;
 	private kv: KvCache | null = null;
 	private probe: OrtSession | null = null;
+	private dummies = new Map<number, [GPUBuffer, GPUBuffer]>();
 	private layers = 0;
 	/** GPU-resident constant inputs of the NAR for the current shape: pe, cos, sin. */
 	private narConst: { key: string; tensors: Feeds; buffers: GPUBuffer[] } | null = null;
@@ -131,6 +134,9 @@ class OnnxBackend implements YuE2Backend {
 		if (typeof navigator === 'undefined' || !navigator.gpu) {
 			throw new Error('WebGPU is not available in this browser.');
 		}
+		// dev/bench override: globalThis.__onnxOrtBuild = 'jspi' | 'asyncify'
+		const pref = (globalThis as { __onnxOrtBuild?: 'jspi' | 'asyncify' }).__onnxOrtBuild;
+		this.ort = await loadOrt(pref ?? 'auto');
 		// Kept open: onnxruntime drops its WebGPU device when its last session is released, and our
 		// buffers (the KV cache) must live on the device every later session uses.
 		this.probe = await this.ort.InferenceSession.create(b64(PROBE_MODEL), {
@@ -333,78 +339,108 @@ class OnnxBackend implements YuE2Backend {
 		this.kv = null;
 	}
 
-	private kvFeeds(
-		feeds: Feeds,
-		fetches: Feeds,
-		layers: [number, number],
-		B: number,
-		present: boolean
-	) {
-		const kv = this.kv!;
-		const dims = [B, 8, kv.rows, HD];
-		const T = this.ort.Tensor;
-		for (let l = layers[0]; l < layers[1]; l++) {
-			feeds[`past_key.${l}`] = T.fromGpuBuffer(kv.K[l], { dataType: 'float16', dims });
-			feeds[`past_value.${l}`] = T.fromGpuBuffer(kv.V[l], { dataType: 'float16', dims });
-			if (present) {
-				fetches[`present_key.${l}`] = T.fromGpuBuffer(kv.K[l], { dataType: 'float16', dims });
-				fetches[`present_value.${l}`] = T.fromGpuBuffer(kv.V[l], { dataType: 'float16', dims });
-			}
+	/** One tiny [1, 8, 1, 128] K and V per layer and slot, for the slots a call leaves empty. */
+	private dummyKV(slot: number, l: number): [GPUBuffer, GPUBuffer] {
+		const key = slot * 1000 + l;
+		let d = this.dummies.get(key);
+		if (!d) {
+			const mk = () =>
+				this.dev.createBuffer({
+					size: 8 * HD * 2,
+					usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+				});
+			d = [mk(), mk()];
+			this.dummies.set(key, d);
 		}
+		return d;
 	}
 
 	// ------------------------------------------------------------------ AR
 
 	/**
-	 * Run tokens through the AR tower for the sets in regions 0..B-1 (ids[b] goes to region b),
-	 * S tokens each, appended at each region's length. Returns the last hidden state (GPU).
+	 * Append tokens to up to SLOTS sets at once and run them causally (each at its own length).
+	 * Returns the hidden state [1, T, H] on the GPU and the index of each set's last token in it.
 	 */
-	private async arRun(regionSets: number[], ids: Int32Array, S: number): Promise<OrtTensor> {
+	private async arRun(calls: { set: number; tokens: Int32Array }[]) {
 		const ar = this.ar;
 		if (!ar) throw new Error('The music tower is not loaded.');
 		const kv = this.kv!;
-		const B = regionSets.length;
-		const T = this.ort.Tensor;
-		const lens = regionSets.map((s) => kv.len[s]);
-		for (const n of lens) {
-			if (n + S > kv.rows) throw new Error(`KV cache overflow: ${n} + ${S} rows > ${kv.rows}.`);
-		}
-		const positions = new Float64Array(B * S);
-		const pid = new BigInt64Array(B * S);
-		for (let b = 0; b < B; b++) {
-			for (let i = 0; i < S; i++) {
-				positions[b * S + i] = lens[b] + i;
-				pid[b * S + i] = BigInt(b * S + i);
+		const Tn = this.ort.Tensor;
+		if (calls.length > SLOTS) throw new Error(`At most ${SLOTS} sequences per AR call.`);
+		const slots = calls.map((c) => ({
+			set: c.set as number | null,
+			tokens: c.tokens,
+			len: kv.len[c.set]
+		}));
+		for (const c of slots) {
+			if (c.len + c.tokens.length > kv.rows) {
+				throw new Error(`KV cache overflow: ${c.len} + ${c.tokens.length} rows > ${kv.rows}.`);
 			}
+		}
+		while (slots.length < SLOTS) slots.push({ set: null, tokens: Int32Array.of(0), len: 0 });
+		const T = slots.reduce((a, c) => a + c.tokens.length, 0);
+		const ids = new Int32Array(T);
+		const positions = new Float64Array(T);
+		const last: number[] = [];
+		let o = 0;
+		for (const c of slots) {
+			ids.set(c.tokens, o);
+			for (let i = 0; i < c.tokens.length; i++) positions[o + i] = c.len + i;
+			o += c.tokens.length;
+			last.push(o - 1);
 		}
 		const { cos, sin } = ropeRows(positions);
 		const common: Feeds = {
-			position_ids: new T('int64', pid, [B, S]),
-			cos: new T('float32', cos, [B * S, HD / 2]),
-			sin: new T('float32', sin, [B * S, HD / 2]),
-			seqlens_k: new T(
-				'int32',
-				Int32Array.from(lens, (n) => n + S - 1),
-				[B]
+			position_ids: new Tn(
+				'int64',
+				BigInt64Array.from({ length: T }, (_, i) => BigInt(i)),
+				[1, T]
 			),
-			total_sequence_length: new T('int32', Int32Array.of(Math.max(...lens) + S), [])
+			cos: new Tn('float32', cos, [T, HD / 2]),
+			sin: new Tn('float32', sin, [T, HD / 2]),
+			slot_tokens: new Tn(
+				'int64',
+				BigInt64Array.from(slots, (c) => BigInt(c.tokens.length)),
+				[SLOTS]
+			)
 		};
-		let hidden = (await ar.embed.run({ ids: new T('int32', ids, [B, S]) })).hidden;
+		slots.forEach((c, i) => {
+			const n = c.len + c.tokens.length;
+			common[`seqlens_k.${i}`] = new Tn('int32', Int32Array.of(n - 1), [1]);
+			common[`total_sequence_length.${i}`] = new Tn('int32', Int32Array.of(n), []);
+		});
+		const trace = (globalThis as { __onnxTrace?: number[][] }).__onnxTrace;
+		const tt = trace ? [performance.now()] : null;
+		let hidden = (await ar.embed.run({ ids: new Tn('int32', ids, [1, T]) })).hidden;
+		if (tt) await hidden.getData();
+		tt?.push(performance.now());
 		for (const seg of ar.segments) {
 			const feeds: Feeds = { ...common, hidden };
 			const fetches: Feeds = {};
-			this.kvFeeds(feeds, fetches, seg.layers, B, true);
+			for (let l = seg.layers[0]; l < seg.layers[1]; l++) {
+				slots.forEach((c, i) => {
+					const [k, v] = c.set === null ? this.dummyKV(i, l) : [kv.K[c.set][l], kv.V[c.set][l]];
+					const dims = [1, 8, c.set === null ? 1 : kv.rows, HD];
+					feeds[`past_key.${l}.${i}`] = Tn.fromGpuBuffer(k, { dataType: 'float16', dims });
+					feeds[`past_value.${l}.${i}`] = Tn.fromGpuBuffer(v, { dataType: 'float16', dims });
+					fetches[`present_key.${l}.${i}`] = Tn.fromGpuBuffer(k, { dataType: 'float16', dims });
+					fetches[`present_value.${l}.${i}`] = Tn.fromGpuBuffer(v, { dataType: 'float16', dims });
+				});
+			}
 			const out = await seg.session.run(feeds, { hidden_out: null, ...fetches } as never);
 			hidden.dispose();
 			hidden = out.hidden_out;
+			if (tt) await hidden.getData();
+			tt?.push(performance.now());
 		}
-		regionSets.forEach((s) => (kv.len[s] += S));
-		return hidden;
+		if (tt) trace!.push(tt.slice(1).map((t, i) => t - tt[i]));
+		for (const c of calls) kv.len[c.set] += c.tokens.length;
+		return { hidden, last: last.slice(0, calls.length) };
 	}
 
 	private async head(
 		hidden: OrtTensor,
-		B: number,
+		last: number[],
 		row0: number,
 		rows: number
 	): Promise<Float32Array> {
@@ -414,14 +450,21 @@ class OnnxBackend implements YuE2Backend {
 		);
 		if (!phase) throw new Error(`No LM head covers rows [${row0}, ${row0 + rows}).`);
 		const [h0, hn] = ar.headRange[phase];
-		const out = await ar.heads[phase].run({ hidden });
+		const n = last.length;
+		const lastT = new this.ort.Tensor(
+			'int64',
+			BigInt64Array.from(last, (i) => BigInt(i)),
+			[n]
+		);
+		const out = await ar.heads[phase].run({ hidden, last: lastT });
 		hidden.dispose();
 		const all = (await out.logits.getData()) as Float32Array;
 		out.logits.dispose();
 		if (h0 === row0 && hn === rows) return all;
-		const res = new Float32Array(B * rows);
-		for (let b = 0; b < B; b++)
+		const res = new Float32Array(n * rows);
+		for (let b = 0; b < n; b++) {
 			res.set(all.subarray(b * hn + row0 - h0, b * hn + row0 - h0 + rows), b * rows);
+		}
 		return res;
 	}
 
@@ -433,15 +476,14 @@ class OnnxBackend implements YuE2Backend {
 	): Promise<Float32Array> {
 		const kv = this.kv;
 		if (!kv) throw new Error('kvConfigure first.');
+		kv.check(set);
 		if (tokens.length === 0) throw new Error('arForward needs at least one token.');
-		kv.place(set, 0);
-		let hidden: OrtTensor | null = null;
+		let r: { hidden: OrtTensor; last: number[] } | null = null;
 		for (let a = 0; a < tokens.length; a += PREFILL_CHUNK) {
-			const chunk = tokens.subarray(a, Math.min(tokens.length, a + PREFILL_CHUNK));
-			hidden?.dispose();
-			hidden = await this.arRun([set], chunk, chunk.length);
+			r?.hidden.dispose();
+			r = await this.arRun([{ set, tokens: tokens.subarray(a, a + PREFILL_CHUNK) }]);
 		}
-		return this.head(hidden!, 1, row0, rows);
+		return this.head(r!.hidden, r!.last, row0, rows);
 	}
 
 	async arForwardBatch(tokens: Int32Array, sets: Int32Array, row0: number, rows: number) {
@@ -449,33 +491,17 @@ class OnnxBackend implements YuE2Backend {
 		if (!kv) throw new Error('kvConfigure first.');
 		const N = sets.length;
 		if (new Set(sets).size !== N) throw new Error('arForwardBatch: a set appears twice.');
-		// the sets must occupy regions 0..N-1, in any order
-		for (let k = 0; k < N; k++) {
-			if (kv.phys[sets[k]] >= N) kv.place(sets[k], this.freeRegion(sets, N));
-		}
-		const regionSets = new Array<number>(N);
-		const ids = new Int32Array(N);
-		const where = new Array<number>(N);
-		for (let k = 0; k < N; k++) {
-			const r = kv.phys[sets[k]];
-			regionSets[r] = sets[k];
-			ids[r] = tokens[k];
-			where[k] = r;
-		}
-		const hidden = await this.arRun(regionSets, ids, 1);
-		const byRegion = await this.head(hidden, N, row0, rows);
+		sets.forEach((s) => kv.check(s));
 		const out = new Float32Array(N * rows);
-		for (let k = 0; k < N; k++)
-			out.set(byRegion.subarray(where[k] * rows, (where[k] + 1) * rows), k * rows);
+		for (let a = 0; a < N; a += SLOTS) {
+			const calls = Array.from(sets.subarray(a, a + SLOTS), (set, i) => ({
+				set,
+				tokens: tokens.subarray(a + i, a + i + 1)
+			}));
+			const r = await this.arRun(calls);
+			out.set(await this.head(r.hidden, r.last, row0, rows), a * rows);
+		}
 		return out;
-	}
-
-	/** A region < N not used by any of `sets`. */
-	private freeRegion(sets: Int32Array, N: number): number {
-		const kv = this.kv!;
-		const used = new Set(Array.from(sets, (s) => kv.phys[s]));
-		for (let r = 0; r < N; r++) if (!used.has(r)) return r;
-		throw new Error('no free region');
 	}
 
 	// ------------------------------------------------------------------ NAR
@@ -520,7 +546,6 @@ class OnnxBackend implements YuE2Backend {
 		if (!kv) throw new Error('kvConfigure first.');
 		if (arLen > kv.length(set))
 			throw new Error(`NAR prefix ${arLen} > cached rows ${kv.length(set)}.`);
-		kv.place(set, 0);
 		const N = T + 2;
 		const Tn = this.ort.Tensor;
 		const xl = new Float32Array(N * LATENT_DIM);
@@ -543,7 +568,11 @@ class OnnxBackend implements YuE2Backend {
 				feeds.tfeat = new Tn('float32', timestepFeatures(t), [1, 256]);
 				feeds.pe = c.pe;
 			} else feeds.hidden = hidden!;
-			this.kvFeeds(feeds, {}, seg.layers, 1, false);
+			for (let l = seg.layers[0]; l < seg.layers[1]; l++) {
+				const dims = [1, 8, kv.rows, HD];
+				feeds[`past_key.${l}`] = Tn.fromGpuBuffer(kv.K[set][l], { dataType: 'float16', dims });
+				feeds[`past_value.${l}`] = Tn.fromGpuBuffer(kv.V[set][l], { dataType: 'float16', dims });
+			}
 			const out = await seg.session.run(feeds);
 			hidden?.dispose();
 			if (i === nar.segments.length - 1) velocity = out.velocity;
@@ -566,11 +595,12 @@ class OnnxBackend implements YuE2Backend {
 		const total = T * HOP;
 		const audio = new Float32Array(2 * total);
 		const halo = vae.receptive;
-		const tiles = Math.max(1, Math.ceil(T / VAE_CORE));
+		const coreFrames = (globalThis as { __onnxVaeCore?: number }).__onnxVaeCore ?? VAE_CORE;
+		const tiles = Math.max(1, Math.ceil(T / coreFrames));
 		const Tn = this.ort.Tensor;
 		for (let i = 0; i < tiles; i++) {
-			const start = i * VAE_CORE;
-			const end = Math.min(T, start + VAE_CORE);
+			const start = i * coreFrames;
+			const end = Math.min(T, start + coreFrames);
 			const left = Math.max(0, start - halo);
 			const right = Math.min(T, end + halo);
 			const n = right - left;
@@ -599,6 +629,11 @@ class OnnxBackend implements YuE2Backend {
 		await this.unloadNAR();
 		await this.unloadVAE();
 		await this.kvFree();
+		for (const [k, v] of this.dummies.values()) {
+			k.destroy();
+			v.destroy();
+		}
+		this.dummies.clear();
 		await this.probe?.release();
 		this.probe = null;
 		this.device = null;

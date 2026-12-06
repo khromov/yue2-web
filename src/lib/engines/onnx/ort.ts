@@ -1,24 +1,40 @@
-// onnxruntime-web, WebGPU build. The wasm binary is imported as a Vite asset so that it is
-// bundled, hashed and served under the app's base path (GitHub Pages: /yue2-web), from a page
-// or a worker alike. No COOP/COEP on GitHub Pages, so no SharedArrayBuffer: one wasm thread
-// (the WebGPU EP does the work).
+// onnxruntime-web with its WebGPU execution provider. Two builds of the same runtime exist:
+// JSPI (JavaScript Promise Integration, Chrome 137+) and Asyncify (everywhere else); JSPI has much
+// less overhead per operator, which matters for an LLM decode step of ~1000 small kernels. The
+// wasm binaries are imported as Vite assets so they are bundled, hashed and served under the app's
+// base path (GitHub Pages: /yue2-web), from a page or a worker alike. No COOP/COEP on GitHub Pages,
+// so no SharedArrayBuffer: one wasm thread (the WebGPU EP does the work).
 
-import * as ort from 'onnxruntime-web/webgpu';
-import wasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
+import type * as OrtNs from 'onnxruntime-web/webgpu';
+import asyncifyWasm from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url';
+import jspiWasm from 'onnxruntime-web/ort-wasm-simd-threaded.jspi.wasm?url';
 
-let configured = false;
+export type Ort = typeof OrtNs;
+export type OrtTensor = OrtNs.Tensor;
+export type OrtSession = OrtNs.InferenceSession;
 
-export function getOrt(): typeof ort {
-	if (!configured) {
-		configured = true;
-		ort.env.wasm.wasmPaths = { wasm: new URL(wasmUrl, self.location.href).href };
-		ort.env.wasm.numThreads = 1;
-		ort.env.wasm.proxy = false;
-		ort.env.logLevel = 'warning';
-	}
-	return ort;
+let loading: Promise<Ort> | null = null;
+
+/** Whether this browser runs the JSPI build (WebAssembly.Suspending / promising). */
+export function hasJspi(): boolean {
+	const wa = WebAssembly as unknown as Record<string, unknown>;
+	return typeof wa.Suspending === 'function' && typeof wa.promising === 'function';
 }
 
-export type Ort = typeof ort;
-export type OrtTensor = ort.Tensor;
-export type OrtSession = ort.InferenceSession;
+export function loadOrt(prefer: 'auto' | 'jspi' | 'asyncify' = 'auto'): Promise<Ort> {
+	if (!loading) {
+		loading = (async () => {
+			const jspi = prefer === 'jspi' || (prefer === 'auto' && hasJspi());
+			const ort = (
+				jspi ? await import('onnxruntime-web/jspi') : await import('onnxruntime-web/webgpu')
+			) as Ort;
+			const wasm = jspi ? jspiWasm : asyncifyWasm;
+			ort.env.wasm.wasmPaths = { wasm: new URL(wasm, self.location.href).href };
+			ort.env.wasm.numThreads = 1;
+			ort.env.wasm.proxy = false;
+			ort.env.logLevel = 'warning';
+			return ort;
+		})();
+	}
+	return loading;
+}

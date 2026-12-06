@@ -46,7 +46,7 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 					files: [
 						{
 							path: 'q8/ar_embed.onnx',
-							size: 472
+							size: 470
 						},
 						{
 							path: 'q8/ar_embed.onnx.data',
@@ -60,7 +60,7 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 						files: [
 							{
 								path: 'q8/ar_s0.onnx',
-								size: 48085
+								size: 57496
 							},
 							{
 								path: 'q8/ar_s0.onnx.data',
@@ -74,7 +74,7 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 						files: [
 							{
 								path: 'q8/ar_s1.onnx',
-								size: 48261
+								size: 57736
 							},
 							{
 								path: 'q8/ar_s1.onnx.data',
@@ -88,7 +88,7 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 						files: [
 							{
 								path: 'q8/ar_s2.onnx',
-								size: 48393
+								size: 57916
 							},
 							{
 								path: 'q8/ar_s2.onnx.data',
@@ -102,7 +102,7 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 						files: [
 							{
 								path: 'q8/ar_s3.onnx',
-								size: 48393
+								size: 57916
 							},
 							{
 								path: 'q8/ar_s3.onnx.data',
@@ -118,7 +118,7 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 						files: [
 							{
 								path: 'q8/ar_head_abc.onnx',
-								size: 1028
+								size: 990
 							},
 							{
 								path: 'q8/ar_head_abc.onnx.data',
@@ -133,7 +133,7 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 						files: [
 							{
 								path: 'q8/ar_head_semantic.onnx',
-								size: 1045
+								size: 1007
 							},
 							{
 								path: 'q8/ar_head_semantic.onnx.data',
@@ -144,7 +144,7 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 						rows: 32769
 					}
 				},
-				bytes: 2437035613
+				bytes: 2437073467
 			},
 			nar: {
 				segments: [
@@ -153,11 +153,11 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 						files: [
 							{
 								path: 'q8/nar_s0.onnx',
-								size: 56207
+								size: 57661
 							},
 							{
 								path: 'q8/nar_s0.onnx.data',
-								size: 415899648
+								size: 393879552
 							}
 						],
 						layers: [0, 7]
@@ -167,11 +167,11 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 						files: [
 							{
 								path: 'q8/nar_s1.onnx',
-								size: 55080
+								size: 56535
 							},
 							{
 								path: 'q8/nar_s1.onnx.data',
-								size: 396476416
+								size: 374456320
 							}
 						],
 						layers: [7, 14]
@@ -181,11 +181,11 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 						files: [
 							{
 								path: 'q8/nar_s2.onnx',
-								size: 55200
+								size: 56655
 							},
 							{
 								path: 'q8/nar_s2.onnx.data',
-								size: 396476416
+								size: 374456320
 							}
 						],
 						layers: [14, 21]
@@ -195,20 +195,39 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 						files: [
 							{
 								path: 'q8/nar_s3.onnx',
-								size: 55909
+								size: 57364
 							},
 							{
 								path: 'q8/nar_s3.onnx.data',
-								size: 397008896
+								size: 374988800
 							}
 						],
 						layers: [21, 28]
 					}
 				],
-				bytes: 1606083772
+				bytes: 1518009207
 			}
 		}
 	}
 };
 
-export const DECODER_GRAPHS: Partial<Record<DecoderId, DecoderGraph>> = {};
+export const DECODER_GRAPHS: Partial<Record<DecoderId, DecoderGraph>> = {
+	'map-vae': {
+		graph: {
+			name: 'vae_decoder',
+			files: [
+				{
+					path: 'map-vae/vae_decoder.onnx',
+					size: 124527
+				},
+				{
+					path: 'map-vae/vae_decoder.onnx.data',
+					size: 265334784
+				}
+			]
+		},
+		bytes: 265459311,
+		dtype: 'float32',
+		receptive: 12
+	}
+};

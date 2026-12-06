@@ -45,61 +45,70 @@ class CpuEngine:
         self.sets, self.rows, self.len = 0, 0, []
 
     def configure(self, sets, rows):
-        K = [np.zeros((sets, NKV, rows, HD), np.float16) for _ in range(self.L)]
-        V = [np.zeros((sets, NKV, rows, HD), np.float16) for _ in range(self.L)]
+        # one [1, 8, rows, 128] buffer per set and layer, as the browser engine keeps them
+        K = [[np.zeros((1, NKV, rows, HD), np.float16) for _ in range(self.L)] for _ in range(sets)]
+        V = [[np.zeros((1, NKV, rows, HD), np.float16) for _ in range(self.L)] for _ in range(sets)]
         lens = [0] * sets
         for s in range(min(sets, self.sets)):
             n = min(self.len[s], rows)
             for l in range(self.L):
-                K[l][s, :, :n] = self.K[l][s, :, :n]
-                V[l][s, :, :n] = self.V[l][s, :, :n]
+                K[s][l][:, :, :n] = self.K[s][l][:, :, :n]
+                V[s][l][:, :, :n] = self.V[s][l][:, :, :n]
             lens[s] = n
         self.K, self.V, self.sets, self.rows, self.len = K, V, sets, rows, lens
 
-    def _run_ar(self, sets, ids):  # ids [B, S] for sets (B rows), appended at each set's length
-        B, S = ids.shape
-        pos = np.array([[self.len[s] + i for i in range(S)] for s in sets])
-        cos, sin = self.cos[pos.ravel()], self.sin[pos.ravel()]
-        pid = np.arange(B * S, dtype=np.int64).reshape(B, S)
-        seqlens = np.array([self.len[s] + S - 1 for s in sets], np.int32)
-        total = np.array(max(self.len[s] + S for s in sets), np.int32)
-        # gather the sets into a contiguous [B, 8, R, 128] block (the browser keeps them in place)
-        Kb = [np.ascontiguousarray(self.K[l][sets]) for l in range(self.L)]
-        Vb = [np.ascontiguousarray(self.V[l][sets]) for l in range(self.L)]
-        h = self.embed.run(None, {"ids": ids.astype(np.int32)})[0]
+    def _run_ar(self, slots):  # [(set, tokens)], up to SLOTS; returns hidden [1, T, H] and last indices
+        S = self.man.get("slots", 3)
+        real = len(slots)
+        slots = slots + [(None, [0])] * (S - real)  # dummy slots: one token over a 1-row cache
+        ids, pos, last = [], [], []
+        for s, toks in slots:
+            n0 = self.len[s] if s is not None else 0
+            ids += list(toks)
+            pos += list(range(n0, n0 + len(toks)))
+            last.append(len(ids) - 1)
+        T = len(ids)
+        cos, sin = self.cos[pos], self.sin[pos]
+        feeds = {"position_ids": np.arange(T, dtype=np.int64)[None], "cos": cos, "sin": sin,
+                 "slot_tokens": np.array([len(t) for _, t in slots], np.int64)}
+        kv = {}
+        for i, (s, toks) in enumerate(slots):
+            n0 = self.len[s] if s is not None else 0
+            feeds[f"seqlens_k.{i}"] = np.array([n0 + len(toks) - 1], np.int32)
+            feeds[f"total_sequence_length.{i}"] = np.array(n0 + len(toks), np.int32)
+            for l in range(self.L):
+                if s is None:
+                    kv[l, i] = (np.zeros((1, NKV, 1, HD), np.float16), np.zeros((1, NKV, 1, HD), np.float16))
+                else:
+                    kv[l, i] = (self.K[s][l], self.V[s][l])
+        h = self.embed.run(None, {"ids": np.array([ids], np.int32)})[0]
         for sess, layers in self.ar:
             b = sess.io_binding()
             b.bind_cpu_input("hidden", h)
-            b.bind_cpu_input("position_ids", pid)
-            b.bind_cpu_input("cos", cos)
-            b.bind_cpu_input("sin", sin)
-            b.bind_cpu_input("seqlens_k", seqlens)
-            b.bind_cpu_input("total_sequence_length", total)
+            for k_, v_ in feeds.items():
+                b.bind_cpu_input(k_, v_)
             b.bind_output("hidden_out")
             for l in layers:
-                kv = ort.OrtValue.ortvalue_from_numpy(Kb[l]), ort.OrtValue.ortvalue_from_numpy(Vb[l])
-                b.bind_ortvalue_input(f"past_key.{l}", kv[0])
-                b.bind_ortvalue_input(f"past_value.{l}", kv[1])
-                b.bind_ortvalue_output(f"present_key.{l}", kv[0])
-                b.bind_ortvalue_output(f"present_value.{l}", kv[1])
+                for i in range(S):
+                    ov = ort.OrtValue.ortvalue_from_numpy(kv[l, i][0]), ort.OrtValue.ortvalue_from_numpy(kv[l, i][1])
+                    b.bind_ortvalue_input(f"past_key.{l}.{i}", ov[0])
+                    b.bind_ortvalue_input(f"past_value.{l}.{i}", ov[1])
+                    b.bind_ortvalue_output(f"present_key.{l}.{i}", ov[0])
+                    b.bind_ortvalue_output(f"present_value.{l}.{i}", ov[1])
             sess.run_with_iobinding(b)
             h = b.get_outputs()[0].numpy()
-        for l in range(self.L):
-            self.K[l][sets] = Kb[l]
-            self.V[l][sets] = Vb[l]
-        for s in sets:
-            self.len[s] += S
-        return h
+        for s, toks in slots[:real]:
+            self.len[s] += len(toks)
+        return h, np.array(last[:real], np.int64)
 
     def forward(self, s, tokens, phase):
-        h = None
         for a in range(0, len(tokens), CHUNK):
-            h = self._run_ar([s], np.array([tokens[a:a + CHUNK]]))
-        return self.heads[phase].run(None, {"hidden": h})[0][0]
+            h, last = self._run_ar([(s, tokens[a:a + CHUNK])])
+        return self.heads[phase].run(None, {"hidden": h, "last": last})[0][0]
 
     def batch(self, sets, tokens, phase):
-        h = self._run_ar(list(sets), np.array(tokens)[:, None])
-        return self.heads[phase].run(None, {"hidden": h})[0]
+        h, last = self._run_ar([(s, [t]) for s, t in zip(sets, tokens)])
+        return self.heads[phase].run(None, {"hidden": h, "last": last})[0]
 
     def nar(self, x, ar_len, s, t):
         T = x.shape[0]
@@ -117,8 +126,8 @@ class CpuEngine:
             else:
                 f["hidden"] = h
             for l in layers:
-                f[f"past_key.{l}"] = self.K[l][s:s + 1]
-                f[f"past_value.{l}"] = self.V[l][s:s + 1]
+                f[f"past_key.{l}"] = self.K[s][l]
+                f[f"past_value.{l}"] = self.V[s][l]
             h = sess.run(None, f)[0]
         return h[0, 1:T + 1]
 
@@ -136,8 +145,8 @@ def run_scenario(eng, case, log=print):
             eng.len[o["set"]] = o["len"]
         elif op == "copy":
             for l in range(eng.L):
-                eng.K[l][o["dst"]] = eng.K[l][o["src"]]
-                eng.V[l][o["dst"]] = eng.V[l][o["src"]]
+                eng.K[o["dst"]][l][...] = eng.K[o["src"]][l]
+                eng.V[o["dst"]][l][...] = eng.V[o["src"]][l]
             eng.len[o["dst"]] = eng.len[o["src"]]
         elif op == "forward":
             assert eng.len[o["set"]] == o["start"], (i, o, eng.len)

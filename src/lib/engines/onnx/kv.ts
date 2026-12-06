@@ -1,91 +1,121 @@
-// The KV cache of the onnx-webgpu engine: per layer one K and one V GPUBuffer of
-// [sets, 8, rows, 128] float16 on onnxruntime's own device. The graphs bind them as GQA's past
-// AND present tensors (shared buffer: the new rows are written in place) with dims
-// [B, 8, rows, 128], B = the number of sequences in the call, so a call reads and writes the
-// first B regions of every buffer. A logical set lives in some region ("phys"); a call on sets
-// that are not regions 0..B-1 first swaps them there. Rows past a set's length are garbage that
-// nobody reads (GQA masks by length).
+// The KV cache of the onnx-webgpu engine: for every set and layer one K and one V GPUBuffer of
+// [1, 8, rows, 128] float16, on onnxruntime's own device. The AR graphs bind a set's buffers to
+// one of their slots as GroupQueryAttention's past AND present tensors (shared buffer: new rows
+// are written in place, at the set's length); the NAR graphs read them. Rows past a set's length
+// are garbage nobody reads (attention is bounded by the lengths).
 
 const NKV = 8;
 const HD = 128;
-const ROW_BYTES = NKV * HD * 2; // one row of one set, all heads
-const HEAD_ROW = HD * 2;
+const HEAD_ROW = HD * 2; // bytes of one row of one head
 
 const USAGE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
 
 export class KvCache {
-	K: GPUBuffer[] = [];
-	V: GPUBuffer[] = [];
-	sets = 0;
+	/** K[set][layer], V[set][layer] */
+	K: GPUBuffer[][] = [];
+	V: GPUBuffer[][] = [];
 	rows = 0;
-	/** Valid rows per logical set. */
+	/** Valid rows per set. */
 	len: number[] = [];
-	/** Region of each logical set. */
-	phys: number[] = [];
 
 	constructor(
 		private device: GPUDevice,
 		readonly layers: number
 	) {}
 
+	get sets() {
+		return this.K.length;
+	}
+
 	get bytes() {
-		return this.layers * 2 * this.sets * this.rows * ROW_BYTES;
+		return this.sets * this.layers * 2 * NKV * this.rows * HEAD_ROW;
 	}
 
-	/** Region byte offset of head h at row r. */
-	private off(region: number, h: number, rows = this.rows) {
-		return (region * NKV + h) * rows * HEAD_ROW;
+	private alloc(rows: number, label: string) {
+		return Array.from({ length: this.layers }, (_, l) =>
+			this.device.createBuffer({
+				size: NKV * rows * HEAD_ROW,
+				usage: USAGE,
+				label: `${label}.${l}`
+			})
+		);
 	}
 
+	/** Copy rows [0, n) of every head from (a, rowsA) to (b, rowsB), all layers. */
+	private copyRows(
+		enc: GPUCommandEncoder,
+		a: GPUBuffer[],
+		rowsA: number,
+		b: GPUBuffer[],
+		rowsB: number,
+		n: number
+	) {
+		if (n === 0) return;
+		for (let l = 0; l < this.layers; l++) {
+			for (let h = 0; h < NKV; h++) {
+				enc.copyBufferToBuffer(
+					a[l],
+					h * rowsA * HEAD_ROW,
+					b[l],
+					h * rowsB * HEAD_ROW,
+					n * HEAD_ROW
+				);
+			}
+		}
+	}
+
+	/**
+	 * Hold `sets` sets of `rows` rows. Sets below min(old, new) keep their rows (cut to the new
+	 * capacity), new sets start empty. Resizing goes set by set, so at most one set is held twice.
+	 */
 	configure(sets: number, rows: number) {
 		if (sets === this.sets && rows === this.rows) return;
-		const dev = this.device;
 		const keep = Math.min(sets, this.sets);
-		const newLen = Array.from({ length: sets }, (_, s) =>
-			s < keep ? Math.min(this.len[s], rows) : 0
-		);
-		const size = sets * rows * ROW_BYTES;
-		for (let l = 0; l < this.layers; l++) {
-			const nk = dev.createBuffer({ size, usage: USAGE, label: `kv.k.${l}` });
-			const nv = dev.createBuffer({ size, usage: USAGE, label: `kv.v.${l}` });
-			if (keep > 0 && this.K[l]) {
-				const enc = dev.createCommandEncoder();
-				for (let s = 0; s < keep; s++) {
-					const n = newLen[s];
-					if (n === 0) continue;
-					for (let h = 0; h < NKV; h++) {
-						const src = this.off(this.phys[s], h);
-						const dst = this.off(s, h, rows);
-						enc.copyBufferToBuffer(this.K[l], src, nk, dst, n * HEAD_ROW);
-						enc.copyBufferToBuffer(this.V[l], src, nv, dst, n * HEAD_ROW);
-					}
-				}
-				dev.queue.submit([enc.finish()]);
+		const K: GPUBuffer[][] = [];
+		const V: GPUBuffer[][] = [];
+		const len: number[] = [];
+		for (let s = 0; s < sets; s++) {
+			if (s < keep && rows === this.rows) {
+				K.push(this.K[s]);
+				V.push(this.V[s]);
+				len.push(this.len[s]);
+				continue;
 			}
-			this.K[l]?.destroy();
-			this.V[l]?.destroy();
-			this.K[l] = nk;
-			this.V[l] = nv;
+			const k = this.alloc(rows, `kv${s}.k`);
+			const v = this.alloc(rows, `kv${s}.v`);
+			let n = 0;
+			if (s < keep) {
+				n = Math.min(this.len[s], rows);
+				const enc = this.device.createCommandEncoder();
+				this.copyRows(enc, this.K[s], this.rows, k, rows, n);
+				this.copyRows(enc, this.V[s], this.rows, v, rows, n);
+				this.device.queue.submit([enc.finish()]);
+				for (const b of [...this.K[s], ...this.V[s]]) b.destroy();
+			}
+			K.push(k);
+			V.push(v);
+			len.push(n);
 		}
-		this.sets = sets;
+		for (let s = sets; s < this.sets; s++)
+			for (const b of [...this.K[s], ...this.V[s]]) b.destroy();
+		this.K = K;
+		this.V = V;
 		this.rows = rows;
-		this.len = newLen;
-		this.phys = Array.from({ length: sets }, (_, s) => s);
+		this.len = len;
 	}
 
 	free() {
-		for (const b of [...this.K, ...this.V]) b.destroy();
+		for (const s of [...this.K, ...this.V]) for (const b of s) b.destroy();
 		this.K = [];
 		this.V = [];
-		this.sets = 0;
 		this.rows = 0;
 		this.len = [];
-		this.phys = [];
 	}
 
-	private check(set: number) {
-		if (!(set >= 0 && set < this.sets))
+	check(set: number) {
+		if (!(set >= 0 && set < this.sets)) {
 			throw new Error(`KV set ${set} is not configured (${this.sets} sets).`);
+		}
 	}
 
 	length(set: number) {
@@ -98,83 +128,15 @@ export class KvCache {
 		this.len[set] = Math.max(0, Math.min(this.len[set], n));
 	}
 
-	/** Copy rows [0, n) of region a to region b, every layer (same buffer: through a temp). */
-	private copyRegion(enc: GPUCommandEncoder, tmp: GPUBuffer, a: number, b: number, n: number) {
-		if (n === 0 || a === b) return;
-		for (let l = 0; l < this.layers; l++) {
-			for (const buf of [this.K[l], this.V[l]]) {
-				for (let h = 0; h < NKV; h++) {
-					enc.copyBufferToBuffer(buf, this.off(a, h), tmp, h * n * HEAD_ROW, n * HEAD_ROW);
-				}
-				for (let h = 0; h < NKV; h++) {
-					enc.copyBufferToBuffer(tmp, h * n * HEAD_ROW, buf, this.off(b, h), n * HEAD_ROW);
-				}
-			}
-		}
-	}
-
 	copy(src: number, dst: number) {
 		this.check(src);
 		this.check(dst);
 		if (src === dst) return;
 		const n = this.len[src];
-		if (n > 0) {
-			const tmp = this.device.createBuffer({ size: n * ROW_BYTES, usage: USAGE });
-			const enc = this.device.createCommandEncoder();
-			this.copyRegion(enc, tmp, this.phys[src], this.phys[dst], n);
-			this.device.queue.submit([enc.finish()]);
-			tmp.destroy();
-		}
+		const enc = this.device.createCommandEncoder();
+		this.copyRows(enc, this.K[src], this.rows, this.K[dst], this.rows, n);
+		this.copyRows(enc, this.V[src], this.rows, this.V[dst], this.rows, n);
+		this.device.queue.submit([enc.finish()]);
 		this.len[dst] = n;
-	}
-
-	/** Put logical set `set` in region `region` (swapping with whoever is there). */
-	place(set: number, region: number) {
-		this.check(set);
-		const from = this.phys[set];
-		if (from === region) return;
-		const other = this.phys.indexOf(region);
-		const nA = this.len[set];
-		const nB = other >= 0 ? this.len[other] : 0;
-		const n = Math.max(nA, nB);
-		if (n > 0) {
-			// a -> t1, b -> t2, t1 -> b, t2 -> a, one layer buffer at a time
-			const t1 = this.device.createBuffer({ size: n * ROW_BYTES, usage: USAGE });
-			const t2 = this.device.createBuffer({ size: n * ROW_BYTES, usage: USAGE });
-			const enc = this.device.createCommandEncoder();
-			for (let l = 0; l < this.layers; l++) {
-				for (const buf of [this.K[l], this.V[l]]) {
-					for (let h = 0; h < NKV; h++) {
-						if (nA)
-							enc.copyBufferToBuffer(buf, this.off(from, h), t1, h * nA * HEAD_ROW, nA * HEAD_ROW);
-						if (nB)
-							enc.copyBufferToBuffer(
-								buf,
-								this.off(region, h),
-								t2,
-								h * nB * HEAD_ROW,
-								nB * HEAD_ROW
-							);
-					}
-					for (let h = 0; h < NKV; h++) {
-						if (nA)
-							enc.copyBufferToBuffer(
-								t1,
-								h * nA * HEAD_ROW,
-								buf,
-								this.off(region, h),
-								nA * HEAD_ROW
-							);
-						if (nB)
-							enc.copyBufferToBuffer(t2, h * nB * HEAD_ROW, buf, this.off(from, h), nB * HEAD_ROW);
-					}
-				}
-			}
-			this.device.queue.submit([enc.finish()]);
-			t1.destroy();
-			t2.destroy();
-		}
-		this.phys[set] = region;
-		if (other >= 0) this.phys[other] = from;
 	}
 }

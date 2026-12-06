@@ -8,7 +8,16 @@
 	onMount(async () => {
 		const cap = await import('./cap');
 		const bench = await import('./bench');
-		(window as unknown as Record<string, unknown>).yue2onnx = { ...cap, ...bench };
+		const prof = await import('./profile');
+		const perf = await import('./perf');
+		const perfmha = await import('./perfmha');
+		(window as unknown as Record<string, unknown>).yue2onnx = {
+			...cap,
+			...bench,
+			...prof,
+			...perf,
+			...perfmha
+		};
 		status = 'ready';
 	});
 </script>

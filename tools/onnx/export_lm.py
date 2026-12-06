@@ -65,10 +65,12 @@ class LM:
             ss.append(s)
         return np.concatenate(qs), np.concatenate(ss), (r1 - r0, full[1])
 
-    def linear_q(self, g: Graph, x: str, wname: str, rows: slice | None = None) -> str:
+    def linear_q(self, g: Graph, x: str, wname: str, rows: slice | None = None, f16: bool = False) -> str:
+        """MatMulNBits; with f16 the input, the scales and the output are float16."""
         packed, scale, (N, K) = self.quantized(wname, rows)
         base = wname.replace("model.", "")
-        ins = [x, g.init(base + ".q", packed), g.init(base + ".s", scale.reshape(-1))]
+        scale = scale.reshape(-1).astype(np.float16 if f16 else np.float32)
+        ins = [x, g.init(base + ".q", packed), g.init(base + ".s", scale)]
         return g.node("MatMulNBits", ins, domain="com.microsoft", K=K, N=N, bits=self.bits,
                       block_size=self.block, accuracy_level=0)
 
@@ -97,21 +99,31 @@ class LM:
         return g.node("RotaryEmbedding", [x, "position_ids", "cos", "sin"], domain="com.microsoft",
                       interleaved=0, num_heads=nheads)
 
-    def qkv(self, g: Graph, ln: str, p: str, tower: str):
+    def qkv(self, g: Graph, ln: str, p: str, tower: str, f16: bool = False):
+        """q, k (QK-norm and RoPE applied, in float32) and v. With f16 the projections run in
+        float16 and q, k, v come out float16; otherwise float32."""
         a = "nar_self_attn" if tower == "nar" else "self_attn"
-        q = self.linear_q(g, ln, f"{p}{a}.q_proj.weight")
-        k = self.linear_q(g, ln, f"{p}{a}.k_proj.weight")
-        v = self.linear_q(g, ln, f"{p}{a}.v_proj.weight")
+        x = g.node("Cast", [ln], to=TP.FLOAT16) if f16 else ln
+        q = self.linear_q(g, x, f"{p}{a}.q_proj.weight", f16=f16)
+        k = self.linear_q(g, x, f"{p}{a}.k_proj.weight", f16=f16)
+        v = self.linear_q(g, x, f"{p}{a}.v_proj.weight", f16=f16)
+        if f16:
+            q, k = (g.node("Cast", [t], to=TP.FLOAT) for t in (q, k))
         q = self.rope(g, self.head_norm(g, q, f"{p}{a}.q_norm.weight", NH), NH)
         k = self.rope(g, self.head_norm(g, k, f"{p}{a}.k_norm.weight", NKV), NKV)
+        if f16:
+            q, k = (g.node("Cast", [t], to=TP.FLOAT16) for t in (q, k))
         return q, k, v
 
-    def mlp(self, g: Graph, ln: str, p: str, tower: str) -> str:
+    def mlp(self, g: Graph, ln: str, p: str, tower: str, f16: bool = False) -> str:
+        """SwiGLU MLP; returns float32. With f16 the matmuls and the gating run in float16."""
         m = "nar_mlp" if tower == "nar" else "mlp"
-        gate = self.linear_q(g, ln, f"{p}{m}.gate_proj.weight")
-        up = self.linear_q(g, ln, f"{p}{m}.up_proj.weight")
+        x = g.node("Cast", [ln], to=TP.FLOAT16) if f16 else ln
+        gate = self.linear_q(g, x, f"{p}{m}.gate_proj.weight", f16=f16)
+        up = self.linear_q(g, x, f"{p}{m}.up_proj.weight", f16=f16)
         act = g.node("Mul", [g.node("Mul", [gate, g.node("Sigmoid", [gate])]), up])
-        return self.linear_q(g, act, f"{p}{m}.down_proj.weight")
+        y = self.linear_q(g, act, f"{p}{m}.down_proj.weight", f16=f16)
+        return g.node("Cast", [y], to=TP.FLOAT) if f16 else y
 
 
 def common_inputs(g: Graph, batch, seq):
@@ -129,60 +141,80 @@ def kv_io(g: Graph, l: int, batch, with_outputs: bool):
 
 # ---------------------------------------------------------------- AR
 
+SLOTS = 3  # sequences one AR call can carry (the guidance streams); each gets its own GQA
+
+
 def build_ar_embed(lm: LM, out: Path):
     g = Graph(out, "ar_embed")
-    g.inputs.append(vi("ids", TP.INT32, ["B", "S"]))
+    g.inputs.append(vi("ids", TP.INT32, [1, "T"]))
     # embedding rows are quantized at 8 bits whatever the matmul precision (gathered, not multiplied)
     q, s, _ = lm.quantized("model.embed_tokens.weight", bits=8)
     g.node("GatherBlockQuantized", [g.init("embed.q", q.reshape(VOCAB, H)), "ids", g.init("embed.s", s)],
            ["hidden"], domain="com.microsoft", bits=8, block_size=32, gather_axis=0, quantize_axis=1)
-    g.outputs.append(vi("hidden", TP.FLOAT, ["B", "S", H]))
+    g.outputs.append(vi("hidden", TP.FLOAT, [1, "T", H]))
     return g.save()
 
 
 def build_ar_segment(lm: LM, out: Path, name: str, layers: range):
+    """Tokens of up to SLOTS sequences, concatenated: hidden [1, T, H], T = sum(slot_tokens). The
+    projections and the MLP run on all T rows at once; attention splits them per slot, each slot a
+    batch-1 GroupQueryAttention over its own KV buffers (flash attention needs batch 1)."""
     g = Graph(out, name)
-    g.inputs.append(vi("hidden", TP.FLOAT, ["B", "S", H]))
-    common_inputs(g, "B", "S")
-    g.inputs += [vi("seqlens_k", TP.INT32, ["B"]), vi("total_sequence_length", TP.INT32, [])]
+    g.inputs.append(vi("hidden", TP.FLOAT, [1, "T", H]))
+    common_inputs(g, 1, "T")
+    g.inputs.append(vi("slot_tokens", TP.INT64, [SLOTS]))
+    for i in range(SLOTS):
+        g.inputs += [vi(f"seqlens_k.{i}", TP.INT32, [1]), vi(f"total_sequence_length.{i}", TP.INT32, [])]
     x, delta = "hidden", None
     for l in layers:
         p = f"model.layers.{l}."
-        kv_io(g, l, "B", True)
+        for i in range(SLOTS):
+            g.inputs += [vi(f"past_key.{l}.{i}", TP.FLOAT16, [1, NKV, f"R{i}", HD]),
+                         vi(f"past_value.{l}.{i}", TP.FLOAT16, [1, NKV, f"R{i}", HD])]
+            g.outputs += [vi(f"present_key.{l}.{i}", TP.FLOAT16, [1, NKV, f"R{i}", HD]),
+                          vi(f"present_value.{l}.{i}", TP.FLOAT16, [1, NKV, f"R{i}", HD])]
         if delta is None:
             ln = lm.rms(g, x, p + "input_layernorm.weight")
         else:
             ln, x = lm.skip_rms(g, delta, x, p + "input_layernorm.weight")
         q, k, v = lm.qkv(g, ln, p, "ar")
-        q16, k16, v16 = (g.node("Cast", [t], to=TP.FLOAT16) for t in (q, k, v))
-        a = g.node("GroupQueryAttention",
-                   [q16, k16, v16, f"past_key.{l}", f"past_value.{l}", "seqlens_k", "total_sequence_length"],
-                   [g.t("attn"), f"present_key.{l}", f"present_value.{l}"], domain="com.microsoft",
-                   num_heads=NH, kv_num_heads=NKV, do_rotary=0, scale=1.0 / math.sqrt(HD))[0]
-        o = lm.linear_q(g, g.node("Cast", [a], to=TP.FLOAT), p + "self_attn.o_proj.weight")
+        qs, ks, vs = (g.node("Split", [g.node("Cast", [t], to=TP.FLOAT16), "slot_tokens"], SLOTS, axis=1)
+                      for t in (q, k, v))
+        outs = []
+        for i in range(SLOTS):
+            outs.append(g.node("GroupQueryAttention",
+                               [qs[i], ks[i], vs[i], f"past_key.{l}.{i}", f"past_value.{l}.{i}", f"seqlens_k.{i}",
+                                f"total_sequence_length.{i}"],
+                               [g.t("attn"), f"present_key.{l}.{i}", f"present_value.{l}.{i}"],
+                               domain="com.microsoft", num_heads=NH, kv_num_heads=NKV, do_rotary=0,
+                               scale=1.0 / math.sqrt(HD))[0])
+        a = g.node("Cast", [g.node("Concat", outs, axis=1)], to=TP.FLOAT)
+        o = lm.linear_q(g, a, p + "self_attn.o_proj.weight")
         ln2, x = lm.skip_rms(g, o, x, p + "post_attention_layernorm.weight")
         delta = lm.mlp(g, ln2, p, "ar")
         print(f"  {name}: layer {l}", flush=True)
     g.node("Add", [x, delta], ["hidden_out"])
-    g.outputs.insert(0, vi("hidden_out", TP.FLOAT, ["B", "S", H]))
+    g.outputs.insert(0, vi("hidden_out", TP.FLOAT, [1, "T", H]))
     return g.save()
 
 
 def build_ar_head(lm: LM, out: Path, phase: str):
+    """Logits of the rows [row0, row0 + rows) of the phase for the tokens at indices `last`."""
     row0, rows = PHASES[phase]
     g = Graph(out, f"ar_head_{phase}")
-    g.inputs.append(vi("hidden", TP.FLOAT, ["B", "S", H]))
-    last = g.node("Slice", ["hidden", g.const_i64([-1]), g.const_i64([2**62]), g.const_i64([1])])
-    n = lm.rms(g, last, "model.norm.weight")
+    g.inputs += [vi("hidden", TP.FLOAT, [1, "T", H]), vi("last", TP.INT64, ["n"])]
+    h = g.node("Gather", ["hidden", "last"], axis=1)  # [1, n, H]
+    n = lm.rms(g, h, "model.norm.weight")
     y = lm.linear_q(g, n, "lm_head.weight", slice(row0, row0 + rows))
-    g.node("Reshape", [y, g.const_i64([0, rows])], ["logits"])
-    g.outputs.append(vi("logits", TP.FLOAT, ["B", rows]))
+    g.node("Reshape", [y, g.const_i64([-1, rows])], ["logits"])
+    g.outputs.append(vi("logits", TP.FLOAT, ["n", rows]))
     return g.save()
 
 
 # ---------------------------------------------------------------- NAR
 
-def build_nar_segment(lm: LM, out: Path, name: str, layers: range, first: bool, last: bool):
+def build_nar_segment(lm: LM, out: Path, name: str, layers: range, first: bool, last: bool, f16: bool = False):
+    """f16: the matmuls and the attention in float16, the residual stream, norms and RoPE in float32."""
     g = Graph(out, name)
     if first:
         g.inputs += [vi("x", TP.FLOAT, [1, "N", LATENT]), vi("tfeat", TP.FLOAT, [1, 256]),
@@ -206,8 +238,8 @@ def build_nar_segment(lm: LM, out: Path, name: str, layers: range, first: bool, 
             ln = lm.rms(g, x, p + "nar_input_layernorm.weight")
         else:
             ln, x = lm.skip_rms(g, delta, x, p + "nar_input_layernorm.weight")
-        q, k, v = lm.qkv(g, ln, p, "nar")
-        q16, k16, v16 = (g.node("Cast", [t_], to=TP.FLOAT16) for t_ in (q, k, v))
+        q, k, v = lm.qkv(g, ln, p, "nar", f16=f16)
+        q16, k16, v16 = (q, k, v) if f16 else (g.node("Cast", [t_], to=TP.FLOAT16) for t_ in (q, k, v))
         # K/V of the block, BNSH, after the AR prefix rows of the cache
         kb = g.node("Transpose", [g.node("Reshape", [k16, g.const_i64([1, -1, NKV, HD])])], perm=[0, 2, 1, 3])
         vb = g.node("Transpose", [g.node("Reshape", [v16, g.const_i64([1, -1, NKV, HD])])], perm=[0, 2, 1, 3])
@@ -224,9 +256,12 @@ def build_nar_segment(lm: LM, out: Path, name: str, layers: range, first: bool, 
         a = g.node("Reshape", [a, g.const_i64([1, NH // NKV, -1, NKV, HD])])  # r,n,g,d
         a = g.node("Transpose", [a], perm=[0, 2, 3, 1, 4])  # n,g,r,d
         a = g.node("Reshape", [a, g.const_i64([1, -1, H])])
-        o = lm.linear_q(g, g.node("Cast", [a], to=TP.FLOAT), p + "nar_self_attn.o_proj.weight")
+        if f16:
+            o = g.node("Cast", [lm.linear_q(g, a, p + "nar_self_attn.o_proj.weight", f16=True)], to=TP.FLOAT)
+        else:
+            o = lm.linear_q(g, g.node("Cast", [a], to=TP.FLOAT), p + "nar_self_attn.o_proj.weight")
         ln2, x = lm.skip_rms(g, o, x, p + "nar_pre_mlp_layernorm.weight")
-        delta = lm.mlp(g, ln2, p, "nar")
+        delta = lm.mlp(g, ln2, p, "nar", f16=f16)
         print(f"  {name}: layer {l}", flush=True)
     if last:
         n, _ = lm.skip_rms(g, delta, x, "model.norm.weight")
@@ -252,6 +287,8 @@ def main():
     ap.add_argument("--block", type=int, default=32)
     ap.add_argument("--parts", default="ar,nar")
     ap.add_argument("--layers-per-segment", type=int, default=7)
+    ap.add_argument("--nar-dtype", default="f16", choices=["f16", "f32"],
+                    help="NAR matmuls/attention precision (residual stream and norms stay float32)")
     ap.add_argument("--max-layers", type=int, default=0, help="debug: export only the first N layers")
     ap.add_argument("--model-id", default="")
     ap.add_argument("--source", default="", help="provenance note for the manifest (repo@revision)")
@@ -272,7 +309,7 @@ def main():
         "format": "yue2-onnx-webgpu/1", "model": args.model_id, "source": args.source,
         "layers": L, "hidden": H, "heads": NH, "kv_heads": NKV, "head_dim": HD,
         "rope_theta": cfg["rope_theta"], "rms_norm_eps": EPS, "bits": args.bits, "block": args.block,
-        "phases": {k: {"row0": v[0], "rows": v[1]} for k, v in PHASES.items()},
+        "phases": {k: {"row0": v[0], "rows": v[1]} for k, v in PHASES.items()}, "slots": SLOTS,
     })
     parts = args.parts.split(",")
     t0 = time.time()
@@ -296,9 +333,9 @@ def main():
         print(f"AR done in {time.time() - t0:.0f}s", flush=True)
     if "nar" in parts:
         segs = segments(L, args.layers_per_segment)
-        nar = {"segments": []}
+        nar = {"segments": [], "dtype": args.nar_dtype}
         for i, r in enumerate(segs):
-            p = build_nar_segment(lm, out, f"nar_s{i}", r, i == 0, i == len(segs) - 1)
+            p = build_nar_segment(lm, out, f"nar_s{i}", r, i == 0, i == len(segs) - 1, args.nar_dtype == "f16")
             nar["segments"].append(graph_entry(p, {"layers": [r.start, r.stop]}))
         man["nar"] = nar
         print(f"NAR done in {time.time() - t0:.0f}s", flush=True)

@@ -195,7 +195,13 @@ export async function bench(
 				await b.arForwardBatch(tok, sets, sem.row0, sem.rows);
 			}
 			const ms = (performance.now() - t0) / steps;
-			res[`decode${n}`] = { msPerStep: ms, steps };
+			const g = globalThis as { __onnxTrace?: number[][] };
+			g.__onnxTrace = [];
+			const t2 = performance.now();
+			await b.arForwardBatch(tok, sets, sem.row0, sem.rows);
+			const one = performance.now() - t2;
+			res[`decode${n}`] = { msPerStep: ms, steps, traced: { total: one, runs: g.__onnxTrace } };
+			delete g.__onnxTrace;
 			for (let s = 0; s < 3; s++) b.kvTrim(s, P);
 		}
 	}
@@ -235,4 +241,30 @@ export async function bench(
 	}
 	await b.dispose();
 	return res;
+}
+
+/** Decode the latents of tools/onnx/validate_vae.py --browser-case and compare with PyTorch. */
+export async function runVae(models: string, caseBase: string, decoder: DecoderId, core = 48) {
+	const meta = (await (await fetch(`${caseBase}.json`)).json()) as {
+		frames: number;
+		blobs: Record<string, BlobInfo>;
+	};
+	const bin = await (await fetch(`${caseBase}.bin`)).arrayBuffer();
+	const blob = (k: string) =>
+		new Float32Array(bin.slice(meta.blobs[k].offset, meta.blobs[k].offset + meta.blobs[k].length));
+	const z = blob('latents_tm');
+	const want = blob('audio'); // [2, L]
+	const b = await backend(models);
+	await b.loadVAE(decoder);
+	(globalThis as { __onnxVaeCore?: number }).__onnxVaeCore = core;
+	const t0 = performance.now();
+	const got = await b.vaeDecode(z, meta.frames);
+	const ms = performance.now() - t0;
+	delete (globalThis as { __onnxVaeCore?: number }).__onnxVaeCore;
+	await b.dispose();
+	const L = want.length / 2;
+	const total = meta.frames * 1920;
+	const g = new Float32Array(2 * L);
+	for (let c = 0; c < 2; c++) g.set(got.subarray(c * total, c * total + L), c * L);
+	return { frames: meta.frames, core, ms, vsTorch: stats(g, want) };
 }

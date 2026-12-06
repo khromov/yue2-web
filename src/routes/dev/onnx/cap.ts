@@ -1,11 +1,11 @@
 // Capability probes of onnxruntime-web's WebGPU EP (dev only): run from /dev/onnx?cap=1 by
 // tools/onnx/browser/*.mjs. Models and reference data come from tools/onnx/dev/make_cap.py.
 
-import { getOrt } from '../../../lib/engines/onnx/ort';
+import { loadOrt } from '../../../lib/engines/onnx/ort';
 
 type Blob = { dtype: string; shape: number[]; offset: number; length: number };
 
-const ort = getOrt();
+const ort = await loadOrt((globalThis as { __onnxOrtBuild?: 'jspi' | 'asyncify' }).__onnxOrtBuild);
 let device: GPUDevice | null = null;
 
 export async function gpuDevice(): Promise<GPUDevice> {
