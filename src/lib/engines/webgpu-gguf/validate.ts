@@ -1,0 +1,690 @@
+// Validation against yue2.cpp reference dumps and benchmarks of the webgpu-gguf engine.
+// Driven by the dev page src/routes/dev/webgpu-gguf (and tools/webgpu-gguf/run-validate.mjs);
+// the dumps come from tools/webgpu-gguf/make-reference.mjs.
+
+import type { DecoderId, ModelFamily } from '../../yue2/backend';
+import { PHASES } from '../../yue2/constants';
+import { WebGpuGgufBackend } from './engine';
+
+export interface Metrics {
+	cos: number;
+	maxAbs: number;
+	relRms: number;
+	argmax?: [number, number];
+	n: number;
+}
+
+export function compare(got: ArrayLike<number>, ref: ArrayLike<number>, argmax = false): Metrics {
+	const n = Math.min(got.length, ref.length);
+	let dot = 0,
+		ga = 0,
+		ra = 0,
+		err = 0,
+		mx = 0,
+		ag = 0,
+		ar = 0;
+	for (let i = 0; i < n; i++) {
+		const a = got[i];
+		const b = ref[i];
+		dot += a * b;
+		ga += a * a;
+		ra += b * b;
+		const d = Math.abs(a - b);
+		err += d * d;
+		if (!(d <= mx)) mx = d; // NaN propagates
+		if (a > got[ag]) ag = i;
+		if (b > ref[ar]) ar = i;
+	}
+	const m: Metrics = {
+		cos: dot / Math.sqrt(ga * ra),
+		maxAbs: mx,
+		relRms: Math.sqrt(err / Math.max(1e-30, ra)),
+		n
+	};
+	if (argmax) m.argmax = [ag, ar];
+	return m;
+}
+
+type Log = (s: string) => void;
+
+async function fetchBin(base: string, name: string): Promise<ArrayBuffer> {
+	const r = await fetch(`${base}/${name}`);
+	if (!r.ok) throw new Error(`${r.status} fetching ${base}/${name}`);
+	return r.arrayBuffer();
+}
+const f32 = async (b: string, n: string) => new Float32Array(await fetchBin(b, n));
+const i32 = async (b: string, n: string) => new Int32Array(await fetchBin(b, n));
+
+export interface Manifest {
+	lm: { name: string; model: ModelFamily; quant: string; seqs: number; vocab: number }[];
+	nar: { name: string; model: ModelFamily; quant: string; T: number; arLen: number; t: number }[];
+	vae: { name: string; decoder: DecoderId; T: number; samples: number }[];
+	rs: {
+		name: string;
+		T: number;
+		offsets: number[];
+		win: number;
+		decoders: Record<string, string>;
+	}[];
+}
+
+export async function manifest(ref: string): Promise<Manifest> {
+	const r = await fetch(`${ref}/manifest.json`);
+	if (!r.ok) throw new Error(`No reference manifest at ${ref}`);
+	return (await r.json()) as Manifest;
+}
+
+const fmt = (m: Metrics) =>
+	`cos ${m.cos.toFixed(6)}  maxAbs ${m.maxAbs.toExponential(2)}  relRms ${m.relRms.toExponential(2)}` +
+	(m.argmax ? `  argmax ${m.argmax[0]}/${m.argmax[1]}` : '');
+
+/** AR logits: prefill of every sequence but its last id (full vocabulary), then one batched step. */
+export async function validateLM(
+	b: WebGpuGgufBackend,
+	ref: string,
+	model: ModelFamily,
+	quant: string,
+	log: Log
+) {
+	const man = await manifest(ref);
+	const c = man.lm.find((e) => e.model === model && e.quant === quant);
+	if (!c) throw new Error(`No LM reference for ${model} ${quant}`);
+	const out: Record<string, Metrics> = {};
+	await b.loadAR(model, quant, (pr) =>
+		log(`${pr.label} ${((100 * pr.loaded) / Math.max(1, pr.total)).toFixed(0)}%`)
+	);
+	log(`AR loaded: ${JSON.stringify(b.stats.load)}`);
+	const seqs: Int32Array[] = [];
+	for (let i = 0; i < c.seqs; i++) seqs.push(await i32(ref, `${c.name}_ids_${i}.i32`));
+	await b.kvConfigure(c.seqs, 1024);
+	const V = c.vocab;
+	const t0 = performance.now();
+	for (let i = 0; i < c.seqs; i++) {
+		b.kvTrim(i, 0);
+		const got = await b.arForward(i, seqs[i].subarray(0, seqs[i].length - 1), 0, V);
+		const refl = await f32(ref, `${c.name}-s${i}_prefill_0_logits.bin`);
+		out[`prefill-${i} (${seqs[i].length - 1} tok)`] = compare(got, refl, true);
+	}
+	log(`prefills ${(performance.now() - t0).toFixed(0)} ms`);
+	const last = Int32Array.from(seqs, (s) => s[s.length - 1]);
+	const sets = Int32Array.from(seqs, (_, i) => i);
+	// keep a copy of the caches to also check the windowed head on the same step
+	const got = await b.arForwardBatch(last, sets, 0, V);
+	for (let i = 0; i < c.seqs; i++) {
+		const refl = await f32(ref, `${c.name}-s${i}_decode_0_logits.bin`);
+		out[`decode-${i} (batch of ${c.seqs})`] = compare(got.subarray(i * V, (i + 1) * V), refl, true);
+	}
+	// Windowed head on a fresh single step must equal the slice of a full-vocabulary step
+	for (let i = 0; i < c.seqs; i++) b.kvTrim(i, seqs[i].length - 1);
+	const { row0, rows } = PHASES.semantic;
+	const win = await b.arForwardBatch(last, sets, row0, rows);
+	for (let i = 0; i < c.seqs; i++) {
+		const m = compare(
+			win.subarray(i * rows, (i + 1) * rows),
+			got.subarray(i * V + row0, i * V + row0 + rows)
+		);
+		out[`window-${i} vs full`] = m;
+	}
+	// kvConfigure keeps the surviving sets' rows: step a copy of set 0 before resizing, then set 0
+	// itself after shrinking to one set and after growing again; all three must be identical.
+	const L0 = b.kvLength(0);
+	const tok = Int32Array.of(160001);
+	const direct = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
+	b.kvTrim(0, L0);
+	await b.kvCopy(0, 1);
+	const before = await b.arForwardBatch(tok, Int32Array.of(1), row0, rows);
+	out['kv copy: copied set steps like the source'] = compare(before, direct);
+	await b.kvConfigure(1, 2048);
+	const shrunk = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
+	await b.kvConfigure(3, 4096);
+	b.kvTrim(0, L0);
+	const grown = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
+	out['kv resize: shrink keeps rows'] = compare(shrunk, before);
+	out['kv resize: grow keeps rows'] = compare(grown, before);
+	for (const [k, m] of Object.entries(out)) log(`  ${k}: ${fmt(m)}`);
+	return out;
+}
+
+/** NAR velocity on the reference prefixes and states. */
+export async function validateNAR(
+	b: WebGpuGgufBackend,
+	ref: string,
+	model: ModelFamily,
+	quant: string,
+	log: Log
+) {
+	const man = await manifest(ref);
+	const cases = man.nar.filter((e) => e.model === model && e.quant === quant);
+	if (!cases.length) throw new Error(`No NAR reference for ${model} ${quant}`);
+	const out: Record<string, Metrics> = {};
+	await b.loadAR(model, quant);
+	const rows = Math.ceil(Math.max(...cases.map((c) => c.arLen)) / 256) * 256;
+	await b.kvConfigure(cases.length, rows);
+	for (let i = 0; i < cases.length; i++) {
+		const ids = await i32(ref, `${cases[i].name}_ids.i32`);
+		b.kvTrim(i, 0);
+		await b.arForward(i, ids, PHASES.semantic.row0, PHASES.semantic.rows);
+	}
+	await b.unloadAR();
+	await b.loadNAR(model, quant);
+	for (let i = 0; i < cases.length; i++) {
+		const c = cases[i];
+		const x = await f32(ref, `${c.name}_x.f32`);
+		const t0 = performance.now();
+		const v = await b.narVelocity(x, c.T, c.arLen, i, c.t);
+		const ms = performance.now() - t0;
+		const refv = await f32(ref, `${c.name}_v.f32`);
+		out[`${c.name} (T=${c.T}, prefix ${c.arLen}, ${ms.toFixed(0)} ms)`] = compare(v, refv);
+	}
+	await b.unloadNAR();
+	await b.kvFree();
+	for (const [k, m] of Object.entries(out)) log(`  ${k}: ${fmt(m)}`);
+	return out;
+}
+
+/** m-a-p VAE against yue2.cpp (which stops 64 samples short and keeps F16 weights). */
+export async function validateVAE(b: WebGpuGgufBackend, ref: string, log: Log) {
+	const man = await manifest(ref);
+	const out: Record<string, Metrics> = {};
+	await b.loadVAE('map-vae');
+	for (const c of man.vae) {
+		const lat = await f32(ref, `${c.name}_lat.f32`);
+		const t0 = performance.now();
+		const audio = await b.vaeDecode(lat, c.T);
+		const ms = performance.now() - t0;
+		const refa = await f32(ref, `${c.name}_audio.f32`);
+		const total = c.T * 1920;
+		const keep = c.samples - 4096; // the last few ms differ (output_padding), see vae.ts
+		for (let ch = 0; ch < 2; ch++) {
+			out[`${c.name} ch${ch} (T=${c.T}, ${ms.toFixed(0)} ms)`] = compare(
+				audio.subarray(ch * total, ch * total + keep),
+				refa.subarray(ch * c.samples, ch * c.samples + keep)
+			);
+		}
+	}
+	for (const [k, m] of Object.entries(out)) log(`  ${k}: ${fmt(m)}`);
+	return out;
+}
+
+/** Ruach Studio's reference excerpts (exact halo, float32): RS x3 v1 and Standard. */
+export async function validateRS(b: WebGpuGgufBackend, ref: string, decoder: DecoderId, log: Log) {
+	const man = await manifest(ref);
+	const c = man.rs[0];
+	if (!c) throw new Error('No RS reference');
+	const which = c.decoders[decoder];
+	const out: Record<string, Metrics> = {};
+	await b.loadVAE(decoder);
+	const lat = await f32(ref, 'rs_lat.f32');
+	const t0 = performance.now();
+	const audio = await b.vaeDecode(lat, c.T);
+	const ms = performance.now() - t0;
+	const ex = await f32(ref, `rs_${which}_excerpts.f32`);
+	const total = c.T * 1920;
+	const names = ['start', 'seam 1', 'seam 2', 'last tile', 'end'];
+	c.offsets.forEach((o, k) => {
+		for (let ch = 0; ch < 2; ch++) {
+			const got = audio.subarray(ch * total + o, ch * total + o + c.win);
+			const r = ex.subarray((k * 2 + ch) * c.win, (k * 2 + ch + 1) * c.win);
+			out[`${decoder} ${names[k]} ch${ch}`] = compare(got, r);
+		}
+	});
+	log(`  decode of ${c.T} frames: ${ms.toFixed(0)} ms`);
+	for (const [k, m] of Object.entries(out)) log(`  ${k}: ${fmt(m)}`);
+	return out;
+}
+
+// ---------------------------------------------------------------------------------- benchmarks
+
+function randomIds(n: number, lo: number, hi: number, seed = 1) {
+	let s = seed;
+	return Int32Array.from({ length: n }, () => {
+		s = (Math.imul(s, 1103515245) + 12345) >>> 0;
+		return lo + (s % (hi - lo));
+	});
+}
+
+export interface BenchResult {
+	[k: string]: number | string;
+}
+
+export async function benchAR(b: WebGpuGgufBackend, model: ModelFamily, quant: string, log: Log) {
+	const r: BenchResult = {};
+	b.gpu.resetPeak();
+	await b.loadAR(model, quant);
+	r.arLoadMs = Math.round(b.stats.load!.ms);
+	const { row0, rows } = PHASES.semantic;
+	const prompt = randomIds(1000, 200, 150000);
+	await b.kvConfigure(3, 2048);
+	// warm-up (pipelines compile)
+	await b.arForward(0, prompt.subarray(0, 64), row0, rows);
+	b.kvTrim(0, 0);
+	let t0 = performance.now();
+	await b.arForward(0, prompt, row0, rows);
+	const pms = performance.now() - t0;
+	r.prefillTokPerS = Math.round((prompt.length / pms) * 1000);
+	log(`prefill 1000 tokens: ${pms.toFixed(0)} ms (${r.prefillTokPerS} tok/s)`);
+	await b.kvCopy(0, 1);
+	await b.kvCopy(0, 2);
+	for (const n of [1, 2, 3]) {
+		const sets = Int32Array.from({ length: n }, (_, i) => i);
+		const tok = Int32Array.from({ length: n }, () => 160000);
+		await b.arForwardBatch(tok, sets, row0, rows);
+		const steps = 24;
+		t0 = performance.now();
+		for (let i = 0; i < steps; i++) await b.arForwardBatch(tok, sets, row0, rows);
+		const ms = (performance.now() - t0) / steps;
+		r[`decodeMs_${n}set`] = +ms.toFixed(2);
+		log(`decode ${n} set(s) at ~1000 rows: ${ms.toFixed(2)} ms/step`);
+	}
+	r.peakGpuMB = Math.round(b.gpu.peak / 2 ** 20);
+	return r;
+}
+
+/** NAR evaluation time at several T over a prefix of `prefix` rows (filled by the AR first). */
+/** Decode ms/step with and without the decode fusions, interleaved so contention hits both. */
+export async function benchDecodeAB(
+	b: WebGpuGgufBackend,
+	model: ModelFamily,
+	quant: string,
+	log: Log
+) {
+	const { row0, rows } = PHASES.semantic;
+	await b.loadAR(model, quant);
+	await b.kvConfigure(3, 2048);
+	b.kvTrim(0, 0);
+	await b.arForward(0, randomIds(1000, 200, 150000), row0, rows);
+	await b.kvCopy(0, 1);
+	await b.kvCopy(0, 2);
+	const { GEMV_TUNE } = await import('./kernels');
+	const variants: [string, { norm: boolean; swiglu: boolean }, boolean][] = [
+		['plain', { norm: false, swiglu: false }, false],
+		['x in shared', { norm: false, swiglu: false }, true],
+		['swiglu', { norm: false, swiglu: true }, false],
+		['norm+swiglu', { norm: true, swiglu: true }, false]
+	];
+	const best: Record<string, number> = {};
+	for (let round = 0; round < 4; round++)
+		for (const n of [1, 3])
+			for (const [name, f, xsh] of variants) {
+				b.lm.fuse = f;
+				GEMV_TUNE.xshared = xsh;
+				const sets = Int32Array.from({ length: n }, (_, i) => i);
+				const tok = Int32Array.from({ length: n }, () => 160000);
+				for (let i = 0; i < n; i++) b.kvTrim(i, 1000);
+				await b.arForwardBatch(tok, sets, row0, rows);
+				const t0 = performance.now();
+				for (let i = 0; i < 8; i++) await b.arForwardBatch(tok, sets, row0, rows);
+				const ms = (performance.now() - t0) / 8;
+				const k = `${name} ${n} set(s)`;
+				best[k] = Math.min(best[k] ?? Infinity, +ms.toFixed(2));
+			}
+	b.lm.fuse = { norm: false, swiglu: false };
+	GEMV_TUNE.xshared = false;
+	for (const [k, v] of Object.entries(best)) log(`  ${k}: ${v} ms/step (best of 4)`);
+	return best;
+}
+
+export async function benchNAR(
+	b: WebGpuGgufBackend,
+	model: ModelFamily,
+	quant: string,
+	Ts: number[],
+	prefix: number,
+	log: Log,
+	reps = 2
+) {
+	const r: BenchResult = {};
+	await b.loadAR(model, quant);
+	await b.kvConfigure(1, Math.ceil(prefix / 256) * 256);
+	b.kvTrim(0, 0);
+	await b.arForward(
+		0,
+		randomIds(prefix, 200, 150000, 7),
+		PHASES.semantic.row0,
+		PHASES.semantic.rows
+	);
+	await b.unloadAR();
+	b.gpu.resetPeak();
+	await b.loadNAR(model, quant);
+	for (const T of Ts) {
+		const x = new Float32Array(T * 64).map((_, i) => Math.sin(i * 0.37));
+		await b.narVelocity(x, T, prefix, 0, 0.5); // warm-up (+ tables)
+		const t0 = performance.now();
+		for (let i = 0; i < reps; i++) await b.narVelocity(x, T, prefix, 0, 0.5);
+		const ms = (performance.now() - t0) / reps;
+		r[`narMs_T${T}`] = Math.round(ms);
+		log(`NAR T=${T} prefix ${prefix}: ${ms.toFixed(0)} ms/eval`);
+	}
+	r.peakGpuMB = Math.round(b.gpu.peak / 2 ** 20);
+	await b.unloadNAR();
+	await b.kvFree();
+	return r;
+}
+
+export async function benchVAE(
+	b: WebGpuGgufBackend,
+	decoder: DecoderId,
+	seconds: number,
+	log: Log
+) {
+	const r: BenchResult = {};
+	b.gpu.resetPeak();
+	await b.loadVAE(decoder);
+	const T = seconds * 25;
+	const lat = new Float32Array(T * 64).map((_, i) => Math.sin(i * 0.11) * 0.8);
+	await b.vaeDecode(lat.subarray(0, 64 * 100), 100);
+	const t0 = performance.now();
+	await b.vaeDecode(lat, T);
+	const s = (performance.now() - t0) / 1000;
+	r[`vaeSecPerMin_${decoder}`] = +((s * 60) / seconds).toFixed(2);
+	r[`vaePeakGpuMB_${decoder}`] = Math.round(b.gpu.peak / 2 ** 20);
+	log(
+		`VAE ${decoder}: ${seconds} s of audio in ${s.toFixed(2)} s (${r[`vaeSecPerMin_${decoder}`]} s per minute)`
+	);
+	await b.unloadVAE();
+	return r;
+}
+
+// ---------------------------------------------------------------------------------- debugging
+
+/** GPU dequant (embedding gather) and matrix kernels against the CPU reference on real tensors. */
+export async function debugKernels(
+	b: WebGpuGgufBackend,
+	model: ModelFamily,
+	quant: string,
+	log: Log
+) {
+	const { dequant } = await import('./cpuref');
+	const { embedKernel } = await import('./kernels');
+	const { p } = await import('./gpu');
+	const o = await b.openModel(model, quant);
+	await b.loadAR(model, quant);
+	const lm = b.lm;
+	const gpu = b.gpu;
+	const out: Record<string, Metrics> = {};
+	// 1. embedding rows
+	const ids = [0, 1, 151643, 160000, 184703];
+	const t = o.gguf.tensors.get('model.embed_tokens.weight')!;
+	const rowBytes = (t.bytes / t.dims[1]) | 0;
+	const idb = lm.buf('dbg.ids', 64);
+	gpu.write(idb, 0, Uint32Array.from(ids));
+	const hb = lm.buf('dbg.h', ids.length * 2048 * 4);
+	const w = lm.ar!.embed;
+	for (const part of w.parts)
+		gpu.dispatch(
+			embedKernel(w.fmt),
+			[part.buf, idb, hb],
+			p(2048, w.rw, part.row0, part.rows),
+			ids.length
+		);
+	const got = await gpu.readF32(hb, 0, ids.length * 2048);
+	for (let i = 0; i < ids.length; i++) {
+		const raw = await o.src.read(t.offset + ids[i] * rowBytes, rowBytes);
+		out[`embed row ${ids[i]}`] = compare(
+			got.subarray(i * 2048, (i + 1) * 2048),
+			dequant(t.type, raw)
+		);
+	}
+	// 2. matmul: layer 0 qkv (fused q|k|v) and down, GEMV (M=1,3) and GEMM (M=37)
+	const cases: [string, import('./weights').QWeight, string[]][] = [
+		['qkv', lm.ar!.layers[0].qkv, ['self_attn.q_proj', 'self_attn.k_proj', 'self_attn.v_proj']],
+		['down', lm.ar!.layers[0].down, ['mlp.down_proj']]
+	];
+	for (const [name, wt, parts] of cases) {
+		const K = wt.K;
+		const rows: Float32Array[] = [];
+		for (const pn of parts) {
+			const ti = o.gguf.tensors.get(`model.layers.0.${pn}.weight`)!;
+			const all = dequant(ti.type, await o.src.read(ti.offset, ti.bytes));
+			for (let r = 0; r < ti.dims[1]; r++) rows.push(all.subarray(r * K, (r + 1) * K));
+		}
+		for (const M of [1, 3, 37]) {
+			const x = new Float32Array(M * K).map(
+				(_, i) => Math.sin(i * 0.013) + 0.1 * Math.cos(i * 0.7)
+			);
+			const xb = lm.buf('dbg.x', x.byteLength);
+			gpu.write(xb, 0, x);
+			const yb = lm.buf('dbg.y', M * wt.N * 4);
+			lm.mm(wt, xb, 0, K, M, yb, 0, wt.N);
+			const y = await gpu.readF32(yb, 0, M * wt.N);
+			const ref = new Float32Array(M * wt.N);
+			for (let m = 0; m < M; m++)
+				for (let n = 0; n < wt.N; n++) {
+					let s = 0;
+					const r = rows[n];
+					for (let k = 0; k < K; k++) s += r[k] * x[m * K + k];
+					ref[m * wt.N + n] = s;
+				}
+			out[`${name} M=${M}`] = compare(y, ref);
+		}
+	}
+	for (const [k, m] of Object.entries(out)) log(`  ${k}: ${fmt(m)}`);
+	return out;
+}
+
+/**
+ * Every weight format through the real loader (GGUF bytes -> GPU repack) and every matmul path
+ * (GEMV, small and large GEMM tiles) against the CPU dequantizer, on synthetic tensors: covers
+ * Q8_0, F16 and BF16 without their multi-GB files.
+ */
+export async function validateFormats(b: WebGpuGgufBackend, log: Log) {
+	const { parseGGUF, GGML } = await import('./gguf');
+	const { dequant } = await import('./cpuref');
+	const { WeightLoader } = await import('./weights');
+	let seed = 7;
+	const rnd = () => {
+		seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+		return seed / 2 ** 32;
+	};
+	const f16bits = (x: number) => {
+		const f = new Float32Array([x]);
+		const u = new Uint32Array(f.buffer)[0];
+		const s = (u >>> 16) & 0x8000;
+		const e = ((u >>> 23) & 255) - 127 + 15;
+		if (e <= 0) return s;
+		return s | (e << 10) | ((u >>> 13) & 1023);
+	};
+	const cases: { name: string; type: number; K: number; N: number }[] = [
+		{ name: 'q8', type: GGML.Q8_0, K: 2048, N: 200 },
+		{ name: 'q6k', type: GGML.Q6_K, K: 2048, N: 200 },
+		{ name: 'f16', type: GGML.F16, K: 64, N: 160 },
+		{ name: 'bf16', type: GGML.BF16, K: 64, N: 160 },
+		{ name: 'f32', type: GGML.F32, K: 256, N: 96 }
+	];
+	// tensor bytes
+	const datas = cases.map((c) => {
+		const n = c.K * c.N;
+		if (c.type === GGML.Q8_0) {
+			const out = new Uint8Array((n / 32) * 34);
+			const dv = new DataView(out.buffer);
+			for (let i = 0; i < n / 32; i++) {
+				dv.setUint16(i * 34, f16bits(0.001 + 0.01 * rnd()), true);
+				for (let k = 0; k < 32; k++) out[i * 34 + 2 + k] = (rnd() * 256) | 0;
+			}
+			return out;
+		}
+		if (c.type === GGML.Q6_K) {
+			const out = new Uint8Array((n / 256) * 210);
+			for (let i = 0; i < out.length; i++) out[i] = (rnd() * 256) | 0;
+			const dv = new DataView(out.buffer);
+			for (let i = 0; i < n / 256; i++)
+				dv.setUint16(i * 210 + 208, f16bits(0.0005 + 0.001 * rnd()), true);
+			return out;
+		}
+		if (c.type === GGML.F32) {
+			const f = new Float32Array(n).map(() => rnd() - 0.5);
+			return new Uint8Array(f.buffer);
+		}
+		const u = new Uint16Array(n);
+		for (let i = 0; i < n; i++) {
+			const x = (rnd() - 0.5) * 2;
+			u[i] =
+				c.type === GGML.F16 ? f16bits(x) : new Uint32Array(new Float32Array([x]).buffer)[0] >>> 16;
+		}
+		return new Uint8Array(u.buffer);
+	});
+	// a GGUF v3 file in memory
+	const bytes: number[] = [];
+	const u8 = (v: number) => bytes.push(v & 255);
+	const u32 = (v: number) => [0, 8, 16, 24].forEach((s) => u8(v >>> s));
+	const u64 = (v: number) => (u32(v >>> 0), u32(Math.floor(v / 2 ** 32)));
+	const str = (s: string) => {
+		const e = new TextEncoder().encode(s);
+		u64(e.length);
+		e.forEach(u8);
+	};
+	u32(0x46554747);
+	u32(3);
+	u64(cases.length);
+	u64(0);
+	let off = 0;
+	cases.forEach((c, i) => {
+		str(c.name);
+		u32(2);
+		u64(c.K);
+		u64(c.N);
+		u32(c.type);
+		u64(off);
+		off += Math.ceil(datas[i].length / 32) * 32;
+	});
+	while (bytes.length % 32) u8(0);
+	const file = new Uint8Array(bytes.length + off);
+	file.set(bytes);
+	let o = bytes.length;
+	datas.forEach((d) => {
+		file.set(d, o);
+		o += Math.ceil(d.length / 32) * 32;
+	});
+	const src = { size: file.length, read: async (a: number, n: number) => file.slice(a, a + n) };
+	const gg = await parseGGUF(src);
+	const ld = new WeightLoader(b.gpu, src, gg);
+	const out: Record<string, Metrics> = {};
+	for (let ci = 0; ci < cases.length; ci++) {
+		const c = cases[ci];
+		const w = await ld.matrix([c.name], c.name);
+		const ref = dequant(c.type, datas[ci]);
+		for (const M of [1, 3, 37, 300]) {
+			const x = new Float32Array(M * c.K).map(() => rnd() - 0.5);
+			const xb = b.lm.buf('fmt.x', x.byteLength);
+			b.gpu.write(xb, 0, x);
+			const yb = b.lm.buf('fmt.y', M * c.N * 4);
+			b.lm.mm(w, xb, 0, c.K, M, yb, 0, c.N);
+			const y = await b.gpu.readF32(yb, 0, M * c.N);
+			const r = new Float32Array(M * c.N);
+			for (let m = 0; m < M; m++)
+				for (let n = 0; n < c.N; n++) {
+					let s = 0;
+					for (let k = 0; k < c.K; k++) s += ref[n * c.K + k] * x[m * c.K + k];
+					r[m * c.N + n] = s;
+				}
+			out[`${c.name} K=${c.K} N=${c.N} M=${M}`] = compare(y, r);
+		}
+		const { freeWeight } = await import('./weights');
+		freeWeight(b.gpu, w);
+		// Split path: the same matrix in parts of ~1/3 of its rows, and a row window that
+		// crosses the part boundaries (the LM head's phase windows on small-limit GPUs)
+		if (c.K === 2048) {
+			b.gpu.bindingLimit = Math.ceil((c.N / 3) * w.rw * 4);
+			const ws = await ld.matrix([c.name], c.name + '.split');
+			b.gpu.bindingLimit = null;
+			const r0 = 31;
+			const rows = c.N - 50;
+			for (const M of [1, 3, 300]) {
+				const x = new Float32Array(M * c.K).map(() => rnd() - 0.5);
+				const xb = b.lm.buf('fmt.x', x.byteLength);
+				b.gpu.write(xb, 0, x);
+				const yb = b.lm.buf('fmt.y', M * rows * 4);
+				b.lm.mm(ws, xb, 0, c.K, M, yb, 0, rows, { r0, rows });
+				const y = await b.gpu.readF32(yb, 0, M * rows);
+				const r = new Float32Array(M * rows);
+				for (let m = 0; m < M; m++)
+					for (let n = 0; n < rows; n++) {
+						let s = 0;
+						for (let k = 0; k < c.K; k++) s += ref[(r0 + n) * c.K + k] * x[m * c.K + k];
+						r[m * rows + n] = s;
+					}
+				out[`${c.name} split in ${ws.parts.length} parts, rows [${r0}, ${r0 + rows}) M=${M}`] =
+					compare(y, r);
+			}
+			freeWeight(b.gpu, ws);
+		}
+	}
+	ld.dispose();
+	for (const [k, m] of Object.entries(out)) log(`  ${k}: ${fmt(m)}`);
+	return out;
+}
+
+/** GFLOPS of the matrix kernels on synthetic weights (no model needed). */
+export async function benchGemm(
+	b: WebGpuGgufBackend,
+	log: Log,
+	shapes = [
+		[1024, 2048, 4096],
+		[16, 2048, 4096],
+		[1, 2048, 12288],
+		[3, 2048, 12288]
+	],
+	tiles?: import('./kernels').GemmShape[]
+) {
+	if (tiles) {
+		const out: Record<string, number> = {};
+		for (const t of tiles) {
+			b.lm.gemmShape = t;
+			log(`tile ${JSON.stringify(t)}`);
+			Object.assign(out, await benchGemm(b, log, [[1024, 2048, 4096]]));
+		}
+		return out;
+	}
+	const { rowWords } = await import('./kernels');
+	const gpu = b.gpu;
+	const lm = b.lm;
+	const out: Record<string, number> = {};
+	for (const fmt of ['q6k', 'q8', 'f32'] as const) {
+		for (const [M, K, N] of shapes) {
+			const rw = rowWords(fmt, K);
+			const wb = gpu.buffer(N * rw * 4, 'bench.w');
+			// plausible bits: small scales, random quants
+			const words = new Uint32Array(N * rw);
+			for (let i = 0; i < words.length; i++) words[i] = (Math.random() * 2 ** 32) >>> 0;
+			if (fmt === 'q6k') for (let i = 52; i < words.length; i += 53) words[i] = 0x3a800000; // d = 2^-10
+			if (fmt === 'q8') for (let i = 8; i < words.length; i += 9) words[i] = 0x3a800000;
+			if (fmt === 'f32')
+				for (let i = 0; i < words.length; i++) words[i] = 0x3c000000 + (words[i] & 0xffff);
+			gpu.write(wb, 0, words);
+			const w = { fmt, K, N, rw, parts: [{ buf: wb, row0: 0, rows: N }] };
+			const x = lm.buf('bench.x', M * K * 4);
+			const y = lm.buf('bench.y', M * N * 4);
+			lm.mm(w, x, 0, K, M, y, 0, N);
+			await gpu.sync();
+			// minimum over trials: the GPU is shared with the desktop and other jobs
+			const reps = M >= 256 ? 4 : 40;
+			let ms = Infinity;
+			for (let trial = 0; trial < 5; trial++) {
+				const t0 = performance.now();
+				for (let r = 0; r < reps; r++) lm.mm(w, x, 0, K, M, y, 0, N);
+				await gpu.sync();
+				ms = Math.min(ms, (performance.now() - t0) / reps);
+			}
+			const gflops = (2 * M * K * N) / ms / 1e6;
+			const gbs = (N * rw * 4) / ms / 1e6;
+			out[`${fmt} M=${M} K=${K} N=${N}`] = +ms.toFixed(3);
+			log(
+				`  ${fmt} M=${M} K=${K} N=${N}: ${ms.toFixed(3)} ms, ${gflops.toFixed(0)} GFLOPS, weights ${gbs.toFixed(0)} GB/s`
+			);
+			gpu.free(wb);
+		}
+	}
+	return out;
+}
+
+export async function profileOnce(b: WebGpuGgufBackend, f: () => Promise<unknown>) {
+	b.gpu.setProfiling(true);
+	await f();
+	const res = await b.gpu.profileResults();
+	b.gpu.setProfiling(false);
+	return res
+		? Object.fromEntries(
+				[...res.entries()].sort((a, c) => c[1] - a[1]).map(([k, v]) => [k, +v.toFixed(2)])
+			)
+		: null;
+}
