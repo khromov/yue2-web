@@ -43,6 +43,46 @@ function stats(got: Float32Array, want: Float32Array) {
 	};
 }
 
+/**
+ * Abort a music-tower load after `afterMs`, check it rejects with the signal's reason, then load
+ * again and run one forward: an aborted load must leave nothing half-built behind.
+ */
+export async function abortLoad(
+	models: string,
+	model: ModelFamily,
+	weights: string,
+	afterMs = 1500
+) {
+	const b = await backend(models);
+	const ac = new AbortController();
+	const reason = new Error('test abort');
+	const t0 = performance.now();
+	setTimeout(() => ac.abort(reason), afterMs);
+	let rejectedWith: string | null = null;
+	let sameReason = false;
+	try {
+		await b.loadAR(model, weights, undefined, ac.signal);
+	} catch (e) {
+		rejectedWith = String(e);
+		sameReason = e === reason;
+	}
+	const abortedAfterMs = performance.now() - t0;
+	await b.loadAR(model, weights);
+	await b.kvConfigure(1, 256);
+	const sem = PHASES.semantic;
+	const logits = await b.arForward(0, Int32Array.from([151643, 1, 2, 3]), sem.row0, sem.rows);
+	let finite = true;
+	for (const v of logits) if (!Number.isFinite(v)) finite = false;
+	await b.dispose();
+	return {
+		rejectedWith,
+		sameReason,
+		abortedAfterMs,
+		reloadedForwardFinite: finite,
+		rows: logits.length
+	};
+}
+
 export async function runCase(
 	models: string,
 	caseBase: string,

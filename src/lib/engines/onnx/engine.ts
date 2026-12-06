@@ -14,13 +14,13 @@ import type {
 	ProgressFn,
 	YuE2Backend
 } from '../../yue2/backend';
-import { HOP, LATENT_DIM } from '../../yue2/constants';
+import { FRAME_RATE, HOP, LATENT_DIM } from '../../yue2/constants';
 import { hfUrl, type HFFile } from '../../yue2/models';
 import { openSource } from '../../yue2/storage';
 import { DECODER_GRAPHS, LM_VARIANTS, type GraphEntry, type LmVariant } from './catalog';
 import { ONNX_REPOS } from './descriptor';
 import { KvCache } from './kv';
-import { framePosEmbed, ropeRows, timestepFeatures } from './math';
+import { framePosEmbed, ropeRows, timestepFeatures, vaeWindows } from './math';
 import { loadOrt, type Ort, type OrtSession, type OrtTensor } from './ort';
 
 const H = 2048;
@@ -45,6 +45,11 @@ type Feeds = Record<string, OrtTensor>;
  */
 function sessionExtra(): Record<string, string> {
 	return (globalThis as { __onnxExtra?: Record<string, string> }).__onnxExtra ?? {};
+}
+
+/** WebGPU EP options that configure onnxruntime's context (see openContext). */
+function contextOptions(mode: 'lm' | 'vae'): Record<string, unknown> {
+	return mode === 'vae' ? { storageBufferCacheMode: 'lazyRelease' } : {};
 }
 
 /** WebGPU EP options of every session (dev override: globalThis.__onnxEpOptions). */
@@ -72,6 +77,28 @@ interface NarTower {
 	segments: Segment[];
 }
 
+/** Release sessions, each one even if another fails (a lost device makes release throw). */
+async function releaseAll(sessions: OrtSession[]) {
+	for (const s of sessions) {
+		try {
+			await s.release();
+		} catch (e) {
+			console.warn('Releasing an onnxruntime session failed:', e);
+		}
+	}
+}
+
+/** Dispose GPU tensors that onnxruntime allocated (outputs), ignoring nulls and errors. */
+function disposeAll(...tensors: (OrtTensor | null | undefined)[]) {
+	for (const t of tensors) {
+		try {
+			t?.dispose();
+		} catch {
+			/* already gone (lost device) */
+		}
+	}
+}
+
 function b64(s: string): Uint8Array {
 	const bin = atob(s);
 	const out = new Uint8Array(bin.length);
@@ -92,6 +119,13 @@ class OnnxBackend implements YuE2Backend {
 	private layers = 0;
 	/** GPU-resident constant inputs of the NAR for the current shape: pe, cos, sin. */
 	private narConst: { key: string; tensors: Feeds; buffers: GPUBuffer[] } | null = null;
+	private isLost = false;
+	private ctxMode: 'lm' | 'vae' | null = null;
+
+	/** True once onnxruntime's WebGPU device is lost; the session then builds a new backend. */
+	get lost(): boolean {
+		return this.isLost;
+	}
 
 	async init(): Promise<DeviceInfo> {
 		if (typeof navigator === 'undefined' || !navigator.gpu) {
@@ -100,15 +134,8 @@ class OnnxBackend implements YuE2Backend {
 		// dev/bench override: globalThis.__onnxOrtBuild = 'jspi' | 'asyncify'
 		const pref = (globalThis as { __onnxOrtBuild?: 'jspi' | 'asyncify' }).__onnxOrtBuild;
 		this.ort = await loadOrt(pref ?? 'auto');
-		// Kept open: onnxruntime drops its WebGPU device when its last session is released, and our
-		// buffers (the KV cache) must live on the device every later session uses.
-		this.probe = await this.ort.InferenceSession.create(b64(PROBE_MODEL), {
-			executionProviders: [{ name: 'webgpu', ...epOptions() }],
-			extra: sessionExtra()
-		});
-		this.device = await this.ort.env.webgpu.device;
-		if (!this.device) throw new Error('onnxruntime-web could not create a WebGPU device.');
-		const info = (this.device as GPUDevice & { adapterInfo?: GPUAdapterInfo }).adapterInfo;
+		await this.openContext('lm');
+		const info = (this.dev as GPUDevice & { adapterInfo?: GPUAdapterInfo }).adapterInfo;
 		const limits: Record<string, number> = {};
 		for (const k of [
 			'maxBufferSize',
@@ -116,13 +143,56 @@ class OnnxBackend implements YuE2Backend {
 			'maxComputeWorkgroupStorageSize',
 			'maxComputeInvocationsPerWorkgroup'
 		] as const) {
-			limits[k] = this.device.limits[k];
+			limits[k] = this.dev.limits[k];
 		}
 		return {
 			adapter: info ? `${info.vendor} / ${info.architecture}` : 'webgpu',
-			features: [...this.device.features],
+			features: [...this.dev.features],
 			limits
 		};
+	}
+
+	/**
+	 * onnxruntime's WebGPU context: its device and its buffer cache. The probe session keeps it open
+	 * (onnxruntime drops the device when its last session is released, and our buffers, the KV cache,
+	 * must live on the device every later session uses). The cache never shrinks while the context
+	 * lives: the AR stage's prefill intermediates, the sound tower's, the decoder's tiles (several GB)
+	 * would all stay. So when nothing is resident (no tower, no KV cache) and the next load wants
+	 * another kind of context, the context is closed and a new one opened, which frees the whole
+	 * cache. 'lm': the default bucket cache (fast AR decoding). 'vae': buffers released after each
+	 * run, so the decoder's memory is that of one stage of one tile.
+	 */
+	private async openContext(mode: 'lm' | 'vae') {
+		if (this.probe) {
+			this.device = null; // the old device's loss (it is being destroyed) is not a failure
+			for (const [k, v] of this.dummies.values()) {
+				k.destroy();
+				v.destroy();
+			}
+			this.dummies.clear();
+			await releaseAll([this.probe]);
+			this.probe = null;
+		}
+		this.probe = await this.ort.InferenceSession.create(b64(PROBE_MODEL), {
+			executionProviders: [{ name: 'webgpu', ...epOptions(), ...contextOptions(mode) }],
+			extra: sessionExtra()
+		});
+		const device = await this.ort.env.webgpu.device;
+		if (!device) throw new Error('onnxruntime-web could not create a WebGPU device.');
+		this.device = device;
+		this.ctxMode = mode;
+		void device.lost.then((info) => {
+			if (this.device !== device) return; // replaced or disposed deliberately
+			this.isLost = true;
+			console.warn(`The WebGPU device was lost (${info.reason}): ${info.message}`);
+		});
+	}
+
+	/** Switch to a context of `mode` if nothing lives on the current one (else keep it). */
+	private async useContext(mode: 'lm' | 'vae') {
+		if (this.ctxMode === mode) return;
+		if (this.ar || this.nar || this.vae || this.kv) return;
+		await this.openContext(mode);
 	}
 
 	private get dev(): GPUDevice {
@@ -142,76 +212,96 @@ class OnnxBackend implements YuE2Backend {
 		repo: { repo: string; revision: string },
 		path: string,
 		size: number,
-		onBytes: (n: number) => void
+		onBytes: (n: number) => void,
+		signal?: AbortSignal
 	): Promise<Uint8Array> {
 		const f: HFFile = { repo: repo.repo, revision: repo.revision, path, size };
 		try {
-			const src = await openSource(hfUrl(f), { size, onProgress: (n) => onBytes(n) });
+			const src = await openSource(hfUrl(f), { size, signal, onProgress: (n) => onBytes(n) });
 			// Range reads of at most 64 MB so a local mirror streams with progress
 			const out = new Uint8Array(size);
 			const step = 64 << 20;
 			for (let o = 0; o < size; o += step) {
+				signal?.throwIfAborted();
 				out.set(await src.read(o, Math.min(step, size - o)), o);
 				onBytes(Math.min(size, o + step));
 			}
 			return out;
 		} catch (e) {
+			if (signal?.aborted) throw signal.reason;
 			throw new Error(
 				`Could not read ${f.repo}/${path}: ${e instanceof Error ? e.message : String(e)}`,
-				{
-					cause: e
-				}
+				{ cause: e }
 			);
 		}
 	}
 
+	/**
+	 * Create one session per graph, in order. On failure or abort the sessions already created are
+	 * released before the error (the signal's reason when aborted) propagates.
+	 */
 	private async loadGraphs(
 		repo: { repo: string; revision: string },
 		graphs: GraphEntry[],
 		what: string,
 		onProgress?: ProgressFn,
-		ep: Record<string, unknown> = {}
+		ep: Record<string, unknown> = {},
+		signal?: AbortSignal
 	): Promise<OrtSession[]> {
 		const total = graphs.reduce((a, g) => a + g.files.reduce((b, f) => b + f.size, 0), 0);
 		let done = 0;
 		const out: OrtSession[] = [];
-		for (const g of graphs) {
-			const [model, data] = g.files;
-			const base = done;
-			const report = (n: number) =>
-				onProgress?.({ label: `${what}: ${g.name}`, loaded: Math.min(total, base + n), total });
-			const modelBytes = await this.readFile(repo, model.path, model.size, () => {});
-			let externalData: { path: string; data: Uint8Array }[] | undefined;
-			if (data) {
-				const bytes = await this.readFile(repo, data.path, data.size, (n) =>
-					report(model.size + n)
-				);
-				externalData = [{ path: data.path.split('/').pop()!, data: bytes }];
+		try {
+			for (const g of graphs) {
+				signal?.throwIfAborted();
+				const [model, data] = g.files;
+				const base = done;
+				const report = (n: number) =>
+					onProgress?.({ label: `${what}: ${g.name}`, loaded: Math.min(total, base + n), total });
+				const modelBytes = await this.readFile(repo, model.path, model.size, () => {}, signal);
+				let externalData: { path: string; data: Uint8Array }[] | undefined;
+				if (data) {
+					const bytes = await this.readFile(
+						repo,
+						data.path,
+						data.size,
+						(n) => report(model.size + n),
+						signal
+					);
+					externalData = [{ path: data.path.split('/').pop()!, data: bytes }];
+				}
+				signal?.throwIfAborted();
+				onProgress?.({ label: `${what}: uploading ${g.name}`, loaded: base, total });
+				const session = await this.ort.InferenceSession.create(modelBytes, {
+					executionProviders: [{ name: 'webgpu', ...epOptions(), ...ep }],
+					extra: sessionExtra(),
+					graphOptimizationLevel: 'all',
+					preferredOutputLocation: 'gpu-buffer',
+					externalData
+				});
+				out.push(session);
+				done += g.files.reduce((b, f) => b + f.size, 0);
+				report(done - base);
 			}
-			onProgress?.({ label: `${what}: uploading ${g.name}`, loaded: base, total });
-			const session = await this.ort.InferenceSession.create(modelBytes, {
-				executionProviders: [{ name: 'webgpu', ...epOptions(), ...ep }],
-				extra: sessionExtra(),
-				graphOptimizationLevel: 'all',
-				preferredOutputLocation: 'gpu-buffer',
-				externalData
-			});
-			out.push(session);
-			done += g.files.reduce((b, f) => b + f.size, 0);
-			report(done - base);
+			signal?.throwIfAborted();
+			return out;
+		} catch (e) {
+			await releaseAll(out);
+			if (signal?.aborted) throw signal.reason;
+			throw e;
 		}
-		return out;
 	}
 
-	async loadAR(model: ModelFamily, weights: string, onProgress?: ProgressFn) {
+	async loadAR(model: ModelFamily, weights: string, onProgress?: ProgressFn, signal?: AbortSignal) {
 		const key = `${model}/${weights}`;
 		if (this.ar?.key === key) return;
 		await this.unloadAR();
+		await this.useContext('lm');
 		const v = this.variant(model, weights);
 		this.setLayers(v.layers);
 		const repo = ONNX_REPOS[model];
 		const graphs = [v.ar.embed, ...v.ar.segments, v.ar.heads.abc, v.ar.heads.semantic];
-		const s = await this.loadGraphs(repo, graphs, 'Music tower', onProgress);
+		const s = await this.loadGraphs(repo, graphs, 'Music tower', onProgress, {}, signal);
 		const n = v.ar.segments.length;
 		this.ar = {
 			key,
@@ -230,22 +320,31 @@ class OnnxBackend implements YuE2Backend {
 		if (!this.ar) return;
 		const a = this.ar;
 		this.ar = null;
-		for (const s of [a.embed, ...a.segments.map((x) => x.session), a.heads.abc, a.heads.semantic]) {
-			await s.release();
-		}
+		await releaseAll([a.embed, ...a.segments.map((x) => x.session), a.heads.abc, a.heads.semantic]);
 	}
 
-	async loadNAR(model: ModelFamily, weights: string, onProgress?: ProgressFn) {
+	async loadNAR(
+		model: ModelFamily,
+		weights: string,
+		onProgress?: ProgressFn,
+		signal?: AbortSignal
+	) {
 		const key = `${model}/${weights}`;
 		if (this.nar?.key === key) return;
 		await this.unloadNAR();
+		await this.useContext('lm');
 		const v = this.variant(model, weights);
 		this.setLayers(v.layers);
 		// fp16 matmuls of the sound tower accumulate in fp32 (dev override: __onnxNarFp32Acc = false)
 		const acc = (globalThis as { __onnxNarFp32Acc?: boolean }).__onnxNarFp32Acc ?? true;
-		const s = await this.loadGraphs(ONNX_REPOS[model], v.nar.segments, 'Sound tower', onProgress, {
-			enableMatmulFp32Accumulation: acc
-		});
+		const s = await this.loadGraphs(
+			ONNX_REPOS[model],
+			v.nar.segments,
+			'Sound tower',
+			onProgress,
+			{ ...contextOptions(this.ctxMode ?? 'lm'), enableMatmulFp32Accumulation: acc },
+			signal
+		);
 		this.nar = {
 			key,
 			variant: v,
@@ -258,15 +357,23 @@ class OnnxBackend implements YuE2Backend {
 		if (!this.nar) return;
 		const n = this.nar;
 		this.nar = null;
-		for (const s of n.segments) await s.session.release();
+		await releaseAll(n.segments.map((s) => s.session));
 	}
 
-	async loadVAE(decoder: DecoderId, onProgress?: ProgressFn) {
+	async loadVAE(decoder: DecoderId, onProgress?: ProgressFn, signal?: AbortSignal) {
 		if (this.vae?.id === decoder) return;
 		await this.unloadVAE();
 		const d = DECODER_GRAPHS[decoder];
 		if (!d) throw new Error(`No ONNX export of the decoder ${decoder}.`);
-		const stages = await this.loadGraphs(ONNX_REPOS.decoders, d.graphs, 'Decoder', onProgress);
+		await this.useContext('vae');
+		const stages = await this.loadGraphs(
+			ONNX_REPOS.decoders,
+			d.graphs,
+			'Decoder',
+			onProgress,
+			contextOptions(this.ctxMode ?? 'lm'),
+			signal
+		);
 		this.vae = { id: decoder, stages, receptive: d.receptive };
 	}
 
@@ -274,7 +381,7 @@ class OnnxBackend implements YuE2Backend {
 		if (!this.vae) return;
 		const v = this.vae;
 		this.vae = null;
-		for (const s of v.stages) await s.release();
+		await releaseAll(v.stages);
 	}
 
 	private setLayers(n: number) {
@@ -297,7 +404,7 @@ class OnnxBackend implements YuE2Backend {
 
 	async kvConfigure(sets: number, rows: number) {
 		this.dropNarConst();
-		this.cache().configure(sets, rows);
+		await this.cache().configure(sets, rows);
 	}
 
 	kvLength(set: number): number {
@@ -387,27 +494,33 @@ class OnnxBackend implements YuE2Backend {
 		});
 		const trace = (globalThis as { __onnxTrace?: number[][] }).__onnxTrace;
 		const tt = trace ? [performance.now()] : null;
-		let hidden = (await ar.embed.run({ ids: new Tn('int32', ids, [1, T]) })).hidden;
-		if (tt) await hidden.getData();
-		tt?.push(performance.now());
-		for (const seg of ar.segments) {
-			const feeds: Feeds = { ...common, hidden };
-			const fetches: Feeds = {};
-			for (let l = seg.layers[0]; l < seg.layers[1]; l++) {
-				slots.forEach((c, i) => {
-					const [k, v] = c.set === null ? this.dummyKV(i, l) : [kv.K[c.set][l], kv.V[c.set][l]];
-					const dims = [1, 8, c.set === null ? 1 : kv.rows, HD];
-					feeds[`past_key.${l}.${i}`] = Tn.fromGpuBuffer(k, { dataType: 'float16', dims });
-					feeds[`past_value.${l}.${i}`] = Tn.fromGpuBuffer(v, { dataType: 'float16', dims });
-					fetches[`present_key.${l}.${i}`] = Tn.fromGpuBuffer(k, { dataType: 'float16', dims });
-					fetches[`present_value.${l}.${i}`] = Tn.fromGpuBuffer(v, { dataType: 'float16', dims });
-				});
-			}
-			const out = await seg.session.run(feeds, { hidden_out: null, ...fetches } as never);
-			hidden.dispose();
-			hidden = out.hidden_out;
+		let hidden: OrtTensor | null = null;
+		try {
+			hidden = (await ar.embed.run({ ids: new Tn('int32', ids, [1, T]) })).hidden;
 			if (tt) await hidden.getData();
 			tt?.push(performance.now());
+			for (const seg of ar.segments) {
+				const feeds: Feeds = { ...common, hidden };
+				const fetches: Feeds = {};
+				for (let l = seg.layers[0]; l < seg.layers[1]; l++) {
+					slots.forEach((c, i) => {
+						const [k, v] = c.set === null ? this.dummyKV(i, l) : [kv.K[c.set][l], kv.V[c.set][l]];
+						const dims = [1, 8, c.set === null ? 1 : kv.rows, HD];
+						feeds[`past_key.${l}.${i}`] = Tn.fromGpuBuffer(k, { dataType: 'float16', dims });
+						feeds[`past_value.${l}.${i}`] = Tn.fromGpuBuffer(v, { dataType: 'float16', dims });
+						fetches[`present_key.${l}.${i}`] = Tn.fromGpuBuffer(k, { dataType: 'float16', dims });
+						fetches[`present_value.${l}.${i}`] = Tn.fromGpuBuffer(v, { dataType: 'float16', dims });
+					});
+				}
+				const out = await seg.session.run(feeds, { hidden_out: null, ...fetches } as never);
+				hidden.dispose();
+				hidden = out.hidden_out;
+				if (tt) await hidden.getData();
+				tt?.push(performance.now());
+			}
+		} catch (e) {
+			disposeAll(hidden);
+			throw e;
 		}
 		if (tt) trace!.push(tt.slice(1).map((t, i) => t - tt[i]));
 		for (const c of calls) kv.len[c.set] += c.tokens.length;
@@ -420,22 +533,26 @@ class OnnxBackend implements YuE2Backend {
 		row0: number,
 		rows: number
 	): Promise<Float32Array> {
+		let all: Float32Array;
 		const ar = this.ar!;
 		const phase = (['semantic', 'abc'] as const).find(
 			(p) => row0 >= ar.headRange[p][0] && row0 + rows <= ar.headRange[p][0] + ar.headRange[p][1]
 		);
-		if (!phase) throw new Error(`No LM head covers rows [${row0}, ${row0 + rows}).`);
-		const [h0, hn] = ar.headRange[phase];
+		const [h0, hn] = phase ? ar.headRange[phase] : [0, 0];
 		const n = last.length;
-		const lastT = new this.ort.Tensor(
-			'int64',
-			BigInt64Array.from(last, (i) => BigInt(i)),
-			[n]
-		);
-		const out = await ar.heads[phase].run({ hidden, last: lastT });
-		hidden.dispose();
-		const all = (await out.logits.getData()) as Float32Array;
-		out.logits.dispose();
+		let logits: OrtTensor | null = null;
+		try {
+			if (!phase) throw new Error(`No LM head covers rows [${row0}, ${row0 + rows}).`);
+			const lastT = new this.ort.Tensor(
+				'int64',
+				BigInt64Array.from(last, (i) => BigInt(i)),
+				[n]
+			);
+			logits = (await ar.heads[phase].run({ hidden, last: lastT })).logits;
+			all = (await logits.getData()) as Float32Array;
+		} finally {
+			disposeAll(hidden, logits);
+		}
 		if (h0 === row0 && hn === rows) return all;
 		const res = new Float32Array(n * rows);
 		for (let b = 0; b < n; b++) {
@@ -454,12 +571,13 @@ class OnnxBackend implements YuE2Backend {
 		if (!kv) throw new Error('kvConfigure first.');
 		kv.check(set);
 		if (tokens.length === 0) throw new Error('arForward needs at least one token.');
-		let r: { hidden: OrtTensor; last: number[] } | null = null;
-		for (let a = 0; a < tokens.length; a += PREFILL_CHUNK) {
-			r?.hidden.dispose();
+		// each chunk's hidden state is freed before the next chunk runs; the last one goes to the head
+		let r = await this.arRun([{ set, tokens: tokens.subarray(0, PREFILL_CHUNK) }]);
+		for (let a = PREFILL_CHUNK; a < tokens.length; a += PREFILL_CHUNK) {
+			disposeAll(r.hidden);
 			r = await this.arRun([{ set, tokens: tokens.subarray(a, a + PREFILL_CHUNK) }]);
 		}
-		return this.head(r!.hidden, r!.last, row0, rows);
+		return this.head(r.hidden, r.last, row0, rows);
 	}
 
 	async arForwardBatch(tokens: Int32Array, sets: Int32Array, row0: number, rows: number) {
@@ -522,6 +640,7 @@ class OnnxBackend implements YuE2Backend {
 		if (!kv) throw new Error('kvConfigure first.');
 		if (arLen > kv.length(set))
 			throw new Error(`NAR prefix ${arLen} > cached rows ${kv.length(set)}.`);
+		this.narPreflight(T, arLen);
 		const N = T + 2;
 		const Tn = this.ort.Tensor;
 		const xl = new Float32Array(N * LATENT_DIM);
@@ -536,27 +655,62 @@ class OnnxBackend implements YuE2Backend {
 		};
 		let hidden: OrtTensor | null = null;
 		let velocity: OrtTensor | null = null;
-		for (let i = 0; i < nar.segments.length; i++) {
-			const seg = nar.segments[i];
-			const feeds: Feeds = { ...common };
-			if (i === 0) {
-				feeds.x = new Tn('float32', xl, [1, N, LATENT_DIM]);
-				feeds.tfeat = new Tn('float32', timestepFeatures(t), [1, 256]);
-				feeds.pe = c.pe;
-			} else feeds.hidden = hidden!;
-			for (let l = seg.layers[0]; l < seg.layers[1]; l++) {
-				const dims = [1, 8, kv.rows, HD];
-				feeds[`past_key.${l}`] = Tn.fromGpuBuffer(kv.K[set][l], { dataType: 'float16', dims });
-				feeds[`past_value.${l}`] = Tn.fromGpuBuffer(kv.V[set][l], { dataType: 'float16', dims });
+		try {
+			for (let i = 0; i < nar.segments.length; i++) {
+				const seg = nar.segments[i];
+				const feeds: Feeds = { ...common };
+				if (i === 0) {
+					feeds.x = new Tn('float32', xl, [1, N, LATENT_DIM]);
+					feeds.tfeat = new Tn('float32', timestepFeatures(t), [1, 256]);
+					feeds.pe = c.pe;
+				} else feeds.hidden = hidden!;
+				for (let l = seg.layers[0]; l < seg.layers[1]; l++) {
+					const dims = [1, 8, kv.rows, HD];
+					feeds[`past_key.${l}`] = Tn.fromGpuBuffer(kv.K[set][l], { dataType: 'float16', dims });
+					feeds[`past_value.${l}`] = Tn.fromGpuBuffer(kv.V[set][l], { dataType: 'float16', dims });
+				}
+				const out = await seg.session.run(feeds);
+				disposeAll(hidden);
+				hidden = null;
+				if (i === nar.segments.length - 1) velocity = out.velocity;
+				else hidden = out.hidden_out;
 			}
-			const out = await seg.session.run(feeds);
-			hidden?.dispose();
-			if (i === nar.segments.length - 1) velocity = out.velocity;
-			else hidden = out.hidden_out;
+			const v = (await velocity!.getData()) as Float32Array;
+			return v.slice(LATENT_DIM, (T + 1) * LATENT_DIM);
+		} finally {
+			disposeAll(hidden, velocity);
 		}
-		const v = (await velocity!.getData()) as Float32Array;
-		velocity!.dispose();
-		return v.slice(LATENT_DIM, (T + 1) * LATENT_DIM);
+	}
+
+	/**
+	 * The sound tower's attention (MultiHeadAttention over the AR prefix and the block, without a
+	 * mask) takes onnxruntime's non-flash path, which materialises the scores of one layer in one
+	 * float16 buffer of [8 heads, 2N queries, arLen + N keys]. Past the device's largest buffer the
+	 * evaluation fails deep inside onnxruntime; say so first, with the longest song that fits.
+	 */
+	private narPreflight(T: number, arLen: number) {
+		const lim = Math.min(
+			this.dev.limits.maxBufferSize,
+			this.dev.limits.maxStorageBufferBindingSize
+		);
+		const prompt = Math.max(0, arLen - T - 1);
+		const bytes = (t: number) => 8 * 2 * (t + 2) * (prompt + t + 1 + t + 2) * 2;
+		if (bytes(T) <= lim) return;
+		let lo = 0,
+			hi = T;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			if (bytes(mid) <= lim) lo = mid;
+			else hi = mid - 1;
+		}
+		const gb = (b: number) => (b / 2 ** 30).toFixed(2);
+		const sec = (f: number) => Math.floor(f / FRAME_RATE);
+		throw new Error(
+			`This song is too long for the ONNX engine on this GPU: its sound stage needs a ${gb(bytes(T))} GB ` +
+				`attention buffer (${T} frames over a ${prompt}-token prompt) and the device allows ` +
+				`${gb(lim)} GB. With this prompt the longest song is about ${Math.floor(sec(lo) / 60)}:` +
+				`${String(sec(lo) % 60).padStart(2, '0')}; the WebGPU · GGUF engine has no such limit.`
+		);
 	}
 
 	// ------------------------------------------------------------------ VAE
@@ -564,26 +718,19 @@ class OnnxBackend implements YuE2Backend {
 	async vaeDecode(
 		latents: Float32Array,
 		T: number,
-		onProgress?: (done: number, total: number) => void
+		onProgress?: (done: number, total: number) => void,
+		signal?: AbortSignal
 	): Promise<Float32Array> {
 		const vae = this.vae;
 		if (!vae) throw new Error('The decoder is not loaded.');
 		const total = T * HOP;
 		const audio = new Float32Array(2 * total);
-		const halo = vae.receptive;
 		const coreFrames = (globalThis as { __onnxVaeCore?: number }).__onnxVaeCore ?? VAE_CORE;
-		const tiles = Math.max(1, Math.ceil(T / coreFrames));
+		const windows = vaeWindows(T, coreFrames, vae.receptive);
 		const Tn = this.ort.Tensor;
-		for (let i = 0; i < tiles; i++) {
-			const start = i * coreFrames;
-			const end = Math.min(T, start + coreFrames);
-			// Every tile has the same length W (its window clamped inside the latent): a tile at an end of
-			// the song is computed with that true end and more context on the other side, which keeps it
-			// exact, and identical shapes let onnxruntime reuse its buffers and pipelines across tiles.
-			const W = Math.min(T, coreFrames + 2 * halo);
-			const left = Math.min(Math.max(0, start - halo), T - W);
-			const right = left + W;
-			const n = right - left;
+		for (let i = 0; i < windows.length; i++) {
+			signal?.throwIfAborted();
+			const { left, n, start, end } = windows[i];
 			// channel-major [1, 64, n]
 			const z = new Float32Array(LATENT_DIM * n);
 			for (let t = 0; t < n; t++) {
@@ -591,38 +738,56 @@ class OnnxBackend implements YuE2Backend {
 					z[ch * n + t] = latents[(left + t) * LATENT_DIM + ch];
 			}
 			// the stage graphs in turn, the activations staying on the GPU
-			let x: OrtTensor = new Tn('float32', z, [1, LATENT_DIM, n]);
-			for (let si = 0; si < vae.stages.length; si++) {
-				const out = await vae.stages[si].run(si === 0 ? { latent: x } : { x });
-				x.dispose();
-				x = si === vae.stages.length - 1 ? out.audio : out.y;
+			let x: OrtTensor | null = null;
+			let y: Float32Array;
+			try {
+				let input: OrtTensor = new Tn('float32', z, [1, LATENT_DIM, n]);
+				for (let si = 0; si < vae.stages.length; si++) {
+					const out = await vae.stages[si].run(si === 0 ? { latent: input } : { x: input });
+					disposeAll(x);
+					x = si === vae.stages.length - 1 ? out.audio : out.y;
+					input = x;
+				}
+				y = (await x!.getData()) as Float32Array; // [1, 2, n*HOP (- 64)]
+			} finally {
+				disposeAll(x);
 			}
-			const y = (await x.getData()) as Float32Array; // [1, 2, n*HOP (- 64)]
-			x.dispose();
 			const len = y.length / 2;
 			const crop = (start - left) * HOP;
 			const core = Math.min(end * HOP, len + left * HOP) - start * HOP;
 			for (let ch = 0; ch < 2; ch++) {
 				audio.set(y.subarray(ch * len + crop, ch * len + crop + core), ch * total + start * HOP);
 			}
-			onProgress?.(i + 1, tiles);
+			onProgress?.(i + 1, windows.length);
 		}
+		signal?.throwIfAborted();
 		return audio;
 	}
 
+	/** Release everything; safe on a lost device (each step is attempted, errors only logged). */
 	async dispose() {
-		await this.unloadAR();
-		await this.unloadNAR();
-		await this.unloadVAE();
-		await this.kvFree();
+		const steps: [string, () => Promise<void>][] = [
+			['music tower', () => this.unloadAR()],
+			['sound tower', () => this.unloadNAR()],
+			['decoder', () => this.unloadVAE()],
+			['KV cache', () => this.kvFree()]
+		];
+		for (const [what, f] of steps) {
+			try {
+				await f();
+			} catch (e) {
+				console.warn(`Disposing the ${what} failed:`, e);
+			}
+		}
 		for (const [k, v] of this.dummies.values()) {
 			k.destroy();
 			v.destroy();
 		}
 		this.dummies.clear();
-		await this.probe?.release();
-		this.probe = null;
 		this.device = null;
+		if (this.probe) await releaseAll([this.probe]);
+		this.probe = null;
+		this.ctxMode = null;
 	}
 }
 

@@ -55,3 +55,22 @@ export function framePosEmbed(n: number): Float32Array {
 	}
 	return out;
 }
+
+/**
+ * The decoder's windows over T latent frames: all of the same length W = min(T, core + 2·halo)
+ * (identical shapes let onnxruntime reuse its buffers and pipelines), each clamped inside the
+ * latent. A window keeps every frame it computes exactly: those with `halo` frames of context on
+ * each side, or that reach a true end of the song. Greedy from the start, so no window is decoded
+ * twice and the first and last windows keep more than `core` frames.
+ */
+export function vaeWindows(T: number, core: number, halo: number) {
+	const W = Math.min(T, core + 2 * halo);
+	const out: { left: number; n: number; start: number; end: number }[] = [];
+	for (let start = 0; start < T;) {
+		const left = Math.min(Math.max(0, start - halo), T - W);
+		const end = left + W === T ? T : left + W - halo;
+		out.push({ left, n: W, start, end });
+		start = end;
+	}
+	return out;
+}

@@ -150,6 +150,7 @@ export async function perfMha(base: string, variants: string[], sizes: { N: numb
 				);
 				const r0 = await s.run(feeds as never);
 				await r0.out.getData();
+				for (const t of Object.values(r0)) t.dispose();
 				const t0 = performance.now();
 				const reps = 3;
 				for (let i = 0; i < reps; i++) {

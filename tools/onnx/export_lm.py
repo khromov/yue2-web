@@ -53,23 +53,24 @@ class LM:
         self.st, self.bits, self.block = st, bits, block
 
     # y = x @ W^T with W [N, K] from the checkpoint, quantized
-    def quantized(self, wname: str, rows: slice | None = None, bits: int | None = None):
+    def quantized(self, wname: str, rows: slice | None = None, bits: int | None = None, scale_dtype=np.float32):
         """Quantize a checkpoint matrix in chunks of rows (the vocabulary matrices are 1.5 GB in f32)."""
         bits = bits or self.bits
         full = self.st.shape(wname)
         r0, r1 = (rows.start, rows.stop) if rows else (0, full[0])
         qs, ss = [], []
         for a in range(r0, r1, 8192):
-            q, s = quantize_sym(self.st.f32(wname, slice(a, min(r1, a + 8192))), bits, self.block)
+            q, s = quantize_sym(self.st.f32(wname, slice(a, min(r1, a + 8192))), bits, self.block, scale_dtype)
             qs.append(q)
             ss.append(s)
         return np.concatenate(qs), np.concatenate(ss), (r1 - r0, full[1])
 
     def linear_q(self, g: Graph, x: str, wname: str, rows: slice | None = None, f16: bool = False) -> str:
         """MatMulNBits; with f16 the input, the scales and the output are float16."""
-        packed, scale, (N, K) = self.quantized(wname, rows)
+        sdt = np.float16 if f16 else np.float32
+        packed, scale, (N, K) = self.quantized(wname, rows, scale_dtype=sdt)
         base = wname.replace("model.", "")
-        scale = scale.reshape(-1).astype(np.float16 if f16 else np.float32)
+        scale = scale.reshape(-1).astype(sdt)  # exact: the scales were rounded to sdt before quantizing
         ins = [x, g.init(base + ".q", packed), g.init(base + ".s", scale)]
         return g.node("MatMulNBits", ins, domain="com.microsoft", K=K, N=N, bits=self.bits,
                       block_size=self.block, accuracy_level=0)
@@ -150,7 +151,7 @@ def build_ar_embed(lm: LM, out: Path):
     # embedding rows are quantized at 8 bits whatever the matmul precision (gathered, not multiplied)
     q, s, _ = lm.quantized("model.embed_tokens.weight", bits=8)
     g.node("GatherBlockQuantized", [g.init("embed.q", q.reshape(VOCAB, H)), "ids", g.init("embed.s", s)],
-           ["hidden"], domain="com.microsoft", bits=8, block_size=32, gather_axis=0, quantize_axis=1)
+           ["hidden"], domain="com.microsoft", bits=8, block_size=lm.block, gather_axis=0, quantize_axis=1)
     g.outputs.append(vi("hidden", TP.FLOAT, [1, "T", H]))
     return g.save()
 
@@ -314,6 +315,10 @@ def main():
         "phases": {k: {"row0": v[0], "rows": v[1]} for k, v in PHASES.items()}, "slots": SLOTS,
     })
     parts = args.parts.split(",")
+    # graphs of an earlier export of these towers (other segment sizes) must not linger
+    for part in parts:
+        for f in out.glob(f"{part}_*.onnx*"):
+            f.unlink()
     t0 = time.time()
 
     def graph_entry(path, extra):

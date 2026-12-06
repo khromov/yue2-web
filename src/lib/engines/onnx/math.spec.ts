@@ -1,7 +1,7 @@
 // Reference values from tools/onnx/common.py (rope_tables, timestep_features, frame_pos_embed),
 // which the exported graphs were validated with.
 import { describe, expect, it } from 'vitest';
-import { framePosEmbed, ropeRows, timestepFeatures } from './math';
+import { framePosEmbed, ropeRows, timestepFeatures, vaeWindows } from './math';
 
 describe('onnx engine math', () => {
 	it('RoPE rows match the float64 tables (theta 1e6, rotate-half)', () => {
@@ -46,5 +46,34 @@ describe('onnx engine math', () => {
 			[3000, 513, -0.02212712913751602]
 		];
 		for (const [p, c, v] of want) expect(pe[p * 2048 + c]).toBeCloseTo(v, 5);
+	});
+
+	it('decoder windows: exact, contiguous, one shape, never decoded twice', () => {
+		// rs-x3-v1 (halo 60) and map-vae (halo 12), core 128, over many lengths
+		for (const halo of [60, 12]) {
+			for (let T = 1; T <= 1400; T++) {
+				const ws = vaeWindows(T, 128, halo);
+				const W = Math.min(T, 128 + 2 * halo);
+				let next = 0;
+				const seen = new Set<number>();
+				for (const w of ws) {
+					expect(w.n).toBe(W);
+					expect(w.left).toBeGreaterThanOrEqual(0);
+					expect(w.left + w.n).toBeLessThanOrEqual(T);
+					expect(w.start).toBe(next); // contiguous cores
+					expect(w.end).toBeGreaterThan(w.start);
+					// every kept frame has `halo` frames of context or reaches a true end
+					expect(w.left === 0 || w.start - w.left >= halo).toBe(true);
+					expect(w.left + w.n === T || w.left + w.n - w.end >= halo).toBe(true);
+					expect(seen.has(w.left)).toBe(false); // no window decoded twice
+					seen.add(w.left);
+					next = w.end;
+				}
+				expect(next).toBe(T);
+			}
+		}
+		// the reported cases: T = 200 is one window; T = 300 (T % 128 = 44) two, not three
+		expect(vaeWindows(200, 128, 60)).toEqual([{ left: 0, n: 200, start: 0, end: 200 }]);
+		expect(vaeWindows(300, 128, 60).length).toBe(2);
 	});
 });

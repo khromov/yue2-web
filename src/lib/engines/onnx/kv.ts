@@ -66,42 +66,59 @@ export class KvCache {
 
 	/**
 	 * Hold `sets` sets of `rows` rows. Sets below min(old, new) keep their rows (cut to the new
-	 * capacity), new sets start empty. Resizing goes set by set, so at most one set is held twice.
+	 * capacity), new sets start empty.
+	 *
+	 * Memory: the sets being dropped are freed first (3 -> 1 before the sound stage must not hold the
+	 * old guidance streams while set 0 is reallocated). Atomic: every new buffer is allocated inside
+	 * out-of-memory / validation error scopes before anything is copied or destroyed; if one fails,
+	 * the new buffers are destroyed and the kept sets stay exactly as they were (the dropped ones are
+	 * gone either way, which the caller asked for) and the error is thrown.
 	 */
-	configure(sets: number, rows: number) {
+	async configure(sets: number, rows: number) {
 		if (sets === this.sets && rows === this.rows) return;
 		const keep = Math.min(sets, this.sets);
-		const K: GPUBuffer[][] = [];
-		const V: GPUBuffer[][] = [];
-		const len: number[] = [];
-		for (let s = 0; s < sets; s++) {
-			if (s < keep && rows === this.rows) {
-				K.push(this.K[s]);
-				V.push(this.V[s]);
-				len.push(this.len[s]);
-				continue;
-			}
-			const k = this.alloc(rows, `kv${s}.k`);
-			const v = this.alloc(rows, `kv${s}.v`);
-			let n = 0;
+		for (let s = keep; s < this.sets; s++)
+			for (const b of [...this.K[s], ...this.V[s]]) b.destroy();
+		this.K.length = keep;
+		this.V.length = keep;
+		this.len.length = keep;
+		if (keep === sets && rows === this.rows) return;
+
+		// the sets that need new buffers: every set when the rows change, else only the added ones
+		const fresh = Array.from({ length: sets }, (_, s) => s).filter(
+			(s) => rows !== this.rows || s >= keep
+		);
+		const dev = this.device;
+		dev.pushErrorScope('out-of-memory');
+		dev.pushErrorScope('validation');
+		const made = new Map<number, { k: GPUBuffer[]; v: GPUBuffer[] }>();
+		for (const s of fresh)
+			made.set(s, { k: this.alloc(rows, `kv${s}.k`), v: this.alloc(rows, `kv${s}.v`) });
+		const invalid = await dev.popErrorScope();
+		const oom = await dev.popErrorScope();
+		if (invalid || oom) {
+			for (const { k, v } of made.values()) for (const b of [...k, ...v]) b.destroy();
+			const gb = (sets * this.layers * 2 * NKV * rows * HEAD_ROW) / 2 ** 30;
+			throw new Error(
+				`Not enough GPU memory for the KV cache (${sets} streams x ${rows} rows, ${gb.toFixed(2)} GB): ${(oom ?? invalid)!.message}`
+			);
+		}
+		const enc = dev.createCommandEncoder();
+		const old: GPUBuffer[] = [];
+		for (const [s, { k, v }] of made) {
+			const n = s < keep ? Math.min(this.len[s], rows) : 0;
 			if (s < keep) {
-				n = Math.min(this.len[s], rows);
-				const enc = this.device.createCommandEncoder();
 				this.copyRows(enc, this.K[s], this.rows, k, rows, n);
 				this.copyRows(enc, this.V[s], this.rows, v, rows, n);
-				this.device.queue.submit([enc.finish()]);
-				for (const b of [...this.K[s], ...this.V[s]]) b.destroy();
+				old.push(...this.K[s], ...this.V[s]);
 			}
-			K.push(k);
-			V.push(v);
-			len.push(n);
+			this.K[s] = k;
+			this.V[s] = v;
+			this.len[s] = n;
 		}
-		for (let s = sets; s < this.sets; s++)
-			for (const b of [...this.K[s], ...this.V[s]]) b.destroy();
-		this.K = K;
-		this.V = V;
+		dev.queue.submit([enc.finish()]);
+		for (const b of old) b.destroy(); // after the copies were submitted
 		this.rows = rows;
-		this.len = len;
 	}
 
 	free() {

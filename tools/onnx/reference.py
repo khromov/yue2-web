@@ -73,8 +73,7 @@ def main():
     H = cfg.hidden_size
 
     # inputs: token embeddings for the AR rows, latent embedding for the NAR rows (per evaluation)
-    emb_raw = st.raw("model.embed_tokens.weight")
-    x_ar = t32((emb_raw[ids].astype(np.uint32) << 16).view(np.float32))  # [P, H]
+    x_ar = t32(st.take("model.embed_tokens.weight", ids))  # [P, H]
     W = lambda n: t32(st.f32(n))
     x_lat = np.zeros((E, N, 64), np.float32)
     x_lat[:, 1:T + 1] = xs

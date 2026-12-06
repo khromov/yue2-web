@@ -20,6 +20,11 @@ from huggingface_hub import HfApi
 
 def check(url, path: Path, origin: str, sess: requests.Session):
     size = path.stat().st_size
+    if size == 0:  # no range to ask for: a plain GET must answer 200 with nothing
+        r = sess.get(url, headers={"Origin": origin}, allow_redirects=True, timeout=60)
+        hops = list(r.history) + [r]
+        cors = all(h.headers.get("Access-Control-Allow-Origin") in ("*", origin) for h in hops)
+        return {"ok": r.status_code == 200 and cors and r.content == b"", "status": r.status_code, "cors": cors}
     a = random.randint(0, max(0, size - 64)) if size > 64 else 0
     b = min(size - 1, a + 63)
     r = sess.get(url, headers={"Range": f"bytes={a}-{b}", "Origin": origin}, allow_redirects=True, timeout=60)
@@ -29,8 +34,10 @@ def check(url, path: Path, origin: str, sess: requests.Session):
     with open(path, "rb") as f:
         f.seek(a)
         want = f.read(b - a + 1)
-    return {"status": r.status_code, "cors": cors, "total_ok": total == str(size), "bytes_ok": r.content == want,
-            "hops": len(hops)}
+    res = {"status": r.status_code, "cors": cors, "total_ok": total == str(size), "bytes_ok": r.content == want,
+           "hops": len(hops)}
+    res["ok"] = r.status_code == 206 and cors and res["total_ok"] and res["bytes_ok"]
+    return res
 
 
 def main():
@@ -55,16 +62,20 @@ def main():
     for f in files:
         url = f"https://huggingface.co/{args.repo}/resolve/{args.commit}/{f}"
         r = check(url, local / f, args.origin, sess)
-        if not (r["status"] == 206 and r["cors"] and r["total_ok"] and r["bytes_ok"]):
+        if not r["ok"]:
             bad.append((f, r))
     print(f"  Range+CORS fetch (Origin {args.origin}): {len(files) - len(bad)}/{len(files)} ok", bad[:5])
     url = f"https://huggingface.co/{args.repo}/resolve/{args.commit}/{files[0]}"
     p = sess.options(url, headers={"Origin": args.origin, "Access-Control-Request-Method": "GET",
                                    "Access-Control-Request-Headers": "range"}, timeout=60)
-    print(f"  preflight: {p.status_code} allow-origin={p.headers.get('Access-Control-Allow-Origin')} "
-          f"allow-headers={p.headers.get('Access-Control-Allow-Headers')}")
+    allow_origin = p.headers.get("Access-Control-Allow-Origin")
+    allow_headers = (p.headers.get("Access-Control-Allow-Headers") or "").lower()
+    preflight_ok = p.status_code in (200, 204) and allow_origin in ("*", args.origin) and (
+        allow_headers == "*" or "range" in [h.strip() for h in allow_headers.split(",")])
+    print(f"  preflight: {p.status_code} allow-origin={allow_origin} allow-headers={allow_headers} "
+          f"-> {'ok' if preflight_ok else 'FAILED'}")
     print(f"  bytes on the Hub: {sum(remote.values())}")
-    raise SystemExit(1 if (missing or wrong or bad) else 0)
+    raise SystemExit(1 if (missing or wrong or bad or not preflight_ok) else 0)
 
 
 if __name__ == "__main__":
