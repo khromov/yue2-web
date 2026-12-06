@@ -9,6 +9,7 @@ import {
 	ATTN_COMBINE,
 	ATTN_DECODE,
 	ATTN_FLASH,
+	ATTN_FLASH_F16,
 	GEMM_SHAPE,
 	type GemmShape,
 	QKNORM_ROPE,
@@ -285,9 +286,15 @@ export class KvCache {
 
 	copySet(src: number, dst: number) {
 		const size = 8 * this.rows * HEAD_ROW;
+		// copyBufferToBuffer may not use one buffer as both source and destination: bounce
+		const tmp = this.gpu.buffer(size, 'kv.copy');
 		for (const bufs of [this.k, this.v])
-			for (const b of bufs) this.gpu.copy(b, src * size, b, dst * size, size);
+			for (const b of bufs) {
+				this.gpu.copy(b, src * size, tmp, 0, size);
+				this.gpu.copy(tmp, 0, b, dst * size, size);
+			}
 		this.gpu.submit();
+		this.gpu.free(tmp);
 		this.lens[dst] = this.lens[src];
 	}
 
@@ -454,6 +461,36 @@ export class Backbone {
 		return i.subgroups && i.subgroupMin === 32 && i.subgroupMax === 32;
 	}
 
+	/** Flash attention over keys [cache rows 0..nA) ++ [second source 0..nB); see ATTN_FLASH. */
+	flash(
+		q: GPUBuffer,
+		kc: GPUBuffer,
+		vc: GPUBuffer,
+		kb: GPUBuffer,
+		vb: GPUBuffer,
+		y: GPUBuffer,
+		S: number,
+		nA: number,
+		nB: number,
+		aBase: number,
+		aStride: number,
+		bStride: number,
+		causal0: number
+	) {
+		const f16 = this.gpu.info.f16 && this.flashF16;
+		const params = p(S, nA, nB, aBase, aStride, bStride, causal0, 0, 0, ['f', 1 / Math.sqrt(128)], 0, 0);
+		this.gpu.dispatch(
+			f16 ? ATTN_FLASH_F16 : ATTN_FLASH,
+			[q, kc, vc, kb, vb, y],
+			params,
+			[Math.ceil(S / (f16 ? 16 : 8)), 8],
+			f16 ? 'attn_flash16' : 'attn_flash'
+		);
+	}
+
+	/** Use the f16-tile flash attention when shader-f16 is available. */
+	flashF16 = true;
+
 	rmsnorm(x: GPUBuffer, xoff: number, rows: number, w: GPUBuffer, y: GPUBuffer, yoff: number) {
 		const gx = Math.min(rows, 32768);
 		this.gpu.dispatch(
@@ -545,13 +582,7 @@ export class Backbone {
 				this.gpu.dispatch(ATTN_COMBINE, [part, att], p(nchunks, 0, 0, 0), [16, S], 'attn_combine');
 			} else {
 				const pf = prefill!;
-				this.gpu.dispatch(
-					ATTN_FLASH,
-					[q, kv.k[l], kv.v[l], kv.k[l], kv.v[l], att],
-					p(S, pf.p0 + S, 0, kv.base(pf.set), kv.rows, 0, pf.p0, 0, 0, ['f', 1 / Math.sqrt(128)], 0, 0),
-					[Math.ceil(S / 8), 8],
-					'attn_flash'
-				);
+				this.flash(q, kv.k[l], kv.v[l], kv.k[l], kv.v[l], att, S, pf.p0 + S, 0, kv.base(pf.set), kv.rows, 0, pf.p0);
 			}
 			this.mm(ly.o, att, 0, H, S, h, 0, H, { acc: true });
 			this.mlp(ly, h, n, 0, S);
@@ -670,13 +701,7 @@ export class Backbone {
 					'qknorm_rope'
 				);
 			}
-			this.gpu.dispatch(
-				ATTN_FLASH,
-				[q, kv.k[l], kv.v[l], kb, vb, att],
-				p(N, arLen, N, kv.base(set), kv.rows, N, 0xffffffff, 0, 0, ['f', 1 / Math.sqrt(128)], 0, 0),
-				[Math.ceil(N / 8), 8],
-				'attn_flash'
-			);
+			this.flash(q, kv.k[l], kv.v[l], kb, vb, att, N, arLen, N, kv.base(set), kv.rows, N, 0xffffffff);
 			this.mm(ly.o, att, 0, H, N, h, 0, H, { acc: true });
 			for (let c0 = 0; c0 < N; c0 += C) this.mlp(ly, h, n, c0, Math.min(C, N - c0));
 			if ((l & 3) === 3) this.gpu.submit();

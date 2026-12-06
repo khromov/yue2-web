@@ -44,6 +44,8 @@ export class Gpu {
 	private pending: PendingDispatch[] = [];
 	private encoder: GPUCommandEncoder | null = null;
 	lost: string | null = null;
+	/** First uncaptured WebGPU error (validation, out of memory); thrown at the next sync/read. */
+	error: string | null = null;
 	/** Per-label GPU time in ms when profiling is on (timestamp queries). */
 	profile: Map<string, number> | null = null;
 	private querySet: GPUQuerySet | null = null;
@@ -63,6 +65,11 @@ export class Gpu {
 		this.device = await adapter.requestDevice({ requiredFeatures: want, requiredLimits });
 		this.device.lost.then((i) => {
 			this.lost = i.message || i.reason || 'device lost';
+		});
+		this.device.addEventListener('uncapturederror', (e) => {
+			const msg = (e as GPUUncapturedErrorEvent).error.message;
+			console.error(`WebGPU error: ${msg}`);
+			this.error ??= msg;
 		});
 		const limits: Record<string, number> = {};
 		for (const k of LIMIT_KEYS) limits[k] = (this.device.limits as unknown as Record<string, number>)[k];
@@ -332,7 +339,7 @@ export class Gpu {
 		this.enc().copyBufferToBuffer(src, offset, rd, 0, Math.ceil(size / 4) * 4);
 		this.submit();
 		await rd.mapAsync(GPUMapMode.READ);
-		if (this.lost) throw new Error(`WebGPU device lost: ${this.lost}`);
+		this.check();
 		const out = rd.getMappedRange().slice(0, size);
 		rd.unmap();
 		rd.destroy();
@@ -360,7 +367,16 @@ export class Gpu {
 	async sync() {
 		this.submit();
 		await this.device.queue.onSubmittedWorkDone();
+		this.check();
+	}
+
+	private check() {
 		if (this.lost) throw new Error(`WebGPU device lost: ${this.lost}`);
+		if (this.error) {
+			const e = this.error;
+			this.error = null;
+			throw new Error(`WebGPU error: ${e}`);
+		}
 	}
 
 	destroy() {

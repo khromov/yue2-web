@@ -677,6 +677,144 @@ ${U(4, (c) => `    { let v = o${c} * inv; Y[yo + ${4 * c}u] = v.x; Y[yo + ${4 * 
   }
 }`;
 
+/**
+ * Flash attention, f16 tiles (needs shader-f16). Same contract and uniform as ATTN_FLASH.
+ * Workgroup of 128 threads: 32 query rows (16 positions x the 2 q heads of kv head h), key tiles
+ * of 32. Q (pre-scaled), K and V tiles live in shared memory as f16 (K/V are f16 in the cache
+ * already); scores and outputs accumulate in f32. Scores: each thread 2 rows x 4 keys; P V: each
+ * thread 4 rows x 8 dims. Row r -> position p0 + (r & 15), q head 2h + (r >> 4).
+ */
+export const ATTN_FLASH_F16 = /* wgsl */ `
+enable f16;
+struct P { S: u32, nA: u32, nB: u32, aBase: u32, aStride: u32, bStride: u32, causal0: u32, qoff: u32, yoff: u32, scale: f32, p0: u32, p1: u32 }
+@group(0) @binding(0) var<storage, read> Q: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read> Kc: array<vec2<u32>>;
+@group(0) @binding(2) var<storage, read> Vc: array<vec2<u32>>;
+@group(0) @binding(3) var<storage, read> Kb: array<vec2<u32>>;
+@group(0) @binding(4) var<storage, read> Vb: array<vec2<u32>>;
+@group(0) @binding(5) var<storage, read_write> Y: array<vec4<f32>>;
+@group(0) @binding(6) var<uniform> pr: P;
+const PAD = 33u;
+var<workgroup> Qs: array<vec4<f16>, 1056>;   // [32 rows][33]
+var<workgroup> Ks: array<vec4<f16>, 1056>;   // [32 keys][33], K then V
+var<workgroup> Ps: array<f32, 1024>;         // [32 rows][32 keys]
+var<workgroup> part: array<f32, 256>;        // [32 rows][8] partial max / sum
+var<workgroup> rowm: array<f32, 32>;
+var<workgroup> rowl: array<f32, 32>;
+var<workgroup> rowa: array<f32, 32>;
+var<workgroup> mnew: array<f32, 32>;
+fn kv(j: u32, h: u32, q: u32, isv: bool) -> vec4<f16> {
+  var w: vec2<u32>;
+  if (j < pr.nA) {
+    let o = (pr.aBase + h * pr.aStride + j) * 32u + q;
+    if (isv) { w = Vc[o]; } else { w = Kc[o]; }
+  } else {
+    let o = (h * pr.bStride + j - pr.nA) * 32u + q;
+    if (isv) { w = Vb[o]; } else { w = Kb[o]; }
+  }
+  return bitcast<vec4<f16>>(w);
+}
+@compute @workgroup_size(128)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+  let h = wid.y;
+  let p0 = wid.x * 16u;
+  for (var e = t; e < 1024u; e += 128u) {
+    let r = e >> 5u;
+    let p = p0 + (r & 15u);
+    var v = vec4<f32>(0.0);
+    if (p < pr.S) { v = Q[(pr.qoff + p) * 512u + (2u * h + (r >> 4u)) * 32u + (e & 31u)] * pr.scale; }
+    Qs[r * PAD + (e & 31u)] = vec4<f16>(v);
+  }
+  if (t < 32u) { rowm[t] = -3.0e38; rowl[t] = 0.0; }
+  let total = pr.nA + pr.nB;
+  var kend = total;
+  if (pr.causal0 != 0xffffffffu) { kend = min(total, pr.causal0 + min(p0 + 16u, pr.S)); }
+  // score mapping: rows 2*rp, 2*rp+1; keys 4*kq .. 4*kq+3
+  let rp = t >> 3u;
+  let kq = t & 7u;
+  let ra = 2u * rp;
+  let rb = ra + 1u;
+  let pa = p0 + (ra & 15u);
+  let pb = p0 + (rb & 15u);
+  var lima = 0xffffffffu;
+  var limb = 0xffffffffu;
+  if (pr.causal0 != 0xffffffffu) { lima = pr.causal0 + pa; limb = pr.causal0 + pb; }
+  // output mapping: rows 4*rg .. 4*rg+3, dims 8*dg .. 8*dg+7
+  let rg = t >> 4u;
+  let dg = t & 15u;
+${U(4, (i) => `  var o${i}a = vec4<f32>(0.0);\n  var o${i}b = vec4<f32>(0.0);`)}
+  workgroupBarrier();
+  for (var kb = 0u; kb < kend; kb += 32u) {
+    for (var e = t; e < 1024u; e += 128u) {
+      let j = e >> 5u;
+      var v = vec4<f16>(0.0);
+      if (kb + j < total) { v = kv(kb + j, h, e & 31u, false); }
+      Ks[j * PAD + (e & 31u)] = v;
+    }
+    workgroupBarrier();
+${U(2, (i) => U(4, (j) => `    var s${i}${j} = 0.0;`))}
+    for (var d = 0u; d < 32u; d++) {
+      let qa = vec4<f32>(Qs[ra * PAD + d]);
+      let qb = vec4<f32>(Qs[rb * PAD + d]);
+${U(4, (j) => `      { let k = vec4<f32>(Ks[(4u * kq + ${j}u) * PAD + d]); s0${j} += dot(qa, k); s1${j} += dot(qb, k); }`)}
+    }
+    // mask, partial maxima
+    var ma = -3.0e38;
+    var mb = -3.0e38;
+${U(4, (j) => `    { let key = kb + 4u * kq + ${j}u;
+      if (key >= total || key > lima || pa >= pr.S) { s0${j} = -3.0e38; }
+      if (key >= total || key > limb || pb >= pr.S) { s1${j} = -3.0e38; }
+      ma = max(ma, s0${j}); mb = max(mb, s1${j}); }`)}
+    part[ra * 8u + kq] = ma;
+    part[rb * 8u + kq] = mb;
+    workgroupBarrier();
+    var na = rowm[ra];
+    var nb = rowm[rb];
+    for (var c = 0u; c < 8u; c++) { na = max(na, part[ra * 8u + c]); nb = max(nb, part[rb * 8u + c]); }
+    workgroupBarrier();
+    var la = 0.0;
+    var lb = 0.0;
+${U(4, (j) => `    { let ea = select(exp(s0${j} - na), 0.0, s0${j} <= -1.0e38);
+      let eb = select(exp(s1${j} - nb), 0.0, s1${j} <= -1.0e38);
+      Ps[ra * 32u + 4u * kq + ${j}u] = ea; Ps[rb * 32u + 4u * kq + ${j}u] = eb; la += ea; lb += eb; }`)}
+    part[ra * 8u + kq] = la;
+    part[rb * 8u + kq] = lb;
+    if (kq == 0u) { mnew[ra] = na; mnew[rb] = nb; }
+    workgroupBarrier();
+    for (var e = t; e < 1024u; e += 128u) {
+      let j = e >> 5u;
+      var v = vec4<f16>(0.0);
+      if (kb + j < total) { v = kv(kb + j, h, e & 31u, true); }
+      Ks[j * PAD + (e & 31u)] = v;
+    }
+    if (t < 32u) {
+      var sum = 0.0;
+      for (var c = 0u; c < 8u; c++) { sum += part[t * 8u + c]; }
+      let a = select(exp(rowm[t] - mnew[t]), 0.0, rowm[t] <= -1.0e38);
+      rowa[t] = a;
+      rowl[t] = rowl[t] * a + sum;
+      rowm[t] = mnew[t];
+    }
+    workgroupBarrier();
+${U(4, (i) => `    { let a = rowa[4u * rg + ${i}u]; o${i}a *= a; o${i}b *= a; }`)}
+    for (var j = 0u; j < 32u; j++) {
+      let va = vec4<f32>(Ks[j * PAD + 2u * dg]);
+      let vb = vec4<f32>(Ks[j * PAD + 2u * dg + 1u]);
+${U(4, (i) => `      { let pj = Ps[(4u * rg + ${i}u) * 32u + j]; o${i}a += pj * va; o${i}b += pj * vb; }`)}
+    }
+    workgroupBarrier();
+  }
+${U(4, (i) => `  { let r = 4u * rg + ${i}u;
+    let p = p0 + (r & 15u);
+    if (p < pr.S) {
+      let l = rowl[r];
+      let inv = select(1.0 / l, 0.0, l == 0.0);
+      let yo = (pr.yoff + p) * 512u + (2u * h + (r >> 4u)) * 32u + 2u * dg;
+      Y[yo] = o${i}a * inv;
+      Y[yo + 1u] = o${i}b * inv;
+    } }`)}
+}`;
+
 // ---------------------------------------------------------------------------------- VAE
 
 /**

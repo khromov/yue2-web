@@ -111,9 +111,12 @@ export async function validateLM(b: WebGpuGgufBackend, ref: string, model: Model
 	// kvConfigure keeps the surviving sets' rows: step a copy of set 0 before resizing, then set 0
 	// itself after shrinking to one set and after growing again; all three must be identical.
 	const L0 = b.kvLength(0);
-	await b.kvCopy(0, 1);
 	const tok = Int32Array.of(160001);
+	const direct = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
+	b.kvTrim(0, L0);
+	await b.kvCopy(0, 1);
 	const before = await b.arForwardBatch(tok, Int32Array.of(1), row0, rows);
+	out['kv copy: copied set steps like the source'] = compare(before, direct);
 	await b.kvConfigure(1, 2048);
 	const shrunk = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
 	await b.kvConfigure(3, 4096);
