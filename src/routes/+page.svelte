@@ -449,6 +449,7 @@
 	}
 	.col {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 18px;
 		align-content: start;
 	}
@@ -536,6 +537,7 @@
 	/* ---------- takes ---------- */
 	.takes {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 16px;
 	}
 	.takes-head {
@@ -659,8 +661,21 @@
 			padding: 6px 14px;
 		}
 		.go {
-			font-size: 1rem;
-			min-height: 58px;
+			font-size: 0.95rem;
+			min-height: 56px;
+			gap: 12px;
+			padding: 10px 14px;
+		}
+		.go-icon {
+			width: 30px;
+			height: 30px;
+		}
+		.dock.sticky {
+			padding: 8px;
+			bottom: 8px;
+		}
+		.dock.sticky .caption {
+			display: none;
 		}
 	}
 </style>
