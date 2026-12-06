@@ -214,15 +214,25 @@ Downloads: 3B 3.96 GB (2.44 music tower + 1.52 sound tower), 4.6B 5.06 GB (3.00 
 - **Flash attention only at batch 1.** onnxruntime's WebGPU GQA/MHA use flash attention (prefill
   and split-KV decode) only for batch 1; batched decode at B=3 fell back to a path 2–4× slower
   with length. Hence the slotted AR graphs (one batch-1 GQA per stream).
-- **NAR attention is the naive path.** `MultiHeadAttention` without a KV cache never takes the
-  flash path in this build (tested with past/present inputs and with 16 expanded heads too): its
-  score matrix is materialized (≈0.9 GB per layer at T=4500). It is the largest share of the NAR
-  time at long T.
+- **NAR attention is the naive path, and it bounds the song length.** `MultiHeadAttention`
+  without a KV cache never takes the flash path in this build (tested with past/present inputs and
+  with 16 expanded heads too): its float16 score tensor [8, 2N, arLen + N] is materialised in one
+  buffer, about 1.5 GB at T = 4500 (3:00 with a 1500-token prompt) and 5.6 GB at T = 9000, past
+  the 4 GB `maxBufferSize` of Apple GPUs (≈ 5 minutes there). `narVelocity` checks it against the
+  device's limits before running and fails with the longest length that fits. Lifting the limit
+  needs new graphs (one run computing the block's K/V, then attention + MLP over query chunks in
+  separate runs, since chunks inside one run all stay alive): a re-export.
 - **One run keeps all its intermediates.** onnxruntime-web's WebGPU buffer manager does not reuse
   a buffer within a run (and `storageBufferCacheMode: 'disabled'` crashes with "buffer used in
   submit while destroyed"), so a run's memory is the sum of its intermediates: the NAR runs one
-  layer per session, the decoders are split into stage graphs and decoded in uniform tiles of 128
-  frames.
+  layer per session, the decoders are split into stage graphs and decoded in uniform windows
+  (128 frames + the halo each side, a short tail never decoded twice).
+- **The buffer cache never shrinks while onnxruntime's WebGPU context lives.** The engine reopens
+  the context whenever nothing is resident (no tower, no KV cache), which in the pipeline happens
+  before the decoder and before the next song's music tower; the decoder's context frees each
+  run's buffers (`storageBufferCacheMode: 'lazyRelease'`). In a 10 s song through the UI the GPU
+  process went from 4.7 GB (sound stage) to 0.75 GB before the decoder, peaked at 2.6 GB while
+  decoding and held 1.0 GB afterwards, where earlier builds held the decoder's 6–7 GB cache.
 - **Per-op overhead.** A decode step is ~1000 small kernels; the JSPI build of onnxruntime-web
   (used when `WebAssembly.Suspending` exists, i.e. Chrome 137+) cut the decode step by 16% (1 set)
   to 31% (3 sets) against the Asyncify build, which is the fallback elsewhere. Graph capture would remove the overhead but
