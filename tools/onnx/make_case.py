@@ -31,10 +31,19 @@ def main():
     P = len(seq)
     A = seq.index(ABC_START) + 1
     M = seq.index(MUSIC_START) + 1
-    L1, L2, L0 = M + 20, M + 40, M + 60
-    rows = 512
+    c = args.codes
+    if c < 40:
+        raise SystemExit("--codes must be at least 40 (the batched steps run inside the music codes)")
+    # the three sets' lengths in the batched decode: inside the codes, all different
+    L1, L2, L0 = M + c // 10, M + c // 5, M + 3 * c // 10
+    assert L0 + 6 < P - 1 and L2 + 5 < P, (L0, L2, P)
+
+    def up(n):  # rows rounded up to 256, as the pipeline sizes the cache
+        return ((n + 255) // 256) * 256
+
+    score_rows, rows = up(M + 8), up(P + 8)
     sc = [
-        {"op": "configure", "sets": 1, "rows": 256},
+        {"op": "configure", "sets": 1, "rows": score_rows},
         {"op": "forward", "set": 0, "start": 0, "end": A, "phase": "abc"},
         *[{"op": "forward", "set": 0, "start": A + i, "end": A + i + 1, "phase": "abc"} for i in range(6)],
         {"op": "forward", "set": 0, "start": A + 6, "end": M, "phase": "semantic"},
@@ -53,7 +62,7 @@ def main():
         {"op": "trim", "set": 0, "len": L0 + 2},
         {"op": "forward", "set": 0, "start": L0 + 2, "end": P, "phase": "semantic"},
         # the sound stage: one set
-        {"op": "configure", "sets": 1, "rows": ((P + 255) // 256) * 256},
+        {"op": "configure", "sets": 1, "rows": up(P)},
         {"op": "nar", "set": 0, "arLen": P, "eval": 0},
         {"op": "nar", "set": 0, "arLen": P, "eval": 1},
     ]

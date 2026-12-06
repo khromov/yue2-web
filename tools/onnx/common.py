@@ -47,6 +47,14 @@ class SafeTensors:
         a, b = h["data_offsets"]
         return self.mm[self.base + a:self.base + b].view(_DT[h["dtype"]]).reshape(h["shape"])
 
+    def take(self, name, idx) -> np.ndarray:
+        """Rows `idx` (any integer index array) of a tensor as float32, whatever its dtype."""
+        h = self.header[name]
+        r = self.raw(name)[idx]
+        if h["dtype"] == "BF16":
+            return (r.astype(np.uint32) << 16).view(np.float32)
+        return np.asarray(r, dtype=np.float32)
+
     def f32(self, name, rows: slice | None = None) -> np.ndarray:
         h = self.header[name]
         r = self.raw(name)
@@ -59,17 +67,21 @@ class SafeTensors:
 
 # ---------------------------------------------------------------- quantization (MatMulNBits layout)
 
-def quantize_sym(w: np.ndarray, bits: int, block: int = 32):
+def quantize_sym(w: np.ndarray, bits: int, block: int = 32, scale_dtype=np.float32):
     """Symmetric round-to-nearest block quantization of w [N, K] along K, as MatMulNBits and
     GatherBlockQuantized read it without zero points (implicit zero point 2^(bits-1)).
-    Returns (packed uint8 [N, K/block, block*bits/8], scales float32 [N, K/block])."""
+    The scales are rounded to `scale_dtype` (the dtype they are stored in) BEFORE the weights are
+    quantized against them, so the stored codes match the stored scales.
+    Returns (packed uint8 [N, K/block, block*bits/8], scales float32 [N, K/block], exactly
+    representable in scale_dtype)."""
     N, K = w.shape
     assert K % block == 0, (K, block)
     nb = K // block
     wb = w.reshape(N, nb, block).astype(np.float32)
     qmax = (1 << (bits - 1)) - 1  # 127 / 7
     amax = np.abs(wb).max(-1)
-    scale = amax / qmax
+    scale = (amax / qmax).astype(scale_dtype).astype(np.float32)
+    # a block whose scale rounds to 0 (all zeros, or below the dtype's range) quantizes to 0 anyway
     scale = np.where(scale == 0, 1.0, scale).astype(np.float32)
     q = np.clip(np.rint(wb / scale[..., None]), -qmax, qmax).astype(np.int32) + (1 << (bits - 1))
     q = q.astype(np.uint8)
