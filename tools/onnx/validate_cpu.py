@@ -1,0 +1,205 @@
+"""Run the validation scenario (make_case.py) through the exported graphs with onnxruntime's CPU
+EP, the way the browser engine drives them (shared KV buffers, chunked continuation prefill,
+batched decode over sets of different lengths, NAR over the cache), and compare with the PyTorch
+reference (reference.py). Writes the ORT outputs so the browser run can be compared with them too.
+
+  uv run python validate_cpu.py --onnx DIR --case case.npz --ref ref.npz --out cpu.npz
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import onnxruntime as ort
+
+from common import frame_pos_embed, rope_tables, timestep_features
+
+NKV, HD = 8, 128
+CHUNK = 256
+
+
+def cmp(got, want):
+    g, w = got.astype(np.float64).ravel(), want.astype(np.float64).ravel()
+    return {"cos": float(g @ w / np.sqrt((g @ g) * (w @ w))), "max_abs": float(np.abs(g - w).max()),
+            "ref_max": float(np.abs(w).max()), "argmax_eq": bool(np.argmax(g) == np.argmax(w))}
+
+
+class CpuEngine:
+    def __init__(self, d: Path, threads: int):
+        self.man = json.load(open(d / "manifest.json"))
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = threads
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        mk = lambda name: ort.InferenceSession(str(d / f"{name}.onnx"), so, providers=["CPUExecutionProvider"])
+        self.L = self.man["layers"]
+        ar, nar = self.man["ar"], self.man["nar"]
+        self.embed = mk(ar["embed"]["name"])
+        self.ar = [(mk(s["name"]), range(*s["layers"])) for s in ar["segments"]]
+        self.heads = {ph: mk(h["name"]) for ph, h in ar["heads"].items()}
+        self.nar_segs = [(mk(s["name"]), range(*s["layers"])) for s in nar["segments"]]
+        self.cos, self.sin = rope_tables(HD, self.man["rope_theta"], 24576)
+        self.K = self.V = None
+        self.sets, self.rows, self.len = 0, 0, []
+
+    def configure(self, sets, rows):
+        K = [np.zeros((sets, NKV, rows, HD), np.float16) for _ in range(self.L)]
+        V = [np.zeros((sets, NKV, rows, HD), np.float16) for _ in range(self.L)]
+        lens = [0] * sets
+        for s in range(min(sets, self.sets)):
+            n = min(self.len[s], rows)
+            for l in range(self.L):
+                K[l][s, :, :n] = self.K[l][s, :, :n]
+                V[l][s, :, :n] = self.V[l][s, :, :n]
+            lens[s] = n
+        self.K, self.V, self.sets, self.rows, self.len = K, V, sets, rows, lens
+
+    def _run_ar(self, sets, ids):  # ids [B, S] for sets (B rows), appended at each set's length
+        B, S = ids.shape
+        pos = np.array([[self.len[s] + i for i in range(S)] for s in sets])
+        cos, sin = self.cos[pos.ravel()], self.sin[pos.ravel()]
+        pid = np.arange(B * S, dtype=np.int64).reshape(B, S)
+        seqlens = np.array([self.len[s] + S - 1 for s in sets], np.int32)
+        total = np.array(max(self.len[s] + S for s in sets), np.int32)
+        # gather the sets into a contiguous [B, 8, R, 128] block (the browser keeps them in place)
+        Kb = [np.ascontiguousarray(self.K[l][sets]) for l in range(self.L)]
+        Vb = [np.ascontiguousarray(self.V[l][sets]) for l in range(self.L)]
+        h = self.embed.run(None, {"ids": ids.astype(np.int32)})[0]
+        for sess, layers in self.ar:
+            b = sess.io_binding()
+            b.bind_cpu_input("hidden", h)
+            b.bind_cpu_input("position_ids", pid)
+            b.bind_cpu_input("cos", cos)
+            b.bind_cpu_input("sin", sin)
+            b.bind_cpu_input("seqlens_k", seqlens)
+            b.bind_cpu_input("total_sequence_length", total)
+            b.bind_output("hidden_out")
+            for l in layers:
+                kv = ort.OrtValue.ortvalue_from_numpy(Kb[l]), ort.OrtValue.ortvalue_from_numpy(Vb[l])
+                b.bind_ortvalue_input(f"past_key.{l}", kv[0])
+                b.bind_ortvalue_input(f"past_value.{l}", kv[1])
+                b.bind_ortvalue_output(f"present_key.{l}", kv[0])
+                b.bind_ortvalue_output(f"present_value.{l}", kv[1])
+            sess.run_with_iobinding(b)
+            h = b.get_outputs()[0].numpy()
+        for l in range(self.L):
+            self.K[l][sets] = Kb[l]
+            self.V[l][sets] = Vb[l]
+        for s in sets:
+            self.len[s] += S
+        return h
+
+    def forward(self, s, tokens, phase):
+        h = None
+        for a in range(0, len(tokens), CHUNK):
+            h = self._run_ar([s], np.array([tokens[a:a + CHUNK]]))
+        return self.heads[phase].run(None, {"hidden": h})[0][0]
+
+    def batch(self, sets, tokens, phase):
+        h = self._run_ar(list(sets), np.array(tokens)[:, None])
+        return self.heads[phase].run(None, {"hidden": h})[0]
+
+    def nar(self, x, ar_len, s, t):
+        T = x.shape[0]
+        N = T + 2
+        xl = np.zeros((1, N, 64), np.float32)
+        xl[0, 1:T + 1] = x
+        pos = np.arange(ar_len, ar_len + N)
+        feeds = {"position_ids": np.arange(N, dtype=np.int64)[None], "cos": self.cos[pos], "sin": self.sin[pos],
+                 "ar_len": np.array([ar_len], np.int64)}
+        h = None
+        for i, (sess, layers) in enumerate(self.nar_segs):
+            f = dict(feeds)
+            if i == 0:
+                f.update(x=xl, tfeat=timestep_features(float(t))[None], pe=frame_pos_embed(N, 2048)[None])
+            else:
+                f["hidden"] = h
+            for l in layers:
+                f[f"past_key.{l}"] = self.K[l][s:s + 1]
+                f[f"past_value.{l}"] = self.V[l][s:s + 1]
+            h = sess.run(None, f)[0]
+        return h[0, 1:T + 1]
+
+
+def run_scenario(eng, case, log=print):
+    ids = case["ids"]
+    sc = json.loads(bytes(case["scenario"]).decode())
+    outs = {}
+    for i, o in enumerate(sc):
+        t0 = time.time()
+        op = o["op"]
+        if op == "configure":
+            eng.configure(o["sets"], o["rows"])
+        elif op == "trim":
+            eng.len[o["set"]] = o["len"]
+        elif op == "copy":
+            for l in range(eng.L):
+                eng.K[l][o["dst"]] = eng.K[l][o["src"]]
+                eng.V[l][o["dst"]] = eng.V[l][o["src"]]
+            eng.len[o["dst"]] = eng.len[o["src"]]
+        elif op == "forward":
+            assert eng.len[o["set"]] == o["start"], (i, o, eng.len)
+            outs[f"op{i}"] = eng.forward(o["set"], ids[o["start"]:o["end"]].tolist(), o["phase"])
+        elif op == "batch":
+            for s, p in zip(o["sets"], o["pos"]):
+                assert eng.len[s] == p, (i, o, eng.len)
+            outs[f"op{i}"] = eng.batch(o["sets"], [int(ids[p]) for p in o["pos"]], o["phase"])
+        elif op == "nar":
+            e = o["eval"]
+            outs[f"op{i}"] = eng.nar(case["nar_x"][e], o["arLen"], o["set"], case["nar_t"][e])
+        log(f"op {i} {op} {time.time() - t0:.2f}s")
+    return sc, outs
+
+
+def compare_all(sc, outs, case, ref):
+    pos_index = {int(p): k for k, p in enumerate(ref["logit_pos"])}
+    rows = []
+    for i, o in enumerate(sc):
+        key = f"op{i}"
+        if key not in outs:
+            continue
+        if o["op"] == "forward":
+            want = ref[f"logits_{o['phase']}"][pos_index[o["end"] - 1]]
+            kind = "prefill" if o["start"] == 0 else ("decode" if o["end"] - o["start"] == 1 else "continuation")
+            rows.append((i, kind, f"set {o['set']} [{o['start']},{o['end']})", cmp(outs[key], want)))
+        elif o["op"] == "batch":
+            for j, (s, p) in enumerate(zip(o["sets"], o["pos"])):
+                want = ref[f"logits_{o['phase']}"][pos_index[p]]
+                rows.append((i, "batch", f"set {s} @{p}", cmp(outs[key][j], want)))
+        elif o["op"] == "nar":
+            rows.append((i, "nar", f"t={case['nar_t'][o['eval']]:.2f}", cmp(outs[key], ref["velocity"][o["eval"]])))
+    return rows
+
+
+def print_rows(rows, title):
+    print(title)
+    for i, kind, what, c in rows:
+        print(f"  op{i:<3} {kind:<12} {what:<24} cos={c['cos']:.6f} max_abs={c['max_abs']:.4g} "
+              f"(ref max {c['ref_max']:.3g}) argmax_eq={c['argmax_eq']}")
+    by = {}
+    for _, kind, _, c in rows:
+        by.setdefault(kind, []).append(c)
+    for kind, cs in by.items():
+        print(f"  {kind:<12} min cos {min(c['cos'] for c in cs):.6f}  max abs {max(c['max_abs'] for c in cs):.4g}"
+              f"  argmax agree {sum(c['argmax_eq'] for c in cs)}/{len(cs)}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--onnx", required=True)
+    ap.add_argument("--case", required=True)
+    ap.add_argument("--ref", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--threads", type=int, default=4)
+    args = ap.parse_args()
+    case, ref = np.load(args.case), np.load(args.ref)
+    eng = CpuEngine(Path(args.onnx), args.threads)
+    sc, outs = run_scenario(eng, case)
+    np.savez(args.out, **outs)
+    print_rows(compare_all(sc, outs, case, ref), "ORT CPU vs PyTorch reference")
+
+
+if __name__ == "__main__":
+    main()
