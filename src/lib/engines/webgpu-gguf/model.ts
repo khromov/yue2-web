@@ -13,6 +13,8 @@ import {
 	ATTN_FLASH_F16,
 	ATTN_FLASH_F16_64,
 	GEMM_SHAPE,
+	WG_BYTES,
+	gemmBytes,
 	GEMV_TUNE,
 	GEMV_XS_MAX,
 	type GemvMode,
@@ -228,62 +230,85 @@ export class KvCache {
 		return 2 * layers * sets * rows * ROW_BYTES;
 	}
 
-	/** Resize to sets x rows, keeping each surviving set's rows; layers = 0 keeps the current count. */
-	configure(sets: number, rows: number, layers: number) {
-		if (layers && layers !== this.layers && this.allocated) this.free();
+	/**
+	 * Resize to sets x rows; every set below min(old, new) keeps its rows (beyond the new capacity
+	 * dropped). layers = 0 keeps the current count; with no count known yet only the shape is
+	 * recorded (allocated by ensure() once a tower tells it). Atomic: validate, allocate the whole
+	 * new cache, copy, then commit; on any failure the new buffers are freed and the old cache and
+	 * its lengths stay exactly as they were.
+	 */
+	async configure(sets: number, rows: number, layers: number) {
+		if (!(Number.isInteger(sets) && sets >= 1 && Number.isInteger(rows) && rows >= 1))
+			throw new Error(`KV cache: invalid shape ${sets} sets x ${rows} rows`);
 		const L = layers || this.layers;
-		const oldSets = this.sets;
-		const oldRows = this.rows;
-		const lens = Array.from({ length: sets }, (_, s) => Math.min(this.lens[s] ?? 0, rows));
-		if (this.allocated && sets === oldSets && rows === oldRows) return;
-		this.sets = sets;
-		this.rows = rows;
-		this.lens = lens;
-		if (!L) return; // allocated once a tower tells the layer count
-		this.layers = L;
+		// another layer count is another model: its rows mean nothing to this one
+		const keepRows = !this.allocated || L === this.layers;
+		const lens = Array.from({ length: sets }, (_, s) =>
+			keepRows ? Math.min(this.lens[s] ?? 0, rows) : 0
+		);
+		if (!L) {
+			this.sets = sets;
+			this.rows = rows;
+			this.lens = lens;
+			return;
+		}
+		if (this.allocated && keepRows && sets === this.sets && rows === this.rows) return;
 		const size = sets * rows * ROW_BYTES;
 		if (size > this.gpu.maxBinding)
 			throw new Error(
-				`The KV cache layer (${(size / 2 ** 20).toFixed(0)} MiB) exceeds this GPU's binding limit; use fewer rows or streams.`
+				`The KV cache layer (${(size / 2 ** 20).toFixed(0)} MiB for ${sets} x ${rows} rows) exceeds this GPU's buffer binding limit of ${(this.gpu.maxBinding / 2 ** 20).toFixed(0)} MiB: use a shorter song or fewer guidance streams.`
 			);
-		const had = this.allocated;
-		const keep = Math.min(oldSets, sets);
-		for (let l = 0; l < L; l++) {
-			for (const which of [this.k, this.v]) {
-				const nb = this.gpu.buffer(size, `kv${which === this.k ? 'k' : 'v'}${l}`);
-				if (had) {
-					const old = which[l];
-					for (let s = 0; s < keep; s++) {
-						const n = lens[s];
-						if (!n) continue;
-						for (let h = 0; h < 8; h++) {
-							this.gpu.copy(
-								old,
-								(s * 8 + h) * oldRows * HEAD_ROW,
-								nb,
-								(s * 8 + h) * rows * HEAD_ROW,
-								n * HEAD_ROW
-							);
+		const nk: GPUBuffer[] = [];
+		const nv: GPUBuffer[] = [];
+		try {
+			await this.gpu.scoped('Allocating the KV cache', () => {
+				for (let l = 0; l < L; l++) {
+					nk.push(this.gpu.buffer(size, `kvk${l}`));
+					nv.push(this.gpu.buffer(size, `kvv${l}`));
+				}
+			});
+			if (this.allocated && keepRows) {
+				const keep = Math.min(this.sets, sets);
+				for (let l = 0; l < L; l++)
+					for (const [old, nb] of [
+						[this.k[l], nk[l]],
+						[this.v[l], nv[l]]
+					]) {
+						for (let s = 0; s < keep; s++) {
+							const n = lens[s];
+							if (!n) continue;
+							for (let h = 0; h < 8; h++)
+								this.gpu.copy(
+									old,
+									(s * 8 + h) * this.rows * HEAD_ROW,
+									nb,
+									(s * 8 + h) * rows * HEAD_ROW,
+									n * HEAD_ROW
+								);
 						}
 					}
-					this.gpu.submit();
-					this.gpu.free(old);
-				}
-				which[l] = nb;
+				await this.gpu.sync();
 			}
+		} catch (e) {
+			this.gpu.discard();
+			for (const b of [...nk, ...nv]) this.gpu.free(b);
+			throw e;
 		}
+		const old = [...this.k, ...this.v];
+		this.k = nk;
+		this.v = nv;
+		this.sets = sets;
+		this.rows = rows;
+		this.layers = L;
+		this.lens = lens;
+		for (const b of old) this.gpu.free(b);
 	}
 
-	/** Allocate the configured shape once the layer count is known. */
-	ensure(layers: number) {
+	/** Allocate the configured shape once the layer count is known (a no-op when it is). */
+	async ensure(layers: number) {
 		if (this.allocated && this.layers === layers) return;
 		if (!this.sets || !this.rows) throw new Error('kvConfigure was not called');
-		const sets = this.sets;
-		const rows = this.rows;
-		if (this.allocated) this.free();
-		this.sets = 0;
-		this.rows = 0;
-		this.configure(sets, rows, layers);
+		await this.configure(this.sets, this.rows, layers);
 	}
 
 	/** Row offset (in head rows) of a set's first head: Info base for the kernels. */
@@ -291,17 +316,23 @@ export class KvCache {
 		return set * 8 * this.rows;
 	}
 
-	copySet(src: number, dst: number) {
+	async copySet(src: number, dst: number) {
 		const size = 8 * this.rows * HEAD_ROW;
 		// copyBufferToBuffer may not use one buffer as both source and destination: bounce
-		const tmp = this.gpu.buffer(size, 'kv.copy');
-		for (const bufs of [this.k, this.v])
-			for (const b of bufs) {
-				this.gpu.copy(b, src * size, tmp, 0, size);
-				this.gpu.copy(tmp, 0, b, dst * size, size);
-			}
-		this.gpu.submit();
-		this.gpu.free(tmp);
+		const tmp = await this.gpu.scoped('Copying a KV set', () => this.gpu.buffer(size, 'kv.copy'));
+		try {
+			for (const bufs of [this.k, this.v])
+				for (const b of bufs) {
+					this.gpu.copy(b, src * size, tmp, 0, size);
+					this.gpu.copy(tmp, 0, b, dst * size, size);
+				}
+			await this.gpu.sync();
+		} catch (e) {
+			this.gpu.discard();
+			throw e;
+		} finally {
+			this.gpu.free(tmp);
+		}
 		this.lens[dst] = this.lens[src];
 	}
 
@@ -394,14 +425,25 @@ export class Backbone {
 		this.gpu = gpu;
 		this.kv = new KvCache(gpu);
 		this.dummy = gpu.buffer(256, 'dummy');
+		// kernels by the device's workgroup memory (WG_BYTES); init() refused devices below the minimum
+		const mem = gpu.wgMem;
+		const f16 = gpu.info.f16;
+		this.flashVariant =
+			f16 && mem >= WG_BYTES.flashF16x64
+				? 'f16x64'
+				: f16 && mem >= WG_BYTES.flashF16x32
+					? 'f16x32'
+					: 'f32';
+		this.gemmShape = mem >= gemmBytes(GEMM_SHAPE) ? GEMM_SHAPE : GEMM_SMALL;
 	}
 
 	buf(name: string, bytes: number): GPUBuffer {
 		const b = this.scratch.get(name);
 		if (b && b.size >= bytes) return b;
-		this.gpu.free(b);
+		// the replacement first: if it cannot be made, the map still holds a live buffer
 		const nb = this.gpu.buffer(bytes, name);
 		this.scratch.set(name, nb);
+		this.gpu.free(b);
 		return nb;
 	}
 
@@ -458,7 +500,9 @@ export class Backbone {
 		// a grid too small to fill the GPU (short NAR blocks, short prefills) takes smaller tiles
 		const big = this.gemmShape;
 		const sh =
-			Math.ceil(M / big.BM) * Math.ceil((o.rows ?? w.N) / big.BN) < SMALL_GRID ? GEMM_SMALL : big;
+			big === GEMM_SMALL || Math.ceil(M / big.BM) * Math.ceil((o.rows ?? w.N) / big.BN) < SMALL_GRID
+				? GEMM_SMALL
+				: big;
 		const xsK = GEMV_TUNE.xshared && mode === 'plain' && M * w.K <= GEMV_XS_MAX ? w.K : 0;
 		const code = gemv
 			? gemvKernel(w.fmt, M, this.useSubgroups, GEMV_TUNE.unroll, GEMV_TUNE.lanes, mode, xsK)
@@ -606,7 +650,7 @@ export class Backbone {
 		const S = tokens.length;
 		const cfg = this.cfg!;
 		const kv = this.kv;
-		kv.ensure(cfg.layers);
+		await kv.ensure(cfg.layers);
 		const h = this.buf('h', S * H * 4);
 		const n = this.buf('n', S * H * 4);
 		const qkv = this.buf('qkv', S * QKV * 4);
@@ -674,6 +718,8 @@ export class Backbone {
 			}
 			this.mm(ly.o, att, 0, H, S, h, 0, H, { acc: true });
 			this.mlp(ly, h, n, 0, S);
+			// a long prefill in one command buffer can trip a GPU watchdog (Windows TDR)
+			if (S > GEMV_MAX && (l & 3) === 3) this.gpu.submit();
 		}
 		const M = lastOnly ? 1 : S;
 		const first = lastOnly ? S - 1 : 0;
@@ -687,6 +733,14 @@ export class Backbone {
 		return this.gpu.readF32(logits, 0, M * rows);
 	}
 
+	/** Token ids must index the embedding (an id outside it would leave a stale row). */
+	checkTokens(tokens: ArrayLike<number>) {
+		const V = this.cfg!.vocab;
+		for (let i = 0; i < tokens.length; i++)
+			if (!(Number.isInteger(tokens[i]) && tokens[i] >= 0 && tokens[i] < V))
+				throw new Error(`Token id ${tokens[i]} is outside the vocabulary (0..${V - 1})`);
+	}
+
 	/** Prefill `tokens` into `set` (chunked), returning the logits of the last token. */
 	async prefill(
 		set: number,
@@ -695,6 +749,7 @@ export class Backbone {
 		rows: number
 	): Promise<Float32Array> {
 		const kv = this.kv;
+		this.checkTokens(tokens);
 		let p0 = kv.lens[set] ?? 0;
 		if (p0 + tokens.length > kv.rows)
 			throw new Error(`KV set ${set} overflows: ${p0} + ${tokens.length} > ${kv.rows} rows`);
@@ -719,6 +774,17 @@ export class Backbone {
 	async decode(tokens: Int32Array, sets: Int32Array, row0: number, rows: number) {
 		const kv = this.kv;
 		const S = tokens.length;
+		if (S < 1 || sets.length !== S)
+			throw new Error(`arForwardBatch: ${S} tokens for ${sets.length} sets (need one per set)`);
+		if (S > GEMV_MAX) throw new Error(`arForwardBatch: at most ${GEMV_MAX} sets per step`);
+		this.checkTokens(tokens);
+		const seen = new Set<number>();
+		for (const s of sets) {
+			if (!Number.isInteger(s) || s < 0 || s >= kv.sets)
+				throw new Error(`arForwardBatch: no KV set ${s} (the cache has ${kv.sets})`);
+			if (seen.has(s)) throw new Error(`arForwardBatch: set ${s} appears twice`);
+			seen.add(s);
+		}
 		const info = new Uint32Array(2 * S);
 		for (let i = 0; i < S; i++) {
 			const s = sets[i];
@@ -737,7 +803,7 @@ export class Backbone {
 		const w = this.nar!;
 		const cfg = this.cfg!;
 		const kv = this.kv;
-		kv.ensure(cfg.layers);
+		await kv.ensure(cfg.layers);
 		if (arLen > kv.rows || arLen > (kv.lens[set] ?? 0))
 			throw new Error(
 				`NAR prefix ${arLen} exceeds what KV set ${set} holds (${kv.lens[set] ?? 0})`
@@ -745,10 +811,12 @@ export class Backbone {
 		const N = T + 2;
 		const key = `${N}/${arLen}`;
 		if (this.narCache?.key !== key) {
-			if (this.narCache) {
-				this.gpu.free(this.narCache.pe);
-				this.gpu.free(this.narCache.rope);
-				this.gpu.free(this.narCache.info);
+			const prev = this.narCache;
+			this.narCache = null;
+			if (prev) {
+				this.gpu.free(prev.pe);
+				this.gpu.free(prev.rope);
+				this.gpu.free(prev.info);
 			}
 			const pe = this.gpu.buffer(N * H * 4, 'nar.pe');
 			this.gpu.write(pe, 0, posTable(N, H));

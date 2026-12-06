@@ -97,6 +97,20 @@ describe('GGUF parser', () => {
 		expect(f.tensors.get('b.bias')!.offset).toBe(dataStart + offsets[1]);
 	});
 
+	it('rejects an alignment that is not a power of two', async () => {
+		const { bytes } = buildGGUF([['general.alignment', 'u32', 24]], []);
+		await expect(parseGGUF(source(bytes))).rejects.toThrow(/power of two/);
+	});
+
+	it('rejects a short read of the header', async () => {
+		const { bytes } = buildGGUF([['general.architecture', 'str', 'yue2']], []);
+		const short = {
+			size: bytes.length,
+			read: async (o: number, n: number) => bytes.slice(o, o + n - 1)
+		};
+		await expect(parseGGUF(short)).rejects.toThrow(/short read/);
+	});
+
 	it('rejects a truncated file', async () => {
 		const { bytes } = buildGGUF([], [{ name: 'x', dims: [32], type: GGML.F32, bytes: 128 }]);
 		await expect(parseGGUF(source(bytes.slice(0, bytes.length - 64)))).rejects.toThrow(
