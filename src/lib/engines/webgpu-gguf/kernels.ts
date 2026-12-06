@@ -179,7 +179,9 @@ const MM_PARAMS = mmParams();
  * lanes; each lane walks 16-element groups of its row and the lanes reduce.
  */
 /** GEMV tuning: groups fetched per lane per iteration, and lanes per output row. */
-export const GEMV_TUNE = { unroll: 1, lanes: 32 };
+export const GEMV_TUNE = { unroll: 1, lanes: 32, xshared: false };
+/** Floats of X a GEMV workgroup may stage in shared memory (M * K). */
+export const GEMV_XS_MAX = 6144;
 
 /**
  * GEMV input modes: 'plain' reads X; 'norm' applies RMSNorm on the fly (each workgroup computes
@@ -194,12 +196,24 @@ export function gemvKernel(
 	subgroups: boolean,
 	unroll = GEMV_TUNE.unroll,
 	lanes = GEMV_TUNE.lanes,
-	mode: GemvMode = 'plain'
+	mode: GemvMode = 'plain',
+	/** K of the call when X is staged in shared memory (rows * K <= GEMV_XS_MAX), else 0. */
+	xsK = 0
 ): string {
+	const xs = mode === 'plain' && xsK > 0;
 	const xv = (m: number, g: string, i: number) =>
-		mode === 'swiglu'
-			? `swi(X[(pr.xoff + ${m}u * pr.ldx) / 4u + ${g} * 4u + ${i}u], X[(pr.xoff + ${m}u * pr.ldx + pr.K) / 4u + ${g} * 4u + ${i}u])`
-			: `X[(pr.xoff + ${m}u * pr.ldx) / 4u + ${g} * 4u + ${i}u]`;
+		xs
+			? `XS[${(m * xsK) / 4}u + ${g} * 4u + ${i}u]`
+			: mode === 'swiglu'
+				? `swi(X[(pr.xoff + ${m}u * pr.ldx) / 4u + ${g} * 4u + ${i}u], X[(pr.xoff + ${m}u * pr.ldx + pr.K) / 4u + ${g} * 4u + ${i}u])`
+				: `X[(pr.xoff + ${m}u * pr.ldx) / 4u + ${g} * 4u + ${i}u]`;
+	const stage = xs
+		? `  for (var e = li; e < ${(rows * xsK) / 4}u; e += 256u) {
+    let m = e / ${xsK / 4}u;
+    XS[e] = X[(pr.xoff + m * pr.ldx) / 4u + e - m * ${xsK / 4}u];
+  }
+  workgroupBarrier();`
+		: '';
 	const dots = (w: string, m: number, g: string) =>
 		`acc${m} += dot(${w}[0], ${xv(m, g, 0)}) + dot(${w}[1], ${xv(m, g, 1)}) + dot(${w}[2], ${xv(m, g, 2)}) + dot(${w}[3], ${xv(m, g, 3)});`;
 	const fetch = (name: string, g: string) =>
@@ -253,11 +267,13 @@ ${mmParams(mode === 'norm')}
 ${wfetch(fmt)}
 fn swi(g: vec4<f32>, u: vec4<f32>) -> vec4<f32> { return g / (vec4<f32>(1.0) + exp(-g)) * u; }
 var<workgroup> red: array<f32, 256>;
+${xs ? `var<workgroup> XS: array<vec4<f32>, ${(rows * xsK) / 4}>;` : ''}
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) li: u32) {
   let lane = li & ${lanes - 1}u;
   let n = (wid.x + wid.y * nw.x) * ${perWg}u + (li >> ${sh}u);
 ${prologue}
+${stage}
 ${U(rows, (m) => `  var acc${m} = 0.0;`)}
   if (n < pr.N) {
     let base = (n + pr.wrow) * pr.rw;

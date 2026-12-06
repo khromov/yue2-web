@@ -267,16 +267,19 @@ export async function benchDecodeAB(b: WebGpuGgufBackend, model: ModelFamily, qu
 	await b.arForward(0, randomIds(1000, 200, 150000), row0, rows);
 	await b.kvCopy(0, 1);
 	await b.kvCopy(0, 2);
-	const variants: [string, { norm: boolean; swiglu: boolean }][] = [
-		['unfused', { norm: false, swiglu: false }],
-		['swiglu', { norm: false, swiglu: true }],
-		['norm+swiglu', { norm: true, swiglu: true }]
+	const { GEMV_TUNE } = await import('./kernels');
+	const variants: [string, { norm: boolean; swiglu: boolean }, boolean][] = [
+		['plain', { norm: false, swiglu: false }, false],
+		['x in shared', { norm: false, swiglu: false }, true],
+		['swiglu', { norm: false, swiglu: true }, false],
+		['norm+swiglu', { norm: true, swiglu: true }, false]
 	];
 	const best: Record<string, number> = {};
 	for (let round = 0; round < 4; round++)
 		for (const n of [1, 3])
-			for (const [name, f] of variants) {
+			for (const [name, f, xsh] of variants) {
 				b.lm.fuse = f;
+				GEMV_TUNE.xshared = xsh;
 				const sets = Int32Array.from({ length: n }, (_, i) => i);
 				const tok = Int32Array.from({ length: n }, () => 160000);
 				for (let i = 0; i < n; i++) b.kvTrim(i, 1000);
@@ -288,6 +291,7 @@ export async function benchDecodeAB(b: WebGpuGgufBackend, model: ModelFamily, qu
 				best[k] = Math.min(best[k] ?? Infinity, +ms.toFixed(2));
 			}
 	b.lm.fuse = { norm: false, swiglu: false };
+	GEMV_TUNE.xshared = false;
 	for (const [k, v] of Object.entries(best)) log(`  ${k}: ${v} ms/step (best of 4)`);
 	return best;
 }

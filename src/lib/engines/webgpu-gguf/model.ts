@@ -14,6 +14,7 @@ import {
 	ATTN_FLASH_F16_64,
 	GEMM_SHAPE,
 	GEMV_TUNE,
+	GEMV_XS_MAX,
 	type GemvMode,
 	type GemmShape,
 	QKNORM_ROPE,
@@ -456,8 +457,9 @@ export class Backbone {
 		const big = this.gemmShape;
 		const sh =
 			Math.ceil(M / big.BM) * Math.ceil((o.rows ?? w.N) / big.BN) < SMALL_GRID ? GEMM_SMALL : big;
+		const xsK = GEMV_TUNE.xshared && mode === 'plain' && M * w.K <= GEMV_XS_MAX ? w.K : 0;
 		const code = gemv
-			? gemvKernel(w.fmt, M, this.useSubgroups, GEMV_TUNE.unroll, GEMV_TUNE.lanes, mode)
+			? gemvKernel(w.fmt, M, this.useSubgroups, GEMV_TUNE.unroll, GEMV_TUNE.lanes, mode, xsK)
 			: gemmKernel(w.fmt, sh);
 		for (const part of w.parts) {
 			const a = Math.max(r0, part.row0);
