@@ -96,8 +96,12 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		this.setConfig(cfg);
 		const t0 = performance.now();
 		const ld = this.loader(o, `Uploading the music tower (${o.file.path})`, onProgress);
+		const mark = this.gpu.mark();
 		try {
 			this.lm.ar = await loadARWeights(ld, cfg);
+		} catch (e) {
+			this.gpu.freeSince(mark); // a failed load leaves nothing behind
+			throw e;
 		} finally {
 			ld.dispose();
 		}
@@ -120,8 +124,12 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		this.setConfig(cfg);
 		const t0 = performance.now();
 		const ld = this.loader(o, `Uploading the sound tower (${o.file.path})`, onProgress);
+		const mark = this.gpu.mark();
 		try {
 			this.lm.nar = await loadNARWeights(ld, cfg);
+		} catch (e) {
+			this.gpu.freeSince(mark);
+			throw e;
 		} finally {
 			ld.dispose();
 		}
@@ -145,7 +153,16 @@ export class WebGpuGgufBackend implements YuE2Backend {
 			`Uploading the decoder (${o.file.path.split('/').pop()})`,
 			onProgress
 		);
-		const w = await loadVae(ld, o.gguf);
+		const mark = this.gpu.mark();
+		let w;
+		try {
+			w = await loadVae(ld, o.gguf);
+		} catch (e) {
+			this.gpu.freeSince(mark);
+			throw e;
+		} finally {
+			ld.dispose();
+		}
 		await this.gpu.sync();
 		this.stats.load = { bytes: ld.done, readMs: ld.readMs, ms: performance.now() - t0 };
 		this.vae = new VaeRunner(this.gpu, w);

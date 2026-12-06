@@ -39,6 +39,9 @@ export class Gpu {
 	info!: GpuInfo;
 	private pipelines = new Map<string, GPUComputePipeline>();
 	private live = new Map<GPUBuffer, number>();
+	/** Creation serial of each live buffer (see mark / freeSince). */
+	private serial = new Map<GPUBuffer, number>();
+	private nextSerial = 0;
 	bytes = 0;
 	peak = 0;
 	private pending: PendingDispatch[] = [];
@@ -113,6 +116,7 @@ export class Gpu {
 			usage: usage || GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
 		});
 		this.live.set(b, sz);
+		this.serial.set(b, this.nextSerial++);
 		this.bytes += sz;
 		if (this.bytes > this.peak) this.peak = this.bytes;
 		return b;
@@ -124,8 +128,18 @@ export class Gpu {
 		if (sz !== undefined) {
 			this.bytes -= sz;
 			this.live.delete(b);
+			this.serial.delete(b);
 		}
 		b.destroy();
+	}
+
+	/** A point in the allocation order: freeSince(mark) releases what was created after it. */
+	mark(): number {
+		return this.nextSerial;
+	}
+
+	freeSince(mark: number) {
+		for (const [b, n] of [...this.serial]) if (n >= mark) this.free(b);
 	}
 
 	resetPeak() {
@@ -393,6 +407,7 @@ export class Gpu {
 	destroy() {
 		for (const b of this.live.keys()) b.destroy();
 		this.live.clear();
+		this.serial.clear();
 		this.bytes = 0;
 		this.querySet?.destroy();
 		this.device?.destroy();
