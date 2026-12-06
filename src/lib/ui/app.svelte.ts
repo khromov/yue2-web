@@ -10,6 +10,7 @@ import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '
 import { randomSeed } from '../yue2/rng';
 import { encodeWav, softStart } from '../yue2/wav';
 import { deleteTake, loadTakes, saveTake, type Take } from './takes-db';
+import { loadVocabulary, type Vocabulary } from './vocabulary';
 
 export type Mode = 'simple' | 'pro';
 export type StageStatus = 'pending' | 'active' | 'done';
@@ -124,6 +125,8 @@ class App {
 	takes = $state<Take[]>([]);
 	gpu = $state<{ ok: boolean; reason?: string; adapter?: string } | null>(null);
 	modelBase = $state<string | null>(null);
+	/** The training vocabulary of the 4.6B, for the style autocomplete (null until loaded). */
+	vocab = $state.raw<Vocabulary | null>(null);
 	/** ?mock in the URL offers the stand-in engine (UI development and tests). */
 	showMock = $state(false);
 	wavUrls = new Map<string, string>();
@@ -154,6 +157,9 @@ class App {
 		else if (this.selection.engine === 'mock') this.selection.engine = DEFAULT_ENGINE;
 		this.fixSelection();
 		this.modelBase = getModelBaseOverride();
+		void loadVocabulary()
+			.then((v) => (this.vocab = v))
+			.catch((e) => console.warn('Style vocabulary unavailable:', e));
 		this.gpu = await checkWebGPU();
 		this.takes = await loadTakes();
 	}
@@ -203,6 +209,8 @@ class App {
 	/** The request a run actually uses: simple mode keeps the style, lyrics and length only. */
 	effectiveRequest(): GenerateRequest {
 		const r: GenerateRequest = $state.snapshot(this.request);
+		// The style reaches the model verbatim: drop the dangling separator the tag picker leaves
+		r.style = r.style.trim().replace(/[\s,]+$/, '');
 		if (this.mode === 'simple') {
 			return {
 				...defaultRequest(),

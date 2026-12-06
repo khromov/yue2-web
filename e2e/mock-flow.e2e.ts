@@ -13,7 +13,22 @@ test('simple mode makes a song, pro mode edits the chords and makes another', as
 
 	// Simple mode: style + lyrics → a take
 	await page.getByRole('radio', { name: 'Simple' }).click();
-	await page.getByLabel('Style').fill('English, pop, female vocal, piano, 100 BPM');
+	// Style autocomplete from the training vocabulary
+	const style = page.getByRole('combobox', { name: 'Style' });
+	await style.fill('');
+	await style.pressSequentially('English, pop, female vocal, pia');
+	await expect(page.getByRole('option', { name: /^piano Instruments/ })).toBeVisible({
+		timeout: 30_000
+	});
+	await style.press('ArrowDown');
+	await style.press('Enter');
+	await expect(style).toHaveValue('English, pop, female vocal, piano, ');
+	await expect(page.locator('.known .chip.ok', { hasText: 'piano' })).toBeVisible();
+	// A tag of your own stays as typed, even when it has near matches
+	await style.pressSequentially('dark folk');
+	await style.press('Enter');
+	await expect(style).toHaveValue('English, pop, female vocal, piano, dark folk');
+	await expect(page.locator('.known .chip.unknown', { hasText: 'dark folk' })).toBeVisible();
 	await page.getByRole('button', { name: 'Make the song' }).click();
 	await expect(page.getByRole('heading', { name: 'Done' })).toBeVisible({ timeout: 120_000 });
 	const takes = page.locator('article.take');

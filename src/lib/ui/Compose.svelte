@@ -2,14 +2,38 @@
 	import { app } from './app.svelte';
 	import { EXAMPLES, SECTION_TAGS, STYLE_WORDS } from './examples';
 	import { formatDuration } from './format';
+	import StyleInput from './StyleInput.svelte';
+	import {
+		BROWSE_ORDER,
+		CATEGORY_LABELS,
+		VOCABULARY_PAGE,
+		formatCount,
+		topByCategory
+	} from './vocabulary';
 
 	const LYRICS_PLACEHOLDER =
 		'[Verse]\nOne sung phrase per line\n\n[Chorus]\n…\n\nLeave empty for an instrumental.';
 	let lyricsEl: HTMLTextAreaElement | undefined = $state();
 	let showWords = $state(false);
-	let wordGroup = $state(STYLE_WORDS[0].group);
+	let wordGroup = $state('language');
 
-	const words = $derived(STYLE_WORDS.find((g) => g.group === wordGroup)?.words ?? []);
+	/** Browse tabs: the training vocabulary by category once loaded, a curated list before. */
+	const groups = $derived(
+		app.vocab
+			? BROWSE_ORDER.filter((c) => app.vocab!.categories.includes(c)).map((c) => ({
+					id: c,
+					label: CATEGORY_LABELS[c] ?? c,
+					words: topByCategory(app.vocab!, c, c === 'language' ? 40 : 48).map(
+						(t): { tag: string; tracks: number | null } => ({ tag: t.tag, tracks: t.tracks })
+					)
+				}))
+			: STYLE_WORDS.map((g) => ({
+					id: g.group.toLowerCase(),
+					label: g.group,
+					words: g.words.map((w) => ({ tag: w, tracks: null as number | null }))
+				}))
+	);
+	const words = $derived(groups.find((g) => g.id === wordGroup)?.words ?? groups[0]?.words ?? []);
 	const styleParts = $derived(
 		app.request.style
 			.split(',')
@@ -82,46 +106,48 @@
 				onclick={() => (showWords = !showWords)}
 				aria-expanded={showWords}
 			>
-				{showWords ? 'Hide' : 'Show'} style words
+				{showWords ? 'Hide' : 'Browse'} tags
 			</button>
 		</div>
-		<input
-			id="style"
-			type="text"
-			bind:value={app.request.style}
-			placeholder="Language, genre, voice, instruments, mood, key, tempo"
-			autocomplete="off"
-			spellcheck="false"
-		/>
+		<StyleInput vocab={app.vocab} />
 		<p class="hint">
 			Start with the language (or <em>Instrumental</em>), then genre, voice, instruments, mood, key
-			and BPM.
+			and BPM. Any words work; separate tags with commas.
+			{#if app.vocab}
+				Suggestions and counts come from the
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- external page -->
+				<a href={VOCABULARY_PAGE} target="_blank" rel="noreferrer">
+					{formatCount(app.vocab.tracks)} training tracks
+				</a>
+				of YuE2-RS-FTW-4.6B: a word the model met often is a word it understands.
+			{/if}
 		</p>
 		{#if showWords}
 			<div class="words">
 				<div class="tabs" role="tablist" aria-label="Style word groups">
-					{#each STYLE_WORDS as g (g.group)}
+					{#each groups as g (g.id)}
 						<button
 							type="button"
 							role="tab"
-							aria-selected={wordGroup === g.group}
+							aria-selected={wordGroup === g.id}
 							class="ghost small"
-							class:on={wordGroup === g.group}
-							onclick={() => (wordGroup = g.group)}
+							class:on={wordGroup === g.id}
+							onclick={() => (wordGroup = g.id)}
 						>
-							{g.group}
+							{g.label}
 						</button>
 					{/each}
 				</div>
 				<div class="row chips">
-					{#each words as w (w)}
+					{#each words as w (w.tag)}
 						<button
 							type="button"
 							class="chip"
-							disabled={styleParts.includes(w.toLowerCase())}
-							onclick={() => addWord(w)}
+							disabled={styleParts.includes(w.tag.toLowerCase())}
+							onclick={() => addWord(w.tag)}
+							title={w.tracks ? `${formatCount(w.tracks)} training tracks` : undefined}
 						>
-							+ {w}
+							+ {w.tag}{#if w.tracks}<span class="n">{formatCount(w.tracks)}</span>{/if}
 						</button>
 					{/each}
 				</div>
@@ -216,6 +242,14 @@
 	}
 	.chips {
 		gap: 6px;
+		max-height: 220px;
+		overflow: auto;
+	}
+	.n {
+		font-size: 0.68rem;
+		color: var(--faint);
+		margin-left: 3px;
+		font-family: var(--mono);
 	}
 	.tags {
 		gap: 6px;
