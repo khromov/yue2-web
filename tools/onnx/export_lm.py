@@ -287,6 +287,8 @@ def main():
     ap.add_argument("--block", type=int, default=32)
     ap.add_argument("--parts", default="ar,nar")
     ap.add_argument("--layers-per-segment", type=int, default=7)
+    ap.add_argument("--nar-layers-per-segment", type=int, default=1,
+                    help="one run holds every intermediate (onnxruntime-web WebGPU): one layer per NAR run bounds memory")
     ap.add_argument("--nar-dtype", default="f16", choices=["f16", "f32"],
                     help="NAR matmuls/attention precision (residual stream and norms stay float32)")
     ap.add_argument("--max-layers", type=int, default=0, help="debug: export only the first N layers")
@@ -332,7 +334,7 @@ def main():
         man["ar"] = ar
         print(f"AR done in {time.time() - t0:.0f}s", flush=True)
     if "nar" in parts:
-        segs = segments(L, args.layers_per_segment)
+        segs = segments(L, args.nar_layers_per_segment)
         nar = {"segments": [], "dtype": args.nar_dtype}
         for i, r in enumerate(segs):
             p = build_nar_segment(lm, out, f"nar_s{i}", r, i == 0, i == len(segs) - 1, args.nar_dtype == "f16")

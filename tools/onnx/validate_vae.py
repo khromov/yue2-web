@@ -94,7 +94,16 @@ def main():
     man = json.load(open(d / "manifest.json"))
     so = ort.SessionOptions()
     so.intra_op_num_threads = args.threads
-    sess = ort.InferenceSession(str(d / "vae_decoder.onnx"), so, providers=["CPUExecutionProvider"])
+    stages = [ort.InferenceSession(str(d / f"{g['name']}.onnx"), so, providers=["CPUExecutionProvider"])
+              for g in man["graphs"]]
+
+    class Chain:
+        def run(self, _, feeds):
+            x = feeds["latent"]
+            for i, st in enumerate(stages):
+                x = st.run(None, {"latent" if i == 0 else "x": x})[0]
+            return [x]
+    sess = Chain()
     ref = torch_decoder(args.decoder, args.src, args.modeling)
 
     g = torch.Generator().manual_seed(args.seed)

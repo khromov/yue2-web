@@ -1,5 +1,5 @@
-"""Export a YuE2 decoder (Oobleck VAE decoder) to one ONNX graph:
-  latent [1, 64, T] float32 -> audio [1, 2, L] float32
+"""Export a YuE2 decoder (Oobleck VAE decoder) to a chain of ONNX stage graphs:
+  latent [1, 64, T] float32 -> vae_s0 -> x -> vae_s1 -> ... -> audio [1, 2, L] float32
   m-a-p/YuE2-Vae (map-vae):           L = 1920*T - 64 (modeling_vae.py: no output padding)
   goldhub/YuE2-VAE-RS-x3 v1 (rs-x3-v1): L = 1920*T   (yue2_vae_rs.py: output_padding on the stride-5 block)
 Weight norm is folded at export (w = g * v / ||v||, norm over every axis but 0, as torch._weight_norm),
@@ -113,11 +113,38 @@ def required_halo(ops, core: int, hop: int = 1920) -> int:
     return max(0, -lo, hi - core + 1)
 
 
-def build(st: SafeTensors, kind: str, out: Path, name: str):
+def stages(kind: str, budget: float):
+    """Group the ops into consecutive stages whose intermediates stay under `budget` floats per
+    latent frame. onnxruntime's WebGPU EP does not reuse a buffer within one run, so a run holds
+    every intermediate it makes: bounding each stage bounds the decoder's memory."""
+    C, R = 64, 1
+    groups, cur, used = [], [], 0.0
+    for op, prefix, a in plan(kind):
+        if op == "conv":
+            C = 2 if prefix.endswith(("layers.8", "conv2")) else 2048
+            cost = C * R
+        elif op == "snake":
+            cost = 5 * C * R
+        elif op == "convT":
+            i = len([g for g in groups for o in g if o[0] == "convT"]) + len([o for o in cur if o[0] == "convT"])
+            C, R = WIDTHS[i + 1], R * a["stride"]
+            cost = C * R
+        else:
+            cost = 13 * C * R
+        if cur and used + cost > budget:
+            groups.append(cur)
+            cur, used = [], 0.0
+        cur.append((op, prefix, a))
+        used += cost
+    groups.append(cur)
+    return groups
+
+
+def build(st: SafeTensors, kind: str, out: Path, name: str, ops, first: bool, last: bool):
     lay = Layout(st, kind)
     g = Graph(out, name)
-    g.inputs.append(vi("latent", TP.FLOAT, [1, 64, "T"]))
-    x = "latent"
+    g.inputs.append(vi("latent" if first else "x", TP.FLOAT, [1, 64 if first else "C", "T"]))
+    x = "latent" if first else "x"
 
     def snake(x, prefix):
         a, ib = lay.snake(prefix)
@@ -131,7 +158,7 @@ def build(st: SafeTensors, kind: str, out: Path, name: str):
         ins = [x, g.init(prefix + ".w", w)] + ([g.init(prefix + ".b", b)] if b is not None else [])
         return g.node("Conv", ins, kernel_shape=[k], pads=[pad, pad], dilations=[dil], strides=[1])
 
-    for op, prefix, a in plan(kind):
+    for op, prefix, a in ops:
         if op == "conv":
             x = conv(x, prefix, a["k"], a["pad"], a["dil"])
         elif op == "snake":
@@ -148,8 +175,9 @@ def build(st: SafeTensors, kind: str, out: Path, name: str):
             y = snake(y, n2)
             y = conv(y, n3, 1, 0, 1)
             x = g.node("Add", [x, y])
-    g.node("Identity", [x], ["audio"])
-    g.outputs.append(vi("audio", TP.FLOAT, [1, 2, "L"]))
+    out_name = "audio" if last else "y"
+    g.node("Identity", [x], [out_name])
+    g.outputs.append(vi(out_name, TP.FLOAT, [1, 2 if last else "C2", "L"]))
     return g.save()
 
 
@@ -159,22 +187,29 @@ def main():
     ap.add_argument("--src", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--source", default="")
+    ap.add_argument("--budget", type=float, default=1.7e6,
+                    help="intermediate floats per latent frame per stage graph (memory of one run / tile frames)")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    for f in out.glob("vae_*.onnx*"):
+        f.unlink()
     st = SafeTensors(args.src)
-    path = build(st, args.decoder, out, "vae_decoder")
-    ops = plan(args.decoder)
-    files = [file_info(path)]
-    data = path.with_name(path.name + ".data")
-    if data.exists():
-        files.append(file_info(data))
-    halo = max(required_halo(ops, c) for c in (64, 128, 256, 512, 1024))
+    groups = stages(args.decoder, args.budget)
+    graphs = []
+    for i, ops in enumerate(groups):
+        path = build(st, args.decoder, out, f"vae_s{i}", ops, i == 0, i == len(groups) - 1)
+        files = [file_info(path)]
+        data = path.with_name(path.name + ".data")
+        if data.exists():
+            files.append(file_info(data))
+        graphs.append({"name": path.stem, "files": files, "ops": [o[1] for o in ops]})
+    halo = max(required_halo(plan(args.decoder), c) for c in (64, 128, 256, 512, 1024))
     man = {"format": "yue2-onnx-webgpu/1", "decoder": args.decoder, "source": args.source, "dtype": "float32",
            "receptive": halo, "output_length": "1920*T" if args.decoder == "rs-x3-v1" else "1920*T-64",
-           "graph": {"name": path.stem, "files": files}, "bytes": sum(f["size"] for f in files)}
+           "budget": args.budget, "graphs": graphs, "bytes": sum(f["size"] for gg in graphs for f in gg["files"])}
     json.dump(man, open(out / "manifest.json", "w"), indent=1)
-    print("wrote", out, "halo", halo, "bytes", man["bytes"])
+    print("wrote", out, len(graphs), "stages, halo", halo, "bytes", man["bytes"])
 
 
 if __name__ == "__main__":

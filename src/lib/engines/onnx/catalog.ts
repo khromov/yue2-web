@@ -27,7 +27,8 @@ export interface LmVariant {
 	nar: { segments: GraphEntry[]; bytes: number };
 }
 export interface DecoderGraph {
-	graph: GraphEntry;
+	/** Stage graphs, run in turn on each tile. */
+	graphs: GraphEntry[];
 	bytes: number;
 	dtype: string;
 	/** Latent frames of context each side that the decoder needs for exact tiles. */
@@ -153,59 +154,395 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 						files: [
 							{
 								path: 'q8/nar_s0.onnx',
-								size: 57661
+								size: 9817
 							},
 							{
 								path: 'q8/nar_s0.onnx.data',
-								size: 393879552
+								size: 72916992
 							}
 						],
-						layers: [0, 7]
+						layers: [0, 1]
 					},
 					{
 						name: 'nar_s1',
 						files: [
 							{
 								path: 'q8/nar_s1.onnx',
-								size: 56535
+								size: 8558
 							},
 							{
 								path: 'q8/nar_s1.onnx.data',
-								size: 374456320
+								size: 53493760
 							}
 						],
-						layers: [7, 14]
+						layers: [1, 2]
 					},
 					{
 						name: 'nar_s2',
 						files: [
 							{
 								path: 'q8/nar_s2.onnx',
-								size: 56655
+								size: 8558
 							},
 							{
 								path: 'q8/nar_s2.onnx.data',
-								size: 374456320
+								size: 53493760
 							}
 						],
-						layers: [14, 21]
+						layers: [2, 3]
 					},
 					{
 						name: 'nar_s3',
 						files: [
 							{
 								path: 'q8/nar_s3.onnx',
-								size: 57364
+								size: 8558
 							},
 							{
 								path: 'q8/nar_s3.onnx.data',
-								size: 374988800
+								size: 53493760
 							}
 						],
-						layers: [21, 28]
+						layers: [3, 4]
+					},
+					{
+						name: 'nar_s4',
+						files: [
+							{
+								path: 'q8/nar_s4.onnx',
+								size: 8558
+							},
+							{
+								path: 'q8/nar_s4.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [4, 5]
+					},
+					{
+						name: 'nar_s5',
+						files: [
+							{
+								path: 'q8/nar_s5.onnx',
+								size: 8558
+							},
+							{
+								path: 'q8/nar_s5.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [5, 6]
+					},
+					{
+						name: 'nar_s6',
+						files: [
+							{
+								path: 'q8/nar_s6.onnx',
+								size: 8558
+							},
+							{
+								path: 'q8/nar_s6.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [6, 7]
+					},
+					{
+						name: 'nar_s7',
+						files: [
+							{
+								path: 'q8/nar_s7.onnx',
+								size: 8558
+							},
+							{
+								path: 'q8/nar_s7.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [7, 8]
+					},
+					{
+						name: 'nar_s8',
+						files: [
+							{
+								path: 'q8/nar_s8.onnx',
+								size: 8558
+							},
+							{
+								path: 'q8/nar_s8.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [8, 9]
+					},
+					{
+						name: 'nar_s9',
+						files: [
+							{
+								path: 'q8/nar_s9.onnx',
+								size: 8558
+							},
+							{
+								path: 'q8/nar_s9.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [9, 10]
+					},
+					{
+						name: 'nar_s10',
+						files: [
+							{
+								path: 'q8/nar_s10.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s10.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [10, 11]
+					},
+					{
+						name: 'nar_s11',
+						files: [
+							{
+								path: 'q8/nar_s11.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s11.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [11, 12]
+					},
+					{
+						name: 'nar_s12',
+						files: [
+							{
+								path: 'q8/nar_s12.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s12.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [12, 13]
+					},
+					{
+						name: 'nar_s13',
+						files: [
+							{
+								path: 'q8/nar_s13.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s13.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [13, 14]
+					},
+					{
+						name: 'nar_s14',
+						files: [
+							{
+								path: 'q8/nar_s14.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s14.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [14, 15]
+					},
+					{
+						name: 'nar_s15',
+						files: [
+							{
+								path: 'q8/nar_s15.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s15.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [15, 16]
+					},
+					{
+						name: 'nar_s16',
+						files: [
+							{
+								path: 'q8/nar_s16.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s16.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [16, 17]
+					},
+					{
+						name: 'nar_s17',
+						files: [
+							{
+								path: 'q8/nar_s17.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s17.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [17, 18]
+					},
+					{
+						name: 'nar_s18',
+						files: [
+							{
+								path: 'q8/nar_s18.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s18.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [18, 19]
+					},
+					{
+						name: 'nar_s19',
+						files: [
+							{
+								path: 'q8/nar_s19.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s19.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [19, 20]
+					},
+					{
+						name: 'nar_s20',
+						files: [
+							{
+								path: 'q8/nar_s20.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s20.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [20, 21]
+					},
+					{
+						name: 'nar_s21',
+						files: [
+							{
+								path: 'q8/nar_s21.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s21.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [21, 22]
+					},
+					{
+						name: 'nar_s22',
+						files: [
+							{
+								path: 'q8/nar_s22.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s22.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [22, 23]
+					},
+					{
+						name: 'nar_s23',
+						files: [
+							{
+								path: 'q8/nar_s23.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s23.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [23, 24]
+					},
+					{
+						name: 'nar_s24',
+						files: [
+							{
+								path: 'q8/nar_s24.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s24.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [24, 25]
+					},
+					{
+						name: 'nar_s25',
+						files: [
+							{
+								path: 'q8/nar_s25.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s25.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [25, 26]
+					},
+					{
+						name: 'nar_s26',
+						files: [
+							{
+								path: 'q8/nar_s26.onnx',
+								size: 8615
+							},
+							{
+								path: 'q8/nar_s26.onnx.data',
+								size: 53493760
+							}
+						],
+						layers: [26, 27]
+					},
+					{
+						name: 'nar_s27',
+						files: [
+							{
+								path: 'q8/nar_s27.onnx',
+								size: 9323
+							},
+							{
+								path: 'q8/nar_s27.onnx.data',
+								size: 54026240
+							}
+						],
+						layers: [27, 28]
 					}
 				],
-				bytes: 1518009207
+				bytes: 1518023609
 			}
 		}
 	}
@@ -213,21 +550,360 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 
 export const DECODER_GRAPHS: Partial<Record<DecoderId, DecoderGraph>> = {
 	'map-vae': {
-		graph: {
-			name: 'vae_decoder',
-			files: [
-				{
-					path: 'map-vae/vae_decoder.onnx',
-					size: 124527
-				},
-				{
-					path: 'map-vae/vae_decoder.onnx.data',
-					size: 265334784
-				}
-			]
-		},
-		bytes: 265459311,
+		graphs: [
+			{
+				name: 'vae_s0',
+				files: [
+					{
+						path: 'map-vae/vae_s0.onnx',
+						size: 65076
+					},
+					{
+						path: 'map-vae/vae_s0.onnx.data',
+						size: 257536000
+					}
+				]
+			},
+			{
+				name: 'vae_s1',
+				files: [
+					{
+						path: 'map-vae/vae_s1.onnx',
+						size: 18672
+					},
+					{
+						path: 'map-vae/vae_s1.onnx.data',
+						size: 5242880
+					}
+				]
+			},
+			{
+				name: 'vae_s2',
+				files: [
+					{
+						path: 'map-vae/vae_s2.onnx',
+						size: 9261
+					},
+					{
+						path: 'map-vae/vae_s2.onnx.data',
+						size: 1048576
+					}
+				]
+			},
+			{
+				name: 'vae_s3',
+				files: [
+					{
+						path: 'map-vae/vae_s3.onnx',
+						size: 6665
+					},
+					{
+						path: 'map-vae/vae_s3.onnx.data',
+						size: 655360
+					}
+				]
+			},
+			{
+				name: 'vae_s4',
+				files: [
+					{
+						path: 'map-vae/vae_s4.onnx',
+						size: 6169
+					},
+					{
+						path: 'map-vae/vae_s4.onnx.data',
+						size: 262144
+					}
+				]
+			},
+			{
+				name: 'vae_s5',
+				files: [
+					{
+						path: 'map-vae/vae_s5.onnx',
+						size: 4603
+					},
+					{
+						path: 'map-vae/vae_s5.onnx.data',
+						size: 196608
+					}
+				]
+			},
+			{
+				name: 'vae_s6',
+				files: [
+					{
+						path: 'map-vae/vae_s6.onnx',
+						size: 3144
+					},
+					{
+						path: 'map-vae/vae_s6.onnx.data',
+						size: 131072
+					}
+				]
+			},
+			{
+				name: 'vae_s7',
+				files: [
+					{
+						path: 'map-vae/vae_s7.onnx',
+						size: 3144
+					},
+					{
+						path: 'map-vae/vae_s7.onnx.data',
+						size: 131072
+					}
+				]
+			},
+			{
+				name: 'vae_s8',
+				files: [
+					{
+						path: 'map-vae/vae_s8.onnx',
+						size: 3144
+					},
+					{
+						path: 'map-vae/vae_s8.onnx.data',
+						size: 131072
+					}
+				]
+			},
+			{
+				name: 'vae_s9',
+				files: [
+					{
+						path: 'map-vae/vae_s9.onnx',
+						size: 4695
+					}
+				]
+			}
+		],
+		bytes: 265459357,
 		dtype: 'float32',
 		receptive: 12
+	},
+	'rs-x3-v1': {
+		graphs: [
+			{
+				name: 'vae_s0',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s0.onnx',
+						size: 87562
+					},
+					{
+						path: 'rs-x3-v1/vae_s0.onnx.data',
+						size: 771559424
+					}
+				]
+			},
+			{
+				name: 'vae_s1',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s1.onnx',
+						size: 41913
+					},
+					{
+						path: 'rs-x3-v1/vae_s1.onnx.data',
+						size: 18874368
+					}
+				]
+			},
+			{
+				name: 'vae_s2',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s2.onnx',
+						size: 25691
+					},
+					{
+						path: 'rs-x3-v1/vae_s2.onnx.data',
+						size: 7340032
+					}
+				]
+			},
+			{
+				name: 'vae_s3',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s3.onnx',
+						size: 8893
+					},
+					{
+						path: 'rs-x3-v1/vae_s3.onnx.data',
+						size: 1048576
+					}
+				]
+			},
+			{
+				name: 'vae_s4',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s4.onnx',
+						size: 8893
+					},
+					{
+						path: 'rs-x3-v1/vae_s4.onnx.data',
+						size: 1048576
+					}
+				]
+			},
+			{
+				name: 'vae_s5',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s5.onnx',
+						size: 8893
+					},
+					{
+						path: 'rs-x3-v1/vae_s5.onnx.data',
+						size: 1048576
+					}
+				]
+			},
+			{
+				name: 'vae_s6',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s6.onnx',
+						size: 4884
+					},
+					{
+						path: 'rs-x3-v1/vae_s6.onnx.data',
+						size: 262144
+					}
+				]
+			},
+			{
+				name: 'vae_s7',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s7.onnx',
+						size: 5801
+					},
+					{
+						path: 'rs-x3-v1/vae_s7.onnx.data',
+						size: 262144
+					}
+				]
+			},
+			{
+				name: 'vae_s8',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s8.onnx',
+						size: 5801
+					},
+					{
+						path: 'rs-x3-v1/vae_s8.onnx.data',
+						size: 262144
+					}
+				]
+			},
+			{
+				name: 'vae_s9',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s9.onnx',
+						size: 4343
+					},
+					{
+						path: 'rs-x3-v1/vae_s9.onnx.data',
+						size: 196608
+					}
+				]
+			},
+			{
+				name: 'vae_s10',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s10.onnx',
+						size: 2963
+					},
+					{
+						path: 'rs-x3-v1/vae_s10.onnx.data',
+						size: 131072
+					}
+				]
+			},
+			{
+				name: 'vae_s11',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s11.onnx',
+						size: 2963
+					},
+					{
+						path: 'rs-x3-v1/vae_s11.onnx.data',
+						size: 131072
+					}
+				]
+			},
+			{
+				name: 'vae_s12',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s12.onnx',
+						size: 2963
+					},
+					{
+						path: 'rs-x3-v1/vae_s12.onnx.data',
+						size: 131072
+					}
+				]
+			},
+			{
+				name: 'vae_s13',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s13.onnx',
+						size: 2963
+					},
+					{
+						path: 'rs-x3-v1/vae_s13.onnx.data',
+						size: 131072
+					}
+				]
+			},
+			{
+				name: 'vae_s14',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s14.onnx',
+						size: 2963
+					},
+					{
+						path: 'rs-x3-v1/vae_s14.onnx.data',
+						size: 131072
+					}
+				]
+			},
+			{
+				name: 'vae_s15',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s15.onnx',
+						size: 2963
+					},
+					{
+						path: 'rs-x3-v1/vae_s15.onnx.data',
+						size: 131072
+					}
+				]
+			},
+			{
+				name: 'vae_s16',
+				files: [
+					{
+						path: 'rs-x3-v1/vae_s16.onnx',
+						size: 4634
+					}
+				]
+			}
+		],
+		bytes: 802914110,
+		dtype: 'float32',
+		receptive: 60
 	}
 };

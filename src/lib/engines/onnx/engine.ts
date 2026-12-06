@@ -29,14 +29,20 @@ const ROPE_THETA = 1e6;
 const PREFILL_CHUNK = 512;
 /** Sequences one AR graph call carries (SLOTS in tools/onnx/export_lm.py). */
 const SLOTS = 3;
-/** VAE tile core in latent frames (plus the decoder's receptive field each side). */
-const VAE_CORE = 256;
+/** VAE tile core in latent frames (plus the decoder's receptive field each side): onnxruntime-web keeps
+ * every intermediate of a tile alive, so the GPU memory of the decoder grows with the tile. */
+const VAE_CORE = 128;
 
 // A 67-byte model (y = x + x) that makes onnxruntime create its WebGPU device in init().
 const PROBE_MODEL =
 	'CAo6OQoOCgF4CgF4EgF5IgNBZGQSBXByb2JlWg8KAXgSCgoICAESBAoCCAFiDwoBeRIKCggIARIECgIIAUIECgAQFQ==';
 
 type Feeds = Record<string, OrtTensor>;
+
+/** WebGPU EP options of every session (dev override: globalThis.__onnxEpOptions). */
+function epOptions(): Record<string, unknown> {
+	return (globalThis as { __onnxEpOptions?: Record<string, unknown> }).__onnxEpOptions ?? {};
+}
 
 interface Segment {
 	session: OrtSession;
@@ -122,7 +128,7 @@ class OnnxBackend implements YuE2Backend {
 	private device: GPUDevice | null = null;
 	private ar: ArTower | null = null;
 	private nar: NarTower | null = null;
-	private vae: { id: DecoderId; session: OrtSession; receptive: number } | null = null;
+	private vae: { id: DecoderId; stages: OrtSession[]; receptive: number } | null = null;
 	private kv: KvCache | null = null;
 	private probe: OrtSession | null = null;
 	private dummies = new Map<number, [GPUBuffer, GPUBuffer]>();
@@ -140,7 +146,7 @@ class OnnxBackend implements YuE2Backend {
 		// Kept open: onnxruntime drops its WebGPU device when its last session is released, and our
 		// buffers (the KV cache) must live on the device every later session uses.
 		this.probe = await this.ort.InferenceSession.create(b64(PROBE_MODEL), {
-			executionProviders: ['webgpu']
+			executionProviders: [{ name: 'webgpu', ...epOptions() }]
 		});
 		this.device = (await this.ort.env.webgpu.device) as GPUDevice;
 		if (!this.device) throw new Error('onnxruntime-web could not create a WebGPU device.');
@@ -196,7 +202,8 @@ class OnnxBackend implements YuE2Backend {
 		repo: { repo: string; revision: string },
 		graphs: GraphEntry[],
 		what: string,
-		onProgress?: ProgressFn
+		onProgress?: ProgressFn,
+		ep: Record<string, unknown> = {}
 	): Promise<OrtSession[]> {
 		const total = graphs.reduce((a, g) => a + g.files.reduce((b, f) => b + f.size, 0), 0);
 		let done = 0;
@@ -216,7 +223,7 @@ class OnnxBackend implements YuE2Backend {
 			}
 			onProgress?.({ label: `${what}: uploading ${g.name}`, loaded: base, total });
 			const session = await this.ort.InferenceSession.create(modelBytes, {
-				executionProviders: ['webgpu'],
+				executionProviders: [{ name: 'webgpu', ...epOptions(), ...ep }],
 				graphOptimizationLevel: 'all',
 				preferredOutputLocation: 'gpu-buffer',
 				externalData
@@ -266,7 +273,11 @@ class OnnxBackend implements YuE2Backend {
 		await this.unloadNAR();
 		const v = this.variant(model, weights);
 		this.setLayers(v.layers);
-		const s = await this.loadGraphs(ONNX_REPOS[model], v.nar.segments, 'Sound tower', onProgress);
+		// fp16 matmuls of the sound tower accumulate in fp32 (dev override: __onnxNarFp32Acc = false)
+		const acc = (globalThis as { __onnxNarFp32Acc?: boolean }).__onnxNarFp32Acc ?? true;
+		const s = await this.loadGraphs(ONNX_REPOS[model], v.nar.segments, 'Sound tower', onProgress, {
+			enableMatmulFp32Accumulation: acc
+		});
 		this.nar = {
 			key,
 			variant: v,
@@ -287,15 +298,15 @@ class OnnxBackend implements YuE2Backend {
 		await this.unloadVAE();
 		const d = DECODER_GRAPHS[decoder];
 		if (!d) throw new Error(`No ONNX export of the decoder ${decoder}.`);
-		const [session] = await this.loadGraphs(ONNX_REPOS.decoders, [d.graph], 'Decoder', onProgress);
-		this.vae = { id: decoder, session, receptive: d.receptive };
+		const stages = await this.loadGraphs(ONNX_REPOS.decoders, d.graphs, 'Decoder', onProgress);
+		this.vae = { id: decoder, stages, receptive: d.receptive };
 	}
 
 	async unloadVAE() {
 		if (!this.vae) return;
 		const v = this.vae;
 		this.vae = null;
-		await v.session.release();
+		for (const s of v.stages) await s.release();
 	}
 
 	private setLayers(n: number) {
@@ -610,9 +621,15 @@ class OnnxBackend implements YuE2Backend {
 				for (let ch = 0; ch < LATENT_DIM; ch++)
 					z[ch * n + t] = latents[(left + t) * LATENT_DIM + ch];
 			}
-			const out = await vae.session.run({ latent: new Tn('float32', z, [1, LATENT_DIM, n]) });
-			const y = (await out.audio.getData()) as Float32Array; // [1, 2, n*HOP - 64]
-			out.audio.dispose();
+			// the stage graphs in turn, the activations staying on the GPU
+			let x: OrtTensor = new Tn('float32', z, [1, LATENT_DIM, n]);
+			for (let si = 0; si < vae.stages.length; si++) {
+				const out = await vae.stages[si].run(si === 0 ? { latent: x } : { x });
+				x.dispose();
+				x = si === vae.stages.length - 1 ? out.audio : out.y;
+			}
+			const y = (await x.getData()) as Float32Array; // [1, 2, n*HOP (- 64)]
+			x.dispose();
 			const len = y.length / 2;
 			const crop = (start - left) * HOP;
 			const core = Math.min(end * HOP, len + left * HOP) - start * HOP;
