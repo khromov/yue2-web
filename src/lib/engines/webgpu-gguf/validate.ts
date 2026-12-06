@@ -15,7 +15,9 @@ export interface Metrics {
 }
 
 export function compare(got: ArrayLike<number>, ref: ArrayLike<number>, argmax = false): Metrics {
-	const n = Math.min(got.length, ref.length);
+	if (got.length !== ref.length)
+		throw new Error(`compare: ${got.length} values against a reference of ${ref.length}`);
+	const n = got.length;
 	let dot = 0,
 		ga = 0,
 		ra = 0,
@@ -96,7 +98,9 @@ export async function validateLM(
 	log(`AR loaded: ${JSON.stringify(b.stats.load)}`);
 	const seqs: Int32Array[] = [];
 	for (let i = 0; i < c.seqs; i++) seqs.push(await i32(ref, `${c.name}_ids_${i}.i32`));
-	await b.kvConfigure(c.seqs, 1024);
+	// rows for the longest sequence (one of them prefills past a 2048-token chunk) plus the steps below
+	const longest = Math.max(...seqs.map((x) => x.length));
+	await b.kvConfigure(c.seqs, Math.ceil((longest + 8) / 256) * 256);
 	const V = c.vocab;
 	const t0 = performance.now();
 	for (let i = 0; i < c.seqs; i++) {
@@ -136,7 +140,7 @@ export async function validateLM(
 	out['kv copy: copied set steps like the source'] = compare(before, direct);
 	await b.kvConfigure(1, 2048);
 	const shrunk = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
-	await b.kvConfigure(3, 4096);
+	await b.kvConfigure(c.seqs, Math.ceil((longest + 8) / 256) * 256 + 1024);
 	b.kvTrim(0, L0);
 	const grown = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
 	out['kv resize: shrink keeps rows'] = compare(shrunk, before);
@@ -228,7 +232,7 @@ export async function validateRS(b: WebGpuGgufBackend, ref: string, decoder: Dec
 			out[`${decoder} ${names[k]} ch${ch}`] = compare(got, r);
 		}
 	});
-	log(`  decode of ${c.T} frames: ${ms.toFixed(0)} ms`);
+	log(`  decode of ${c.T} frames in tiles of ${b.vaeCore} frames: ${ms.toFixed(0)} ms`);
 	for (const [k, m] of Object.entries(out)) log(`  ${k}: ${fmt(m)}`);
 	return out;
 }
