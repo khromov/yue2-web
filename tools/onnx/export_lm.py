@@ -39,7 +39,7 @@ from pathlib import Path
 import numpy as np
 from onnx import TensorProto as TP
 
-from common import Graph, SafeTensors, file_info, quantize_sym, vi
+from common import Graph, SafeTensors, file_info, open_safetensors, quantize_sym, vi
 
 H, NH, NKV, HD, FF = 2048, 16, 8, 128, 6144
 LATENT = 64
@@ -304,7 +304,7 @@ def main():
     assert cfg["hidden_size"] == H and cfg["num_attention_heads"] == NH and cfg["num_key_value_heads"] == NKV
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    st = SafeTensors(args.src)
+    st = open_safetensors(args.src)
     lm = LM(st, args.bits, args.block)
     man_path = out / "manifest.json"
     man = json.load(open(man_path)) if man_path.exists() else {}

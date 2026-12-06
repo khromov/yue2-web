@@ -24,7 +24,7 @@ import numpy as np
 import onnxruntime as ort
 import torch
 
-from common import SafeTensors
+from common import open_safetensors
 
 HOP = 1920
 
@@ -46,7 +46,7 @@ def torch_decoder(kind, src, modeling):
     cfg = json.load(open(Path(modeling).with_name("config.json")))["decoder_config"]
     dec = mod.OobleckDecoder(**{k: v for k, v in cfg.items() if k in (
         "out_channels", "channels", "latent_dim", "c_mults", "strides", "use_snake", "snake_type", "final_tanh")})
-    st = SafeTensors(src)
+    st = open_safetensors(src)
     sd = {k[len("decoder."):]: torch.from_numpy(st.f32(k).copy()) for k in st.names() if k.startswith("decoder.")}
     dec.load_state_dict(sd, strict=True)
     dec.eval()

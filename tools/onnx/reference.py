@@ -27,7 +27,7 @@ import time
 import numpy as np
 import torch
 
-from common import SafeTensors, frame_pos_embed, timestep_features
+from common import frame_pos_embed, open_safetensors, timestep_features
 
 PHASES = {"abc": (0, 151849), "semantic": (151852, 32769)}
 
@@ -62,7 +62,7 @@ def main():
     if args.max_layers:
         cfgd["num_hidden_layers"] = min(cfgd["num_hidden_layers"], args.max_layers)
     cfg = mod.YuE2Config(**{k: v for k, v in cfgd.items() if k in mod.YuE2Config._inference_fields})
-    st = SafeTensors(args.src)
+    st = open_safetensors(args.src)
     case = np.load(args.case)
     ids = case["ids"].astype(np.int64)
     P = len(ids)
