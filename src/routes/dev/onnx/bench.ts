@@ -1,2 +1,238 @@
-// Backend test bench (filled in once the engine exists).
-export const benchReady = true;
+// Backend test bench (dev only), driven by tools/onnx/browser/run.mjs:
+//  - runCase: replays the validation scenario of tools/onnx/make_case.py through the real
+//    onnx-webgpu backend and compares every output with the PyTorch reference and ORT CPU.
+//  - bench: the performance figures (prefill, decode with 1 and 3 sets, NAR at several T, VAE).
+
+import type { DecoderId, ModelFamily, YuE2Backend } from '../../../lib/yue2/backend';
+import { PHASES } from '../../../lib/yue2/constants';
+import { setModelBaseOverride } from '../../../lib/yue2/models';
+
+type BlobInfo = { dtype: string; shape: number[]; offset: number; length: number };
+type Op = Record<string, unknown> & { op: string };
+
+async function backend(models: string): Promise<YuE2Backend> {
+	setModelBaseOverride(models);
+	const { createBackend } = await import('../../../lib/engines/onnx/engine');
+	const b = await createBackend();
+	await b.init();
+	return b;
+}
+
+function stats(got: Float32Array, want: Float32Array) {
+	let dot = 0,
+		ng = 0,
+		nw = 0,
+		maxAbs = 0,
+		ag = 0,
+		aw = 0;
+	for (let i = 0; i < want.length; i++) {
+		const g = got[i],
+			w = want[i];
+		dot += g * w;
+		ng += g * g;
+		nw += w * w;
+		maxAbs = Math.max(maxAbs, Math.abs(g - w));
+		if (g > got[ag]) ag = i;
+		if (w > want[aw]) aw = i;
+	}
+	return {
+		cos: dot / Math.sqrt(ng * nw),
+		maxAbs,
+		argmaxEq: ag === aw,
+		finite: Number.isFinite(dot)
+	};
+}
+
+export async function runCase(
+	models: string,
+	caseBase: string,
+	model: ModelFamily,
+	weights: string
+) {
+	const meta = (await (await fetch(`${caseBase}.json`)).json()) as {
+		scenario: Op[];
+		blobs: Record<string, BlobInfo>;
+	};
+	const bin = await (await fetch(`${caseBase}.bin`)).arrayBuffer();
+	const blob = (k: string) => {
+		const b = meta.blobs[k];
+		if (!b) throw new Error('missing ' + k);
+		const s = bin.slice(b.offset, b.offset + b.length);
+		return b.dtype === 'int32' ? new Int32Array(s) : new Float32Array(s);
+	};
+	const ids = blob('ids') as Int32Array;
+	const narX = blob('nar_x') as Float32Array;
+	const narT = blob('nar_t') as Float32Array;
+	const b = await backend(models);
+	const times: Record<string, number> = {};
+	let t0 = performance.now();
+	await b.loadAR(model, weights);
+	times.loadAR = performance.now() - t0;
+	const rows: unknown[] = [];
+	const T = narX.length / 2 / 64;
+	let narLoaded = false;
+	for (let i = 0; i < meta.scenario.length; i++) {
+		const o = meta.scenario[i];
+		let out: Float32Array | null = null;
+		let kind = o.op;
+		t0 = performance.now();
+		if (o.op === 'configure') await b.kvConfigure(o.sets as number, o.rows as number);
+		else if (o.op === 'trim') b.kvTrim(o.set as number, o.len as number);
+		else if (o.op === 'copy') await b.kvCopy(o.src as number, o.dst as number);
+		else if (o.op === 'forward') {
+			const { row0, rows: n } = PHASES[o.phase as 'abc' | 'semantic'];
+			const start = o.start as number,
+				end = o.end as number;
+			if (b.kvLength(o.set as number) !== start)
+				throw new Error(`op ${i}: length ${b.kvLength(o.set as number)} != ${start}`);
+			out = await b.arForward(o.set as number, ids.slice(start, end), row0, n);
+			kind = start === 0 ? 'prefill' : end - start === 1 ? 'decode' : 'continuation';
+		} else if (o.op === 'batch') {
+			const { row0, rows: n } = PHASES[o.phase as 'abc' | 'semantic'];
+			const pos = o.pos as number[];
+			out = await b.arForwardBatch(
+				Int32Array.from(pos, (p) => ids[p]),
+				Int32Array.from(o.sets as number[]),
+				row0,
+				n
+			);
+		} else if (o.op === 'nar') {
+			if (!narLoaded) {
+				await b.unloadAR();
+				const t1 = performance.now();
+				await b.loadNAR(model, weights);
+				times.loadNAR = performance.now() - t1;
+				narLoaded = true;
+				t0 = performance.now();
+			}
+			const e = o.eval as number;
+			out = await b.narVelocity(
+				narX.subarray(e * T * 64, (e + 1) * T * 64),
+				T,
+				o.arLen as number,
+				o.set as number,
+				narT[e]
+			);
+		}
+		const ms = performance.now() - t0;
+		if (out) {
+			const ref = blob(`ref.op${i}`) as Float32Array;
+			const cpu = blob(`cpu.op${i}`) as Float32Array;
+			const per = o.op === 'batch' ? (o.sets as number[]).length : 1;
+			const n = ref.length / per;
+			for (let j = 0; j < per; j++) {
+				const g = out.subarray(j * n, (j + 1) * n);
+				rows.push({
+					op: i,
+					kind,
+					what:
+						o.op === 'batch'
+							? `set ${(o.sets as number[])[j]} @${(o.pos as number[])[j]}`
+							: JSON.stringify(o),
+					ms,
+					vsRef: stats(g, ref.subarray(j * n, (j + 1) * n)),
+					vsCpu: stats(g, cpu.subarray(j * n, (j + 1) * n))
+				});
+			}
+		}
+	}
+	await b.dispose();
+	return { times, rows };
+}
+
+/** Decode with an AR prefix of `prefix` tokens, then NAR evals at several T. */
+export async function bench(
+	models: string,
+	model: ModelFamily,
+	weights: string,
+	opts: {
+		prefill?: number;
+		decodeSteps?: number;
+		narT?: number[];
+		narPrefix?: number;
+		narReps?: number;
+		decoder?: DecoderId;
+		vaeFrames?: number;
+		skipAR?: boolean;
+		skipNAR?: boolean;
+	} = {}
+) {
+	const res: Record<string, unknown> = {};
+	const b = await backend(models);
+	const P = opts.prefill ?? 1500;
+	const steps = opts.decodeSteps ?? 32;
+	const rnd = (n: number, lo: number, span: number) =>
+		Int32Array.from({ length: n }, (_, i) => lo + ((i * 7919 + 13) % span));
+	const sem = PHASES.semantic;
+	let t0 = performance.now();
+	if (!opts.skipAR || !opts.skipNAR) {
+		await b.loadAR(model, weights);
+		res.loadARms = performance.now() - t0;
+	}
+	const narPrefix = opts.narPrefix ?? 1500;
+	const narT = opts.narT ?? [250, 1500, 4500];
+	const maxT = Math.max(...narT);
+	if (!opts.skipAR) {
+		// prefill
+		await b.kvConfigure(3, Math.ceil((P + steps + 8) / 256) * 256);
+		const prompt = rnd(P, 0, 150000);
+		await b.arForward(0, prompt.slice(0, 64), sem.row0, sem.rows); // warm-up
+		b.kvTrim(0, 0);
+		t0 = performance.now();
+		await b.arForward(0, prompt, sem.row0, sem.rows);
+		const prefillMs = performance.now() - t0;
+		res.prefill = { tokens: P, ms: prefillMs, tokPerS: (P / prefillMs) * 1000 };
+		await b.kvCopy(0, 1);
+		await b.kvCopy(0, 2);
+		// decode, 1 set (sets 0) and 3 sets
+		for (const n of [1, 3]) {
+			const sets = Int32Array.from({ length: n }, (_, i) => i);
+			const tok = new Int32Array(n).fill(sem.row0 + 1 + 5);
+			await b.arForwardBatch(tok, sets, sem.row0, sem.rows); // warm-up
+			t0 = performance.now();
+			for (let s = 0; s < steps; s++) {
+				tok.fill(sem.row0 + 1 + ((s * 31) % 30000));
+				await b.arForwardBatch(tok, sets, sem.row0, sem.rows);
+			}
+			const ms = (performance.now() - t0) / steps;
+			res[`decode${n}`] = { msPerStep: ms, steps };
+			for (let s = 0; s < 3; s++) b.kvTrim(s, P);
+		}
+	}
+	if (!opts.skipNAR) {
+		// the NAR reads a prefix of narPrefix rows: fill set 0 (any tokens) then swap towers
+		await b.kvConfigure(1, Math.ceil((narPrefix + maxT + 8) / 256) * 256);
+		b.kvTrim(0, 0);
+		await b.arForward(0, rnd(narPrefix, 151853, 32768), sem.row0, sem.rows);
+		await b.unloadAR();
+		t0 = performance.now();
+		await b.loadNAR(model, weights);
+		res.loadNARms = performance.now() - t0;
+		const nar: Record<string, unknown> = {};
+		for (const T of narT) {
+			const x = Float32Array.from({ length: T * 64 }, (_, i) => Math.sin(i * 0.37));
+			await b.narVelocity(x, T, narPrefix, 0, 0.5); // warm-up (and shape upload)
+			const reps = opts.narReps ?? 2;
+			t0 = performance.now();
+			for (let r = 0; r < reps; r++) await b.narVelocity(x, T, narPrefix, 0, 0.5 - r * 0.01);
+			nar[T] = { msPerEval: (performance.now() - t0) / reps, prefix: narPrefix };
+		}
+		res.nar = nar;
+		await b.unloadNAR();
+	}
+	await b.kvFree();
+	if (opts.decoder) {
+		t0 = performance.now();
+		await b.loadVAE(opts.decoder);
+		res.loadVAEms = performance.now() - t0;
+		const F = opts.vaeFrames ?? 1500;
+		const z = Float32Array.from({ length: F * 64 }, (_, i) => 0.5 * Math.sin(i * 0.013));
+		await b.vaeDecode(z.subarray(0, 64 * 64), 64);
+		t0 = performance.now();
+		await b.vaeDecode(z, F);
+		const ms = performance.now() - t0;
+		res.vae = { frames: F, ms, secondsPerMinute: ms / 1000 / (F / 25 / 60) };
+	}
+	await b.dispose();
+	return res;
+}

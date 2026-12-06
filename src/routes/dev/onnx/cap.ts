@@ -1,7 +1,7 @@
 // Capability probes of onnxruntime-web's WebGPU EP (dev only): run from /dev/onnx?cap=1 by
 // tools/onnx/browser/*.mjs. Models and reference data come from tools/onnx/dev/make_cap.py.
 
-import { getOrt } from '#lib/engines/onnx/ort';
+import { getOrt } from '../../../lib/engines/onnx/ort';
 
 type Blob = { dtype: string; shape: number[]; offset: number; length: number };
 
@@ -53,7 +53,14 @@ function f16ToF32(u: Uint16Array): Float32Array {
 		const s = h & 0x8000 ? -1 : 1;
 		const e = (h >> 10) & 0x1f;
 		const m = h & 0x3ff;
-		out[i] = e === 0 ? s * m * 2 ** -24 : e === 31 ? (m ? NaN : s * Infinity) : s * (1 + m / 1024) * 2 ** (e - 15);
+		out[i] =
+			e === 0
+				? s * m * 2 ** -24
+				: e === 31
+					? m
+						? NaN
+						: s * Infinity
+					: s * (1 + m / 1024) * 2 ** (e - 15);
 	}
 	return out;
 }
@@ -88,7 +95,10 @@ async function session(url: string, opts: Record<string, unknown> = {}) {
 
 async function readBuffer(buf: GPUBuffer, bytes: number): Promise<ArrayBuffer> {
 	const dev = await gpuDevice();
-	const rb = dev.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+	const rb = dev.createBuffer({
+		size: bytes,
+		usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+	});
 	const enc = dev.createCommandEncoder();
 	enc.copyBufferToBuffer(buf, 0, rb, 0, bytes);
 	dev.queue.submit([enc.finish()]);
@@ -186,7 +196,10 @@ export async function capGqa(base: string) {
 	const kAll = f16ToF32(new Uint16Array(await readBuffer(K, 3 * setBytes)));
 	for (let sidx = 0; sidx < 3; sidx++) {
 		const want = blob(`gqa.final_k${sidx}`).data;
-		results.push({ finalK: sidx, cmp: compare(kAll.subarray(sidx * 8 * M * 128, (sidx + 1) * 8 * M * 128), want) });
+		results.push({
+			finalK: sidx,
+			cmp: compare(kAll.subarray(sidx * 8 * M * 128, (sidx + 1) * 8 * M * 128), want)
+		});
 	}
 	return results;
 }

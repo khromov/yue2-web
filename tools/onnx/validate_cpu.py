@@ -173,6 +173,32 @@ def compare_all(sc, outs, case, ref):
     return rows
 
 
+def write_browser_case(path: Path, case, ref, sc, outs):
+    """case.json + case.bin for the browser bench: inputs, scenario, torch and ORT CPU outputs."""
+    pos_index = {int(p): k for k, p in enumerate(ref["logit_pos"])}
+    blobs = {"ids": case["ids"].astype(np.int32), "nar_x": case["nar_x"].astype(np.float32),
+             "nar_t": case["nar_t"].astype(np.float32)}
+    for i, o in enumerate(sc):
+        key = f"op{i}"
+        if key not in outs:
+            continue
+        blobs[f"cpu.{key}"] = outs[key].astype(np.float32)
+        if o["op"] == "forward":
+            blobs[f"ref.{key}"] = ref[f"logits_{o['phase']}"][pos_index[o["end"] - 1]]
+        elif o["op"] == "batch":
+            blobs[f"ref.{key}"] = np.stack([ref[f"logits_{o['phase']}"][pos_index[p]] for p in o["pos"]])
+        elif o["op"] == "nar":
+            blobs[f"ref.{key}"] = ref["velocity"][o["eval"]]
+    index, off = {}, 0
+    with open(path.with_suffix(".bin"), "wb") as f:
+        for k, a in blobs.items():
+            b = np.ascontiguousarray(a).tobytes()
+            index[k] = {"dtype": str(a.dtype), "shape": list(a.shape), "offset": off, "length": len(b)}
+            f.write(b)
+            off += len(b)
+    json.dump({"scenario": sc, "blobs": index}, open(path.with_suffix(".json"), "w"))
+
+
 def print_rows(rows, title):
     print(title)
     for i, kind, what, c in rows:
@@ -188,16 +214,24 @@ def print_rows(rows, title):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--from-npz", default="", help="skip the ORT run, reuse outputs saved by an earlier run")
     ap.add_argument("--onnx", required=True)
     ap.add_argument("--case", required=True)
     ap.add_argument("--ref", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--browser-case", default="", help="also write <path>.json/.bin for the browser bench")
     args = ap.parse_args()
     case, ref = np.load(args.case), np.load(args.ref)
-    eng = CpuEngine(Path(args.onnx), args.threads)
-    sc, outs = run_scenario(eng, case)
+    if args.from_npz:
+        sc = json.loads(bytes(case["scenario"]).decode())
+        outs = dict(np.load(args.from_npz))
+    else:
+        eng = CpuEngine(Path(args.onnx), args.threads)
+        sc, outs = run_scenario(eng, case)
     np.savez(args.out, **outs)
+    if args.browser_case:
+        write_browser_case(Path(args.browser_case), case, ref, sc, outs)
     print_rows(compare_all(sc, outs, case, ref), "ORT CPU vs PyTorch reference")
 
 

@@ -31,9 +31,13 @@ try {
 	});
 	page.on('pageerror', (e) => console.error('[pageerror]', e.message));
 	await page.goto(url);
-	await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready', null, {
-		timeout: 120_000
-	});
+	await page.waitForFunction(
+		() => document.querySelector('#status')?.textContent === 'ready',
+		null,
+		{
+			timeout: 120_000
+		}
+	);
 	page.setDefaultTimeout(timeout);
 	const res = await page.evaluate(
 		async ([fn, args]) => {
