@@ -337,11 +337,8 @@ class OnnxBackend implements YuE2Backend {
 		const kv = this.kv!;
 		const Tn = this.ort.Tensor;
 		if (calls.length > SLOTS) throw new Error(`At most ${SLOTS} sequences per AR call.`);
-		const slots = calls.map((c) => ({
-			set: c.set,
-			tokens: c.tokens,
-			len: kv.len[c.set]
-		}));
+		type Slot = { set: number | null; tokens: Int32Array; len: number };
+		const slots: Slot[] = calls.map((c) => ({ set: c.set, tokens: c.tokens, len: kv.len[c.set] }));
 		for (const c of slots) {
 			if (c.len + c.tokens.length > kv.rows) {
 				throw new Error(`KV cache overflow: ${c.len} + ${c.tokens.length} rows > ${kv.rows}.`);
@@ -571,8 +568,12 @@ class OnnxBackend implements YuE2Backend {
 		for (let i = 0; i < tiles; i++) {
 			const start = i * coreFrames;
 			const end = Math.min(T, start + coreFrames);
-			const left = Math.max(0, start - halo);
-			const right = Math.min(T, end + halo);
+			// Every tile has the same length W (its window clamped inside the latent): a tile at an end of
+			// the song is computed with that true end and more context on the other side, which keeps it
+			// exact, and identical shapes let onnxruntime reuse its buffers and pipelines across tiles.
+			const W = Math.min(T, coreFrames + 2 * halo);
+			const left = Math.min(Math.max(0, start - halo), T - W);
+			const right = left + W;
 			const n = right - left;
 			// channel-major [1, 64, n]
 			const z = new Float32Array(LATENT_DIM * n);
