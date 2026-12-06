@@ -258,6 +258,40 @@ export async function benchAR(b: WebGpuGgufBackend, model: ModelFamily, quant: s
 }
 
 /** NAR evaluation time at several T over a prefix of `prefix` rows (filled by the AR first). */
+/** Decode ms/step with and without the decode fusions, interleaved so contention hits both. */
+export async function benchDecodeAB(b: WebGpuGgufBackend, model: ModelFamily, quant: string, log: Log) {
+	const { row0, rows } = PHASES.semantic;
+	await b.loadAR(model, quant);
+	await b.kvConfigure(3, 2048);
+	b.kvTrim(0, 0);
+	await b.arForward(0, randomIds(1000, 200, 150000), row0, rows);
+	await b.kvCopy(0, 1);
+	await b.kvCopy(0, 2);
+	const variants: [string, { norm: boolean; swiglu: boolean }][] = [
+		['unfused', { norm: false, swiglu: false }],
+		['swiglu', { norm: false, swiglu: true }],
+		['norm+swiglu', { norm: true, swiglu: true }]
+	];
+	const best: Record<string, number> = {};
+	for (let round = 0; round < 4; round++)
+		for (const n of [1, 3])
+			for (const [name, f] of variants) {
+				b.lm.fuse = f;
+				const sets = Int32Array.from({ length: n }, (_, i) => i);
+				const tok = Int32Array.from({ length: n }, () => 160000);
+				for (let i = 0; i < n; i++) b.kvTrim(i, 1000);
+				await b.arForwardBatch(tok, sets, row0, rows);
+				const t0 = performance.now();
+				for (let i = 0; i < 8; i++) await b.arForwardBatch(tok, sets, row0, rows);
+				const ms = (performance.now() - t0) / 8;
+				const k = `${name} ${n} set(s)`;
+				best[k] = Math.min(best[k] ?? Infinity, +ms.toFixed(2));
+			}
+	b.lm.fuse = { norm: false, swiglu: false };
+	for (const [k, v] of Object.entries(best)) log(`  ${k}: ${v} ms/step (best of 4)`);
+	return best;
+}
+
 export async function benchNAR(
 	b: WebGpuGgufBackend,
 	model: ModelFamily,

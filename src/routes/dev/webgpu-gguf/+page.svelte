@@ -107,9 +107,12 @@
 				else if (r === 'formats') results.formats = await v.validateFormats(b, log);
 				else if (r === 'bench-gemm') results.benchGemm = await v.benchGemm(b, log);
 				else if (r.startsWith('bench-gemv')) {
-					const { setGemvUnroll } = await import('../../../lib/engines/webgpu-gguf/kernels');
-					if (r.length > 10) setGemvUnroll(Number(r.slice(11)));
-					log(`unroll ${r.slice(11)}`);
+					// bench-gemv-<unroll>-<lanes>
+					const { GEMV_TUNE } = await import('../../../lib/engines/webgpu-gguf/kernels');
+					const [u, l] = r.split('-').slice(2).map(Number);
+					if (u) GEMV_TUNE.unroll = u;
+					if (l) GEMV_TUNE.lanes = l;
+					log(`GEMV ${JSON.stringify(GEMV_TUNE)}`);
 					results[r] = await v.benchGemm(b, log, [
 						[1, 2048, 4096],
 						[1, 2048, 2048],
@@ -123,6 +126,7 @@
 				else if (r === 'tune-gemm')
 					results.tuneGemm = await v.benchGemm(b, log, undefined, JSON.parse(q.get('tiles') ?? '[]'));
 				else if (r === 'bench-ar') results.benchAR = await v.benchAR(b, model, quant, log);
+				else if (r === 'bench-decode-ab') results.decodeAB = await v.benchDecodeAB(b, model, quant, log);
 				else if (r === 'bench-nar')
 					results.benchNAR = await v.benchNAR(b, model, quant, narT, prefix, log);
 				else if (r === 'bench-vae')

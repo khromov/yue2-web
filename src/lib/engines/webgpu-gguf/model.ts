@@ -13,6 +13,8 @@ import {
 	ATTN_FLASH_F16,
 	ATTN_FLASH_F16_64,
 	GEMM_SHAPE,
+	GEMV_TUNE,
+	type GemvMode,
 	type GemmShape,
 	QKNORM_ROPE,
 	RMSNORM,
@@ -432,26 +434,41 @@ export class Backbone {
 		y: GPUBuffer,
 		yoff: number,
 		ldy: number,
-		o: { bias?: GPUBuffer; acc?: boolean; r0?: number; rows?: number } = {}
+		o: {
+			bias?: GPUBuffer;
+			acc?: boolean;
+			r0?: number;
+			rows?: number;
+			/** GEMV only: RMSNorm X on the fly with this weight (fused input norm). */
+			norm?: GPUBuffer;
+			/** GEMV only: X is [gate | up] of width 2K, the input is silu(gate) * up. */
+			swiglu?: boolean;
+		} = {}
 	) {
 		const r0 = o.r0 ?? 0;
 		const r1 = r0 + (o.rows ?? w.N);
 		const flags = (o.bias ? 1 : 0) | (o.acc ? 2 : 0);
 		const gemv = M <= GEMV_MAX;
+		if (!gemv && (o.norm || o.swiglu)) throw new Error('fused norm / swiglu need the GEMV path');
+		const mode: GemvMode = o.norm ? 'norm' : o.swiglu ? 'swiglu' : 'plain';
+		const eps = new Uint32Array(new Float32Array([this.cfg?.eps ?? 1e-6]).buffer)[0];
 		// a grid too small to fill the GPU (short NAR blocks, short prefills) takes smaller tiles
 		const big = this.gemmShape;
 		const sh =
 			Math.ceil(M / big.BM) * Math.ceil((o.rows ?? w.N) / big.BN) < SMALL_GRID ? GEMM_SMALL : big;
-		const code = gemv ? gemvKernel(w.fmt, M, this.useSubgroups) : gemmKernel(w.fmt, sh);
+		const code = gemv
+			? gemvKernel(w.fmt, M, this.useSubgroups, GEMV_TUNE.unroll, GEMV_TUNE.lanes, mode)
+			: gemmKernel(w.fmt, sh);
 		for (const part of w.parts) {
 			const a = Math.max(r0, part.row0);
 			const b = Math.min(r1, part.row0 + part.rows);
 			if (a >= b) continue;
 			const N = b - a;
-			const params = p(M, N, w.K, w.rw, ldx, ldy, xoff, yoff, a - r0, flags, a - part.row0, 0);
+			const params = p(M, N, w.K, w.rw, ldx, ldy, xoff, yoff, a - r0, flags, a - part.row0, eps);
 			const bufs = [part.buf, x, y, o.bias ?? this.dummy];
+			if (o.norm) bufs.push(o.norm);
 			if (gemv) {
-				const wgs = Math.ceil(N / 8);
+				const wgs = Math.ceil(N / (256 / GEMV_TUNE.lanes));
 				const gx = Math.min(wgs, 32768);
 				this.gpu.dispatch(code, bufs, params, [gx, Math.ceil(wgs / gx)], `gemv.${w.fmt}`);
 			} else {
@@ -459,6 +476,11 @@ export class Backbone {
 			}
 		}
 	}
+
+	/** Decode-path fusions (RMSNorm into the next GEMV, SwiGLU into the down GEMV). */
+	// Off: measured slower on M3 (every GEMV workgroup redoes the per-row work): 1 set 22.2 ms
+	// unfused vs 24.1 (SwiGLU fused) vs 38.3 ms/step (norm + SwiGLU), validate.ts benchDecodeAB.
+	fuse = { norm: false, swiglu: false };
 
 	/** Tile shape of the GEMM kernel (overridable for tuning). */
 	gemmShape: GemmShape = GEMM_SHAPE;
@@ -514,11 +536,19 @@ export class Backbone {
 	/** One layer's attention + MLP sub-blocks around an attention callback. */
 	private mlp(ly: Layer, h: GPUBuffer, n: GPUBuffer, rowOff: number, M: number) {
 		const gu = this.buf('gu', M * 2 * FF * 4);
-		const f = this.buf('ff', M * FF * 4);
-		this.rmsnorm(h, rowOff * H, M, ly.postNorm, n, 0);
-		this.mm(ly.gateUp, n, 0, H, M, gu, 0, 2 * FF);
-		this.swiglu(gu, f, M);
-		this.mm(ly.down, f, 0, FF, M, h, rowOff * H, H, { acc: true });
+		const small = M <= GEMV_MAX;
+		// decode (GEMV) path: post-attention norm fused into gate/up, SwiGLU fused into down
+		if (small && this.fuse.norm) this.mm(ly.gateUp, h, rowOff * H, H, M, gu, 0, 2 * FF, { norm: ly.postNorm });
+		else {
+			this.rmsnorm(h, rowOff * H, M, ly.postNorm, n, 0);
+			this.mm(ly.gateUp, n, 0, H, M, gu, 0, 2 * FF);
+		}
+		if (small && this.fuse.swiglu) this.mm(ly.down, gu, 0, 2 * FF, M, h, rowOff * H, H, { acc: true, swiglu: true });
+		else {
+			const f = this.buf('ff', M * FF * 4);
+			this.swiglu(gu, f, M);
+			this.mm(ly.down, f, 0, FF, M, h, rowOff * H, H, { acc: true });
+		}
 	}
 
 	// ---------------------------------------------------------------- AR
@@ -565,8 +595,11 @@ export class Backbone {
 		const part = prefill && S > 1 ? null : this.buf('part', S * 16 * nchunks * 130 * 4);
 		for (let l = 0; l < cfg.layers; l++) {
 			const ly = w.layers[l];
-			this.rmsnorm(h, 0, S, ly.inNorm, n, 0);
-			this.mm(ly.qkv, n, 0, H, S, qkv, 0, QKV);
+			if (S <= GEMV_MAX && this.fuse.norm) this.mm(ly.qkv, h, 0, H, S, qkv, 0, QKV, { norm: ly.inNorm });
+			else {
+				this.rmsnorm(h, 0, S, ly.inNorm, n, 0);
+				this.mm(ly.qkv, n, 0, H, S, qkv, 0, QKV);
+			}
 			this.gpu.dispatch(
 				QKNORM_ROPE,
 				[qkv, ly.qNorm, ly.kNorm, rope, inf, q, kv.k[l], kv.v[l]],
@@ -592,9 +625,13 @@ export class Backbone {
 		}
 		const M = lastOnly ? 1 : S;
 		const first = lastOnly ? S - 1 : 0;
-		this.rmsnorm(h, first * H, M, w.norm, n, 0);
 		const logits = this.buf('logits', M * rows * 4);
-		this.mm(w.head, n, 0, H, M, logits, 0, rows, { r0: row0, rows });
+		if (M <= GEMV_MAX && this.fuse.norm)
+			this.mm(w.head, h, first * H, H, M, logits, 0, rows, { r0: row0, rows, norm: w.norm });
+		else {
+			this.rmsnorm(h, first * H, M, w.norm, n, 0);
+			this.mm(w.head, n, 0, H, M, logits, 0, rows, { r0: row0, rows });
+		}
 		return this.gpu.readF32(logits, 0, M * rows);
 	}
 

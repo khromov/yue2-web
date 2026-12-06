@@ -157,13 +157,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
 // Shared uniform of the matmul kernels:
 //   Y[yoff + m*ldy + ycol + n] (+)= sum_k X[xoff + m*ldx + k] * W[wrow + n][k] (+ bias[ycol + n])
 //   flags: 1 = add bias, 2 = accumulate into Y
-const MM_PARAMS = /* wgsl */ `
+const mmParams = (gain = false) => /* wgsl */ `
 struct P { M: u32, N: u32, K: u32, rw: u32, ldx: u32, ldy: u32, xoff: u32, yoff: u32, ycol: u32, flags: u32, wrow: u32, p1: u32 }
 @group(0) @binding(0) var<storage, read> W: array<u32>;
 @group(0) @binding(1) var<storage, read> X: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> Y: array<f32>;
 @group(0) @binding(3) var<storage, read> Bias: array<f32>;
-@group(0) @binding(4) var<uniform> pr: P;
+${gain ? '@group(0) @binding(4) var<storage, read> Gn: array<vec4<f32>>;\n@group(0) @binding(5) var<uniform> pr: P;' : '@group(0) @binding(4) var<uniform> pr: P;'}
 fn store(m: u32, n: u32, v: f32) {
   let i = pr.yoff + m * pr.ldy + pr.ycol + n;
   var r = v;
@@ -172,25 +172,76 @@ fn store(m: u32, n: u32, v: f32) {
   Y[i] = r;
 }
 `;
+const MM_PARAMS = mmParams();
 
 /**
  * Matrix-vector product for a few activation rows (decode). 256 threads = 8 output rows x 32
  * lanes; each lane walks 16-element groups of its row and the lanes reduce.
  */
-/** Groups each lane fetches per loop iteration in the GEMV (independent loads in flight). */
-export let GEMV_UNROLL = 1;
-export function setGemvUnroll(u: number) {
-	GEMV_UNROLL = u;
-}
+/** GEMV tuning: groups fetched per lane per iteration, and lanes per output row. */
+export const GEMV_TUNE = { unroll: 1, lanes: 32 };
 
-export function gemvKernel(fmt: WFormat, rows: number, subgroups: boolean, unroll = GEMV_UNROLL): string {
+/**
+ * GEMV input modes: 'plain' reads X; 'norm' applies RMSNorm on the fly (each workgroup computes
+ * the row scales; Gn holds the norm weight, eps in p1 as f32 bits); 'swiglu' reads X = [gate | up]
+ * of width 2K and multiplies silu(gate) * up.
+ */
+export type GemvMode = 'plain' | 'norm' | 'swiglu';
+
+export function gemvKernel(
+	fmt: WFormat,
+	rows: number,
+	subgroups: boolean,
+	unroll = GEMV_TUNE.unroll,
+	lanes = GEMV_TUNE.lanes,
+	mode: GemvMode = 'plain'
+): string {
+	const xv = (m: number, g: string, i: number) =>
+		mode === 'swiglu'
+			? `swi(X[(pr.xoff + ${m}u * pr.ldx) / 4u + ${g} * 4u + ${i}u], X[(pr.xoff + ${m}u * pr.ldx + pr.K) / 4u + ${g} * 4u + ${i}u])`
+			: `X[(pr.xoff + ${m}u * pr.ldx) / 4u + ${g} * 4u + ${i}u]`;
+	const dots = (w: string, m: number, g: string) =>
+		`acc${m} += dot(${w}[0], ${xv(m, g, 0)}) + dot(${w}[1], ${xv(m, g, 1)}) + dot(${w}[2], ${xv(m, g, 2)}) + dot(${w}[3], ${xv(m, g, 3)});`;
+	const fetch = (name: string, g: string) =>
+		mode === 'norm'
+			? `let ${name}r = wq(base, ${g});
+      let ${name} = mat4x4<f32>(${name}r[0] * Gn[${g} * 4u], ${name}r[1] * Gn[${g} * 4u + 1u], ${name}r[2] * Gn[${g} * 4u + 2u], ${name}r[3] * Gn[${g} * 4u + 3u]);`
+			: `let ${name} = wq(base, ${g});`;
+	const prologue =
+		mode === 'norm'
+			? U(
+					rows,
+					(m) => `  {
+    var s = 0.0;
+    for (var k = li; k < pr.K / 4u; k += 256u) { let v = X[(pr.xoff + ${m}u * pr.ldx) / 4u + k]; s += dot(v, v); }
+    red[li] = s;
+  }
+  workgroupBarrier();
+  for (var st = 128u; st > 0u; st >>= 1u) {
+    if (li < st) { red[li] += red[li + st]; }
+    workgroupBarrier();
+  }
+  let scl${m} = inverseSqrt(red[0] / f32(pr.K) + bitcast<f32>(pr.p1));
+  workgroupBarrier();`
+				)
+			: '';
+	const scale = mode === 'norm' ? U(rows, (m) => `  acc${m} *= scl${m};`) : '';
+	const perWg = 256 / lanes;
+	const sh = Math.log2(lanes);
+	// lanes of a row are consecutive invocations: with 32 they are one subgroup (subgroupAdd),
+	// with fewer a butterfly of shuffles stays inside the row
 	const reduce = subgroups
-		? U(rows, (m) => `  { let s = subgroupAdd(acc${m}); if (lane == 0u && n < pr.N) { store(${m}u, n, s); } }`)
+		? U(rows, (m) => {
+				const steps = U(sh, (k) => `    a${m} += subgroupShuffleXor(a${m}, ${lanes >> (k + 1)}u);`);
+				return lanes === 32
+					? `  { let s = subgroupAdd(acc${m}); if (lane == 0u && n < pr.N) { store(${m}u, n, s); } }`
+					: `  { var a${m} = acc${m};\n${steps}\n    if (lane == 0u && n < pr.N) { store(${m}u, n, a${m}); } }`;
+			})
 		: U(
 				rows,
 				(m) => `  red[li] = acc${m};
   workgroupBarrier();
-  for (var s = 16u; s > 0u; s >>= 1u) {
+  for (var s = ${lanes / 2}u; s > 0u; s >>= 1u) {
     if (lane < s) { red[li] += red[li + s]; }
     workgroupBarrier();
   }
@@ -198,29 +249,30 @@ export function gemvKernel(fmt: WFormat, rows: number, subgroups: boolean, unrol
   workgroupBarrier();`
 			);
 	return /* wgsl */ `${subgroups ? 'enable subgroups;' : ''}
-${MM_PARAMS}
+${mmParams(mode === 'norm')}
 ${wfetch(fmt)}
+fn swi(g: vec4<f32>, u: vec4<f32>) -> vec4<f32> { return g / (vec4<f32>(1.0) + exp(-g)) * u; }
 var<workgroup> red: array<f32, 256>;
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-  let lane = li & 31u;
-  let n = (wid.x + wid.y * nw.x) * 8u + (li >> 5u);
+  let lane = li & ${lanes - 1}u;
+  let n = (wid.x + wid.y * nw.x) * ${perWg}u + (li >> ${sh}u);
+${prologue}
 ${U(rows, (m) => `  var acc${m} = 0.0;`)}
   if (n < pr.N) {
     let base = (n + pr.wrow) * pr.rw;
     let G = pr.K >> 4u;
     var g = lane;
-    for (; g + ${32 * (unroll - 1)}u < G; g += ${32 * unroll}u) {
-${U(unroll, (u) => `      let w${u} = wq(base, g + ${32 * u}u);`)}
-${U(unroll, (u) => U(rows, (m) => `      { let xo = (pr.xoff + ${m}u * pr.ldx) / 4u + (g + ${32 * u}u) * 4u;
-        acc${m} += dot(w${u}[0], X[xo]) + dot(w${u}[1], X[xo + 1u]) + dot(w${u}[2], X[xo + 2u]) + dot(w${u}[3], X[xo + 3u]); }`))}
+    for (; g + ${lanes * (unroll - 1)}u < G; g += ${lanes * unroll}u) {
+${U(unroll, (u) => `      ${fetch(`w${u}`, `(g + ${lanes * u}u)`)}`)}
+${U(unroll, (u) => U(rows, (m) => `      ${dots(`w${u}`, m, `(g + ${lanes * u}u)`)}`))}
     }
-    for (; g < G; g += 32u) {
-      let w = wq(base, g);
-${U(rows, (m) => `      { let xo = (pr.xoff + ${m}u * pr.ldx) / 4u + g * 4u;
-        acc${m} += dot(w[0], X[xo]) + dot(w[1], X[xo + 1u]) + dot(w[2], X[xo + 2u]) + dot(w[3], X[xo + 3u]); }`)}
+    for (; g < G; g += ${lanes}u) {
+      ${fetch('w', 'g')}
+${U(rows, (m) => `      ${dots('w', m, 'g')}`)}
     }
   }
+${scale}
 ${reduce}
 }`;
 }
