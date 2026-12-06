@@ -30,6 +30,65 @@
 		};
 		status = 'running';
 		try {
+			if (run[0] === 'song') {
+				// The app's path: the engine worker running the shared pipeline
+				const { EngineClient } = await import('../../../lib/yue2/client');
+				const { defaultRequest, PRESETS } = await import('../../../lib/yue2/request');
+				const { encodeWav } = await import('../../../lib/yue2/wav');
+				const client = new EngineClient();
+				await client.configure(base);
+				const req = defaultRequest();
+				const preset = PRESETS.find((x) => x.id === (q.get('preset') ?? 'ruach'))!;
+				Object.assign(req, structuredClone(preset.values));
+				req.duration = Number(q.get('duration') ?? 10);
+				req.lmSeed = Number(q.get('lmSeed') ?? 42);
+				req.seed = Number(q.get('seed') ?? 42);
+				if (q.get('steps')) req.steps = Number(q.get('steps'));
+				if (q.get('cot')) req.cot = q.get('cot') as typeof req.cot;
+				const sel = { engine: 'webgpu-gguf' as const, model, weights: quant, decoder: decoders[0] };
+				let last = '';
+				const t0 = performance.now();
+				const res = await client.generate(sel, req, (e) => {
+					if (e.type === 'stage' || e.type === 'log') log(`[${e.type}] ${'label' in e ? e.label : e.message}`);
+					else if (e.type === 'progress') {
+						const k = `${e.stage} ${Math.floor((10 * e.done) / e.total)}`;
+						if (k !== last) log(`  ${e.stage} ${e.done}/${e.total}`);
+						last = k;
+					}
+				});
+				const a = res.audio;
+				let peak = 0,
+					ss = 0,
+					nan = 0;
+				for (const x of a) {
+					if (!Number.isFinite(x)) nan++;
+					else {
+						peak = Math.max(peak, Math.abs(x));
+						ss += x * x;
+					}
+				}
+				const wav = new Uint8Array(await encodeWav(a, 2, 48000, 'wav16').arrayBuffer());
+				let bin = '';
+				for (let i = 0; i < wav.length; i += 0x8000)
+					bin += String.fromCharCode(...wav.subarray(i, i + 0x8000));
+				results.song = {
+					ms: Math.round(performance.now() - t0),
+					frames: res.frames,
+					seconds: res.frames / 25,
+					score: res.score,
+					tokens: res.tokens,
+					timings: res.timings,
+					peak,
+					rms: Math.sqrt(ss / a.length),
+					nonFinite: nan,
+					request: { ...req, lyrics: undefined }
+				};
+				results.songWav = btoa(bin);
+				log(JSON.stringify(res.timings));
+				status = 'done';
+				w.__wg.done = true;
+				return;
+			}
 			const v = await import('../../../lib/engines/webgpu-gguf/validate');
 			const { WebGpuGgufBackend } = await import('../../../lib/engines/webgpu-gguf/engine');
 			const b = new WebGpuGgufBackend();
@@ -46,6 +105,20 @@
 					for (const d of decoders) results[`rs-${d}`] = await v.validateRS(b, ref, d, log);
 				else if (r === 'kernels') results.kernels = await v.debugKernels(b, model, quant, log);
 				else if (r === 'bench-gemm') results.benchGemm = await v.benchGemm(b, log);
+				else if (r.startsWith('bench-gemv')) {
+					const { setGemvUnroll } = await import('../../../lib/engines/webgpu-gguf/kernels');
+					if (r.length > 10) setGemvUnroll(Number(r.slice(11)));
+					log(`unroll ${r.slice(11)}`);
+					results[r] = await v.benchGemm(b, log, [
+						[1, 2048, 4096],
+						[1, 2048, 2048],
+						[1, 2048, 12288],
+						[1, 6144, 2048],
+						[3, 2048, 4096],
+						[3, 6144, 2048],
+						[1, 2048, 32769]
+					]);
+				}
 				else if (r === 'tune-gemm')
 					results.tuneGemm = await v.benchGemm(b, log, undefined, JSON.parse(q.get('tiles') ?? '[]'));
 				else if (r === 'bench-ar') results.benchAR = await v.benchAR(b, model, quant, log);

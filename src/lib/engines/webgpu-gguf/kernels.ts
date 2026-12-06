@@ -177,7 +177,13 @@ fn store(m: u32, n: u32, v: f32) {
  * Matrix-vector product for a few activation rows (decode). 256 threads = 8 output rows x 32
  * lanes; each lane walks 16-element groups of its row and the lanes reduce.
  */
-export function gemvKernel(fmt: WFormat, rows: number, subgroups: boolean): string {
+/** Groups each lane fetches per loop iteration in the GEMV (independent loads in flight). */
+export let GEMV_UNROLL = 1;
+export function setGemvUnroll(u: number) {
+	GEMV_UNROLL = u;
+}
+
+export function gemvKernel(fmt: WFormat, rows: number, subgroups: boolean, unroll = GEMV_UNROLL): string {
 	const reduce = subgroups
 		? U(rows, (m) => `  { let s = subgroupAdd(acc${m}); if (lane == 0u && n < pr.N) { store(${m}u, n, s); } }`)
 		: U(
@@ -203,7 +209,13 @@ ${U(rows, (m) => `  var acc${m} = 0.0;`)}
   if (n < pr.N) {
     let base = (n + pr.wrow) * pr.rw;
     let G = pr.K >> 4u;
-    for (var g = lane; g < G; g += 32u) {
+    var g = lane;
+    for (; g + ${32 * (unroll - 1)}u < G; g += ${32 * unroll}u) {
+${U(unroll, (u) => `      let w${u} = wq(base, g + ${32 * u}u);`)}
+${U(unroll, (u) => U(rows, (m) => `      { let xo = (pr.xoff + ${m}u * pr.ldx) / 4u + (g + ${32 * u}u) * 4u;
+        acc${m} += dot(w${u}[0], X[xo]) + dot(w${u}[1], X[xo + 1u]) + dot(w${u}[2], X[xo + 2u]) + dot(w${u}[3], X[xo + 3u]); }`))}
+    }
+    for (; g < G; g += 32u) {
       let w = wq(base, g);
 ${U(rows, (m) => `      { let xo = (pr.xoff + ${m}u * pr.ldx) / 4u + g * 4u;
         acc${m} += dot(w[0], X[xo]) + dot(w[1], X[xo + 1u]) + dot(w[2], X[xo + 2u]) + dot(w[3], X[xo + 3u]); }`)}
@@ -457,19 +469,27 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
 /**
  * Decode attention, split over key chunks (flash-decoding). One query per set; Info[2i] = cache
  * base (in rows) of the query's set, Info[2i+1] = its row (keys 0..row inclusive).
- * Grid (chunks, 8 kv heads, queries); each workgroup handles both q heads of its kv head.
+ * Grid (chunks of 128 keys, 8 kv heads, queries); each workgroup handles both q heads of its kv
+ * head. Scores: one key per thread (vec4 loads of its row). P V: 4 key groups x 32 lanes of 4
+ * dims, reduced through shared memory. Writes [max, sum, o[128]] per (query, q head, chunk).
  */
+export const DECODE_CHUNK = 128;
 export const ATTN_DECODE = /* wgsl */ `
 struct P { chunk: u32, nchunks: u32, hstride: u32, scale: f32 }
-@group(0) @binding(0) var<storage, read> Q: array<f32>;
-@group(0) @binding(1) var<storage, read> Kc: array<u32>;
-@group(0) @binding(2) var<storage, read> Vc: array<u32>;
+@group(0) @binding(0) var<storage, read> Q: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read> Kc: array<vec4<u32>>;
+@group(0) @binding(2) var<storage, read> Vc: array<vec2<u32>>;
 @group(0) @binding(3) var<storage, read> Info: array<u32>;
 @group(0) @binding(4) var<storage, read_write> Part: array<f32>;
 @group(0) @binding(5) var<uniform> pr: P;
-var<workgroup> qs: array<f32, 256>;
-var<workgroup> sc: array<f32, 512>;
+var<workgroup> qs: array<vec4<f32>, 64>;
+var<workgroup> sc: array<f32, 256>;
 var<workgroup> red: array<f32, 256>;
+var<workgroup> osum: array<vec4<f32>, 256>;
+fn h8(w: vec4<u32>, o: u32) -> mat2x4<f32> {
+  // 8 dims (two vec4) of one 16-byte K chunk
+  return mat2x4<f32>(vec4<f32>(unpack2x16float(w.x), unpack2x16float(w.y)), vec4<f32>(unpack2x16float(w.z), unpack2x16float(w.w)));
+}
 @compute @workgroup_size(128)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) t: u32) {
   let c = wid.x;
@@ -477,62 +497,75 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let i = wid.z;
   let base = Info[2u * i] + h * pr.hstride;
   let len = Info[2u * i + 1u] + 1u;
-  let k0 = c * pr.chunk;
-  let k1 = min(len, k0 + pr.chunk);
+  let k0 = c * 128u;
+  let k1 = min(len, k0 + 128u);
   let pidx = ((i * 16u + 2u * h) * pr.nchunks + c) * 130u;
   let pidx1 = ((i * 16u + 2u * h + 1u) * pr.nchunks + c) * 130u;
   if (k0 >= len) {
     if (t == 0u) { Part[pidx] = -3.0e38; Part[pidx + 1u] = 0.0; Part[pidx1] = -3.0e38; Part[pidx1 + 1u] = 0.0; }
     return;
   }
-  qs[t] = Q[i * 2048u + 2u * h * 128u + t];
-  qs[t + 128u] = Q[i * 2048u + 2u * h * 128u + 128u + t];
+  if (t < 64u) { qs[t] = Q[i * 512u + 2u * h * 32u + t] * pr.scale; }
   workgroupBarrier();
-  var mx0 = -3.0e38; var mx1 = -3.0e38;
-  for (var j = k0 + t; j < k1; j += 128u) {
-    let ko = (base + j) * 64u;
-    var s0 = 0.0; var s1 = 0.0;
-    for (var d = 0u; d < 64u; d++) {
-      let kv = unpack2x16float(Kc[ko + d]);
-      s0 += qs[2u * d] * kv.x + qs[2u * d + 1u] * kv.y;
-      s1 += qs[128u + 2u * d] * kv.x + qs[128u + 2u * d + 1u] * kv.y;
+  let j = k0 + t;
+  var s0 = -3.0e38;
+  var s1 = -3.0e38;
+  if (j < k1) {
+    s0 = 0.0;
+    s1 = 0.0;
+    let ko = (base + j) * 16u;
+    for (var d = 0u; d < 16u; d++) {
+      let k = h8(Kc[ko + d], 0u);
+      s0 += dot(qs[2u * d], k[0]) + dot(qs[2u * d + 1u], k[1]);
+      s1 += dot(qs[32u + 2u * d], k[0]) + dot(qs[32u + 2u * d + 1u], k[1]);
     }
-    s0 *= pr.scale; s1 *= pr.scale;
-    sc[j - k0] = s0;
-    sc[256u + j - k0] = s1;
-    mx0 = max(mx0, s0); mx1 = max(mx1, s1);
   }
-  red[t] = mx0; red[128u + t] = mx1;
+  red[t] = s0;
+  red[128u + t] = s1;
   workgroupBarrier();
   for (var k = 64u; k > 0u; k >>= 1u) {
     if (t < k) { red[t] = max(red[t], red[t + k]); red[128u + t] = max(red[128u + t], red[128u + t + k]); }
     workgroupBarrier();
   }
-  let m0 = red[0]; let m1 = red[128];
+  let m0 = red[0];
+  let m1 = red[128];
   workgroupBarrier();
-  var l0 = 0.0; var l1 = 0.0;
-  for (var j = k0 + t; j < k1; j += 128u) {
-    let p0 = exp(sc[j - k0] - m0);
-    let p1 = exp(sc[256u + j - k0] - m1);
-    sc[j - k0] = p0; sc[256u + j - k0] = p1;
-    l0 += p0; l1 += p1;
-  }
-  red[t] = l0; red[128u + t] = l1;
+  var p0 = 0.0;
+  var p1 = 0.0;
+  if (j < k1) { p0 = exp(s0 - m0); p1 = exp(s1 - m1); }
+  sc[t] = p0;
+  sc[128u + t] = p1;
+  red[t] = p0;
+  red[128u + t] = p1;
   workgroupBarrier();
   for (var k = 64u; k > 0u; k >>= 1u) {
     if (t < k) { red[t] += red[t + k]; red[128u + t] += red[128u + t + k]; }
     workgroupBarrier();
   }
-  // P V: thread t -> head (t >> 6), dims 2*(t & 63) .. +1
-  let hh = t >> 6u;
-  let dw = t & 63u;
-  var o = vec2<f32>(0.0);
-  for (var j = k0; j < k1; j++) {
-    o += sc[hh * 256u + j - k0] * unpack2x16float(Vc[(base + j) * 64u + dw]);
+  // P V: key group kg = t >> 5 takes keys kg, kg+4, ...; lane l = t & 31 holds dims 4l..4l+3
+  let kg = t >> 5u;
+  let l = t & 31u;
+  var o0 = vec4<f32>(0.0);
+  var o1 = vec4<f32>(0.0);
+  for (var jj = kg; jj < k1 - k0; jj += 4u) {
+    let w = Vc[(base + k0 + jj) * 32u + l];
+    let v = vec4<f32>(unpack2x16float(w.x), unpack2x16float(w.y));
+    o0 += sc[jj] * v;
+    o1 += sc[128u + jj] * v;
   }
-  let po = select(pidx, pidx1, hh == 1u);
-  Part[po + 2u + 2u * dw] = o.x;
-  Part[po + 3u + 2u * dw] = o.y;
+  osum[t] = o0;
+  osum[128u + t] = o1;
+  workgroupBarrier();
+  if (t < 64u) {
+    let hh = t >> 5u;
+    let ob = hh * 128u + l;
+    let o = osum[ob] + osum[ob + 32u] + osum[ob + 64u] + osum[ob + 96u];
+    let po = select(pidx, pidx1, hh == 1u);
+    Part[po + 2u + 4u * l] = o.x;
+    Part[po + 3u + 4u * l] = o.y;
+    Part[po + 4u + 4u * l] = o.z;
+    Part[po + 5u + 4u * l] = o.w;
+  }
   if (t == 0u) { Part[pidx] = m0; Part[pidx + 1u] = red[0]; Part[pidx1] = m1; Part[pidx1 + 1u] = red[128]; }
 }`;
 

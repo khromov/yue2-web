@@ -7,6 +7,8 @@
 //   node tools/webgpu-gguf/run-validate.mjs --run bench-ar,bench-nar,bench-vae --out bench.json
 //   [--headed] [--url http://localhost:5199] [--models http://localhost:8090] [--timeout 3600]
 //   [--quiet-gpu [50]] [--out results.json]
+//   node tools/webgpu-gguf/run-validate.mjs --run song --model yue2-3b --quant Q6_K --decoders map-vae \
+//        --duration 10 --preset ruach --lmSeed 42 --seed 42 --wav song.wav
 
 import { writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
@@ -22,7 +24,7 @@ for (let i = 2; i < process.argv.length; i++) {
 const url = args.url ?? 'http://localhost:5199';
 const models = args.models ?? 'http://localhost:8090';
 const q = new URLSearchParams({ models });
-for (const k of ['run', 'model', 'quant', 'decoders', 'narT', 'prefix', 'vaeSec', 'ref', 'tiles']) if (args[k]) q.set(k, args[k]);
+for (const k of ['run', 'model', 'quant', 'decoders', 'narT', 'prefix', 'vaeSec', 'ref', 'tiles', 'preset', 'duration', 'lmSeed', 'seed', 'steps', 'cot']) if (args[k]) q.set(k, args[k]);
 const timeout = Number(args.timeout ?? 3600) * 1000;
 
 // --quiet-gpu [pct]: wait (up to 20 min) until the GPU's "Device Utilization %" (ioreg) stays
@@ -57,6 +59,10 @@ try {
 	await page.goto(`${url}/dev/webgpu-gguf?${q}`);
 	await page.waitForFunction(() => window.__wg?.done, null, { timeout, polling: 1000 });
 	const res = await page.evaluate(() => ({ results: window.__wg.results, error: window.__wg.error }));
+	if (res.results?.songWav) {
+		if (args.wav) writeFileSync(args.wav, Buffer.from(res.results.songWav, 'base64'));
+		delete res.results.songWav;
+	}
 	if (args.out) writeFileSync(args.out, JSON.stringify(res, null, 1));
 	console.log(JSON.stringify(res, null, 1));
 	if (res.error) code = 1;

@@ -8,6 +8,7 @@ import {
 	ADD_ROWS,
 	ATTN_COMBINE,
 	ATTN_DECODE,
+	DECODE_CHUNK,
 	ATTN_FLASH,
 	ATTN_FLASH_F16,
 	GEMM_SHAPE,
@@ -363,7 +364,6 @@ const FF = 6144;
 /** Rows per chunk of the row-wise work (prefill tokens, NAR MLP rows). */
 const PREFILL_CHUNK = 512;
 const NAR_CHUNK = 1024;
-const DECODE_CHUNK = 256;
 /** Activation rows up to which the matrix-vector kernel is used instead of the tiled GEMM. */
 const GEMV_MAX = 8;
 
