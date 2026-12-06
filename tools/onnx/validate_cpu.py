@@ -199,13 +199,13 @@ def write_browser_case(path: Path, case, ref, sc, outs):
         elif o["op"] == "nar":
             blobs[f"ref.{key}"] = ref["velocity"][o["eval"]]
     index, off = {}, 0
-    with open(path.with_suffix(".bin"), "wb") as f:
+    with open(Path(str(path) + ".bin"), "wb") as f:
         for k, a in blobs.items():
             b = np.ascontiguousarray(a).tobytes()
             index[k] = {"dtype": str(a.dtype), "shape": list(a.shape), "offset": off, "length": len(b)}
             f.write(b)
             off += len(b)
-    json.dump({"scenario": sc, "blobs": index}, open(path.with_suffix(".json"), "w"))
+    json.dump({"scenario": sc, "blobs": index}, open(Path(str(path) + ".json"), "w"))
 
 
 def print_rows(rows, title):

@@ -124,13 +124,13 @@ def main():
         p = Path(args.browser_case)
         blobs = {"latents_tm": np.ascontiguousarray(z[0].T), "audio": want[0]}
         index, off = {}, 0
-        with open(p.with_suffix(".bin"), "wb") as f:
+        with open(Path(str(p) + ".bin"), "wb") as f:
             for k, a in blobs.items():
                 b = a.astype(np.float32).tobytes()
                 index[k] = {"dtype": "float32", "shape": list(a.shape), "offset": off, "length": len(b)}
                 f.write(b)
                 off += len(b)
-        json.dump({"frames": args.frames, "decoder": args.decoder, "blobs": index}, open(p.with_suffix(".json"), "w"))
+        json.dump({"frames": args.frames, "decoder": args.decoder, "blobs": index}, open(Path(str(p) + ".json"), "w"))
     if args.rs_reference:
         r = np.load(args.rs_reference)
         z = r["latents"]
