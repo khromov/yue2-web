@@ -833,10 +833,12 @@ version = "0.1.0"
 source = { virtual = "." }
 default-groups = ["reference"]
 dependencies = [
+    { name = "huggingface-hub" },
     { name = "ml-dtypes" },
     { name = "numpy" },
     { name = "onnx" },
     { name = "onnxruntime" },
+    { name = "requests" },
     { name = "safetensors" },
 ]
 
@@ -849,10 +851,12 @@ reference = [
 
 [package.metadata]
 requires-dist = [
+    { name = "huggingface-hub", specifier = ">=0.36.2" },
     { name = "ml-dtypes", specifier = ">=0.5" },
     { name = "numpy", specifier = ">=2.1" },
     { name = "onnx", specifier = ">=1.19" },
     { name = "onnxruntime", specifier = ">=1.23" },
+    { name = "requests", specifier = ">=2.34.2" },
     { name = "safetensors", specifier = ">=0.5" },
 ]
 

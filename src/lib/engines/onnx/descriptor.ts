@@ -7,15 +7,24 @@ import type {
 import { DECODER_GRAPHS, LM_VARIANTS } from './catalog';
 
 /**
- * Where the ONNX exports (tools/onnx/) are hosted. PLACEHOLDERS until they are uploaded to the
- * user's Hugging Face account: replace the owner (and pin the revisions to the upload commits).
- * A local mirror laid out as `<repo>/<path>` works with `?models=http://localhost:8091`.
+ * Where the ONNX exports (tools/onnx/) are hosted: public model repos on Hugging Face, revisions
+ * pinned to the upload commits so a cached file never silently changes. A local mirror laid out as
+ * `<repo>/<path>` works with `?models=http://localhost:8091`.
  */
-export const ONNX_HF_OWNER = 'onnx-placeholder';
+export const ONNX_HF_OWNER = 'skhromov';
 export const ONNX_REPOS = {
-	'yue2-3b': { repo: `${ONNX_HF_OWNER}/YuE2-3B-ONNX-WebGPU`, revision: 'main' },
-	'ftw-4.6b': { repo: `${ONNX_HF_OWNER}/YuE2-RS-FTW-4.6B-ONNX-WebGPU`, revision: 'main' },
-	decoders: { repo: `${ONNX_HF_OWNER}/YuE2-Decoders-ONNX-WebGPU`, revision: 'main' }
+	'yue2-3b': {
+		repo: `${ONNX_HF_OWNER}/YuE2-3B-ONNX-WebGPU`,
+		revision: '98bc4c7f9ff58a7192d9afcb20136d148e1e2063'
+	},
+	'ftw-4.6b': {
+		repo: `${ONNX_HF_OWNER}/YuE2-RS-FTW-4.6B-ONNX-WebGPU`,
+		revision: '6bc91f559d2658e1f768b577fdf00913363cc501'
+	},
+	decoders: {
+		repo: `${ONNX_HF_OWNER}/YuE2-Decoders-ONNX-WebGPU`,
+		revision: '902cb5e1ddbf5675ce9d02b112b970d252868dca'
+	}
 } as const;
 
 const VARIANT_NOTES: Record<string, { label: string; note: string; default?: boolean }> = {

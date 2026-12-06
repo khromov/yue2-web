@@ -29,7 +29,7 @@ curl -L -C - -o ~/yue2-models/onnx-src/m-a-p/YuE2-3B/model.safetensors $R/model.
 ## Export
 
 ```sh
-OUT=~/yue2-models/onnx-placeholder        # a local mirror laid out as <repo>/<path>
+OUT=~/yue2-models/skhromov        # a local mirror laid out as <owner>/<repo>/<path>
 uv run python export_lm.py --model-id yue2-3b \
   --src  ~/yue2-models/onnx-src/m-a-p/YuE2-3B/model.safetensors \
   --config ~/yue2-models/onnx-src/m-a-p/YuE2-3B/config.json \
@@ -45,6 +45,31 @@ uv run python gen_catalog.py --root $OUT  # writes src/lib/engines/onnx/catalog.
 `manifest.json` (files, sizes, sha256, layer ranges) that `gen_catalog.py` turns into the engine's
 catalog. Serve the mirror with CORS and Range (`npx http-server ~/yue2-models --cors -p 8091`) and
 open the app with `?models=http://localhost:8091`.
+
+## Hosting
+
+The exports are public model repos on Hugging Face, pinned in `src/lib/engines/onnx/descriptor.ts`
+(`ONNX_HF_OWNER`, `ONNX_REPOS`):
+
+| repo                                                                                                  | commit                                     | files | bytes         |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------ | ----- | ------------- |
+| [skhromov/YuE2-3B-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-3B-ONNX-WebGPU)                   | `98bc4c7f9ff58a7192d9afcb20136d148e1e2063` | 77    | 3,955,140,645 |
+| [skhromov/YuE2-RS-FTW-4.6B-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-RS-FTW-4.6B-ONNX-WebGPU) | `6bc91f559d2658e1f768b577fdf00913363cc501` | 102   | 5,056,668,542 |
+| [skhromov/YuE2-Decoders-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-Decoders-ONNX-WebGPU)       | `902cb5e1ddbf5675ce9d02b112b970d252868dca` | 61    | 1,068,434,527 |
+
+Each holds the mirror folder as it is: the model card (`cards/*.md` as `README.md`), the licence
+and attribution files of the source repos, the graphs and their manifests.
+
+```sh
+uv run python upload_hf.py --owner skhromov --root ~/yue2-models/skhromov   # resumable; prints the commits
+uv run python verify_hf.py --repo skhromov/YuE2-3B-ONNX-WebGPU --commit <sha> --local ~/yue2-models/skhromov/YuE2-3B-ONNX-WebGPU
+```
+
+`verify_hf.py` checks every file's size on the Hub and fetches a random 64-byte range of each from
+`…/resolve/<commit>/<path>` as the browser does (`Origin: https://khromov.github.io`, redirects
+followed): 206, the right `Content-Range` total, CORS headers on every hop, the bytes equal to the
+local file's, and a CORS preflight for `Range`. A new upload needs the new commits pinned in the
+descriptor.
 
 ## The graphs
 
