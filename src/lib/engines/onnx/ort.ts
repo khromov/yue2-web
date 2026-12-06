@@ -35,6 +35,10 @@ export function loadOrt(prefer: 'auto' | 'jspi' | 'asyncify' = 'auto'): Promise<
 			ort.env.logLevel = 'warning';
 			return ort;
 		})();
+		// a failed import (network, offline) must not stick: the next call tries again
+		loading.catch(() => {
+			loading = null;
+		});
 	}
 	return loading;
 }
