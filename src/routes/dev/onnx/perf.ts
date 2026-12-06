@@ -43,6 +43,7 @@ export async function perfChain(base: string, names: string[], Ms: number[], rep
 				r.out.dispose();
 			}
 			out[name][M] = (performance.now() - t0) / reps;
+			buf.destroy();
 		}
 		await s.release();
 	}

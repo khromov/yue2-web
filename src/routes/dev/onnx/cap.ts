@@ -149,6 +149,8 @@ export async function capGqa(base: string) {
 			enc.copyBufferToBuffer(t2K, 0, K, 0, setBytes);
 			enc.copyBufferToBuffer(t2V, 0, V, 0, setBytes);
 			dev.queue.submit([enc.finish()]);
+			t2K.destroy();
+			t2V.destroy();
 		}
 		const q = blob(`gqa${i}.q`),
 			k = blob(`gqa${i}.k`),
@@ -188,6 +190,7 @@ export async function capGqa(base: string) {
 			enc2.copyBufferToBuffer(tmpK!, 0, K, 0, setBytes);
 			enc2.copyBufferToBuffer(tmpV!, 0, V, 0, setBytes);
 			dev.queue.submit([enc2.finish()]);
+			for (const b of [t3K, t3V, tmpK!, tmpV!]) b.destroy();
 		}
 		results.push({ step: i, ...st, err, cmp });
 	}
@@ -200,6 +203,9 @@ export async function capGqa(base: string) {
 			cmp: compare(kAll.subarray(sidx * 8 * M * 128, (sidx + 1) * 8 * M * 128), want)
 		});
 	}
+	K.destroy();
+	V.destroy();
+	await s.release();
 	return results;
 }
 
@@ -296,7 +302,9 @@ export async function capMha(base: string, bigQ = 0, bigL = 0, dtype = 'f16') {
 		} catch (e) {
 			res.big = { err: String(e) };
 		}
+		for (const b of [qb, kb, vb]) b.destroy();
 	}
+	await s.release();
 	return res;
 }
 
