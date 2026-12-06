@@ -411,7 +411,7 @@
 		font-size: 0.74rem;
 		line-height: 1.55;
 		color: var(--muted);
-		max-height: 220px;
+		max-height: 180px;
 		overflow: auto;
 		white-space: pre-wrap;
 	}
@@ -426,6 +426,11 @@
 			position: sticky;
 			top: 16px;
 			z-index: 5;
+			/* short enough that its headline and clock stay in view even at the foot of the page */
+			max-height: calc(100vh - 180px);
+			overflow-y: auto;
+			scrollbar-width: thin;
+			scrollbar-color: var(--line-2) transparent;
 		}
 	}
 	@media (max-width: 520px) {
