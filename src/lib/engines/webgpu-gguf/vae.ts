@@ -9,7 +9,7 @@
 
 import type { GGUFFile } from './gguf';
 import { Gpu, p } from './gpu';
-import { CONV_GEMM } from './kernels';
+import { CONV_BM, CONV_BN, CONV_GEMM } from './kernels';
 import type { WeightLoader } from './weights';
 
 interface Conv {
@@ -248,7 +248,7 @@ export class VaeRunner {
 			CONV_GEMM,
 			[w, x, y, bias ?? this.dummy, snake?.a ?? this.dummy, snake?.ib ?? this.dummy],
 			params,
-			[Math.ceil(a.N / 64), Math.ceil(a.M / 64)],
+			[Math.ceil(a.N / CONV_BN), Math.ceil(a.M / CONV_BM)],
 			'conv'
 		);
 	}

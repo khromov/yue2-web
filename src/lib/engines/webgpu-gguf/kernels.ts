@@ -238,6 +238,8 @@ export function gemmKernel(fmt: WFormat, sh: GemmShape = GEMM_SHAPE): string {
 	const aVecRow = BK / 4;
 	const bThreads = (BN * BK) / 16; // one 16-value group each
 	const nb = TN / 4;
+	// Software pipelining: the next K step's A vectors and dequantized weights are fetched into
+	// registers before the current step's products, so their latency hides behind the math.
 	return /* wgsl */ `
 ${MM_PARAMS}
 ${wfetch(fmt)}
@@ -250,29 +252,33 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let m0 = wid.y * ${BM}u;
   let n0 = wid.x * ${BN}u;
 ${U(TM, (i) => U(nb, (q) => `  var acc${i}_${q} = vec4<f32>(0.0);`))}
+${U(aPer, (r) => `  let arow${r} = (li + ${r * 256}u) / ${aVecRow}u;
+  let acol${r} = (li + ${r * 256}u) % ${aVecRow}u;
+  let aok${r} = m0 + arow${r} < pr.M;
+  let abase${r} = ((pr.xoff + (m0 + arow${r}) * pr.ldx) >> 2u) + acol${r};
+  var areg${r} = vec4<f32>(0.0);
+  if (aok${r}) { areg${r} = X[abase${r}]; }`)}
+  let br = li / ${BK / 16}u;
+  let bg = li % ${BK / 16}u;
+  let bok = li < ${bThreads}u && n0 + br < pr.N;
+  let bbase = (n0 + br + pr.wrow) * pr.rw;
+  var wreg = mat4x4<f32>();
+  if (bok) { wreg = wq(bbase, bg); }
   for (var k0 = 0u; k0 < pr.K; k0 += ${BK}u) {
-${U(aPer, (r) => `    {
-      let e = li + ${r * 256}u;
-      let row = e / ${aVecRow}u;
-      let c = e % ${aVecRow}u;
-      let gm = m0 + row;
-      var a = vec4<f32>(0.0);
-      if (gm < pr.M) { a = X[((pr.xoff + gm * pr.ldx + k0) >> 2u) + c]; }
-      As[row * ${P}u + c] = a;
-    }`)}
+${U(aPer, (r) => `    As[arow${r} * ${P}u + acol${r}] = areg${r};`)}
     if (li < ${bThreads}u) {
-      let br = li / ${BK / 16}u;
-      let bg = li % ${BK / 16}u;
-      let gn = n0 + br;
-      var w = mat4x4<f32>();
-      if (gn < pr.N) { w = wq((gn + pr.wrow) * pr.rw, (k0 >> 4u) + bg); }
       let o = br * ${P}u + bg * 4u;
-      Bs[o] = w[0];
-      Bs[o + 1u] = w[1];
-      Bs[o + 2u] = w[2];
-      Bs[o + 3u] = w[3];
+      Bs[o] = wreg[0];
+      Bs[o + 1u] = wreg[1];
+      Bs[o + 2u] = wreg[2];
+      Bs[o + 3u] = wreg[3];
     }
     workgroupBarrier();
+    let kn = k0 + ${BK}u;
+    if (kn < pr.K) {
+${U(aPer, (r) => `      if (aok${r}) { areg${r} = X[abase${r} + (kn >> 2u)]; }`)}
+      if (bok) { wreg = wq(bbase, (kn >> 4u) + bg); }
+    }
     for (var kk = 0u; kk < ${BK / 4}u; kk++) {
 ${U(TN, (j) => `      let b${j} = Bs[(tx * ${TN}u + ${j}u) * ${P}u + kk];`)}
 ${U(TM, (i) => `      { let a = As[(ty * ${TM}u + ${i}u) * ${P}u + kk];
@@ -823,7 +829,20 @@ ${U(4, (i) => `  { let r = 4u * rg + ${i}u;
  *   Y[(o*oa + ob), n] (+)= bias[n] + sum_{j < taps} sum_c snake(X[o*ia + ib + j*ic, c]) * W[n, j, c]
  * Inputs outside [0, Tin) read as zero. Tiles 64 (outputs) x 64 (channels out) x 32.
  */
-export const CONV_GEMM = /* wgsl */ `
+export const CONV_BM = 128;
+export const CONV_BN = 64;
+export const CONV_GEMM = (() => {
+	const BM = 128,
+		BN = 64,
+		TM = 8,
+		TN = 4,
+		BK = 32;
+	const P = BK / 4 + 1;
+	const tnx = BN / TN;
+	const aPer = (BM * BK) / 4 / 256;
+	const bPer = (BN * BK) / 4 / 256;
+	const vrow = BK / 4;
+	return /* wgsl */ `
 struct P { M: u32, N: u32, C: u32, taps: u32, Tin: u32, ia: i32, ib: i32, ic: i32, oa: u32, ob: u32, ldy: u32, flags: u32 }
 @group(0) @binding(0) var<storage, read> W: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read> X: array<vec4<f32>>;
@@ -832,76 +851,67 @@ struct P { M: u32, N: u32, C: u32, taps: u32, Tin: u32, ia: i32, ib: i32, ic: i3
 @group(0) @binding(4) var<storage, read> SA: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> SB: array<vec4<f32>>;
 @group(0) @binding(6) var<uniform> pr: P;
-var<workgroup> As: array<vec4<f32>, 576>;
-var<workgroup> Bs: array<vec4<f32>, 576>;
+var<workgroup> As: array<vec4<f32>, ${BM * P}>;
+var<workgroup> Bs: array<vec4<f32>, ${BN * P}>;
+fn cstore(i: u32, n: u32, v: f32) {
+  var r = v;
+  if ((pr.flags & 1u) != 0u) { r += Bias[n]; }
+  if ((pr.flags & 2u) != 0u) { r += Y[i]; }
+  Y[i] = r;
+}
+// snake(x[o*ia + ib + j*ic, c0 + 4*q .. +3]) or zero outside the input
+fn aload(m: u32, j: u32, c0: u32, q: u32) -> vec4<f32> {
+  if (m >= pr.M) { return vec4<f32>(0.0); }
+  let ti = i32(m) * pr.ia + pr.ib + i32(j) * pr.ic;
+  if (ti < 0 || u32(ti) >= pr.Tin) { return vec4<f32>(0.0); }
+  var a = X[((u32(ti) * pr.C + c0) >> 2u) + q];
+  if ((pr.flags & 4u) != 0u) {
+    let so = (c0 >> 2u) + q;
+    let s = sin(SA[so] * a);
+    a = a + SB[so] * s * s;
+  }
+  return a;
+}
+fn bload(n: u32, j: u32, c0: u32, q: u32) -> vec4<f32> {
+  if (n >= pr.N) { return vec4<f32>(0.0); }
+  return W[(((n * pr.taps + j) * pr.C + c0) >> 2u) + q];
+}
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-  let tx = li & 15u;
-  let ty = li >> 4u;
-  let m0 = wid.y * 64u;
-  let n0 = wid.x * 64u;
-${U(4, (i) => `  var acc${i} = vec4<f32>(0.0);`)}
-  let ar = li >> 2u;
-  let aq = (li & 3u) * 2u;
-  let snake = (pr.flags & 4u) != 0u;
-  let ksteps = pr.C / 32u;
-  for (var st = 0u; st < pr.taps * ksteps; st++) {
-    let j = st / ksteps;
-    let c0 = (st - j * ksteps) * 32u;
-    {
-      let gm = m0 + ar;
-      var a0 = vec4<f32>(0.0);
-      var a1 = vec4<f32>(0.0);
-      if (gm < pr.M) {
-        let ti = i32(gm) * pr.ia + pr.ib + i32(j) * pr.ic;
-        if (ti >= 0 && u32(ti) < pr.Tin) {
-          let xo = ((u32(ti) * pr.C + c0) >> 2u) + aq;
-          a0 = X[xo];
-          a1 = X[xo + 1u];
-          if (snake) {
-            let so = (c0 >> 2u) + aq;
-            let s0 = sin(SA[so] * a0);
-            let s1 = sin(SA[so + 1u] * a1);
-            a0 = a0 + SB[so] * s0 * s0;
-            a1 = a1 + SB[so + 1u] * s1 * s1;
-          }
-        }
-      }
-      As[ar * 9u + aq] = a0;
-      As[ar * 9u + aq + 1u] = a1;
-    }
-    {
-      let gn = n0 + ar;
-      var b0 = vec4<f32>(0.0);
-      var b1 = vec4<f32>(0.0);
-      if (gn < pr.N) {
-        let wo = (((gn * pr.taps + j) * pr.C + c0) >> 2u) + aq;
-        b0 = W[wo];
-        b1 = W[wo + 1u];
-      }
-      Bs[ar * 9u + aq] = b0;
-      Bs[ar * 9u + aq + 1u] = b1;
-    }
+  let tx = li % ${tnx}u;
+  let ty = li / ${tnx}u;
+  let m0 = wid.y * ${BM}u;
+  let n0 = wid.x * ${BN}u;
+${U(TM, (i) => `  var acc${i} = vec4<f32>(0.0);`)}
+  let ksteps = pr.C / ${BK}u;
+  let steps = pr.taps * ksteps;
+${U(aPer, (r) => `  let arow${r} = (li + ${r * 256}u) / ${vrow}u;
+  let acol${r} = (li + ${r * 256}u) % ${vrow}u;
+  var areg${r} = aload(m0 + arow${r}, 0u, 0u, acol${r});`)}
+${U(bPer, (r) => `  let brow${r} = (li + ${r * 256}u) / ${vrow}u;
+  let bcol${r} = (li + ${r * 256}u) % ${vrow}u;
+  var breg${r} = bload(n0 + brow${r}, 0u, 0u, bcol${r});`)}
+  for (var st = 0u; st < steps; st++) {
+${U(aPer, (r) => `    As[arow${r} * ${P}u + acol${r}] = areg${r};`)}
+${U(bPer, (r) => `    Bs[brow${r} * ${P}u + bcol${r}] = breg${r};`)}
     workgroupBarrier();
-    for (var kk = 0u; kk < 8u; kk++) {
-      let a0 = As[(ty * 4u) * 9u + kk];
-      let a1 = As[(ty * 4u + 1u) * 9u + kk];
-      let a2 = As[(ty * 4u + 2u) * 9u + kk];
-      let a3 = As[(ty * 4u + 3u) * 9u + kk];
-      let b0 = Bs[(tx * 4u) * 9u + kk];
-      let b1 = Bs[(tx * 4u + 1u) * 9u + kk];
-      let b2 = Bs[(tx * 4u + 2u) * 9u + kk];
-      let b3 = Bs[(tx * 4u + 3u) * 9u + kk];
-      acc0 += vec4<f32>(dot(a0, b0), dot(a0, b1), dot(a0, b2), dot(a0, b3));
-      acc1 += vec4<f32>(dot(a1, b0), dot(a1, b1), dot(a1, b2), dot(a1, b3));
-      acc2 += vec4<f32>(dot(a2, b0), dot(a2, b1), dot(a2, b2), dot(a2, b3));
-      acc3 += vec4<f32>(dot(a3, b0), dot(a3, b1), dot(a3, b2), dot(a3, b3));
+    let sn = st + 1u;
+    if (sn < steps) {
+      let j = sn / ksteps;
+      let c0 = (sn - j * ksteps) * ${BK}u;
+${U(aPer, (r) => `      areg${r} = aload(m0 + arow${r}, j, c0, acol${r});`)}
+${U(bPer, (r) => `      breg${r} = bload(n0 + brow${r}, j, c0, bcol${r});`)}
+    }
+    for (var kk = 0u; kk < ${BK / 4}u; kk++) {
+${U(TN, (j) => `      let b${j} = Bs[(tx * ${TN}u + ${j}u) * ${P}u + kk];`)}
+${U(TM, (i) => `      { let a = As[(ty * ${TM}u + ${i}u) * ${P}u + kk]; acc${i} += vec4<f32>(dot(a, b0), dot(a, b1), dot(a, b2), dot(a, b3)); }`)}
     }
     workgroupBarrier();
   }
-${U(4, (i) => `  { let m = m0 + ty * 4u + ${i}u;
+${U(TM, (i) => `  { let m = m0 + ty * ${TM}u + ${i}u;
     if (m < pr.M) {
       let row = (m * pr.oa + pr.ob) * pr.ldy;
-${U(4, (j) => `      { let n = n0 + tx * 4u + ${j}u; if (n < pr.N) { cstore(row + n, n, acc${i}.${XYZW[j]}); } }`)}
+${U(TN, (j) => `      { let n = n0 + tx * ${TN}u + ${j}u; if (n < pr.N) { cstore(row + n, n, acc${i}.${XYZW[j]}); } }`)}
     } }`)}
 }`;
+})();
