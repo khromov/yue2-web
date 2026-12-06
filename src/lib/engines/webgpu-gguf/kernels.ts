@@ -302,6 +302,29 @@ export interface GemmShape {
 	BK: number;
 }
 export const GEMM_SHAPE: GemmShape = { BM: 128, BN: 64, TM: 8, TN: 4, BK: 32 };
+/** The smaller tile: grids too small to fill the GPU, and devices with < 27,648 B of shared memory. */
+export const GEMM_SMALL: GemmShape = { BM: 64, BN: 64, TM: 4, TN: 4, BK: 32 };
+
+/** Workgroup memory of a GEMM / conv tile: both tiles of (BK/4 + 1) vec4 per row. */
+export function gemmBytes(sh: GemmShape): number {
+	return (sh.BM + sh.BN) * (sh.BK / 4 + 1) * 16;
+}
+
+/**
+ * Workgroup memory (bytes) of the kernels that need the most; init() checks the device against
+ * them and the engine picks the attention kernel and tiles that fit.
+ */
+export const WG_BYTES = {
+	flashF16x64: 32000,
+	flashF16x32: 22528,
+	flashF32: 27328,
+	gemmSmall: 18432
+};
+
+/** The least workgroup memory the engine runs with: the smallest attention kernel it can use. */
+export function minWorkgroupBytes(f16: boolean): number {
+	return Math.max(WG_BYTES.gemmSmall, f16 ? WG_BYTES.flashF16x32 : WG_BYTES.flashF32);
+}
 
 /**
  * Tiled matrix product for many activation rows (prefill, NAR): a BM (rows) x BN (outputs) tile
@@ -467,7 +490,8 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let h = (hs - 16u) & 7u;
   let ii = pr.ioff + i;
   let w = (Info[2u * ii] + h * pr.hstride + Info[2u * ii + 1u]) * 64u + t;
-  let v = pack2x16float(vec2<f32>(outv[2u * t], outv[2u * t + 1u]));
+  // pack2x16float of a value outside the f16 range is unspecified: clamp like yue2.cpp's clamp_fp16
+  let v = pack2x16float(clamp(vec2<f32>(outv[2u * t], outv[2u * t + 1u]), vec2<f32>(-65504.0), vec2<f32>(65504.0)));
   if (hs < 24u) { Kc[w] = v; } else { Vc[w] = v; }
 }`;
 
@@ -580,7 +604,10 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let pidx = ((i * 16u + 2u * h) * pr.nchunks + c) * 130u;
   let pidx1 = ((i * 16u + 2u * h + 1u) * pr.nchunks + c) * 130u;
   if (k0 >= len) {
+    // an empty chunk still writes all of its slot: stale outputs (Inf, NaN) must never reach the combine
     if (t == 0u) { Part[pidx] = -3.0e38; Part[pidx + 1u] = 0.0; Part[pidx1] = -3.0e38; Part[pidx1 + 1u] = 0.0; }
+    Part[pidx + 2u + t] = 0.0;
+    Part[pidx1 + 2u + t] = 0.0;
     return;
   }
   if (t < 64u) { qs[t] = Q[i * 512u + 2u * h * 32u + t] * pr.scale; }
@@ -664,6 +691,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   var o = 0.0;
   for (var c = 0u; c < pr.nchunks; c++) {
     let po = (b + c) * 130u;
+    if (Part[po + 1u] <= 0.0) { continue; }
     let f = exp(Part[po] - m);
     l += f * Part[po + 1u];
     o += f * Part[po + 2u + t];
@@ -797,7 +825,9 @@ ${U(4, (c) => `    { let v = o${c} * inv; Y[yo + ${4 * c}u] = v.x; Y[yo + ${4 * 
 /**
  * Flash attention, f16 tiles, 64 query rows (32 positions x the 2 q heads of kv head h) per
  * workgroup of 256 threads, key tiles of 32: every K/V tile serves twice the queries of
- * ATTN_FLASH_F16. P is kept in f16 as [key][row pair] so P V reads two rows per load.
+ * ATTN_FLASH_F16. P is kept in f16 as [key][row pair] so P V reads two rows per load; the
+ * softmax normaliser sums those same rounded weights, so numerator and denominator agree even
+ * where a GPU flushes f16 subnormals to zero.
  * Shared memory: Q 16 KiB + K/V 8.25 KiB + P 4 KiB + stats 3 KiB = 32,000 bytes.
  * Scores: each thread 2 rows x 4 keys; P V: each thread 4 rows x 8 dims.
  * Row r -> position p0 + (r & 31), q head 2h + (r >> 5).
@@ -896,7 +926,8 @@ ${U(
 	4,
 	(j) => `    { let ea = select(exp(s0${j} - na), 0.0, s0${j} <= -1.0e38);
       let eb = select(exp(s1${j} - nb), 0.0, s1${j} <= -1.0e38);
-      Ps[(4u * kq + ${j}u) * 32u + rp] = vec2<f16>(f16(ea), f16(eb)); la += ea; lb += eb; }`
+      let pp = vec2<f16>(f16(ea), f16(eb));
+      Ps[(4u * kq + ${j}u) * 32u + rp] = pp; la += f32(pp.x); lb += f32(pp.y); }`
 )}
     part[ra * 8u + kq] = la;
     part[rb * 8u + kq] = lb;
@@ -1099,14 +1130,11 @@ ${U(
  *   Y[(o*oa + ob), n] (+)= bias[n] + sum_{j < taps} sum_c snake(X[o*ia + ib + j*ic, c]) * W[n, j, c]
  * Inputs outside [0, Tin) read as zero. Tiles 64 (outputs) x 64 (channels out) x 32.
  */
-export const CONV_BM = 128;
-export const CONV_BN = 64;
-export const CONV_GEMM = (() => {
-	const BM = 128,
-		BN = 64,
-		TM = 8,
-		TN = 4,
-		BK = 32;
+export const CONV_SHAPE: GemmShape = GEMM_SHAPE;
+export const CONV_SMALL: GemmShape = GEMM_SMALL;
+export function convKernel(sh: GemmShape = CONV_SHAPE): string {
+	const { BM, BN, TM, TN, BK } = sh;
+	if (TN !== 4 || (BM / TM) * (BN / TN) !== 256) throw new Error('bad conv shape');
 	const P = BK / 4 + 1;
 	const tnx = BN / TN;
 	const aPer = (BM * BK) / 4 / 256;
@@ -1193,4 +1221,4 @@ ${U(TN, (j) => `      { let n = n0 + tx * ${TN}u + ${j}u; if (n < pr.N) { cstore
     } }`
 )}
 }`;
-})();
+}

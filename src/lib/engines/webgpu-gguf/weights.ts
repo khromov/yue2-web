@@ -77,17 +77,21 @@ export class WeightLoader {
 	src: ByteSource;
 	file: GGUFFile;
 	onBytes: (done: number, total: number) => void;
+	/** Checked before every read: an aborted load stops between tensors and chunks. */
+	signal?: AbortSignal;
 
 	constructor(
 		gpu: Gpu,
 		src: ByteSource,
 		file: GGUFFile,
-		onBytes: (done: number, total: number) => void = () => {}
+		onBytes: (done: number, total: number) => void = () => {},
+		signal?: AbortSignal
 	) {
 		this.gpu = gpu;
 		this.src = src;
 		this.file = file;
 		this.onBytes = onBytes;
+		this.signal = signal;
 	}
 
 	tensor(name: string): GGUFTensorInfo {
@@ -100,9 +104,13 @@ export class WeightLoader {
 	}
 
 	private async readTimed(offset: number, length: number): Promise<Uint8Array> {
+		this.signal?.throwIfAborted();
 		const t0 = performance.now();
 		const b = await this.src.read(offset, length);
 		this.readMs += performance.now() - t0;
+		if (b.byteLength !== length)
+			throw new Error(`Short read at ${offset}: got ${b.byteLength} of ${length} bytes`);
+		this.signal?.throwIfAborted();
 		return b;
 	}
 

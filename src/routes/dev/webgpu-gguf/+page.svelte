@@ -3,6 +3,8 @@
 	//   /dev/webgpu-gguf?models=http://localhost:8090&run=lm,nar,vae,rs,bench&model=yue2-3b&quant=Q6_K
 	// `ref` defaults to <models>/_webgpu-gguf-ref (tools/webgpu-gguf/make-reference.mjs).
 	// Results land in window.__wg ({ done, error, results, log }) for tools/webgpu-gguf/run-validate.mjs.
+	// The page ships with the static build but does nothing unless it is served from this machine:
+	// its query string would otherwise start downloads and GPU work on load.
 	import { onMount } from 'svelte';
 	import type { DecoderId, ModelFamily } from '../../../lib/yue2/backend';
 	import { getModelBaseOverride } from '../../../lib/yue2/models';
@@ -10,8 +12,17 @@
 
 	let lines = $state<string[]>([]);
 	let status = $state('idle');
+	const local = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/.test(globalThis.location?.hostname ?? '');
 
 	onMount(async () => {
+		if (!local) {
+			status = 'disabled';
+			(window as unknown as { __wg: Record<string, unknown> }).__wg = {
+				done: true,
+				error: 'disabled: not served from localhost'
+			};
+			return;
+		}
 		const q = new URL(location.href).searchParams;
 		const base = getModelBaseOverride();
 		const ref = q.get('ref') ?? (base ? `${base}/_webgpu-gguf-ref` : '');
@@ -30,6 +41,7 @@
 			console.log(s);
 		};
 		status = 'running';
+		let b: import('../../../lib/engines/webgpu-gguf/engine').WebGpuGgufBackend | null = null;
 		try {
 			if (run[0] === 'song') {
 				// The app's path: the engine worker running the shared pipeline
@@ -37,64 +49,85 @@
 				const { defaultRequest, PRESETS } = await import('../../../lib/yue2/request');
 				const { encodeWav } = await import('../../../lib/yue2/wav');
 				const client = new EngineClient();
-				await client.configure(base);
-				const req = defaultRequest();
-				const preset = PRESETS.find((x) => x.id === (q.get('preset') ?? 'ruach'))!;
-				Object.assign(req, structuredClone(preset.values));
-				req.duration = Number(q.get('duration') ?? 10);
-				req.lmSeed = Number(q.get('lmSeed') ?? 42);
-				req.seed = Number(q.get('seed') ?? 42);
-				if (q.get('steps')) req.steps = Number(q.get('steps'));
-				if (q.get('cot')) req.cot = q.get('cot') as typeof req.cot;
-				const sel = { engine: 'webgpu-gguf' as const, model, weights: quant, decoder: decoders[0] };
-				let last = '';
-				const t0 = performance.now();
-				const res = await client.generate(sel, req, (e) => {
-					if (e.type === 'stage' || e.type === 'log')
-						log(`[${e.type}] ${'label' in e ? e.label : e.message}`);
-					else if (e.type === 'progress') {
-						const k = `${e.stage} ${Math.floor((10 * e.done) / e.total)}`;
-						if (k !== last) log(`  ${e.stage} ${e.done}/${e.total}`);
-						last = k;
+				try {
+					await client.configure(base);
+					const req = defaultRequest();
+					const preset = PRESETS.find((x) => x.id === (q.get('preset') ?? 'ruach'))!;
+					Object.assign(req, structuredClone(preset.values));
+					req.duration = Number(q.get('duration') ?? 10);
+					req.lmSeed = Number(q.get('lmSeed') ?? 42);
+					req.seed = Number(q.get('seed') ?? 42);
+					if (q.get('steps')) req.steps = Number(q.get('steps'));
+					if (q.get('cot')) req.cot = q.get('cot') as typeof req.cot;
+					const sel = {
+						engine: 'webgpu-gguf' as const,
+						model,
+						weights: quant,
+						decoder: decoders[0]
+					};
+					let last = '';
+					const t0 = performance.now();
+					const res = await client.generate(sel, req, (e) => {
+						if (e.type === 'stage' || e.type === 'log')
+							log(`[${e.type}] ${'label' in e ? e.label : e.message}`);
+						else if (e.type === 'progress') {
+							const k = `${e.stage} ${Math.floor((10 * e.done) / e.total)}`;
+							if (k !== last) log(`  ${e.stage} ${e.done}/${e.total}`);
+							last = k;
+						}
+					});
+					const a = res.audio;
+					let peak = 0,
+						ss = 0,
+						nan = 0;
+					for (const x of a) {
+						if (!Number.isFinite(x)) nan++;
+						else {
+							peak = Math.max(peak, Math.abs(x));
+							ss += x * x;
+						}
 					}
-				});
-				const a = res.audio;
-				let peak = 0,
-					ss = 0,
-					nan = 0;
-				for (const x of a) {
-					if (!Number.isFinite(x)) nan++;
-					else {
-						peak = Math.max(peak, Math.abs(x));
-						ss += x * x;
-					}
+					const wav = new Uint8Array(await encodeWav(a, 2, 48000, 'wav16').arrayBuffer());
+					let bin = '';
+					for (let i = 0; i < wav.length; i += 0x8000)
+						bin += String.fromCharCode(...wav.subarray(i, i + 0x8000));
+					results.song = {
+						ms: Math.round(performance.now() - t0),
+						frames: res.frames,
+						seconds: res.frames / 25,
+						score: res.score,
+						tokens: res.tokens,
+						timings: res.timings,
+						peak,
+						rms: Math.sqrt(ss / a.length),
+						nonFinite: nan,
+						request: { ...req, lyrics: undefined }
+					};
+					results.songWav = btoa(bin);
+					log(JSON.stringify(res.timings));
+					status = 'done';
+					w.__wg.done = true;
+					return;
+				} finally {
+					client.terminate();
 				}
-				const wav = new Uint8Array(await encodeWav(a, 2, 48000, 'wav16').arrayBuffer());
-				let bin = '';
-				for (let i = 0; i < wav.length; i += 0x8000)
-					bin += String.fromCharCode(...wav.subarray(i, i + 0x8000));
-				results.song = {
-					ms: Math.round(performance.now() - t0),
-					frames: res.frames,
-					seconds: res.frames / 25,
-					score: res.score,
-					tokens: res.tokens,
-					timings: res.timings,
-					peak,
-					rms: Math.sqrt(ss / a.length),
-					nonFinite: nan,
-					request: { ...req, lyrics: undefined }
-				};
-				results.songWav = btoa(bin);
-				log(JSON.stringify(res.timings));
-				status = 'done';
-				w.__wg.done = true;
-				return;
 			}
 			const v = await import('../../../lib/engines/webgpu-gguf/validate');
 			const { WebGpuGgufBackend } = await import('../../../lib/engines/webgpu-gguf/engine');
-			const b = new WebGpuGgufBackend();
+			const bk = new WebGpuGgufBackend();
+			b = bk;
 			const info = await b.init();
+			// simulate a device with less workgroup memory: f16x32 attention, smaller GEMM/conv tiles
+			const wg = Number(q.get('wgmem') ?? 0);
+			if (wg > 0 && wg < b.gpu.wgMem) {
+				const { Backbone } = await import('../../../lib/engines/webgpu-gguf/model');
+				b.gpu.info.limits.maxComputeWorkgroupStorageSize = wg;
+				b.lm.dispose();
+				b.lm = new Backbone(b.gpu);
+				log(
+					`workgroup memory limited to ${wg} bytes, GEMM tile ${b.lm.gemmShape.BM}x${b.lm.gemmShape.BN}`
+				);
+			}
 			// force the paths other GPUs take: no subgroups (shared-memory reductions), f32 attention
 			if (q.get('subgroups') === '0') b.gpu.info.subgroups = false;
 			const flash = q.get('flash');
@@ -112,9 +145,23 @@
 				else if (r === 'vae') results.vae = await v.validateVAE(b, ref, log);
 				else if (r === 'rs')
 					for (const d of decoders) results[`rs-${d}`] = await v.validateRS(b, ref, d, log);
-				else if (r === 'kernels') results.kernels = await v.debugKernels(b, model, quant, log);
+				else if (r === 'rs128') {
+					// a device with a 128 MiB binding limit: smaller tiles, the same samples
+					await b.unloadVAE();
+					b.gpu.bindingLimit = 128 * 2 ** 20;
+					try {
+						for (const d of decoders) results[`rs128-${d}`] = await v.validateRS(b, ref, d, log);
+					} finally {
+						await b.unloadVAE();
+						b.gpu.bindingLimit = null;
+					}
+				} else if (r === 'kernels') results.kernels = await v.debugKernels(b, model, quant, log);
 				else if (r === 'formats') results.formats = await v.validateFormats(b, log);
-				else if (r === 'bench-gemm') results.benchGemm = await v.benchGemm(b, log);
+				else if (r === 'robust') {
+					// last: it destroys the device
+					results.robust = await v.validateRobust(bk, model, quant, log);
+					break;
+				} else if (r === 'bench-gemm') results.benchGemm = await v.benchGemm(b, log);
 				else if (r.startsWith('bench-gemv')) {
 					// bench-gemv-<unroll>-<lanes>
 					const { GEMV_TUNE } = await import('../../../lib/engines/webgpu-gguf/kernels');
@@ -154,11 +201,13 @@
 					await b.kvCopy(0, 2);
 					const sets = Int32Array.from([0, 1, 2]);
 					const tok = Int32Array.from([160000, 160000, 160000]);
-					results.profileDecode = await v.profileOnce(b, () =>
-						b.arForwardBatch(tok, sets, 151852, 32769)
+					results.profileDecode = await v.profileOnce(bk, () =>
+						bk.arForwardBatch(tok, sets, 151852, 32769)
 					);
 					b.kvTrim(0, 0);
-					results.profilePrefill = await v.profileOnce(b, () => b.arForward(0, ids, 151852, 32769));
+					results.profilePrefill = await v.profileOnce(bk, () =>
+						bk.arForward(0, ids, 151852, 32769)
+					);
 					log(JSON.stringify(results.profileDecode));
 					log(JSON.stringify(results.profilePrefill));
 				} else if (r === 'profile-nar') {
@@ -175,7 +224,7 @@
 					await b.loadNAR(model, quant);
 					const x = new Float32Array(T * 64).map((_, i) => Math.sin(i));
 					await b.narVelocity(x, T, prefix, 0, 0.5);
-					results.profileNAR = await v.profileOnce(b, () => b.narVelocity(x, T, prefix, 0, 0.5));
+					results.profileNAR = await v.profileOnce(bk, () => bk.narVelocity(x, T, prefix, 0, 0.5));
 					log(JSON.stringify(results.profileNAR));
 				} else if (r === 'unload') {
 					await b.unloadAR();
@@ -188,18 +237,25 @@
 				);
 			}
 			results.peakGpuMB = Math.round(b.gpu.peak / 2 ** 20);
-			await b.dispose();
 			status = 'done';
 		} catch (e) {
 			const msg = e instanceof Error ? `${e.message}\n${e.stack}` : String(e);
 			log(`ERROR: ${msg}`);
 			w.__wg.error = msg;
 			status = 'error';
+		} finally {
+			await b?.dispose().catch(() => {});
 		}
 		w.__wg.done = true;
 	});
 </script>
 
 <h1>webgpu-gguf validation</h1>
+{#if !local}
+	<p>
+		This developer page runs only when the app is served from this machine (localhost): it starts
+		model downloads and GPU work from its address.
+	</p>
+{/if}
 <p>Status: {status}</p>
 <pre>{lines.join('\n')}</pre>

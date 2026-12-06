@@ -93,7 +93,12 @@ class ChunkReader {
 		if (this.pos >= this.bufStart && have >= n) return;
 		const len = Math.min(Math.max(n, this.chunk), this.src.size - this.pos);
 		if (len < n) throw new Error('GGUF: unexpected end of file in the header');
-		this.buf = await this.src.read(this.pos, len);
+		const buf = await this.src.read(this.pos, len);
+		if (buf.byteLength !== len)
+			throw new Error(
+				`GGUF: short read of the header at ${this.pos} (${buf.byteLength} of ${len} bytes)`
+			);
+		this.buf = buf;
 		this.view = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
 		this.bufStart = this.pos;
 	}
@@ -215,7 +220,16 @@ export async function parseGGUF(src: ByteSource, keepArrays = false): Promise<GG
 		const v = await readValue(r, type, keepArrays || type !== 9);
 		metadata.set(key, v);
 	}
-	const alignment = Number(metadata.get('general.alignment') ?? 32);
+	const al = metadata.get('general.alignment') ?? 32;
+	const alignment = typeof al === 'bigint' ? Number(al) : al;
+	if (
+		typeof alignment !== 'number' ||
+		!Number.isInteger(alignment) ||
+		alignment < 1 ||
+		alignment > 1 << 20 ||
+		(alignment & (alignment - 1)) !== 0
+	)
+		throw new Error(`GGUF: general.alignment must be a power of two, not ${String(al)}`);
 	const infos: Omit<GGUFTensorInfo, 'offset'>[] = [];
 	const rel: number[] = [];
 	for (let i = 0; i < nTensors; i++) {

@@ -36,6 +36,8 @@ interface PendingDispatch {
 
 export class Gpu {
 	device!: GPUDevice;
+	/** Set by destroy(): every later call fails instead of touching a destroyed device. */
+	destroyed = false;
 	info!: GpuInfo;
 	private pipelines = new Map<string, GPUComputePipeline>();
 	private live = new Map<GPUBuffer, number>();
@@ -98,6 +100,11 @@ export class Gpu {
 	/** Lower the binding limit used for splitting weights (tests of the split path). */
 	bindingLimit: number | null = null;
 
+	/** Workgroup (shared) memory the device allows a kernel. */
+	get wgMem(): number {
+		return this.info.limits.maxComputeWorkgroupStorageSize;
+	}
+
 	get maxBinding(): number {
 		const m = Math.min(
 			this.info.limits.maxStorageBufferBindingSize,
@@ -107,6 +114,7 @@ export class Gpu {
 	}
 
 	buffer(size: number, label: string, usage = 0): GPUBuffer {
+		this.alive();
 		const sz = Math.max(16, Math.ceil(size / 16) * 16);
 		if (sz > this.info.limits.maxBufferSize)
 			throw new Error(`Buffer ${label} of ${sz} bytes exceeds maxBufferSize`);
@@ -130,7 +138,7 @@ export class Gpu {
 			this.live.delete(b);
 			this.serial.delete(b);
 		}
-		b.destroy();
+		if (!this.destroyed) b.destroy();
 	}
 
 	/** A point in the allocation order: freeSince(mark) releases what was created after it. */
@@ -140,6 +148,42 @@ export class Gpu {
 
 	freeSince(mark: number) {
 		for (const [b, n] of [...this.serial]) if (n >= mark) this.free(b);
+	}
+
+	/**
+	 * Run allocations inside validation and out-of-memory error scopes: a buffer the device could
+	 * not create fails here (and the caller can roll back) instead of at some later submit.
+	 */
+	async scoped<T>(what: string, fn: () => T): Promise<T> {
+		this.device.pushErrorScope('out-of-memory');
+		this.device.pushErrorScope('validation');
+		let r: T | undefined;
+		let failed: Error | null = null;
+		try {
+			r = fn();
+		} catch (e) {
+			failed = e instanceof Error ? e : new Error(`${what}: ${String(e)}`);
+		}
+		const v = await this.device.popErrorScope();
+		const o = await this.device.popErrorScope();
+		if (failed) throw failed;
+		const e = o ?? v;
+		if (e) throw new Error(`${what}: ${e.message}`);
+		return r as T;
+	}
+
+	/**
+	 * Drop everything queued but not submitted (after an error mid-pass): those dispatches may
+	 * reference buffers the error path frees, so they must never reach the queue.
+	 */
+	discard() {
+		this.pending = [];
+		this.encoder = null;
+		for (const b of this.transient) b.destroy();
+		this.transient = [];
+		this.pendingReads = [];
+		this.qlabels = [];
+		this.qn = 0;
 	}
 
 	resetPeak() {
@@ -356,19 +400,23 @@ export class Gpu {
 
 	/** Submit and read back `size` bytes of `src` at `offset`. */
 	async read(src: GPUBuffer, offset: number, size: number): Promise<ArrayBuffer> {
+		this.alive();
 		const rd = this.device.createBuffer({
 			size: Math.ceil(size / 4) * 4,
 			usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
 		});
-		this.flushDispatches();
-		this.enc().copyBufferToBuffer(src, offset, rd, 0, Math.ceil(size / 4) * 4);
-		this.submit();
-		await rd.mapAsync(GPUMapMode.READ);
-		this.check();
-		const out = rd.getMappedRange().slice(0, size);
-		rd.unmap();
-		rd.destroy();
-		return out;
+		try {
+			this.flushDispatches();
+			this.enc().copyBufferToBuffer(src, offset, rd, 0, Math.ceil(size / 4) * 4);
+			this.submit();
+			await rd.mapAsync(GPUMapMode.READ);
+			this.check();
+			const out = rd.getMappedRange().slice(0, size);
+			rd.unmap();
+			return out;
+		} finally {
+			rd.destroy();
+		}
 	}
 
 	async readF32(src: GPUBuffer, offsetFloats: number, count: number): Promise<Float32Array> {
@@ -390,9 +438,15 @@ export class Gpu {
 
 	/** Wait for the queue to drain (and surface a lost device). */
 	async sync() {
+		this.alive();
 		this.submit();
 		await this.device.queue.onSubmittedWorkDone();
 		this.check();
+	}
+
+	private alive() {
+		if (this.destroyed) throw new Error('The WebGPU engine was disposed.');
+		if (this.lost) throw new Error(`WebGPU device lost: ${this.lost}`);
 	}
 
 	private check() {
@@ -404,13 +458,25 @@ export class Gpu {
 		}
 	}
 
+	/** Release every buffer and the device. Safe on a lost device and when called twice. */
 	destroy() {
+		this.discard();
 		for (const b of this.live.keys()) b.destroy();
 		this.live.clear();
 		this.serial.clear();
 		this.bytes = 0;
+		this.pipelines.clear();
 		this.querySet?.destroy();
-		this.device?.destroy();
+		this.querySet = null;
+		this.profile = null;
+		this.resolves = [];
+		try {
+			this.device?.destroy();
+		} catch {
+			/* a lost device may refuse; nothing is left to release */
+		}
+		this.destroyed = true;
+		this.device = undefined as unknown as GPUDevice;
 	}
 }
 

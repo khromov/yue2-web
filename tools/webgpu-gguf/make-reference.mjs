@@ -3,7 +3,7 @@
 //
 //   node tools/webgpu-gguf/make-reference.mjs --bin <yue2.cpp build dir> --models ~/yue2-models \
 //        --out ~/yue2-models/_webgpu-gguf-ref [--rs-npz yue2_vae_rs_reference.npz]
-//        [--only lm,nar,vae,rs] [--model yue2-3b,ftw-4.6b] [--quant Q6_K,Q8_0]
+//        [--only lm,nar,vae,rs] [--model yue2-3b,ftw-4.6b] [--quant Q6_K,Q8_0] [--force]
 //
 // yue2.cpp (ServeurpersoCom/yue2.cpp @ e646d52, built with its tests: test-lm, test-nar, test-vae)
 // runs on fixed inputs drawn from a seeded generator; every input and output is raw little-endian
@@ -107,18 +107,27 @@ function lmCases(model, quant) {
 		151851,
 		...ints(12, 200, 151853, 184621)
 	];
-	const seqs = [IDS, IDS2, long];
+	// and one whose prefill crosses the engine's 2048-token chunk (the second chunk attends causally
+	// to the first: causal0 > 0)
+	const longer = [
+		151643,
+		...ints(13, 2000, 200, 150000),
+		151847,
+		151848,
+		151851,
+		...ints(14, 300, 151853, 184621)
+	];
+	const seqs = [IDS, IDS2, long, longer];
 	const name = `lm-${model}-${quant}`;
 	// One run per sequence: upstream test-lm gives every set the whole 24,576-row context
 	// (2.8 GiB a set for 28 layers), so three sets at once would not fit beside the model.
 	// Outputs: <name>-s<i>_prefill_0_logits.bin (all ids but the last), _decode_0_ (the last id).
 	seqs.forEach((s, i) => {
 		const pre = join(OUT, `${name}-s${i}`);
-		run(
-			'test-lm',
-			[gguf, pre, ...s.map(String)],
-			[`${pre}_prefill_0_logits.bin`, `${pre}_decode_0_logits.bin`]
-		);
+		const outs = [`${pre}_prefill_0_logits.bin`, `${pre}_decode_0_logits.bin`];
+		// dumps of a sequence already made are kept (pass --force to redo them)
+		if (args.force || !outs.every((f) => existsSync(f)))
+			run('test-lm', [gguf, pre, ...s.map(String)], outs);
 		save(`${name}_ids_${i}.i32`, Int32Array.from(s));
 	});
 	put('lm', { name, model, quant, seqs: seqs.length, vocab: 184704 });

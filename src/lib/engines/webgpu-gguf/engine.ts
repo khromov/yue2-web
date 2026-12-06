@@ -12,6 +12,7 @@ import { GGUF, GGUF_DECODERS, hfUrl, type HFFile } from '../../yue2/models';
 import { openSource } from '../../yue2/storage';
 import { parseGGUF, type ByteSource, type GGUFFile } from './gguf';
 import { Gpu } from './gpu';
+import { minWorkgroupBytes } from './kernels';
 import { Backbone, loadARWeights, loadNARWeights, readConfig, type LMConfig } from './model';
 import { VaeRunner, freeVae, loadVae } from './vae';
 import { WeightLoader } from './weights';
@@ -27,6 +28,8 @@ export interface EngineStats {
 	load?: { bytes: number; readMs: number; ms: number };
 }
 
+const isSet = (s: number, sets: number) => Number.isInteger(s) && s >= 0 && s < sets;
+
 export class WebGpuGgufBackend implements YuE2Backend {
 	readonly id = 'webgpu-gguf' as const;
 	gpu = new Gpu();
@@ -39,22 +42,54 @@ export class WebGpuGgufBackend implements YuE2Backend {
 	private layersHint = 0;
 	stats: EngineStats = {};
 
+	/** Latent frames per decoder tile (derived from the device's binding limit). */
+	get vaeCore(): number {
+		return this.vae?.core ?? 0;
+	}
+
+	/** True once the device is lost: the session disposes this backend and makes a new one. */
+	get lost(): boolean {
+		return !!this.gpu.lost;
+	}
+
 	async init(): Promise<DeviceInfo> {
 		if (!this.gpu.device) {
 			await this.gpu.init();
+			const need = minWorkgroupBytes(this.gpu.info.f16);
+			if (this.gpu.wgMem < need) {
+				const have = this.gpu.wgMem;
+				this.gpu.destroy();
+				throw new Error(
+					`This GPU gives a compute kernel ${have} bytes of shared (workgroup) memory; the WebGPU engine needs at least ${need}. Try the ONNX engine or another browser or GPU.`
+				);
+			}
 			this.lm = new Backbone(this.gpu);
 		}
 		const i = this.gpu.info;
 		return { adapter: i.adapter, features: i.features, limits: i.limits };
 	}
 
-	private async open(file: HFFile, onProgress?: ProgressFn): Promise<Opened> {
+	/**
+	 * Run a call that queues GPU work; if it fails, drop whatever it queued but did not submit
+	 * (those dispatches may reference buffers the error path frees).
+	 */
+	private async guard<T>(f: () => Promise<T>): Promise<T> {
+		try {
+			return await f();
+		} catch (e) {
+			if (!this.gpu.destroyed) this.gpu.discard();
+			throw e;
+		}
+	}
+
+	private async open(file: HFFile, onProgress?: ProgressFn, signal?: AbortSignal): Promise<Opened> {
 		const url = hfUrl(file);
 		let o = this.opened.get(url);
 		if (o) return o;
 		const name = file.path.split('/').pop()!;
 		const src = await openSource(url, {
 			size: file.size,
+			signal,
 			onProgress: (loaded, total) => onProgress?.({ label: `Downloading ${name}`, loaded, total })
 		});
 		const gguf = await parseGGUF(src);
@@ -69,14 +104,18 @@ export class WebGpuGgufBackend implements YuE2Backend {
 	}
 
 	private ggufFile(model: ModelFamily, weights: string): HFFile {
-		const f = (GGUF[model] as Record<string, HFFile>)[weights];
+		const f = (GGUF[model] as Record<string, HFFile> | undefined)?.[weights];
 		if (!f) throw new Error(`No GGUF ${weights} for ${model}`);
 		return f;
 	}
 
-	private loader(o: Opened, label: string, onProgress?: ProgressFn) {
-		return new WeightLoader(this.gpu, o.src, o.gguf, (loaded, total) =>
-			onProgress?.({ label, loaded, total })
+	private loader(o: Opened, label: string, onProgress?: ProgressFn, signal?: AbortSignal) {
+		return new WeightLoader(
+			this.gpu,
+			o.src,
+			o.gguf,
+			(loaded, total) => onProgress?.({ label, loaded, total }),
+			signal
 		);
 	}
 
@@ -87,25 +126,36 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		this.layersHint = cfg.layers;
 	}
 
-	async loadAR(model: ModelFamily, weights: string, onProgress?: ProgressFn) {
-		const key = `${model}/${weights}`;
-		if (this.lm.ar && this.arKey === key) return;
-		await this.unloadAR();
-		const o = await this.open(this.ggufFile(model, weights), onProgress);
-		const cfg = readConfig(o.gguf);
-		this.setConfig(cfg);
-		const t0 = performance.now();
-		const ld = this.loader(o, `Uploading the music tower (${o.file.path})`, onProgress);
+	/**
+	 * Upload weights with `load`; a failure (read error, abort, out of memory, a validation error
+	 * surfaced by the final sync) frees everything allocated since the start and rethrows.
+	 */
+	private async upload<T>(ld: WeightLoader, load: () => Promise<T>): Promise<T> {
 		const mark = this.gpu.mark();
 		try {
-			this.lm.ar = await loadARWeights(ld, cfg);
+			const r = await load();
+			await this.gpu.sync();
+			return r;
 		} catch (e) {
-			this.gpu.freeSince(mark); // a failed load leaves nothing behind
+			this.gpu.discard();
+			this.gpu.freeSince(mark);
 			throw e;
 		} finally {
 			ld.dispose();
 		}
-		await this.gpu.sync();
+	}
+
+	async loadAR(model: ModelFamily, weights: string, onProgress?: ProgressFn, signal?: AbortSignal) {
+		signal?.throwIfAborted();
+		const key = `${model}/${weights}`;
+		if (this.lm.ar && this.arKey === key) return;
+		await this.unloadAR();
+		const o = await this.open(this.ggufFile(model, weights), onProgress, signal);
+		const cfg = readConfig(o.gguf);
+		this.setConfig(cfg);
+		const t0 = performance.now();
+		const ld = this.loader(o, `Uploading the music tower (${o.file.path})`, onProgress, signal);
+		this.lm.ar = await this.upload(ld, () => loadARWeights(ld, cfg));
 		this.stats.load = { bytes: ld.done, readMs: ld.readMs, ms: performance.now() - t0 };
 		this.arKey = key;
 	}
@@ -115,25 +165,22 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		this.arKey = '';
 	}
 
-	async loadNAR(model: ModelFamily, weights: string, onProgress?: ProgressFn) {
+	async loadNAR(
+		model: ModelFamily,
+		weights: string,
+		onProgress?: ProgressFn,
+		signal?: AbortSignal
+	) {
+		signal?.throwIfAborted();
 		const key = `${model}/${weights}`;
 		if (this.lm.nar && this.narKey === key) return;
 		await this.unloadNAR();
-		const o = await this.open(this.ggufFile(model, weights), onProgress);
+		const o = await this.open(this.ggufFile(model, weights), onProgress, signal);
 		const cfg = readConfig(o.gguf);
 		this.setConfig(cfg);
 		const t0 = performance.now();
-		const ld = this.loader(o, `Uploading the sound tower (${o.file.path})`, onProgress);
-		const mark = this.gpu.mark();
-		try {
-			this.lm.nar = await loadNARWeights(ld, cfg);
-		} catch (e) {
-			this.gpu.freeSince(mark);
-			throw e;
-		} finally {
-			ld.dispose();
-		}
-		await this.gpu.sync();
+		const ld = this.loader(o, `Uploading the sound tower (${o.file.path})`, onProgress, signal);
+		this.lm.nar = await this.upload(ld, () => loadNARWeights(ld, cfg));
 		this.stats.load = { bytes: ld.done, readMs: ld.readMs, ms: performance.now() - t0 };
 		this.narKey = key;
 	}
@@ -143,29 +190,22 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		this.narKey = '';
 	}
 
-	async loadVAE(decoder: DecoderId, onProgress?: ProgressFn) {
+	async loadVAE(decoder: DecoderId, onProgress?: ProgressFn, signal?: AbortSignal) {
+		signal?.throwIfAborted();
 		if (this.vae && this.vaeId === decoder) return;
 		await this.unloadVAE();
-		const o = await this.open(GGUF_DECODERS[decoder], onProgress);
+		const file = GGUF_DECODERS[decoder] as HFFile | undefined;
+		if (!file) throw new Error(`No decoder ${decoder}`);
+		const o = await this.open(file, onProgress, signal);
 		const t0 = performance.now();
-		const ld = this.loader(
-			o,
-			`Uploading the decoder (${o.file.path.split('/').pop()})`,
-			onProgress
+		const label = `Uploading the decoder (${o.file.path.split('/').pop()})`;
+		const ld = this.loader(o, label, onProgress, signal);
+		// the runner sizes its tiles from the device limits and refuses a device too small for them
+		this.vae = await this.upload(
+			ld,
+			async () => new VaeRunner(this.gpu, await loadVae(ld, o.gguf))
 		);
-		const mark = this.gpu.mark();
-		let w;
-		try {
-			w = await loadVae(ld, o.gguf);
-		} catch (e) {
-			this.gpu.freeSince(mark);
-			throw e;
-		} finally {
-			ld.dispose();
-		}
-		await this.gpu.sync();
 		this.stats.load = { bytes: ld.done, readMs: ld.readMs, ms: performance.now() - t0 };
-		this.vae = new VaeRunner(this.gpu, w);
 		this.vaeId = decoder;
 	}
 
@@ -181,9 +221,11 @@ export class WebGpuGgufBackend implements YuE2Backend {
 	// ---------------------------------------------------------------- KV cache
 
 	async kvConfigure(sets: number, rows: number) {
-		if (sets < 1 || rows < 1) throw new Error('kvConfigure: sets and rows must be positive');
-		this.lm.kv.configure(sets, rows, this.lm.kv.allocated ? 0 : this.layersHint);
-		await this.gpu.sync();
+		if (!(Number.isInteger(sets) && sets >= 1 && Number.isInteger(rows) && rows >= 1))
+			throw new Error(`kvConfigure: invalid shape ${sets} sets x ${rows} rows`);
+		await this.guard(() =>
+			this.lm.kv.configure(sets, rows, this.lm.kv.allocated ? 0 : this.layersHint)
+		);
 	}
 
 	kvLength(set: number): number {
@@ -192,16 +234,18 @@ export class WebGpuGgufBackend implements YuE2Backend {
 
 	kvTrim(set: number, len: number) {
 		const kv = this.lm.kv;
-		if (set >= kv.sets) throw new Error(`kvTrim: no set ${set}`);
-		kv.lens[set] = Math.max(0, Math.min(kv.lens[set], len));
+		if (!isSet(set, kv.sets))
+			throw new Error(`kvTrim: no KV set ${set} (the cache has ${kv.sets})`);
+		if (!(Number.isInteger(len) && len >= 0)) throw new Error(`kvTrim: invalid length ${len}`);
+		kv.lens[set] = Math.min(kv.lens[set], len);
 	}
 
 	async kvCopy(src: number, dst: number) {
 		const kv = this.lm.kv;
-		if (src >= kv.sets || dst >= kv.sets)
-			throw new Error(`kvCopy: sets ${src} -> ${dst} out of range`);
+		if (!isSet(src, kv.sets) || !isSet(dst, kv.sets))
+			throw new Error(`kvCopy: sets ${src} -> ${dst} out of range (the cache has ${kv.sets})`);
 		if (src === dst) return;
-		if (kv.allocated) kv.copySet(src, dst);
+		if (kv.allocated) await this.guard(() => kv.copySet(src, dst));
 		else kv.lens[dst] = kv.lens[src];
 	}
 
@@ -212,37 +256,67 @@ export class WebGpuGgufBackend implements YuE2Backend {
 
 	// ---------------------------------------------------------------- forward passes
 
+	private checkRows(row0: number, rows: number) {
+		const V = this.lm.cfg?.vocab ?? 0;
+		if (!(
+			Number.isInteger(row0) &&
+			Number.isInteger(rows) &&
+			row0 >= 0 &&
+			rows >= 1 &&
+			row0 + rows <= V
+		))
+			throw new Error(`Logit rows [${row0}, ${row0 + rows}) are outside the vocabulary of ${V}`);
+	}
+
 	async arForward(set: number, tokens: Int32Array, row0: number, rows: number) {
 		if (!this.lm.ar) throw new Error('arForward: the music tower is not loaded');
-		if (set >= this.lm.kv.sets) throw new Error(`arForward: no KV set ${set}`);
+		if (!isSet(set, this.lm.kv.sets))
+			throw new Error(`arForward: no KV set ${set} (the cache has ${this.lm.kv.sets})`);
 		if (!tokens.length) throw new Error('arForward: no tokens');
-		return this.lm.prefill(set, tokens, row0, rows);
+		this.checkRows(row0, rows);
+		return this.guard(() => this.lm.prefill(set, tokens, row0, rows));
 	}
 
 	async arForwardBatch(tokens: Int32Array, sets: Int32Array, row0: number, rows: number) {
 		if (!this.lm.ar) throw new Error('arForwardBatch: the music tower is not loaded');
-		return this.lm.decode(tokens, sets, row0, rows);
+		this.checkRows(row0, rows);
+		return this.guard(() => this.lm.decode(tokens, sets, row0, rows));
 	}
 
 	async narVelocity(x: Float32Array, T: number, arLen: number, set: number, t: number) {
 		if (!this.lm.nar) throw new Error('narVelocity: the sound tower is not loaded');
-		return this.lm.narVelocity(x, T, arLen, set, t);
+		if (!(Number.isInteger(T) && T >= 1) || x.length < T * 64)
+			throw new Error(`narVelocity: ${x.length} values cannot hold ${T} frames of 64`);
+		if (!(Number.isInteger(arLen) && arLen >= 1))
+			throw new Error(`narVelocity: invalid prefix ${arLen}`);
+		if (!isSet(set, this.lm.kv.sets)) throw new Error(`narVelocity: no KV set ${set}`);
+		if (!Number.isFinite(t)) throw new Error(`narVelocity: invalid time ${t}`);
+		return this.guard(() => this.lm.narVelocity(x, T, arLen, set, t));
 	}
 
 	async vaeDecode(
 		latents: Float32Array,
 		T: number,
-		onProgress?: (done: number, total: number) => void
+		onProgress?: (done: number, total: number) => void,
+		signal?: AbortSignal
 	) {
 		if (!this.vae) throw new Error('vaeDecode: no decoder loaded');
-		return this.vae.decode(latents, T, onProgress);
+		const vae = this.vae;
+		return this.guard(() => vae.decode(latents, T, onProgress, signal));
 	}
 
+	/** Release everything, device included. Safe on a lost device and when called again. */
 	async dispose() {
-		await this.unloadVAE();
-		this.lm?.dispose();
-		this.gpu.destroy();
-		this.opened.clear();
+		if (this.gpu.destroyed) return;
+		try {
+			if (this.lm) {
+				await this.unloadVAE();
+				this.lm.dispose();
+			}
+		} finally {
+			this.gpu.destroy();
+			this.opened.clear();
+		}
 	}
 }
 

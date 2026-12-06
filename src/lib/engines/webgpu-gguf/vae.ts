@@ -9,7 +9,7 @@
 
 import type { GGUFFile } from './gguf';
 import { Gpu, p } from './gpu';
-import { CONV_BM, CONV_BN, CONV_GEMM } from './kernels';
+import { CONV_SHAPE, CONV_SMALL, convKernel, gemmBytes, type GemmShape } from './kernels';
 import type { WeightLoader } from './weights';
 
 interface Conv {
@@ -91,6 +91,10 @@ export async function loadVae(
 	const names = [...f.tensors.keys()].filter((n) => n.startsWith('decoder.'));
 	ld.plan(names);
 	const up = (data: Float32Array, label: string) => {
+		if (data.byteLength > gpu.maxBinding)
+			throw new Error(
+				`The decoder weight ${label} (${(data.byteLength / 2 ** 20).toFixed(0)} MiB) exceeds this GPU's buffer binding limit of ${(gpu.maxBinding / 2 ** 20).toFixed(0)} MiB.`
+			);
 		const b = gpu.buffer(data.byteLength, label);
 		gpu.write(b, 0, data);
 		return b;
@@ -203,21 +207,41 @@ export function freeVae(gpu: Gpu, v: VaeWeights) {
 
 export const HOP = 1920;
 
+/** Most latent frames a tile keeps (its core); smaller when the GPU's buffers are smaller. */
+const MAX_CORE = 512;
+const MIN_CORE = 16;
+
 export class VaeRunner {
 	gpu: Gpu;
 	w: VaeWeights;
 	private bufs: GPUBuffer[] = [];
 	private cap = 0;
 	private dummy: GPUBuffer;
-	core = 512;
+	private shape: GemmShape;
+	private code: string;
+	/**
+	 * Latent frames each tile keeps. A tile of core + 2 * halo frames must fit the binding limit
+	 * (about 480 KiB per frame: 1920 samples x 64 channels in f32). The output does not depend on
+	 * it: every kept sample sees its whole receptive field inside the halo.
+	 */
+	core: number;
 
 	constructor(gpu: Gpu, w: VaeWeights) {
 		this.gpu = gpu;
 		this.w = w;
+		const perFrame = this.maxActivation(1) * 4;
+		const frames = Math.floor(gpu.maxBinding / perFrame);
+		this.core = Math.min(MAX_CORE, frames - 2 * w.halo);
+		if (this.core < MIN_CORE)
+			throw new Error(
+				`This GPU's buffer binding limit (${(gpu.maxBinding / 2 ** 20).toFixed(0)} MiB) is too small for the decoder: a tile of ${MIN_CORE} + 2 x ${w.halo} latent frames needs ${(((MIN_CORE + 2 * w.halo) * perFrame) / 2 ** 20).toFixed(0)} MiB.`
+			);
+		this.shape = gpu.wgMem >= gemmBytes(CONV_SHAPE) ? CONV_SHAPE : CONV_SMALL;
+		this.code = convKernel(this.shape);
 		this.dummy = gpu.buffer(256, 'vae.dummy');
 	}
 
-	/** Largest activation (floats) of a T-frame tile. */
+	/** Largest activation (floats) of a T-frame tile (linear in T). */
 	private maxActivation(T: number) {
 		let t = T;
 		let m = T * this.w.conv1.N;
@@ -228,21 +252,27 @@ export class VaeRunner {
 		return Math.max(m, t * 2);
 	}
 
-	private ensure(floats: number) {
+	/** Grow the two activation buffers; the old ones stay in place until the new ones exist. */
+	private async ensure(floats: number) {
 		if (this.cap >= floats) return;
-		this.bufs.forEach((b) => this.gpu.free(b));
 		const bytes = floats * 4;
 		if (bytes > this.gpu.maxBinding)
 			throw new Error(`VAE tile too large for this GPU (${(bytes / 2 ** 20).toFixed(0)} MiB)`);
-		this.bufs = [
-			this.gpu.buffer(bytes, 'vae.a'),
-			this.gpu.buffer(bytes, 'vae.b'),
-			this.gpu.buffer(64 * 1024 * 4, 'vae.in')
-		];
+		const fresh: GPUBuffer[] = [];
+		try {
+			await this.gpu.scoped('Allocating the decoder tiles', () => {
+				fresh.push(this.gpu.buffer(bytes, 'vae.a'), this.gpu.buffer(bytes, 'vae.b'));
+			});
+		} catch (e) {
+			fresh.forEach((b) => this.gpu.free(b));
+			throw e;
+		}
+		this.bufs.forEach((b) => this.gpu.free(b));
+		this.bufs = fresh;
 		this.cap = floats;
 	}
 
-	/** Y[(o*oa+ob), :] (+)= conv over X; see CONV_GEMM. */
+	/** Y[(o*oa+ob), :] (+)= conv over X; see convKernel. */
 	private convGemm(
 		w: GPUBuffer,
 		bias: GPUBuffer | null,
@@ -279,10 +309,10 @@ export class VaeRunner {
 			flags
 		);
 		this.gpu.dispatch(
-			CONV_GEMM,
+			this.code,
 			[w, x, y, bias ?? this.dummy, snake?.a ?? this.dummy, snake?.ib ?? this.dummy],
 			params,
-			[Math.ceil(a.N / CONV_BN), Math.ceil(a.M / CONV_BM)],
+			[Math.ceil(a.N / this.shape.BN), Math.ceil(a.M / this.shape.BM)],
 			'conv'
 		);
 	}
@@ -336,23 +366,29 @@ export class VaeRunner {
 	}
 
 	/** Decode one window of latents [T, 64] -> interleaved stereo [T*1920, 2] in a GPU buffer. */
-	private window(lat: Float32Array, T: number): GPUBuffer {
-		this.ensure(Math.max(this.maxActivation(T), T * 64));
+	private async window(lat: Float32Array, T: number): Promise<GPUBuffer> {
+		await this.ensure(Math.max(this.maxActivation(T), T * 64));
 		let [a, b] = this.bufs;
 		const inp = this.gpu.buffer(T * 64 * 4, 'vae.lat');
-		this.gpu.write(inp, 0, lat);
-		this.conv(this.w.conv1, inp, a, T, null);
-		let t = T;
-		for (const u of this.w.pre) this.unit(u, a, b, t);
-		for (const blk of this.w.blocks) {
-			t = this.convT(blk.convT, a, b, t, blk.snake);
-			[a, b] = [b, a];
-			for (const u of blk.units) this.unit(u, a, b, t);
+		try {
+			this.gpu.write(inp, 0, lat);
+			this.conv(this.w.conv1, inp, a, T, null);
+			let t = T;
+			for (const u of this.w.pre) this.unit(u, a, b, t);
+			for (const blk of this.w.blocks) {
+				t = this.convT(blk.convT, a, b, t, blk.snake);
+				[a, b] = [b, a];
+				for (const u of blk.units) this.unit(u, a, b, t);
+				this.gpu.submit();
+			}
+			this.conv(this.w.conv2, a, b, t, this.w.snake);
 			this.gpu.submit();
+		} catch (e) {
+			this.gpu.discard();
+			throw e;
+		} finally {
+			this.gpu.free(inp); // submitted work keeps it alive until it completes
 		}
-		this.conv(this.w.conv2, a, b, t, this.w.snake);
-		this.gpu.submit();
-		this.gpu.free(inp);
 		return b;
 	}
 
@@ -363,8 +399,11 @@ export class VaeRunner {
 	async decode(
 		latents: Float32Array,
 		T: number,
-		onProgress?: (done: number, total: number) => void
+		onProgress?: (done: number, total: number) => void,
+		signal?: AbortSignal
 	) {
+		if (!(Number.isInteger(T) && T >= 1) || latents.length < T * 64)
+			throw new Error(`vaeDecode: ${latents.length} values cannot hold ${T} frames of 64`);
 		const total = T * HOP;
 		const out = new Float32Array(2 * total);
 		const core = this.core;
@@ -376,7 +415,8 @@ export class VaeRunner {
 			const left = Math.max(0, start - halo);
 			const right = Math.min(T, end + halo);
 			const n = right - left;
-			const y = this.window(latents.subarray(left * 64, right * 64), n);
+			signal?.throwIfAborted();
+			const y = await this.window(latents.subarray(left * 64, right * 64), n);
 			const crop = (start - left) * HOP;
 			const len = (end - start) * HOP;
 			const inter = await this.gpu.readF32(y, crop * 2, len * 2);
