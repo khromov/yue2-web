@@ -41,5 +41,11 @@ export default defineConfig(
 			// Backends implement an async interface; many methods legitimately complete synchronously.
 			'@typescript-eslint/require-await': 'off'
 		}
+	},
+	{
+		// Scripts under tools/ (Node, Playwright) are outside the TypeScript project: lint them
+		// without type information
+		files: ['tools/**/*.mjs', 'tools/**/*.ts'],
+		extends: [ts.configs.disableTypeChecked]
 	}
 );

@@ -1,0 +1,26 @@
+[project]
+name = "yue2-onnx-export"
+version = "0.1.0"
+description = "Export YuE2 (m-a-p/YuE2-3B, goldhub/YuE2-RS-FTW-4.6B) and its decoders to ONNX for onnxruntime-web (WebGPU)"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "numpy>=2.1",
+    "onnx>=1.19",
+    "onnxruntime>=1.23",
+    "safetensors>=0.5",
+    "ml-dtypes>=0.5",
+    "huggingface-hub>=0.36.2",
+    "requests>=2.34.2",
+]
+
+[dependency-groups]
+# The PyTorch references (modeling_yue2.py, modeling_vae.py, yue2_vae_rs.py), for validation only
+reference = [
+    "torch>=2.6",
+    "transformers>=4.57,<5",
+    "einops",
+]
+
+[tool.uv]
+default-groups = ["reference"]
+package = false

@@ -36,3 +36,7 @@ test-results
 
 # Claude Code (agent worktrees)
 /.claude/
+
+# Python environments of tools/ (uv)
+.venv/
+__pycache__/
