@@ -5,7 +5,7 @@
 	import { app, engineReady } from './app.svelte';
 	import { formatBytes } from './format';
 
-	let { onStorage }: { onStorage: () => void } = $props();
+	let { onStorage, index = '02' }: { onStorage: () => void; index?: string } = $props();
 
 	const engines = $derived(visibleEngines(app.showMock));
 	const engine = $derived(ENGINES[app.selection.engine]);
@@ -26,6 +26,22 @@
 </script>
 
 <section class="panel models" aria-label="Model">
+	<div class="mod-head">
+		<span class="idx">{index}</span>
+		<h2>Rig</h2>
+		<button type="button" class="ghost small" onclick={onStorage}>
+			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+				<path
+					d="M2.5 4.5c0-1.1 2.46-2 5.5-2s5.5.9 5.5 2-2.46 2-5.5 2-5.5-.9-5.5-2Zm0 0v7c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2v-7M2.5 8c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.4"
+				/>
+			</svg>
+			Storage…
+		</button>
+	</div>
+
 	<div class="cards" role="radiogroup" aria-label="Model">
 		{#each Object.values(MODELS) as m (m.id)}
 			{@const available = !!engine.models[m.id]?.length}
@@ -39,7 +55,11 @@
 				onclick={() => pickModel(m.id)}
 			>
 				<span class="name">{m.label}</span>
-				<span class="meta">{m.params} · {m.layers} layers · {m.license}</span>
+				<span class="card-top">
+					<span class="led" class:on={app.selection.model === m.id} aria-hidden="true"></span>
+					<span class="params">{m.params}</span>
+				</span>
+				<span class="meta mono">{m.layers} layers · {m.license}</span>
 				<span class="desc">{m.description}</span>
 			</button>
 		{/each}
@@ -60,6 +80,7 @@
 						title={ready ? e.description : `${e.description} (not available yet)`}
 						onclick={() => pickEngine(e.id)}
 					>
+						<span class="led" class:on={app.selection.engine === e.id} aria-hidden="true"></span>
 						{e.label}
 						{#if !ready}<span class="soon">soon</span>{/if}
 					</button>
@@ -83,100 +104,141 @@
 			</select>
 		</div>
 	</div>
-	{#if notes}<p class="notes faint">{notes}</p>{/if}
-	<div class="row foot">
-		<span class="faint">
-			First run downloads about <strong class="muted">{formatBytes(download)}</strong>, cached in
-			your browser afterwards.
+	{#if notes}<p class="hint notes">{notes}</p>{/if}
+	<div class="foot">
+		<span class="dl">
+			<span class="size">{formatBytes(download)}</span>
+			<span class="faint">first-run download, cached in your browser afterwards</span>
 		</span>
-		<button type="button" class="ghost small" onclick={onStorage}>Storage…</button>
 	</div>
 </section>
 
 <style>
 	.models {
 		display: grid;
-		gap: 14px;
+		gap: 16px;
 	}
 	.cards {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
-		gap: 10px;
+		gap: 12px;
 	}
 	.card {
+		position: relative;
 		text-align: left;
 		display: grid;
-		gap: 3px;
-		padding: 12px 14px;
+		align-content: start;
+		gap: 4px;
+		padding: 14px 16px 16px;
+		border-radius: var(--radius-m);
 		background: var(--bg-2);
-		border: 1px solid var(--line-2);
+		border: 1px solid var(--line);
+		box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.35);
+		font-weight: 400;
 	}
-	.card.selected {
-		border-color: var(--accent);
-		background: linear-gradient(180deg, rgba(255, 138, 91, 0.09), rgba(255, 138, 91, 0.02));
+	.card:hover:not(:disabled) {
+		background: #121216;
+		border-color: var(--line-2);
+	}
+	.card.selected,
+	.card.selected:hover:not(:disabled) {
+		border-color: var(--signal-line);
+		background:
+			radial-gradient(120% 90% at 100% 0%, rgba(214, 255, 60, 0.1), transparent 60%), #121216;
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.04),
+			0 0 0 1px rgba(214, 255, 60, 0.12);
+	}
+	.card-top {
+		order: -1;
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		margin-bottom: 6px;
+	}
+	.params {
+		font-family: var(--display);
+		font-weight: 800;
+		font-size: 1.7rem;
+		line-height: 1;
+		letter-spacing: -0.04em;
+		color: var(--faint);
+		transition: color 0.2s;
+	}
+	.selected .params {
+		color: var(--signal);
 	}
 	.name {
-		font-weight: 700;
+		font-weight: 650;
+		font-size: 0.95rem;
 	}
 	.meta {
-		font-size: 0.75rem;
-		color: var(--accent-2);
-		font-weight: 600;
+		font-size: 0.7rem;
+		color: var(--muted);
+		letter-spacing: 0.02em;
 	}
 	.desc {
+		margin-top: 4px;
 		font-size: 0.8rem;
-		color: var(--muted);
-		font-weight: 400;
+		line-height: 1.45;
+		color: var(--faint);
 	}
 	.settings {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
-		gap: 12px;
+		gap: 14px;
 		align-items: end;
 	}
 	.engine {
 		grid-column: 1 / -1;
 	}
-	.notes {
-		margin: -6px 0 0;
-		font-size: 0.78rem;
-	}
-	.segmented {
-		display: flex;
-		background: var(--bg-2);
-		border: 1px solid var(--line-2);
-		border-radius: var(--radius-s);
-		padding: 3px;
-		gap: 3px;
-	}
-	.segmented button {
-		flex: 1;
-		border: none;
-		background: transparent;
-		padding: 6px 8px;
-		font-size: 0.85rem;
-		color: var(--muted);
-		white-space: nowrap;
-	}
-	.segmented button.on {
-		background: var(--panel-2);
-		color: var(--text);
-		box-shadow: inset 0 0 0 1px var(--line-2);
+	.segmented .led {
+		width: 6px;
+		height: 6px;
 	}
 	.soon {
-		font-size: 0.68rem;
+		font-family: var(--mono);
+		font-size: 0.62rem;
 		color: var(--faint);
-		margin-left: 4px;
 		text-transform: uppercase;
+		letter-spacing: 0.08em;
+	}
+	.notes {
+		margin-top: -8px;
 	}
 	.foot {
+		display: flex;
 		justify-content: space-between;
-		font-size: 0.82rem;
+		align-items: center;
+		gap: 10px;
+		padding-top: 14px;
+		border-top: 1px solid var(--line);
+	}
+	.dl {
+		display: flex;
+		align-items: baseline;
+		gap: 10px;
+		flex-wrap: wrap;
+		font-size: 0.8rem;
+	}
+	.size {
+		font-family: var(--display);
+		font-weight: 700;
+		font-size: 1.15rem;
+		letter-spacing: -0.02em;
+		color: var(--text);
 	}
 	@media (max-width: 720px) {
 		.cards,
 		.settings {
 			grid-template-columns: 1fr;
+		}
+		.segmented {
+			flex-direction: column;
+		}
+		.segmented button {
+			justify-content: flex-start;
+			padding: 9px 12px;
 		}
 	}
 </style>

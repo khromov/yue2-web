@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { app, type StageState } from './app.svelte';
+	import Bars from './Bars.svelte';
 	import { formatBytes, formatDuration } from './format';
 
 	let now = $state(performance.now());
@@ -10,8 +11,38 @@
 	});
 
 	const run = $derived(app.run);
-	const elapsed = $derived(run ? ((run.finished ? now : now) - run.startedAt) / 1000 : 0);
+	const elapsed = $derived(run ? (now - run.startedAt) / 1000 : 0);
 	let showLog = $state(false);
+	let panel: HTMLElement | undefined = $state();
+
+	const active = $derived(run?.stages.find((s) => s.status === 'active'));
+	const activeIndex = $derived(run && active ? run.stages.indexOf(active) : -1);
+	const failed = $derived(!!run?.error && run.error !== 'Cancelled.');
+	const phase = $derived(
+		!run ? 'idle' : !run.finished ? 'live' : run.error ? (failed ? 'error' : 'stopped') : 'done'
+	);
+	/** Rough share of the run behind us: finished stages plus the active one's own progress. */
+	const progress = $derived.by(() => {
+		if (!run) return 0;
+		if (run.finished && !run.error) return 1;
+		let p = 0;
+		for (const s of run.stages)
+			p += s.status === 'done' ? 1 : s.status === 'active' ? pct(s) / 100 : 0;
+		return p / Math.max(1, run.stages.length);
+	});
+
+	// On a single column the stage sits below the form: bring it into view when a song starts
+	let lastStart = 0;
+	$effect(() => {
+		const r = run;
+		if (!r || !panel || r.startedAt === lastStart) return;
+		lastStart = r.startedAt;
+		if (r.kind !== 'generate' || !matchMedia('(max-width: 1023px)').matches) return;
+		const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+		requestAnimationFrame(() =>
+			panel?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+		);
+	});
 
 	function pct(s: StageState): number {
 		if (s.status === 'done') return 100;
@@ -44,143 +75,370 @@
 </script>
 
 {#if run}
-	<section class="panel runpanel" aria-live="polite" aria-label="Progress">
-		<div class="row head">
-			<h2>
-				{#if !run.finished}
-					{run.kind === 'plan' ? 'Writing the score' : 'Making the song'}…
-				{:else if run.error}
-					{run.error === 'Cancelled.' ? 'Stopped' : 'Something went wrong'}
-				{:else}
-					Done
-				{/if}
-			</h2>
-			<span class="mono faint">{formatDuration(elapsed)}</span>
+	<section
+		bind:this={panel}
+		class="runpanel {phase}"
+		aria-label="Progress"
+		aria-busy={!run.finished}
+	>
+		<div class="top">
+			<span class="status mono">
+				<span
+					class="led"
+					class:on={phase === 'live' || phase === 'done'}
+					class:pulse={phase === 'live'}
+					class:bad={phase === 'error'}
+				></span>
+				{#if phase === 'live'}{run.kind === 'plan'
+						? 'Composing'
+						: 'Rendering'}{:else if phase === 'done'}Ready{:else if phase === 'error'}Error{:else}Stopped{/if}
+			</span>
 			{#if !run.finished}
 				<button type="button" class="small danger" onclick={() => app.cancel()}>Cancel</button>
 			{/if}
 		</div>
 
-		{#if run.error && run.error !== 'Cancelled.'}
-			<div class="notice error">{run.error}</div>
+		<div class="hero">
+			<div class="what" aria-live="polite">
+				<h2>
+					{#if !run.finished}
+						{run.kind === 'plan' ? 'Writing the score' : 'Making the song'}…
+					{:else if run.error}
+						{run.error === 'Cancelled.' ? 'Stopped' : 'Something went wrong'}
+					{:else}
+						Done
+					{/if}
+				</h2>
+				<p class="now-stage">
+					{#if active}
+						<span class="mono step">{activeIndex + 1}/{run.stages.length}</span>
+						{active.label}
+					{:else if phase === 'done'}
+						{run.kind === 'plan' ? 'The score is ready to edit.' : 'Your take is below.'}
+					{:else}
+						&nbsp;
+					{/if}
+				</p>
+			</div>
+			<div class="clock" role="timer" aria-label="Elapsed">
+				<span class="lcd">{formatDuration(elapsed)}</span>
+			</div>
+		</div>
+
+		<div class="viz">
+			<Bars
+				count={72}
+				{progress}
+				live={phase === 'live'}
+				seed={run.kind === 'plan' ? 3 : 11}
+				tone={phase === 'error' ? 'error' : 'signal'}
+			/>
+		</div>
+
+		{#if failed}
+			<div class="notice error"><span class="led bad"></span><span>{run.error}</span></div>
 		{/if}
 
-		<ol class="stages">
-			{#each run.stages as s (s.stage)}
-				<li class={s.status}>
-					<span class="dot" aria-hidden="true"></span>
-					<div class="body">
-						<div class="row line">
-							<span class="name">{s.label}</span>
-							<span class="detail mono">{detail(s)}</span>
-						</div>
-						{#if s.status === 'active'}
-							{#if s.detail && s.detail !== s.label}<div class="sub faint">{s.detail}</div>{/if}
-							<div class="bar" class:indeterminate={s.total === 0}>
-								<span style:width="{pct(s)}%"></span>
+		{#snippet chain()}
+			<ol class="stages">
+				{#each run!.stages as s (s.stage)}
+					<li class={s.status}>
+						<span class="node" aria-hidden="true"></span>
+						<div class="body">
+							<div class="line">
+								<span class="name">{s.label}</span>
+								<span class="detail mono">{detail(s)}</span>
 							</div>
-						{/if}
-					</div>
-				</li>
-			{/each}
-		</ol>
+							{#if s.status === 'active'}
+								{#if s.detail && s.detail !== s.label}<div class="sub mono">{s.detail}</div>{/if}
+								<div class="bar" class:indeterminate={s.total === 0}>
+									<span style:width="{pct(s)}%"></span>
+								</div>
+							{/if}
+						</div>
+					</li>
+				{/each}
+			</ol>
+		{/snippet}
+
+		{#if phase === 'done'}
+			<details class="chain">
+				<summary class="disclose">All {run.stages.length} stages</summary>
+				{@render chain()}
+			</details>
+		{:else}
+			{@render chain()}
+		{/if}
 
 		{#if run.scoreText && (app.mode === 'simple' || run.kind === 'generate')}
 			<details class="score-preview" open={!run.finished}>
-				<summary class="faint">Score the model wrote</summary>
+				<summary class="disclose">Score the model wrote</summary>
 				<pre class="mono">{run.scoreText}</pre>
 			</details>
 		{/if}
 
 		{#if run.log.length}
-			<button type="button" class="ghost small" onclick={() => (showLog = !showLog)}>
-				{showLog ? 'Hide' : 'Show'} log ({run.log.length})
-			</button>
-			{#if showLog}
-				<pre class="log mono">{run.log.join('\n')}</pre>
-			{/if}
+			<div>
+				<button type="button" class="ghost small" onclick={() => (showLog = !showLog)}>
+					{showLog ? 'Hide' : 'Show'} log ({run.log.length})
+				</button>
+				{#if showLog}
+					<pre class="log mono">{run.log.join('\n')}</pre>
+				{/if}
+			</div>
 		{/if}
 	</section>
 {/if}
 
 <style>
 	.runpanel {
+		position: relative;
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 16px;
+		padding: 22px;
+		border-radius: var(--radius);
+		border: 1px solid var(--line);
+		background:
+			radial-gradient(120% 80% at 100% 0%, rgba(214, 255, 60, 0.08), transparent 55%),
+			linear-gradient(180deg, #141418, #0f0f12);
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.05),
+			var(--shadow-lift);
+		scroll-margin-top: 14px;
+		overflow: hidden;
+	}
+	.runpanel.live {
+		border-color: var(--signal-line);
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.05),
+			0 0 0 1px rgba(214, 255, 60, 0.08),
+			0 30px 80px -30px rgba(214, 255, 60, 0.25);
+	}
+	.runpanel.error {
+		border-color: rgba(255, 111, 111, 0.35);
+		background: linear-gradient(180deg, #1a1214, #0f0f12);
+	}
+	.top {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
 		gap: 12px;
+		min-height: 30px;
 	}
-	.head {
-		gap: 12px;
+	.status {
+		display: inline-flex;
+		align-items: center;
+		gap: 9px;
+		font-size: 0.7rem;
+		letter-spacing: 0.16em;
+		text-transform: uppercase;
+		color: var(--muted);
 	}
-	.head h2 {
-		flex: 1;
+	.live .status {
+		color: var(--signal);
 	}
+	.hero {
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-end;
+		gap: 16px;
+		flex-wrap: wrap;
+	}
+	.what {
+		min-width: 0;
+		flex: 1 1 220px;
+	}
+	h2 {
+		font-size: clamp(1.35rem, 2.4vw, 1.75rem);
+		font-weight: 700;
+		letter-spacing: -0.02em;
+	}
+	.now-stage {
+		margin-top: 8px;
+		color: var(--muted);
+		font-size: 0.92rem;
+		display: flex;
+		align-items: center;
+		gap: 9px;
+	}
+	.step {
+		font-size: 0.7rem;
+		padding: 1px 7px;
+		border-radius: 6px;
+		border: 1px solid var(--line-2);
+		color: var(--text);
+	}
+	.clock {
+		flex: none;
+		padding: 6px 14px 4px;
+		border-radius: 12px;
+		background: #070708;
+		border: 1px solid var(--line);
+		box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.8);
+	}
+	.clock .lcd {
+		display: block;
+		font-size: clamp(2.2rem, 4.4vw, 3rem);
+		line-height: 1;
+		color: var(--signal);
+		text-shadow: 0 0 18px rgba(214, 255, 60, 0.45);
+	}
+	.done .clock .lcd,
+	.stopped .clock .lcd {
+		color: var(--text);
+		text-shadow: none;
+	}
+	.error .clock .lcd {
+		color: var(--err);
+		text-shadow: none;
+	}
+	.viz {
+		height: 64px;
+		padding: 0 2px;
+		transition:
+			height 0.4s var(--ease-out),
+			opacity 0.4s;
+	}
+	.done .viz,
+	.stopped .viz {
+		height: 36px;
+		opacity: 0.6;
+	}
+	.chain summary {
+		font-size: 0.82rem;
+		color: var(--muted);
+		width: max-content;
+	}
+	.chain .stages {
+		margin-top: 10px;
+	}
+
 	.stages {
 		list-style: none;
 		margin: 0;
 		padding: 0;
 		display: grid;
-		gap: 2px;
 	}
 	.stages li {
+		position: relative;
 		display: grid;
-		grid-template-columns: 18px 1fr;
-		gap: 10px;
+		grid-template-columns: 20px minmax(0, 1fr);
+		gap: 12px;
 		align-items: start;
-		padding: 5px 0;
+		padding: 6px 0;
 	}
-	.dot {
-		width: 10px;
-		height: 10px;
-		margin: 6px 4px;
+	/* the signal chain between the stages */
+	.stages li:not(:last-child)::before {
+		content: '';
+		position: absolute;
+		left: 9px;
+		top: 22px;
+		bottom: -8px;
+		width: 2px;
+		background: var(--line);
+	}
+	.stages li.done:not(:last-child)::before {
+		background: rgba(214, 255, 60, 0.35);
+	}
+	.node {
+		position: relative;
+		z-index: 1;
+		width: 12px;
+		height: 12px;
+		margin: 5px 4px;
 		border-radius: 50%;
+		background: var(--bg);
 		border: 2px solid var(--line-2);
 	}
-	.active .dot {
-		border-color: var(--accent);
-		background: var(--accent);
-		box-shadow: 0 0 0 4px rgba(255, 138, 91, 0.2);
+	.active .node {
+		border-color: var(--signal);
+		background: var(--signal);
+		box-shadow:
+			0 0 0 4px rgba(214, 255, 60, 0.16),
+			0 0 14px rgba(214, 255, 60, 0.8);
+		animation: led-pulse 1.4s ease-in-out infinite;
 	}
-	.done .dot {
-		border-color: var(--ok);
-		background: var(--ok);
-	}
-	.pending .name {
-		color: var(--faint);
+	.done .node {
+		border-color: var(--signal-2);
+		background: var(--signal-2);
 	}
 	.line {
+		display: flex;
 		justify-content: space-between;
-		gap: 8px;
+		align-items: baseline;
+		gap: 4px 12px;
+		flex-wrap: wrap;
 	}
 	.name {
 		font-weight: 600;
 		font-size: 0.9rem;
 	}
-	.detail {
-		font-size: 0.75rem;
+	.pending .name {
+		color: var(--faint);
+		font-weight: 500;
+	}
+	.done .name {
 		color: var(--muted);
 	}
+	.active .name {
+		color: var(--text);
+	}
+	.detail {
+		font-size: 0.72rem;
+		color: var(--faint);
+	}
+	.active .detail {
+		color: var(--signal);
+	}
 	.sub {
-		font-size: 0.75rem;
-		margin: 1px 0 5px;
+		font-size: 0.7rem;
+		color: var(--faint);
+		margin: 2px 0 6px;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 	.bar {
-		margin-top: 5px;
+		margin-top: 7px;
 	}
 	pre {
-		margin: 6px 0 0;
-		background: var(--bg-2);
+		margin: 8px 0 0;
+		background: #070708;
 		border: 1px solid var(--line);
 		border-radius: var(--radius-s);
-		padding: 10px;
-		font-size: 0.75rem;
-		max-height: 220px;
+		padding: 12px;
+		font-size: 0.74rem;
+		line-height: 1.55;
+		color: var(--muted);
+		max-height: 180px;
 		overflow: auto;
 		white-space: pre-wrap;
 	}
 	.score-preview summary {
 		font-size: 0.82rem;
+		color: var(--muted);
+		width: max-content;
+	}
+	@media (min-width: 1024px) {
+		/* stay in view while the song is being made */
+		.runpanel.live {
+			position: sticky;
+			top: 16px;
+			z-index: 5;
+			/* short enough that its headline and clock stay in view even at the foot of the page */
+			max-height: calc(100vh - 180px);
+			overflow-y: auto;
+			scrollbar-width: thin;
+			scrollbar-color: var(--line-2) transparent;
+		}
+	}
+	@media (max-width: 520px) {
+		.runpanel {
+			padding: 16px;
+		}
+		.viz {
+			height: 48px;
+		}
 	}
 </style>

@@ -11,8 +11,8 @@
 
 {#if rows.length > 1}
 	<details class="panel compare">
-		<summary><h2>Compare runs ▸</h2></summary>
-		<p class="faint note">
+		<summary class="disclose"><h2>Compare runs</h2></summary>
+		<p class="hint note">
 			Speed of every take on this device, so the two engines and the quantizations can be compared.
 			Runs with the same settings compare best.
 		</p>
@@ -46,7 +46,7 @@
 							<td class="mono">{fmt(s.prefillTokS, 0)}</td>
 							<td class="mono">{s.soundSecPerEval ? formatMs(s.soundSecPerEval * 1000) : '–'}</td>
 							<td class="mono">{fmt(s.decodeSecPerMin)}</td>
-							<td class="mono">{formatDuration(s.totalSec)}</td>
+							<td class="mono total">{formatDuration(s.totalSec)}</td>
 						</tr>
 					{/each}
 				</tbody>
@@ -56,35 +56,58 @@
 {/if}
 
 <style>
+	.compare summary {
+		width: max-content;
+	}
 	.compare summary h2 {
 		display: inline;
 	}
 	.note {
-		font-size: 0.8rem;
-		margin: 8px 0;
+		margin: 12px 0;
 	}
 	.scroll {
 		overflow-x: auto;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-s);
+		background: var(--bg-2);
 	}
 	table {
 		width: 100%;
 		border-collapse: collapse;
-		font-size: 0.8rem;
+		font-size: 0.78rem;
 	}
 	th,
 	td {
 		text-align: left;
-		padding: 6px 10px 6px 0;
+		padding: 9px 12px;
 		border-bottom: 1px solid var(--line);
 		white-space: nowrap;
 	}
+	tbody tr:last-child td {
+		border-bottom: none;
+	}
+	tbody tr:hover td {
+		background: rgba(255, 255, 255, 0.02);
+	}
 	th {
+		font-family: var(--mono);
+		font-size: 0.64rem;
+		font-weight: 500;
+		text-transform: uppercase;
+		letter-spacing: 0.1em;
+		color: var(--faint);
+		background: var(--panel);
+	}
+	td {
 		color: var(--muted);
-		font-weight: 600;
 	}
 	.name {
 		max-width: 180px;
 		overflow: hidden;
 		text-overflow: ellipsis;
+		color: var(--text);
+	}
+	.total {
+		color: var(--signal);
 	}
 </style>

@@ -42,11 +42,12 @@
 				try {
 					visual = lib.renderAbc(paper!, abc || 'X:1\nT:\nK:C\n', {
 						responsive: 'resize',
-						foregroundColor: '#ecebf2',
+						// ink on the paper sheet
+						foregroundColor: '#1b1a17',
 						paddingleft: 0,
 						paddingright: 0,
-						paddingtop: 4,
-						paddingbottom: 4,
+						paddingtop: 8,
+						paddingbottom: 8,
 						add_classes: true
 					});
 					renderError = '';
@@ -96,7 +97,8 @@
 </script>
 
 <section class="panel score" aria-label="Score">
-	<div class="row head">
+	<div class="mod-head">
+		<span class="idx">02</span>
 		<h2>Score &amp; chords</h2>
 		<div class="segmented" role="radiogroup" aria-label="Score mode">
 			{#each modes as m (m.id)}
@@ -116,7 +118,7 @@
 	</div>
 
 	{#if app.request.cot === 'off'}
-		<p class="muted">
+		<p class="muted intro">
 			No score: the music tokens follow the style and the lyrics directly. Switch to <em>
 				Full score
 			</em> to plan melody and chords first.
@@ -130,29 +132,40 @@
 			made, paste your own, or leave it empty and the model writes it during generation.
 		</p>
 		<div class="row actions">
-			<button type="button" onclick={() => app.planScore()} disabled={app.busy}>
+			<button type="button" class="write" onclick={() => app.planScore()} disabled={app.busy}>
+				<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+					<path
+						d="M10.8 2.7a1.6 1.6 0 0 1 2.3 2.3L5.6 12.5l-3.1.8.8-3.1 7.5-7.5Z"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.5"
+						stroke-linejoin="round"
+					/>
+				</svg>
 				{app.request.abc ? 'Write a new score' : 'Write the score'}
 			</button>
 			{#if planning}
 				<button type="button" class="ghost" onclick={() => app.cancel()}>Stop</button>
 			{/if}
 			{#if app.request.abc && !app.busy}
-				<button
-					type="button"
-					class="ghost"
-					onclick={() => transpose(-1)}
-					title="Transpose down a semitone"
-				>
-					♭ −1
-				</button>
-				<button
-					type="button"
-					class="ghost"
-					onclick={() => transpose(1)}
-					title="Transpose up a semitone"
-				>
-					♯ +1
-				</button>
+				<span class="transpose" role="group" aria-label="Transpose">
+					<button
+						type="button"
+						class="ghost"
+						onclick={() => transpose(-1)}
+						title="Transpose down a semitone"
+					>
+						♭ −1
+					</button>
+					<button
+						type="button"
+						class="ghost"
+						onclick={() => transpose(1)}
+						title="Transpose up a semitone"
+					>
+						♯ +1
+					</button>
+				</span>
 				{#if edited}
 					<button type="button" class="ghost" onclick={restorePlanned}>Undo edits</button>
 				{/if}
@@ -161,10 +174,10 @@
 		</div>
 
 		{#if text}
-			<div class="facts row">
-				{#if key}<span class="chip">Key {key}</span>{/if}
-				{#if meter}<span class="chip">Meter {meter}</span>{/if}
-				{#if tempo}<span class="chip">Tempo {tempo}</span>{/if}
+			<div class="facts">
+				{#if key}<span class="chip fact"><span class="k">Key</span> {key}</span>{/if}
+				{#if meter}<span class="chip fact"><span class="k">Meter</span> {meter}</span>{/if}
+				{#if tempo}<span class="chip fact"><span class="k">Tempo</span> {tempo}</span>{/if}
 				{#if edited}<span class="chip edited">edited</span>{/if}
 			</div>
 		{/if}
@@ -172,7 +185,7 @@
 		{#if chords.length && app.request.cot === 'full'}
 			<div class="chords">
 				<h3>Chords <span class="faint">· click one to change every use</span></h3>
-				<div class="row chord-list">
+				<div class="chord-list">
 					{#each chords as c (c.chord)}
 						{#if editing === c.chord}
 							<input
@@ -202,31 +215,26 @@
 			</div>
 		{/if}
 
-		<div class="tabs row">
-			<button
-				type="button"
-				class="ghost small"
-				class:on={view === 'sheet'}
-				onclick={() => (view = 'sheet')}
-			>
-				Sheet
-			</button>
-			<button
-				type="button"
-				class="ghost small"
-				class:on={view === 'text'}
-				onclick={() => (view = 'text')}
-			>
-				ABC text
-			</button>
+		<div class="view">
+			<div class="tabs">
+				<button type="button" class:on={view === 'sheet'} onclick={() => (view = 'sheet')}>
+					Sheet
+				</button>
+				<button type="button" class:on={view === 'text'} onclick={() => (view = 'text')}>
+					ABC text
+				</button>
+			</div>
+			{#if planning}<span class="writing mono">
+					<span class="led on pulse"></span>writing…
+				</span>{/if}
 		</div>
 		{#if view === 'sheet'}
-			<div class="sheet" class:empty={!text}>
+			<div class="sheet" class:empty={!text} class:planning>
 				{#if !text}
-					<p class="faint">No score yet.</p>
+					<p class="blank">No score yet.</p>
 				{/if}
 				<div bind:this={paper} class="paper" class:hidden={!text}></div>
-				{#if renderError}<p class="faint">Notation preview failed: {renderError}</p>{/if}
+				{#if renderError}<p class="render-error">Notation preview failed: {renderError}</p>{/if}
 			</div>
 		{:else}
 			<textarea
@@ -244,85 +252,161 @@
 <style>
 	.score {
 		display: grid;
-		gap: 12px;
-	}
-	.head {
-		justify-content: space-between;
+		gap: 16px;
 	}
 	.intro {
-		margin: 0;
 		font-size: 0.86rem;
+		line-height: 1.6;
 	}
-	.segmented {
-		display: flex;
-		background: var(--bg-2);
-		border: 1px solid var(--line-2);
-		border-radius: var(--radius-s);
-		padding: 3px;
-		gap: 3px;
+	.actions {
+		gap: 6px;
 	}
-	.segmented button {
-		border: none;
-		background: transparent;
-		padding: 5px 10px;
+	.write {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.transpose {
+		display: inline-flex;
+		gap: 2px;
+		padding: 2px;
+		border-radius: 11px;
+		border: 1px solid var(--line);
+	}
+	.transpose button {
+		font-family: var(--mono);
 		font-size: 0.82rem;
-		color: var(--muted);
-	}
-	.segmented button.on {
-		background: var(--panel-2);
-		color: var(--text);
-		box-shadow: inset 0 0 0 1px var(--line-2);
 	}
 	.facts {
+		display: flex;
+		flex-wrap: wrap;
 		gap: 6px;
+	}
+	.fact {
+		font-family: var(--mono);
+		color: var(--text);
+		font-size: 0.78rem;
+	}
+	.k {
+		color: var(--faint);
+		text-transform: uppercase;
+		font-size: 0.64rem;
+		letter-spacing: 0.12em;
 	}
 	.edited {
 		color: var(--warn);
-		border-color: var(--warn);
+		border-color: rgba(255, 203, 92, 0.5);
 	}
 	.chords h3 {
-		margin-bottom: 8px;
+		margin-bottom: 10px;
+	}
+	.chords h3 .faint {
 		text-transform: none;
 		letter-spacing: 0;
-		font-size: 0.82rem;
+		font-family: var(--sans);
+		font-size: 0.78rem;
 	}
 	.chord-list {
-		gap: 6px;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
 	}
+	/* chords are keys you can press */
 	.chord {
-		padding: 5px 10px;
-		font-size: 0.9rem;
-		background: var(--bg-2);
+		min-width: 64px;
+		padding: 9px 14px 10px;
+		border-radius: 12px;
+		font-size: 1.05rem;
+		font-weight: 600;
+		text-align: left;
+		background: linear-gradient(180deg, #24242b, #1a1a20);
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.07),
+			0 3px 0 #050506;
+	}
+	.chord:hover:not(:disabled) {
+		border-color: var(--signal-line);
+		color: var(--signal);
+	}
+	.chord:active:not(:disabled) {
+		transform: translateY(2px);
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.05),
+			0 1px 0 #050506;
 	}
 	.count {
-		font-size: 0.7rem;
+		font-size: 0.68rem;
+		font-weight: 500;
 		color: var(--faint);
-		margin-left: 5px;
+		margin-left: 6px;
 	}
 	.chord-input {
-		width: 96px;
-		padding: 5px 8px;
+		width: 104px;
+		padding: 9px 12px;
+		font-size: 1.05rem;
+		border-color: var(--signal);
 	}
-	.tabs {
-		gap: 2px;
-		border-bottom: 1px solid var(--line);
-		padding-bottom: 6px;
+	.view {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 10px;
+		padding-top: 4px;
 	}
-	.tabs .on {
-		color: var(--text);
-		background: var(--panel-2);
+	.writing {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		font-size: 0.72rem;
+		color: var(--signal);
+		text-transform: uppercase;
+		letter-spacing: 0.12em;
 	}
+	/* the score is printed on paper, lying on the dark desk */
 	.sheet {
-		background: var(--bg-2);
-		border: 1px solid var(--line);
-		border-radius: var(--radius-s);
-		padding: 10px 12px;
-		max-height: 460px;
+		position: relative;
+		background: linear-gradient(180deg, rgba(255, 255, 255, 0.5), transparent 40%), var(--paper);
+		color: var(--ink);
+		border-radius: 6px 6px 14px 14px;
+		padding: 18px 20px;
+		max-height: 480px;
 		overflow: auto;
+		box-shadow:
+			0 1px 0 rgba(255, 255, 255, 0.6) inset,
+			0 24px 50px -24px rgba(0, 0, 0, 0.95),
+			0 0 0 1px rgba(0, 0, 0, 0.4);
+	}
+	.sheet.planning {
+		box-shadow:
+			0 1px 0 rgba(255, 255, 255, 0.6) inset,
+			0 0 0 2px rgba(214, 255, 60, 0.6),
+			0 24px 50px -24px rgba(0, 0, 0, 0.95);
 	}
 	.sheet.empty {
-		padding: 18px;
+		padding: 30px 18px;
 		text-align: center;
+		background:
+			repeating-linear-gradient(
+					180deg,
+					transparent 0 13px,
+					rgba(27, 26, 23, 0.14) 13px 14px,
+					transparent 14px 22px
+				)
+				center / 100% 64px no-repeat,
+			var(--paper);
+	}
+	.blank {
+		position: relative;
+		display: inline-block;
+		padding: 2px 10px;
+		background: var(--paper);
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		color: #57534a;
+	}
+	.render-error {
+		font-size: 0.8rem;
+		color: #8a2f2f;
 	}
 	.paper.hidden {
 		display: none;
@@ -333,5 +417,14 @@
 	.abc {
 		font-size: 0.85rem;
 		white-space: pre;
+		min-height: 260px;
+	}
+	@media (max-width: 520px) {
+		.mod-head .segmented {
+			width: 100%;
+		}
+		.sheet {
+			padding: 12px;
+		}
 	}
 </style>

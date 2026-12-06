@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { app } from './app.svelte';
 	import {
 		CATEGORY_LABELS,
@@ -67,7 +68,8 @@
 		app.request.style = next;
 		const pos = before.length + lead.length + t.tag.length + tail.length;
 		active = -1;
-		requestAnimationFrame(() => {
+		// Place the caret as soon as the new value is in the input, before the next key arrives
+		void tick().then(() => {
 			input?.focus();
 			input?.setSelectionRange(pos, pos);
 			caret = pos;
@@ -193,80 +195,111 @@
 	.style-input {
 		position: relative;
 	}
+	.style-input input {
+		padding: 13px 14px;
+		font-size: 0.98rem;
+		font-weight: 500;
+	}
 	.list {
 		position: absolute;
-		z-index: 20;
+		z-index: 30;
 		left: 0;
 		right: 0;
-		top: calc(100% + 4px);
+		top: calc(100% + 6px);
 		margin: 0;
-		padding: 4px;
+		padding: 6px;
 		list-style: none;
-		background: var(--panel-2);
+		background: rgba(26, 26, 31, 0.97);
+		backdrop-filter: blur(16px);
 		border: 1px solid var(--line-2);
-		border-radius: var(--radius-s);
-		box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+		border-radius: var(--radius-m);
+		box-shadow:
+			0 24px 60px rgba(0, 0, 0, 0.65),
+			inset 0 1px 0 rgba(255, 255, 255, 0.05);
 		max-height: 340px;
 		overflow: auto;
+		animation: drop 0.18s var(--ease-out);
+	}
+	@keyframes drop {
+		from {
+			opacity: 0;
+			transform: translateY(-4px);
+		}
 	}
 	.list li {
 		display: grid;
 		grid-template-columns: 1fr auto auto;
-		gap: 10px;
+		gap: 12px;
 		align-items: center;
-		padding: 6px 10px;
-		border-radius: 6px;
+		padding: 7px 10px;
+		border-radius: 8px;
 		cursor: pointer;
 		font-size: 0.9rem;
 	}
 	.list li.heading {
 		display: block;
 		cursor: default;
-		font-size: 0.72rem;
+		font-family: var(--mono);
+		font-size: 0.66rem;
 		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		padding: 6px 10px 2px;
+		letter-spacing: 0.14em;
+		padding: 6px 10px 4px;
 	}
 	.list li.active {
-		background: rgba(255, 138, 91, 0.14);
+		background: var(--signal-soft);
+		box-shadow: inset 2px 0 0 var(--signal);
 	}
 	mark {
 		background: none;
-		color: var(--accent-2);
+		color: var(--signal);
 		font-weight: 700;
 	}
 	.cat {
-		font-size: 0.72rem;
+		font-family: var(--mono);
+		font-size: 0.66rem;
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
 		color: var(--faint);
 	}
 	.count {
-		font-size: 0.78rem;
+		font-size: 0.76rem;
 		color: var(--muted);
 		min-width: 56px;
 		text-align: right;
 	}
+	.active .count {
+		color: var(--signal);
+	}
 	.known {
-		gap: 5px;
-		margin-top: 8px;
+		gap: 6px;
+		margin-top: 10px;
 	}
 	.known .chip {
-		font-size: 0.75rem;
-		padding: 2px 8px;
+		font-size: 0.76rem;
+		padding: 3px 4px 3px 10px;
+		gap: 7px;
 	}
 	.ok {
 		color: var(--text);
-		border-color: rgba(111, 210, 154, 0.35);
+		border-color: var(--line-2);
+		background: linear-gradient(180deg, #1d1d23, #17171c);
 	}
-	.unknown {
-		color: var(--faint);
+	.known .unknown {
+		color: var(--muted);
 		border-style: dashed;
+		padding-right: 10px;
 	}
 	.n {
-		font-size: 0.68rem;
+		font-size: 0.66rem;
 		color: var(--faint);
-		margin-left: 4px;
 	}
 	.ok .n {
-		color: var(--ok);
+		padding: 1px 6px;
+		border-radius: 999px;
+		color: var(--signal);
+		background: var(--signal-soft);
+	}
+	.unknown .n {
+		color: var(--warn);
 	}
 </style>
