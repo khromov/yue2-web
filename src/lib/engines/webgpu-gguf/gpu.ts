@@ -1,0 +1,410 @@
+// Thin WebGPU runtime for the engine: device acquisition with the adapter's largest limits,
+// buffer accounting (current and peak bytes), a pipeline cache keyed by WGSL source, and a
+// recorder that batches dispatches into one command buffer per forward pass with all uniform
+// parameters packed into a single buffer.
+
+export interface GpuInfo {
+	adapter: string;
+	features: string[];
+	limits: Record<string, number>;
+	f16: boolean;
+	subgroups: boolean;
+	subgroupMin: number;
+	subgroupMax: number;
+}
+
+const LIMIT_KEYS = [
+	'maxBufferSize',
+	'maxStorageBufferBindingSize',
+	'maxComputeWorkgroupStorageSize',
+	'maxComputeInvocationsPerWorkgroup',
+	'maxComputeWorkgroupSizeX',
+	'maxComputeWorkgroupSizeY',
+	'maxComputeWorkgroupsPerDimension',
+	'maxStorageBuffersPerShaderStage'
+] as const;
+
+export type Binding = GPUBuffer | { buffer: GPUBuffer; offset?: number; size?: number };
+
+interface PendingDispatch {
+	pipeline: GPUComputePipeline;
+	buffers: Binding[];
+	params: ArrayBuffer | null;
+	wg: [number, number, number];
+	label: string;
+}
+
+export class Gpu {
+	device!: GPUDevice;
+	info!: GpuInfo;
+	private pipelines = new Map<string, GPUComputePipeline>();
+	private live = new Map<GPUBuffer, number>();
+	bytes = 0;
+	peak = 0;
+	private pending: PendingDispatch[] = [];
+	private encoder: GPUCommandEncoder | null = null;
+	lost: string | null = null;
+	/** Per-label GPU time in ms when profiling is on (timestamp queries). */
+	profile: Map<string, number> | null = null;
+	private querySet: GPUQuerySet | null = null;
+
+	async init(): Promise<GpuInfo> {
+		if (typeof navigator === 'undefined' || !navigator.gpu)
+			throw new Error('WebGPU is not available in this browser (navigator.gpu is missing).');
+		const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+		if (!adapter) throw new Error('No WebGPU adapter is available (GPU blocklisted or disabled?).');
+		const want: GPUFeatureName[] = [];
+		const has = (f: string) => adapter.features.has(f);
+		if (has('shader-f16')) want.push('shader-f16');
+		if (has('subgroups')) want.push('subgroups' as GPUFeatureName);
+		if (has('timestamp-query')) want.push('timestamp-query');
+		const requiredLimits: Record<string, number> = {};
+		for (const k of LIMIT_KEYS) requiredLimits[k] = (adapter.limits as unknown as Record<string, number>)[k];
+		this.device = await adapter.requestDevice({ requiredFeatures: want, requiredLimits });
+		this.device.lost.then((i) => {
+			this.lost = i.message || i.reason || 'device lost';
+		});
+		const limits: Record<string, number> = {};
+		for (const k of LIMIT_KEYS) limits[k] = (this.device.limits as unknown as Record<string, number>)[k];
+		const ai = adapter.info as GPUAdapterInfo & { subgroupMinSize?: number; subgroupMaxSize?: number };
+		this.info = {
+			adapter: [ai?.vendor, ai?.architecture, ai?.description].filter(Boolean).join(' / ') || 'unknown',
+			features: [...this.device.features],
+			limits,
+			f16: this.device.features.has('shader-f16'),
+			subgroups: this.device.features.has('subgroups'),
+			subgroupMin: ai?.subgroupMinSize ?? 0,
+			subgroupMax: ai?.subgroupMaxSize ?? 0
+		};
+		return this.info;
+	}
+
+	get maxBinding(): number {
+		return Math.min(this.info.limits.maxStorageBufferBindingSize, this.info.limits.maxBufferSize);
+	}
+
+	buffer(size: number, label: string, usage = 0): GPUBuffer {
+		const sz = Math.max(16, Math.ceil(size / 16) * 16);
+		if (sz > this.info.limits.maxBufferSize)
+			throw new Error(`Buffer ${label} of ${sz} bytes exceeds maxBufferSize`);
+		const b = this.device.createBuffer({
+			size: sz,
+			label,
+			usage:
+				usage ||
+				GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+		});
+		this.live.set(b, sz);
+		this.bytes += sz;
+		if (this.bytes > this.peak) this.peak = this.bytes;
+		return b;
+	}
+
+	free(b: GPUBuffer | null | undefined) {
+		if (!b) return;
+		const sz = this.live.get(b);
+		if (sz !== undefined) {
+			this.bytes -= sz;
+			this.live.delete(b);
+		}
+		b.destroy();
+	}
+
+	resetPeak() {
+		this.peak = this.bytes;
+	}
+
+	pipeline(code: string, label = 'kernel'): GPUComputePipeline {
+		let p = this.pipelines.get(code);
+		if (!p) {
+			const module = this.device.createShaderModule({ code, label });
+			p = this.device.createComputePipeline({
+				layout: 'auto',
+				compute: { module, entryPoint: 'main' },
+				label
+			});
+			this.pipelines.set(code, p);
+		}
+		return p;
+	}
+
+	/** Compile pipelines ahead of use (createComputePipelineAsync) so the first forward does not stall. */
+	async warm(codes: [string, string][]) {
+		await Promise.all(
+			codes.map(async ([code, label]) => {
+				if (this.pipelines.has(code)) return;
+				const module = this.device.createShaderModule({ code, label });
+				const p = await this.device.createComputePipelineAsync({
+					layout: 'auto',
+					compute: { module, entryPoint: 'main' },
+					label
+				});
+				this.pipelines.set(code, p);
+			})
+		);
+	}
+
+	/**
+	 * Queue a dispatch. `buffers` bind to @binding(0..n-1) of group 0; when `params` is given it
+	 * binds as a uniform at @binding(n).
+	 */
+	dispatch(
+		code: string,
+		buffers: Binding[],
+		params: ArrayBuffer | ArrayBufferView | null,
+		wg: [number, number?, number?] | number,
+		label = 'kernel'
+	) {
+		const w: [number, number, number] =
+			typeof wg === 'number' ? [wg, 1, 1] : [wg[0], wg[1] ?? 1, wg[2] ?? 1];
+		if (w[0] === 0 || w[1] === 0 || w[2] === 0) return;
+		const maxWg = this.info.limits.maxComputeWorkgroupsPerDimension;
+		if (w[0] > maxWg || w[1] > maxWg || w[2] > maxWg)
+			throw new Error(`${label}: workgroup count ${w.join('x')} exceeds ${maxWg}`);
+		const p =
+			params == null
+				? null
+				: params instanceof ArrayBuffer
+					? params
+					: (params.buffer.slice(
+							params.byteOffset,
+							params.byteOffset + params.byteLength
+						) as ArrayBuffer);
+		this.pending.push({ pipeline: this.pipeline(code, label), buffers, params: p, wg: w, label });
+	}
+
+	copy(src: GPUBuffer, srcOff: number, dst: GPUBuffer, dstOff: number, size: number) {
+		this.flushDispatches();
+		this.enc().copyBufferToBuffer(src, srcOff, dst, dstOff, size);
+	}
+
+	private enc(): GPUCommandEncoder {
+		if (!this.encoder) this.encoder = this.device.createCommandEncoder();
+		return this.encoder;
+	}
+
+	private flushDispatches() {
+		if (!this.pending.length) return;
+		const list = this.pending;
+		this.pending = [];
+		// Pack every uniform block at a 256-byte stride into one buffer
+		const stride = 256;
+		let need = 0;
+		for (const d of list) if (d.params) need += stride;
+		let ubuf: GPUBuffer | null = null;
+		if (need) {
+			// a fresh buffer per flush: earlier flushes of this submit still read theirs
+			ubuf = this.device.createBuffer({
+				size: need,
+				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+				mappedAtCreation: true,
+				label: 'uniforms'
+			});
+			const dst = new Uint8Array(ubuf.getMappedRange());
+			let o = 0;
+			for (const d of list) {
+				if (!d.params) continue;
+				dst.set(new Uint8Array(d.params).subarray(0, stride), o);
+				o += stride;
+			}
+			ubuf.unmap();
+			this.transient.push(ubuf);
+		}
+		const enc = this.enc();
+		const profiling = !!this.profile && !!this.querySet;
+		let pass = profiling ? null : enc.beginComputePass();
+		let uo = 0;
+		for (const d of list) {
+			const entries: GPUBindGroupEntry[] = d.buffers.map((b, i) => ({
+				binding: i,
+				resource: b instanceof GPUBuffer ? { buffer: b } : b
+			}));
+			if (d.params) {
+				entries.push({
+					binding: d.buffers.length,
+					resource: { buffer: ubuf!, offset: uo, size: Math.min(stride, d.params.byteLength) }
+				});
+				uo += stride;
+			}
+			const bg = this.device.createBindGroup({
+				layout: d.pipeline.getBindGroupLayout(0),
+				entries
+			});
+			if (profiling) {
+				pass = enc.beginComputePass({
+					timestampWrites: {
+						querySet: this.querySet!,
+						beginningOfPassWriteIndex: this.qn * 2,
+						endOfPassWriteIndex: this.qn * 2 + 1
+					}
+				});
+				this.qlabels.push(d.label);
+				this.qn++;
+			}
+			pass!.setPipeline(d.pipeline);
+			pass!.setBindGroup(0, bg);
+			pass!.dispatchWorkgroups(d.wg[0], d.wg[1], d.wg[2]);
+			if (profiling) {
+				pass!.end();
+				if (this.qn * 2 >= QUERY_CAP) this.resolveQueries(enc);
+			}
+		}
+		if (!profiling) pass!.end();
+	}
+
+	private transient: GPUBuffer[] = [];
+	private qn = 0;
+	private qlabels: string[] = [];
+	private resolves: Promise<void>[] = [];
+
+	private resolveQueries(enc: GPUCommandEncoder) {
+		if (!this.qn || !this.querySet) return;
+		const n = this.qn * 2;
+		const res = this.device.createBuffer({
+			size: n * 8,
+			usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC
+		});
+		const rd = this.device.createBuffer({
+			size: n * 8,
+			usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+		});
+		enc.resolveQuerySet(this.querySet, 0, n, res, 0);
+		enc.copyBufferToBuffer(res, 0, rd, 0, n * 8);
+		const labels = this.qlabels;
+		this.qlabels = [];
+		this.qn = 0;
+		this.pendingReads.push(async () => {
+			await rd.mapAsync(GPUMapMode.READ);
+			const t = new BigInt64Array(rd.getMappedRange());
+			for (let i = 0; i < labels.length; i++) {
+				const ms = Number(t[2 * i + 1] - t[2 * i]) / 1e6;
+				this.profile?.set(labels[i], (this.profile.get(labels[i]) ?? 0) + ms);
+			}
+			rd.unmap();
+			rd.destroy();
+			res.destroy();
+		});
+	}
+	private pendingReads: (() => Promise<void>)[] = [];
+
+	setProfiling(on: boolean) {
+		if (on && this.device.features.has('timestamp-query')) {
+			this.querySet ??= this.device.createQuerySet({ type: 'timestamp', count: QUERY_CAP });
+			this.profile = new Map();
+		} else {
+			this.profile = null;
+		}
+	}
+
+	/** Submit everything queued so far. */
+	submit() {
+		this.flushDispatches();
+		if (this.profile && this.querySet) this.resolveQueries(this.enc());
+		if (this.encoder) {
+			this.device.queue.submit([this.encoder.finish()]);
+			this.encoder = null;
+		}
+		if (this.transient.length) {
+			const t = this.transient;
+			this.transient = [];
+			this.device.queue.onSubmittedWorkDone().then(() => t.forEach((b) => b.destroy()));
+		}
+		if (this.pendingReads.length) {
+			const r = this.pendingReads;
+			this.pendingReads = [];
+			this.resolves.push(...r.map((f) => f()));
+		}
+	}
+
+	async profileResults(): Promise<Map<string, number> | null> {
+		await Promise.all(this.resolves);
+		this.resolves = [];
+		return this.profile;
+	}
+
+	/** Submit and read back `size` bytes of `src` at `offset`. */
+	async read(src: GPUBuffer, offset: number, size: number): Promise<ArrayBuffer> {
+		const rd = this.device.createBuffer({
+			size: Math.ceil(size / 4) * 4,
+			usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+		});
+		this.flushDispatches();
+		this.enc().copyBufferToBuffer(src, offset, rd, 0, Math.ceil(size / 4) * 4);
+		this.submit();
+		await rd.mapAsync(GPUMapMode.READ);
+		if (this.lost) throw new Error(`WebGPU device lost: ${this.lost}`);
+		const out = rd.getMappedRange().slice(0, size);
+		rd.unmap();
+		rd.destroy();
+		return out;
+	}
+
+	async readF32(src: GPUBuffer, offsetFloats: number, count: number): Promise<Float32Array> {
+		return new Float32Array(await this.read(src, offsetFloats * 4, count * 4));
+	}
+
+	write(dst: GPUBuffer, offset: number, data: ArrayBufferView | ArrayBuffer) {
+		const u8 =
+			data instanceof ArrayBuffer
+				? new Uint8Array(data)
+				: new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+		// writeBuffer needs a multiple of 4 bytes
+		if (u8.byteLength % 4) {
+			const p = new Uint8Array(Math.ceil(u8.byteLength / 4) * 4);
+			p.set(u8);
+			this.device.queue.writeBuffer(dst, offset, p);
+		} else this.device.queue.writeBuffer(dst, offset, u8);
+	}
+
+	/** Wait for the queue to drain (and surface a lost device). */
+	async sync() {
+		this.submit();
+		await this.device.queue.onSubmittedWorkDone();
+		if (this.lost) throw new Error(`WebGPU device lost: ${this.lost}`);
+	}
+
+	destroy() {
+		for (const b of this.live.keys()) b.destroy();
+		this.live.clear();
+		this.bytes = 0;
+		this.querySet?.destroy();
+		this.device?.destroy();
+	}
+}
+
+const QUERY_CAP = 4096;
+
+/** Little helper to build uniform blocks: u32 / i32 / f32 fields in declaration order. */
+export class Params {
+	private buf = new ArrayBuffer(256);
+	private dv = new DataView(this.buf);
+	private o = 0;
+	u(v: number) {
+		this.dv.setUint32(this.o, v >>> 0, true);
+		this.o += 4;
+		return this;
+	}
+	i(v: number) {
+		this.dv.setInt32(this.o, v | 0, true);
+		this.o += 4;
+		return this;
+	}
+	f(v: number) {
+		this.dv.setFloat32(this.o, v, true);
+		this.o += 4;
+		return this;
+	}
+	get data(): ArrayBuffer {
+		return this.buf.slice(0, Math.max(16, Math.ceil(this.o / 16) * 16));
+	}
+}
+
+export function p(...fields: (number | ['f', number] | ['i', number])[]): ArrayBuffer {
+	const pr = new Params();
+	for (const f of fields) {
+		if (typeof f === 'number') pr.u(f);
+		else if (f[0] === 'f') pr.f(f[1]);
+		else pr.i(f[1]);
+	}
+	return pr.data;
+}
