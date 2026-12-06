@@ -39,7 +39,9 @@ for (const k of [
 	'lmSeed',
 	'seed',
 	'steps',
-	'cot'
+	'cot',
+	'flash',
+	'subgroups'
 ])
 	if (args[k]) q.set(k, args[k]);
 const timeout = Number(args.timeout ?? 3600) * 1000;

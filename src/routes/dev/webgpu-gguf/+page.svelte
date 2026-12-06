@@ -95,6 +95,11 @@
 			const { WebGpuGgufBackend } = await import('../../../lib/engines/webgpu-gguf/engine');
 			const b = new WebGpuGgufBackend();
 			const info = await b.init();
+			// force the paths other GPUs take: no subgroups (shared-memory reductions), f32 attention
+			if (q.get('subgroups') === '0') b.gpu.info.subgroups = false;
+			const flash = q.get('flash');
+			if (flash === 'f32' || flash === 'f16x32' || flash === 'f16x64') b.lm.flashVariant = flash;
+			log(`flash attention ${b.lm.flashVariant}, subgroups used ${b.lm.useSubgroups}`);
 			log(
 				`adapter ${info.adapter}; f16 ${b.gpu.info.f16}; subgroups ${b.gpu.info.subgroups} (${b.gpu.info.subgroupMin}-${b.gpu.info.subgroupMax})`
 			);
