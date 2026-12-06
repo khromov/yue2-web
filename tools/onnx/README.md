@@ -147,3 +147,57 @@ Decoders (seeded latents, tiles with the exact halo so the seams are checked; au
 
 A tile with a halo shorter than the receptive field misses by 0.14 (map-vae) and 0.034 (RS x3):
 the halo is load-bearing, the recorded one exact.
+
+End to end through the shared pipeline (`window.yue2onnx.song`, and `workerSong` through the app's
+engine worker from the production build under `/yue2-web`): 3B + map-vae and 4.6B + RS x3, 10 s,
+dual guidance (3 streams), 24 multistep steps: sensible ABC scores, finite audio (RMS 0.09 / 0.17).
+
+## Performance (Apple M3, 16 GB, Chrome 158, JSPI build, 2026-12-06)
+
+**Measured on a shared, heavily loaded machine** (other agents' browsers on the same GPU, a Linux
+VM, 11–14 GB of swap in use): the same run varied up to 10× between attempts. The table gives the
+best observed value and, in brackets, the range; re-run serially for a fair comparison
+(`node tools/onnx/browser/run.mjs --gpumem bench ...`).
+
+|                               | 3B q8                                                       | 4.6B q8                            |
+| ----------------------------- | ----------------------------------------------------------- | ---------------------------------- |
+| AR prefill                    | 336 tok/s (256-token prompt), 308 tok/s (1500); worst 68    | 151 tok/s in a song; worst 58      |
+| AR decode, 1 set              | 51–57 ms/step at 256–1500 tokens (up to 870 under swapping) | 125 ms/token in a song (141–886)   |
+| AR decode, 3 sets             | 65–77 ms/step (up to 766)                                   | 127 ms/step in a song (171–881)    |
+| NAR, T = 250, 1500-row prefix | 1.0 s (T=200, 348 prefix) – 2.0 s per evaluation            | 0.89 s                             |
+| NAR, T = 1500                 | 8.5 s                                                       | 8.9 s                              |
+| NAR, T = 4500                 | 28.7 s                                                      | 49 s                               |
+| VAE, s per minute of audio    | map-vae 17–39 s; RS x3 73–91 s                              | (decoder independent of the model) |
+| GPU process peak (footprint)  | AR 3.7 GB (3 sets, 1792 rows); NAR 6.1 GB (T=4500)          | AR 4.5 GB; NAR 7.4 GB (T=4500)     |
+| Decoder peak                  | 6–7 GB (map-vae and RS x3, tiles of 128 frames)             |                                    |
+
+"GPU process peak" is the footprint of Chrome's GPU process (Metal allocations land there on
+macOS), sampled every 0.5 s by `run.mjs --gpumem`: weights + KV cache + onnxruntime's buffer cache.
+Downloads: 3B 3.96 GB (2.44 music tower + 1.52 sound tower), 4.6B 5.06 GB (3.00 + 2.05), decoders
+0.27 GB (map-vae) and 0.80 GB (RS x3).
+
+## Design notes and known limits
+
+- **Flash attention only at batch 1.** onnxruntime's WebGPU GQA/MHA use flash attention (prefill
+  and split-KV decode) only for batch 1; batched decode at B=3 fell back to a path 2–4× slower
+  with length. Hence the slotted AR graphs (one batch-1 GQA per stream).
+- **NAR attention is the naive path.** `MultiHeadAttention` without a KV cache never takes the
+  flash path in this build (tested with past/present inputs and with 16 expanded heads too): its
+  score matrix is materialized (≈0.9 GB per layer at T=4500). It is the largest share of the NAR
+  time at long T.
+- **One run keeps all its intermediates.** onnxruntime-web's WebGPU buffer manager does not reuse
+  a buffer within a run (and `storageBufferCacheMode: 'disabled'` crashes with "buffer used in
+  submit while destroyed"), so a run's memory is the sum of its intermediates: the NAR runs one
+  layer per session, the decoders are split into stage graphs and decoded in uniform tiles of 128
+  frames.
+- **Per-op overhead.** A decode step is ~1000 small kernels; the JSPI build of onnxruntime-web
+  (used when `WebAssembly.Suspending` exists, i.e. Chrome 137+) cut the decode step by 16% (1 set)
+  to 31% (3 sets) against the Asyncify build, which is the fallback elsewhere. Graph capture would remove the overhead but
+  needs static shapes and would duplicate the weights in a second session.
+- **fp16 NAR matmuls** use `enableMatmulFp32Accumulation` (fp32 accumulators): with it the fp16
+  sound tower is as accurate as the fp32 one (table above) and ~2.2× faster.
+- **map-vae length.** m-a-p's decoder makes 1920·T − 64 samples (no output padding, as its
+  `modeling_vae.py`); the engine returns 1920·T per channel with the last 64 samples zero. RS x3
+  makes 1920·T.
+- No int4 variant was exported: it was not faster than int8 in the WebGPU MatMulNBits probes
+  (`dev/make_perf_probes.py`), and the 4.6B authors advise against < 6-bit. `--bits 4` works.

@@ -21,7 +21,7 @@ export const ONNX_REPOS = {
 const VARIANT_NOTES: Record<string, { label: string; note: string; default?: boolean }> = {
 	q8: {
 		label: 'int8',
-		note: '8-bit weights (MatMulNBits, blocks of 32), float32 activations; recommended',
+		note: '8-bit weights in blocks of 32 (as GGUF Q8_0); recommended',
 		default: true
 	},
 	q4: {
