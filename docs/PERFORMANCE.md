@@ -105,18 +105,27 @@ the engine before fast mode, so a seed gives the same song as yue2.cpp / Ruach S
 | O3 decode GEMV                | `gemvFastKernel`: R = 4 / 2 rows per lane group (1–2 / 3–4 activation rows; halved until a call has ≥ 128 workgroups; 5–8 rows keep the exact GEMV), X loaded once, the scale applied once per 16-element group; Q6_K unpacked as integers by a SWAR spread of the 2-bit highs | nothing (subgroups only choose the reduction)                              |
 | O4 GEMM / conv                | FMA accumulation in k order (`tileProducts`), and a 64 × 128 GEMM tile (`GEMM_FAST`: X read from L2 half as often, all 256 threads dequantize)                                                                                                                                 | nothing                                                                    |
 
-Two safeguards run at engine start, because fast mode is on by default and only the Apple M3 has
-run these kernels:
+Fast mode is on by default, and only the Apple M3 has run these kernels. So the first time fast
+mode is turned on in an engine (`setFastMode(true)`), it runs two safeguards. With fast mode off
+they never run, so exact users see the engine as it was.
 
-- **Subgroup probe:** `SUBGROUP_PROBE` checks that subgroup lanes follow invocation order with one
-  size. The subgroup kernels also need the adapter to report a minimum subgroup size of at least
-  16 (32 for the GEMV butterfly): a driver that picks the width per kernel would otherwise break
-  the 16-lane shuffles.
-- **Self-test:** `fastcheck.ts` compiles each fast family inside error scopes and runs a small case
-  against its exact kernel. A compile error, a non-finite result or a deviation far beyond
-  rounding turns off that family alone: flash, decode attention, GEMV, or GEMM + conv. It logs a
-  console warning and uses the exact kernel instead (`Backbone.fastBroken`, reflected in
-  `fastPaths()`).
+- **Subgroup probe:** `SUBGROUP_PROBE` checks, in error scopes, that subgroup lanes follow
+  invocation order with one size. The subgroup kernels also need the adapter to report a minimum
+  subgroup size of at least 16 (32 for the GEMV butterfly): a driver that picks the width per
+  kernel would otherwise break the 16-lane shuffles.
+- **Self-test:** `fastcheck.ts` compiles every fast variant a run can dispatch inside error
+  scopes. That is ~40 pipelines: GEMV for each format, row count and R; GEMM at both tiles; the
+  three conv kernels; both attention kernels. It then runs a small case of each family against
+  its exact kernel, on NaN-poisoned outputs.
+  - A compile error, a non-finite result or a deviation far beyond rounding turns that family
+    alone back to exact: flash, decode attention, GEMV, or GEMM + conv. It logs a console
+    warning (`Backbone.fastBroken`, reflected in `fastPaths()`).
+  - No fast kernel runs before the test has (`Backbone.fastReady`).
+- **Crash memory:** a device lost during the test (a driver crash or hang) is remembered for that
+  GPU, in the worker's memory and in IndexedDB (`yue2-webgpu-gguf` / `fastcheck`). So is a test
+  that started but never finished, as when the page itself died. That run fails with a message;
+  the next one starts a fresh engine with fast mode off on that GPU. Bumping
+  `FAST_KERNELS_VERSION` tests such GPUs again.
 
 The fast GEMV uses `subgroupAdd` wherever the exact GEMV does, so its reduction is never slower.
 

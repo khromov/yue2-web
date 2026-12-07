@@ -103,8 +103,9 @@ the algorithm. The pipeline calls it before every run with the request's `fast` 
   Same-seed songs then differ from yue2.cpp's by rounding, so they become a different take once
   sampling diverges.
 
-Weights stay loaded across the switch. An engine without fast kernels omits the method; the
-ONNX engine does.
+Weights stay loaded across the switch. The first time fast mode is turned on, the engine may
+test its fast kernels, so the method may return a promise; the pipeline awaits it, and a
+rejection is a run error. An engine without fast kernels omits the method; the ONNX engine does.
 
 ## What the shared pipeline does (not the backend)
 
