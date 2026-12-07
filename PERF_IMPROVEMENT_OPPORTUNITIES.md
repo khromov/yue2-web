@@ -13,6 +13,12 @@ proven exactly identical (see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
   inner chunks) and **O10** (vec4 SwiGLU), and **O11**. Their sections below are kept for
   reference and marked _done_.
 
+- **Fast mode (batch 3):** **O1**, **O2**, **O3** (without its Q6_K bit permutation) and **O4**
+  ship behind a fast-mode switch. It is on by default; turning it off restores the exact kernels,
+  bit-identical to batch 2. The kernels, fallbacks and evidence are in
+  [docs/PERFORMANCE.md](docs/PERFORMANCE.md#fast-mode-on-by-default-changes-float-rounding-only).
+  Their sections below are marked _in fast mode_.
+
 Everything else here still changes float rounding, or needs a pipeline or contract change.
 
 **Caveats for every number below:**
@@ -51,10 +57,10 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
 
 | #       | Opportunity                                                                           | Area                | Est. gain                                           | Numerics                   | Effort       | Found by    |
 | ------- | ------------------------------------------------------------------------------------- | ------------------- | --------------------------------------------------- | -------------------------- | ------------ | ----------- |
-| O1      | Subgroup flash attention (SG64)                                                       | sound, prefill      | sound stage 2–3× (on top of batch 1)                | rounding (~3e-5)           | M–L          | both        |
-| O2      | Coalesced decode attention                                                            | music tokens        | −25 to −90 s of a 3-min song; −130 s of an 8-min    | rounding                   | S–M          | both        |
-| O3      | Decode GEMV rewrite + Q6_K bit layout                                                 | music tokens, score | −25–30% per AR step                                 | ~3e-7                      | M            | both        |
-| O4      | GEMM tile reshape / outer-product FMA / 2× occupancy                                  | sound, prefill, VAE | GEMMs up to 1.7×                                    | rounding                   | M            | both        |
+| O1      | Subgroup flash attention (SG64) _(fast mode)_                                         | sound, prefill      | sound stage 2–3× (on top of batch 1)                | rounding (~3e-5)           | M–L          | both        |
+| O2      | Coalesced decode attention _(fast mode)_                                              | music tokens        | −25 to −90 s of a 3-min song; −130 s of an 8-min    | rounding                   | S–M          | both        |
+| O3      | Decode GEMV rewrite + Q6_K bit layout _(fast mode, without the layout)_               | music tokens, score | −25–30% per AR step                                 | ~3e-7                      | M            | both        |
+| O4      | GEMM tile reshape / outer-product FMA / 2× occupancy _(fast mode)_                    | sound, prefill, VAE | GEMMs up to 1.7×                                    | rounding                   | M            | both        |
 | O5      | Record and replay each decode step _(done)_                                           | music tokens, score | −1.5 to −3.5 ms per step (whatever caching leaves)  | exact                      | M            | both        |
 | O6      | VAE: crop the halo per block _(done)_                                                 | decoder             | RS x3 −18% FLOPs; ~42% faster on 128 MiB-limit GPUs | exact                      | S            | Gemini      |
 | O7      | VAE: fused transposed conv, fewer submits _(done)_                                    | decoder             | +8–15% on the decoder                               | exact                      | S            | Gemini      |
@@ -68,12 +74,14 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
 | O15     | Mix guidance on the GPU before the LM head                                            | AR                  | −0.3 to −1 ms per guided step                       | rounding                   | M (contract) | both        |
 | O16     | Several takes in lockstep                                                             | AR                  | ~N× AR throughput per extra take                    | exact                      | M (pipeline) | Opus        |
 | O17–O21 | ONNX engine items                                                                     | ONNX                | see below                                           | —                          | —            | ONNX agents |
+| O22     | Skip P·V for keys whose weights are all zero _(measured: 2.1%, not adopted)_          | sound, prefill      | ~1% of attention                                    | exact / rounding           | S            | Fable       |
+| O23     | Decode attention against the global max, V rows skipped _(not adopted)_               | music tokens        | unknown (needs a sparsity count)                    | rounding                   | M            | Fable       |
 
 ---
 
 ## WebGPU · GGUF engine
 
-### O1. Subgroup flash attention for the sound tower and prefill
+### O1. Subgroup flash attention for the sound tower and prefill — _in fast mode (`ATTN_FLASH_SG64`)_
 
 - **Where:** `kernels.ts` `ATTN_FLASH_F16_64` / `ATTN_FLASH_F16`; variant choice in `model.ts`.
 - **Why it's slow even after batch 1:** the kernel does about five barriers per 32 keys, runs a
@@ -109,7 +117,7 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
 - **Prototype:** Opus `flash_sg64.ts` / `flash_sg64.wgsl` + `emulate.mjs` (session scratch
   `perf/opus-nar/`). Gemini's split-D variant: `reference/perf/neon-nar/` (gitignored).
 
-### O2. Coalesced decode attention
+### O2. Coalesced decode attention — _in fast mode (`ATTN_DECODE_SG`; no single-chunk path, since prompts exceed one chunk)_
 
 - **Where:** `kernels.ts` `ATTN_DECODE` / `ATTN_COMBINE`; dispatch in `model.ts` `arTokens`.
 - **Why it's slow:** each thread walks its own 256-byte key row, so adjacent lanes read 256 B
@@ -132,7 +140,12 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
 - **Portability:** the subgroup reductions need `subgroups`. The coalesced layout and
   single-chunk path are core WGSL; fall back to shared-memory reductions.
 
-### O3. Decode GEMV rewrite with a new Q6_K bit layout
+### O3. Decode GEMV rewrite with a new Q6_K bit layout — _in fast mode, without the new layout_
+
+The layout dequantized to identical values, but changing the exact kernels' unpack code changed
+how Metal compiled the surrounding math, and their outputs moved by ~1 ulp. The fast GEMV unpacks
+the existing layout with a SWAR spread of the 2-bit highs instead. Parts (a) and (c) shipped; (d)
+did not.
 
 - **Where:** `kernels.ts` `gemvKernel`, `wfetch`, `repackKernel` (Q6_K and Q8_0); `model.ts`
   `mm`; `weights.ts` upload.
@@ -169,7 +182,11 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
   - Opus: `gemv-r.ts`, `q6k-layout.mjs`, `emulate-gemv-r.mjs` (scratch `perf/opus-ar/`).
   - Gemini: `q6k-q8-repack-gemv.wgsl`, `verify-prototypes.mjs` (`reference/perf/neon-ar/`).
 
-### O4. GEMM micro-kernel: tile shape, outer products, occupancy
+### O4. GEMM micro-kernel: tile shape, outer products, occupancy — _in fast mode (FMA accumulation, 64 × 128 tile)_
+
+Shipped: FMA accumulation in k order (GEMM and conv), and the 64 × 128 tile with all threads
+dequantizing. Kept at one workgroup per core (27.6 KB); the 16-wide K tile for two workgroups
+per core is untested.
 
 - **Where:** `kernels.ts` `gemmKernel` (also prefill and the VAE convolutions via `convKernel`).
 - **Proposals, beyond batch 1's ownership fix:**
@@ -284,6 +301,25 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
 - **Caveat:** the claimed bit-exact token stream assumes the 4-row pass computes the same logits
   as four 1-row steps. It uses a different attention path, so it is rounding-level at best.
   Prove it with `compare-e2e` before relying on it.
+
+### O22. Skip P·V for keys whose weights are all zero — _measured, not adopted_
+
+- **Source:** a December 2026 Fable review for opportunities outside this list.
+- **Idea:** P is rounded to f16, so a weight more than ~17 nats below the row's running max is
+  exactly 0. Skip the V loads and FMAs of keys whose weights are zero for a whole subgroup.
+  Optionally, prime the running max with the frames' own diagonal tile so zeros appear earlier.
+- **Measured:** the debug kernel `ATTN_FLASH_SG64_COUNT` (`run-validate.mjs --run sparsity`)
+  counted all-zero steps on yue2.cpp's real song state (T = 1100, prefix 1705, t = 0.2): 2.1% of
+  a subgroup's key steps, 2.8% of a row group's. That is ~1% of attention, so not worth a branch.
+
+### O23. Decode attention against the global max, V rows skipped — _not adopted_
+
+Score all of a step's keys first, then read only the V rows whose weight against the global max
+is non-zero. It would cut the V half of the KV traffic by the zero fraction φ. Not adopted:
+
+- low confidence;
+- it reshapes the kernel O2 rewrote;
+- the sound tower's measured sparsity above suggests φ is small.
 
 ## Pipeline and contract level (both engines)
 
