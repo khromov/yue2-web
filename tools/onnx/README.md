@@ -203,6 +203,12 @@ End to end through the shared pipeline (`window.yue2onnx.song`, and `workerSong`
 engine worker from the production build under `/yue2-web`): 3B + map-vae and 4.6B + RS x3, 10 s,
 dual guidance (3 streams), 24 multistep steps: sensible ABC scores, finite audio (RMS 0.09 / 0.17).
 
+The chunked sound tower (2026-12-07): one evaluation of the 3B at T = 8000 over a 9500-row prefix
+(`bench` with `narT: [8000]`, the device's `maxBufferSize` 4,294,967,292) completed with finite
+velocities, in 9 chunks of 890 query rows (475 MiB of scores per run); the earlier graphs needed
+one 4.48 GB score buffer there. A 10 s song through the main UI (`ui-song.mjs`, 3B) finished from
+the local mirror and again from Hugging Face at the pinned commits, on a temporary on-disk profile.
+
 ## Performance (Apple M3, 16 GB, Chrome 158, JSPI build, 2026-12-06)
 
 **Measured on a shared, heavily loaded machine** (other agents' browsers on the same GPU, a Linux
