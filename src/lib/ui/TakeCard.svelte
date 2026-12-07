@@ -57,7 +57,7 @@
 			// not read by yue2.cpp: where this take came from
 			yue2_web: {
 				...take.selection,
-				fast: take.request.fast ?? false,
+				...(take.selection.engine === 'webgpu-gguf' ? { fast: take.request.fast ?? false } : {}),
 				made: new Date(take.createdAt).toISOString()
 			}
 		};

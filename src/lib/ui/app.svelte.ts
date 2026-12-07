@@ -247,6 +247,8 @@ class App {
 				style: r.style,
 				lyrics: r.lyrics,
 				duration: r.duration,
+				// the engine switch (Pro settings) holds in every mode: it is the way out of fast kernels
+				fast: r.fast !== false,
 				lmSeed: randomSeed(),
 				seed: randomSeed()
 			};
@@ -431,8 +433,8 @@ class App {
 				semanticTokens: [...from.tokens],
 				lmSeed: from.lmSeed,
 				seed: randomSeed(),
-				// the take's own kernels (takes from before fast mode were made with the exact ones)
-				fast: from.request.fast ?? false
+				// the current switch decides the kernels; the new take records which ran
+				fast: this.request.fast !== false
 			};
 			if (!Object.hasOwn(ENGINES, from.selection.engine)) {
 				const run = this.startRun('generate', req, true);
@@ -493,13 +495,14 @@ class App {
 			id: crypto.randomUUID(),
 			createdAt: Date.now(),
 			selection,
-			// fast mode resolved as the pipeline did (a missing flag means on)
+			// fast mode resolved as the pipeline did (a missing flag means on); only the WebGPU ·
+			// GGUF engine has it
 			request: {
 				...req,
 				semanticTokens: undefined,
 				lmSeed: r.lmSeed,
 				seed: r.seed,
-				fast: req.fast !== false
+				fast: selection.engine === 'webgpu-gguf' ? req.fast !== false : undefined
 			},
 			score: r.score,
 			abcIds: r.abcIds.length ? r.abcIds : undefined,
@@ -572,8 +575,8 @@ class App {
 			abc: take.score,
 			lmSeed: take.lmSeed,
 			seed: take.seed,
-			// takes from before fast mode were made with the exact kernels: the same take again
-			fast: take.request.fast ?? false,
+			// an engine preference, not part of the take: the switch stays as the user set it
+			fast: this.request.fast,
 			semanticTokens: undefined
 		};
 		this.selection = { ...take.selection };
