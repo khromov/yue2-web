@@ -626,7 +626,7 @@ export class Backbone {
 	}
 
 	private swiglu(x: GPUBuffer, y: GPUBuffer, M: number) {
-		const n = Math.ceil((M * FF) / 256);
+		const n = Math.ceil((M * FF) / 4 / 256);
 		const gx = Math.min(n, 32768);
 		this.gpu.dispatch(SWIGLU, [x, y], p(M, FF), [gx, Math.ceil(n / gx)], 'swiglu');
 	}

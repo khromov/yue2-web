@@ -547,20 +547,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   Y[i] = v / (1.0 + exp(-v));
 }`;
 
-/** y[m, i] = silu(x[m, i]) * x[m, N + i] for x [M, 2N]. */
+/**
+ * y[m, i] = silu(x[m, i]) * x[m, N + i] for x [M, 2N], N % 4 = 0: four columns a thread (vec4
+ * loads and stores; the same arithmetic per element).
+ */
 export const SWIGLU = /* wgsl */ `
 struct P { M: u32, N: u32, p0: u32, p1: u32 }
-@group(0) @binding(0) var<storage, read> X: array<f32>;
-@group(0) @binding(1) var<storage, read_write> Y: array<f32>;
+@group(0) @binding(0) var<storage, read> X: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> Y: array<vec4<f32>>;
 @group(0) @binding(2) var<uniform> pr: P;
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let n4 = pr.N / 4u;
   let idx = gid.x + gid.y * nw.x * 256u;
-  if (idx >= pr.M * pr.N) { return; }
-  let m = idx / pr.N;
-  let i = idx - m * pr.N;
-  let g = X[m * 2u * pr.N + i];
-  let u = X[m * 2u * pr.N + pr.N + i];
+  if (idx >= pr.M * n4) { return; }
+  let m = idx / n4;
+  let i = idx - m * n4;
+  let g = X[m * 2u * n4 + i];
+  let u = X[m * 2u * n4 + n4 + i];
   Y[idx] = g / (1.0 + exp(-g)) * u;
 }`;
 
