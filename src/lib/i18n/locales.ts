@@ -53,6 +53,16 @@ export function detectLocale(
 	return DEFAULT_LOCALE;
 }
 
+/**
+ * The locale to write dates in: for English the browser's own default (undefined), as the UI
+ * always did; otherwise the first browser language in the UI's language (sv-FI, uk-UA), else
+ * the bare language.
+ */
+export function dateLocale(locale: Locale, languages: readonly string[]): string | undefined {
+	if (locale === 'en') return undefined;
+	return languages.find((tag) => localeOfTag(tag) === locale) ?? locale;
+}
+
 /** navigator.languages, or navigator.language where the list is missing or empty. */
 export function browserLanguages(nav: { languages?: readonly string[]; language?: string }) {
 	if (nav.languages?.length) return [...nav.languages];

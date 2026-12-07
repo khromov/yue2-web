@@ -266,11 +266,22 @@ export const sv: Dictionary<'one' | 'other'> = {
 		other: 'Skriver musiktokens ({count} strömmar)'
 	},
 	'pipeline.downloading': 'Laddar ned {file}',
+	'pipeline.uploadMusic': 'Laddar upp musiktornet till GPU:n ({file})',
+	'pipeline.uploadSound': 'Laddar upp ljudtornet till GPU:n ({file})',
+	'pipeline.uploadDecoder': 'Laddar upp avkodaren till GPU:n ({file})',
+	'pipeline.graphMusic': 'Musiktornet: {graph}',
+	'pipeline.graphSound': 'Ljudtornet: {graph}',
+	'pipeline.graphDecoder': 'Avkodaren: {graph}',
+	'pipeline.graphUploadMusic': 'Musiktornet: laddar upp {graph} till GPU:n',
+	'pipeline.graphUploadSound': 'Ljudtornet: laddar upp {graph} till GPU:n',
+	'pipeline.graphUploadDecoder': 'Avkodaren: laddar upp {graph} till GPU:n',
 
 	'error.engineGone':
 		'Den här tagningen gjordes med en motor som den här versionen inte längre har.',
 	'error.restarted': 'Motorn startades om.',
 	'error.unknown': 'Okänt fel.',
+	'error.unknownEngine': 'Okänd motor ”{id}”.',
+	'error.deviceLost': 'Kontakten med GPU:n förlorades; motorn startas om vid nästa körning.',
 
 	'take.untitled': 'Namnlös',
 	'take.noStyle': 'Ingen stilrad',
@@ -435,6 +446,14 @@ export const svExternal: ExternalCatalog = {
 		'Samplingen för noterna ligger utanför protokollets gränser',
 	'Music token sampling is outside the protocol bounds':
 		'Samplingen för musiktokens ligger utanför protokollets gränser',
+
+	// the engine worker and its client
+	'The engine worker crashed.': 'Motorns bakgrundsprocess kraschade.',
+	'The engine worker sent a broken message.':
+		'Motorns bakgrundsprocess skickade ett trasigt meddelande.',
+	'The engine worker has stopped.': 'Motorns bakgrundsprocess har stoppats.',
+	'The engine was stopped.': 'Motorn stoppades.',
+	'Unknown error.': 'Okänt fel.',
 
 	// the pipeline's stage lines
 	'Starting the engine': 'Startar motorn',

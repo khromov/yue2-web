@@ -276,11 +276,22 @@ export const en = {
 		other: 'Writing the music tokens ({count} streams)'
 	},
 	'pipeline.downloading': 'Downloading {file}',
+	'pipeline.uploadMusic': 'Uploading the music tower ({file})',
+	'pipeline.uploadSound': 'Uploading the sound tower ({file})',
+	'pipeline.uploadDecoder': 'Uploading the decoder ({file})',
+	'pipeline.graphMusic': 'Music tower: {graph}',
+	'pipeline.graphSound': 'Sound tower: {graph}',
+	'pipeline.graphDecoder': 'Decoder: {graph}',
+	'pipeline.graphUploadMusic': 'Music tower: uploading {graph}',
+	'pipeline.graphUploadSound': 'Sound tower: uploading {graph}',
+	'pipeline.graphUploadDecoder': 'Decoder: uploading {graph}',
 
 	// errors the UI itself raises
 	'error.engineGone': 'This take was made with an engine this version no longer has.',
 	'error.restarted': 'The engine was restarted.',
 	'error.unknown': 'Unknown error.',
+	'error.unknownEngine': 'Unknown engine “{id}”.',
+	'error.deviceLost': 'The GPU device was lost; the engine restarts on the next run.',
 
 	// a take
 	'take.untitled': 'Untitled',

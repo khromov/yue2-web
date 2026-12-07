@@ -9,7 +9,7 @@ import { MODELS } from '../yue2/models';
 import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '../yue2/request';
 import { SOLVERS } from '../yue2/solver';
 import { EXTERNAL_TEXTS } from './external';
-import { external, setLocale } from './i18n.svelte';
+import { external, setLocale, translate } from './i18n.svelte';
 
 const known = new Set<string>(EXTERNAL_TEXTS);
 const source = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -78,7 +78,65 @@ describe('the external catalog covers', () => {
 		expect(labels.length).toBeGreaterThan(0);
 		expect(labels.filter((t) => !known.has(t))).toEqual([]);
 	});
+
+	it('the engine worker’s and its client’s errors', () => {
+		const client = [
+			...source('../yue2/client.ts').matchAll(/new Error\(\s*(?:[\w.]+\s*\|\|\s*)?'([^']+)'\s*\)/g)
+		].map((m) => m[1]);
+		expect(client.length).toBeGreaterThanOrEqual(4);
+		expect(client.filter((t) => !known.has(t))).toEqual([]);
+		const worker = source('../yue2/worker.ts');
+		const fallbacks = [...worker.matchAll(/message = '([^']+)'/g)].map((m) => m[1]);
+		expect(fallbacks.length).toBeGreaterThan(0);
+		expect(fallbacks.filter((t) => !known.has(t))).toEqual([]);
+		// a suffix the worker adds to an engine's error: external() translates it on its own
+		const suffixes = [...worker.matchAll(/message \+= '([^']+)'/g)].map((m) => m[1]);
+		expect(suffixes).toEqual([` ${translate('en', 'error.deviceLost')}`]);
+		const thrown = [...worker.matchAll(/new Error\(`([^`]+)`\)/g)].map((m) => fill(m[1]));
+		expect(untranslated(thrown)).toEqual([]);
+	});
+
+	it('the engines’ progress lines', () => {
+		// webgpu-gguf: `Downloading ${name}`, `Uploading the music tower (${path})`…
+		const gguf = [
+			...source('../engines/webgpu-gguf/engine.ts').matchAll(
+				/(?:label:\s*|this\.loader\([^,]+,\s*|const label = )`([^`]+)`/g
+			)
+		].map((m) => fill(m[1]));
+		expect(gguf.length).toBeGreaterThanOrEqual(4);
+		// ONNX: `${what}: ${g.name}` and `${what}: uploading ${g.name}`, for each part it loads
+		const onnx = source('../engines/onnx/engine.ts');
+		const parts = [...onnx.matchAll(/this\.loadGraphs\(([\s\S]*?)\)\s*;/g)]
+			.map((m) => /'([A-Z][^']*)'/.exec(m[1])?.[1])
+			.filter((p): p is string => !!p);
+		expect(parts.length).toBeGreaterThanOrEqual(3);
+		const templates = [...onnx.matchAll(/label:\s*`([^`]+)`/g)].map((m) => m[1]);
+		expect(templates.length).toBeGreaterThanOrEqual(2);
+		const graphs = parts.flatMap((part) =>
+			templates.map((tpl) => fill(tpl.replace('${what}', part)))
+		);
+		expect(untranslated([...gguf, ...graphs])).toEqual([]);
+		// the mock engine's lines are file names
+		const mock = [...source('../engines/mock/engine.ts').matchAll(/this\.load\('([^']+)'/g)];
+		expect(mock.every((m) => !/\s/.test(m[1]))).toBe(true);
+	});
 });
+
+/** A template literal's text with sample values for its ${…} parts. */
+function fill(template: string): string {
+	return template.replace(/\$\{[^}]*\}/g, 'model.gguf');
+}
+
+/** The lines external() leaves in English in Swedish or Ukrainian. */
+function untranslated(lines: string[]): string[] {
+	const out: string[] = [];
+	for (const locale of ['sv', 'uk'] as const) {
+		setLocale(locale);
+		for (const line of lines) if (external(line) === line) out.push(`${locale}: ${line}`);
+	}
+	setLocale('auto');
+	return out;
+}
 
 describe('external()', () => {
 	afterAll(() => setLocale('auto'));
@@ -93,6 +151,33 @@ describe('external()', () => {
 			'Пишемо музичні токени (3 потоки)'
 		);
 		expect(external('Downloading YuE2-3B-Q6_K.gguf')).toBe('Завантажуємо YuE2-3B-Q6_K.gguf');
+	});
+
+	it('translates the engines’ load lines, keeping file and graph names', () => {
+		setLocale('sv');
+		expect(external('Uploading the sound tower (YuE2-3B-Q6_K.gguf)')).toBe(
+			'Laddar upp ljudtornet till GPU:n (YuE2-3B-Q6_K.gguf)'
+		);
+		expect(external('Decoder: uploading vae_tail')).toBe(
+			'Avkodaren: laddar upp vae_tail till GPU:n'
+		);
+		setLocale('uk');
+		expect(external('Uploading the decoder (YuE2-Vae-F32.gguf)')).toBe(
+			'Передаємо декодер на GPU (YuE2-Vae-F32.gguf)'
+		);
+		expect(external('Music tower: lm_ar_kv')).toBe('Музична вежа: lm_ar_kv');
+		expect(external('Unknown engine “x”.')).toBe('Невідомий рушій «x».');
+	});
+
+	it('translates the worker’s lost-device suffix, and the error before it when it can', () => {
+		setLocale('sv');
+		const lost = ' The GPU device was lost; the engine restarts on the next run.';
+		expect(external(`Unknown error.${lost}`)).toBe(
+			'Okänt fel. Kontakten med GPU:n förlorades; motorn startas om vid nästa körning.'
+		);
+		expect(external(`mapAsync failed${lost}`)).toBe(
+			'mapAsync failed Kontakten med GPU:n förlorades; motorn startas om vid nästa körning.'
+		);
 	});
 
 	it('leaves anything else, and all English, as written', () => {

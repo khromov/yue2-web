@@ -7,6 +7,7 @@ import { en } from './en';
 import { EXTERNAL_TEXTS, type ExternalCatalog, type ExternalText } from './external';
 import {
 	browserLanguages,
+	dateLocale,
 	detectLocale,
 	isLocale,
 	LOCALE_KEY,
@@ -122,21 +123,61 @@ export function isMessageKey(key: string): key is MessageKey {
 	return Object.hasOwn(en, key);
 }
 
+/** The towers and the decoder as the engines name them in their progress lines. */
+const PARTS = {
+	'music tower': 'Music',
+	'sound tower': 'Sound',
+	decoder: 'Decoder'
+} as const;
+type Part = (typeof PARTS)[keyof typeof PARTS];
+const partOf = (name: string): Part => PARTS[name.toLowerCase() as keyof typeof PARTS];
+
+/** The engine worker adds this when the GPU device was lost during a run. */
+const DEVICE_LOST = ` ${translate('en', 'error.deviceLost')}`;
+
+/** Lines that carry a number, a file or a graph name, with the message that translates them. */
+const PATTERNS: [RegExp, (m: RegExpExecArray) => string][] = [
+	// the pipeline
+	[/^Writing the score again \(try (\d+)\)$/, (m) => t('pipeline.scoreAgain', { n: Number(m[1]) })],
+	[
+		/^Writing the music tokens \((\d+) streams?\)$/,
+		(m) => t('pipeline.musicStreams', { count: Number(m[1]) })
+	],
+	// the webgpu-gguf engine's loads
+	[/^Downloading (\S.*)$/, (m) => t('pipeline.downloading', { file: m[1] })],
+	[
+		/^Uploading the (music tower|sound tower|decoder) \((.+)\)$/,
+		(m) => t(`pipeline.upload${partOf(m[1])}`, { file: m[2] })
+	],
+	// the ONNX engine's loads: "Music tower: <graph>", "Music tower: uploading <graph>"
+	[
+		/^(Music tower|Sound tower|Decoder): uploading (.+)$/,
+		(m) => t(`pipeline.graphUpload${partOf(m[1])}`, { graph: m[2] })
+	],
+	[
+		/^(Music tower|Sound tower|Decoder): (.+)$/,
+		(m) => t(`pipeline.graph${partOf(m[1])}`, { graph: m[2] })
+	],
+	// the worker
+	[/^Unknown engine “(.+)”\.$/, (m) => t('error.unknownEngine', { id: m[1] })]
+];
+
 /**
- * Text another module wrote in English (an engine's description, a validation message, a
- * pipeline stage line) in the current language, when the catalog has it; otherwise as written.
+ * Text another module wrote in English (an engine's description or progress line, a validation
+ * message, a pipeline stage line, a worker error) in the current language, when the catalog or
+ * a pattern has it; otherwise as written.
  */
 export function external(text: string): string {
 	const loc = state.locale;
 	if (loc === 'en') return text;
 	if (externalTexts.has(text)) return EXTERNAL[loc][text as ExternalText];
-	// the pipeline's stage lines that carry a number
-	let m = /^Writing the score again \(try (\d+)\)$/.exec(text);
-	if (m) return t('pipeline.scoreAgain', { n: Number(m[1]) });
-	m = /^Writing the music tokens \((\d+) streams?\)$/.exec(text);
-	if (m) return t('pipeline.musicStreams', { count: Number(m[1]) });
-	m = /^Downloading (\S.*)$/.exec(text);
-	if (m) return t('pipeline.downloading', { file: m[1] });
+	if (text.endsWith(DEVICE_LOST)) {
+		return `${external(text.slice(0, -DEVICE_LOST.length))} ${t('error.deviceLost')}`;
+	}
+	for (const [re, translated] of PATTERNS) {
+		const m = re.exec(text);
+		if (m) return translated(m);
+	}
 	return text;
 }
 
@@ -165,7 +206,15 @@ export function fixed(n: number, digits: number, loc: Locale = state.locale): st
 	}).format(n);
 }
 
-/** A date and time written the current language's way. */
+/**
+ * A date and time written the current language's way, in the browser's region of it: the
+ * browser's own locale for English (en-GB, en-US…), sv-FI or uk-UA when the browser lists one.
+ */
 export function formatDate(time: number, options: Intl.DateTimeFormatOptions): string {
-	return new Intl.DateTimeFormat(state.locale, options).format(time);
+	const languages = typeof navigator === 'undefined' ? [] : browserLanguages(navigator);
+	try {
+		return new Intl.DateTimeFormat(dateLocale(state.locale, languages), options).format(time);
+	} catch {
+		return new Intl.DateTimeFormat(state.locale, options).format(time); // a malformed tag
+	}
 }

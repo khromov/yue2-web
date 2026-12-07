@@ -319,10 +319,21 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 		other: 'Пишемо музичні токени ({count} потоку)'
 	},
 	'pipeline.downloading': 'Завантажуємо {file}',
+	'pipeline.uploadMusic': 'Передаємо музичну вежу на GPU ({file})',
+	'pipeline.uploadSound': 'Передаємо звукову вежу на GPU ({file})',
+	'pipeline.uploadDecoder': 'Передаємо декодер на GPU ({file})',
+	'pipeline.graphMusic': 'Музична вежа: {graph}',
+	'pipeline.graphSound': 'Звукова вежа: {graph}',
+	'pipeline.graphDecoder': 'Декодер: {graph}',
+	'pipeline.graphUploadMusic': 'Музична вежа: передаємо {graph} на GPU',
+	'pipeline.graphUploadSound': 'Звукова вежа: передаємо {graph} на GPU',
+	'pipeline.graphUploadDecoder': 'Декодер: передаємо {graph} на GPU',
 
 	'error.engineGone': 'Цей дубль створено рушієм, якого в цій версії вже немає.',
 	'error.restarted': 'Рушій перезапущено.',
 	'error.unknown': 'Невідома помилка.',
+	'error.unknownEngine': 'Невідомий рушій «{id}».',
+	'error.deviceLost': 'Втрачено звʼязок із GPU; рушій перезапуститься перед наступною генерацією.',
 
 	'take.untitled': 'Без назви',
 	'take.noStyle': 'Без рядка стилю',
@@ -514,6 +525,14 @@ export const ukExternal: ExternalCatalog = {
 	'Score sampling is outside the protocol bounds': 'Семплінг партитури виходить за межі протоколу',
 	'Music token sampling is outside the protocol bounds':
 		'Семплінг музичних токенів виходить за межі протоколу',
+
+	// the engine worker and its client
+	'The engine worker crashed.': 'Фоновий процес рушія аварійно завершився.',
+	'The engine worker sent a broken message.':
+		'Фоновий процес рушія надіслав пошкоджене повідомлення.',
+	'The engine worker has stopped.': 'Фоновий процес рушія зупинився.',
+	'The engine was stopped.': 'Рушій зупинено.',
+	'Unknown error.': 'Невідома помилка.',
 
 	// the pipeline's stage lines
 	'Starting the engine': 'Запускаємо рушій',

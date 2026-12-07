@@ -56,6 +56,13 @@ export const EXTERNAL_TEXTS = [
 	'Score sampling is outside the protocol bounds',
 	'Music token sampling is outside the protocol bounds',
 
+	// the engine worker and its client (yue2/worker.ts, yue2/client.ts)
+	'The engine worker crashed.',
+	'The engine worker sent a broken message.',
+	'The engine worker has stopped.',
+	'The engine was stopped.',
+	'Unknown error.',
+
 	// the pipeline's stage lines (those with a number are messages: pipeline.*)
 	'Starting the engine',
 	'Loading the tokenizer',

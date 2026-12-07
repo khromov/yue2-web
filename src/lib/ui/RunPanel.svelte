@@ -184,7 +184,10 @@
 								<span class="detail mono">{detail(s)}</span>
 							</div>
 							{#if s.status === 'active'}
-								{#if s.detail && s.detail !== s.label}<div class="sub mono">
+								{#if s.detail && s.detail !== s.label}<div
+										class="sub mono"
+										lang={shownInEnglish({ text: s.detail }) ? 'en' : undefined}
+									>
 										{external(s.detail)}
 									</div>{/if}
 								<div class="bar" class:indeterminate={s.total === 0}>

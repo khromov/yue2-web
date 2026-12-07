@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { browserLanguages, detectLocale, localeOfTag, LOCALE_KEY } from './locales';
+import { browserLanguages, dateLocale, detectLocale, localeOfTag, LOCALE_KEY } from './locales';
 
 describe('detectLocale', () => {
 	it.each([
@@ -49,6 +49,14 @@ describe('detectLocale', () => {
 			'en'
 		]);
 		expect(browserLanguages({})).toEqual([]);
+	});
+
+	it('writes dates in the browser’s own locale for English, its region of sv or uk otherwise', () => {
+		expect(dateLocale('en', ['en-GB', 'sv-SE'])).toBeUndefined();
+		expect(dateLocale('sv', ['en-GB', 'sv-FI'])).toBe('sv-FI');
+		expect(dateLocale('sv', ['en-GB'])).toBe('sv');
+		expect(dateLocale('uk', ['uk-UA'])).toBe('uk-UA');
+		expect(dateLocale('uk', [])).toBe('uk');
 	});
 
 	it('reads the primary language subtag', () => {
