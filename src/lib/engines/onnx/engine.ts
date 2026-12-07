@@ -541,6 +541,11 @@ class OnnxBackend implements YuE2Backend {
 		row0: number,
 		rows: number
 	): Promise<Float32Array> {
+		// rows = 0: no logits wanted (backend.ts)
+		if (rows === 0) {
+			disposeAll(hidden);
+			return new Float32Array(0);
+		}
 		let all: Float32Array;
 		const ar = this.ar!;
 		const phase = (['semantic', 'abc'] as const).find(
