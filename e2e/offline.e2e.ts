@@ -2,12 +2,13 @@
 // Runs at the root and under the production base path (playwright.config.ts): every URL here is
 // relative to the project's baseURL.
 import { readdirSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { expect, test, type Response } from '@playwright/test';
 
 const WASM_DIR = '_app/immutable/workers/assets';
 
-test('after one online visit, the app reloads, opens and makes a song offline', async ({
+test('after one online visit, the app reloads, opens, makes and exports a song offline', async ({
 	page,
 	context
 }) => {
@@ -74,6 +75,8 @@ test('after one online visit, the app reloads, opens and makes a song offline', 
 	expect(cached.length).toBeGreaterThan(0);
 	expect(cached.filter((url) => !url.startsWith(base))).toEqual([]);
 	expect(cached.filter((url) => /tiktoken|\.gguf|\.onnx|\.wasm/.test(url))).toEqual([]);
+	// License texts and source archives stay on the network
+	expect(cached.filter((url) => url.includes('/licenses/'))).toEqual([]);
 
 	// The ONNX engine's .wasm: cached the first time it is used, and only that one
 	expect(wasm).toBeDefined();
@@ -118,8 +121,18 @@ test('after one online visit, the app reloads, opens and makes a song offline', 
 	await makeSong();
 	await expect(takes).toHaveCount(2);
 	expect(await compileWasm()).toBe(true);
+	// and exports it as an MP3 (the encoder's worker and LAME chunk are precached)
+	const [download] = await Promise.all([
+		page.waitForEvent('download', { timeout: 60_000 }),
+		takes.first().getByRole('button', { name: 'Download MP3' }).click()
+	]);
+	expect(download.suggestedFilename()).toMatch(/\.mp3$/);
+	const mp3 = await readFile(await download.path());
+	expect(mp3.subarray(0, 3).toString('latin1')).toBe('ID3');
+	expect(mp3.length).toBeGreaterThan(10_000);
 	const urls = files.map((r) => r.url());
 	expect(urls.some((url) => url.includes('/workers/') && url.endsWith('.js'))).toBe(true);
+	expect(urls.some((url) => /\/workers\/mp3\.worker-[^/]+\.js$/.test(url))).toBe(true);
 	expect(urls.some((url) => url.endsWith('.css'))).toBe(true);
 	expect(urls.some((url) => url.endsWith('.wasm'))).toBe(true);
 	expect(files.filter((r) => !r.fromServiceWorker()).map((r) => r.url())).toEqual([]);
