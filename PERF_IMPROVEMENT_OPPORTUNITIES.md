@@ -1,16 +1,19 @@
 # Performance improvement opportunities
 
 Speed-ups found by a performance review in December 2026: two Claude Opus and two Gemini Neon High
-agents, one of each per area. This file lists everything **not** in the first batch. The first
-batch is bit-identical changes to the WebGPU · GGUF engine, being applied on branch
-`perf/bit-identical`; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md):
+agents, one of each per area.
 
-- flash-attention bank conflicts and prefetch;
-- GEMM and conv thread ownership;
-- balanced sound-tower chunks;
-- caching of kernel strings, layouts and buffers;
-- an allocation-free sampler;
-- the dedicated VAE output conv, snake `sin()` reuse and larger VAE tiles.
+**Status:** two batches of bit-identical speed-ups to the WebGPU · GGUF engine are on main, each
+proven exactly identical (see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
+
+- **Batch 1:** flash-attention bank conflicts and prefetch, GEMM and conv thread ownership,
+  balanced sound-tower chunks, caching of kernel strings, layouts and buffers, an
+  allocation-free sampler, the VAE output conv and snake reuse.
+- **Batch 2:** **O5**, **O6**, **O7**, **O8**, the exact parts of **O9** (causal split, no head on
+  inner chunks) and **O10** (vec4 SwiGLU), and **O11**. Their sections below are kept for
+  reference and marked _done_.
+
+Everything else here still changes float rounding, or needs a pipeline or contract change.
 
 **Caveats for every number below:**
 
@@ -46,25 +49,25 @@ batch is bit-identical changes to the WebGPU · GGUF engine, being applied on br
 Ranked by expected gain for a long song. **Exact** means the change can be made bit-identical to
 today; **rounding** means it changes float rounding and needs the full yue2.cpp validation.
 
-| #       | Opportunity                                                      | Area                | Est. gain                                           | Numerics                   | Effort       | Found by    |
-| ------- | ---------------------------------------------------------------- | ------------------- | --------------------------------------------------- | -------------------------- | ------------ | ----------- |
-| O1      | Subgroup flash attention (SG64)                                  | sound, prefill      | sound stage 2–3× (on top of batch 1)                | rounding (~3e-5)           | M–L          | both        |
-| O2      | Coalesced decode attention                                       | music tokens        | −25 to −90 s of a 3-min song; −130 s of an 8-min    | rounding                   | S–M          | both        |
-| O3      | Decode GEMV rewrite + Q6_K bit layout                            | music tokens, score | −25–30% per AR step                                 | ~3e-7                      | M            | both        |
-| O4      | GEMM tile reshape / outer-product FMA / 2× occupancy             | sound, prefill, VAE | GEMMs up to 1.7×                                    | rounding                   | M            | both        |
-| O5      | Record and replay each decode step                               | music tokens, score | −1.5 to −3.5 ms per step (whatever caching leaves)  | exact                      | M            | both        |
-| O6      | VAE: crop the halo per block                                     | decoder             | RS x3 −18% FLOPs; ~42% faster on 128 MiB-limit GPUs | exact                      | S            | Gemini      |
-| O7      | VAE: fused transposed conv, fewer submits                        | decoder             | +8–15% on the decoder                               | exact                      | S            | Gemini      |
-| O8      | Q8_0 at 34 B per block, aligned rows                             | AR, sound           | −5.6% bytes for Q8_0 users                          | exact                      | S–M          | both        |
-| O9      | Prefill: subgroup softmax, causal split, no head on inner chunks | prefill             | prefill ~380 → ~600 tok/s                           | exact / rounding           | M            | Gemini      |
-| O10     | Elementwise kernels with vectors and subgroups                   | all                 | ~1%                                                 | rounding (reduction order) | S            | Gemini      |
-| O11     | Skip LM-head work nobody reads                                   | AR                  | small, fixed per song                               | exact                      | S            | both        |
-| O12     | Speculative n-gram drafting for the score                        | score               | score stage 1.25–1.6× on repetitive scores          | needs proof                | M            | Gemini      |
-| O13     | Reuse the score's KV cache for the music stage                   | both engines        | −2 to −5 s per song                                 | rounding                   | S            | Opus        |
-| O14     | Share long common prefixes between guidance streams              | both engines        | small                                               | exact                      | S            | Opus        |
-| O15     | Mix guidance on the GPU before the LM head                       | AR                  | −0.3 to −1 ms per guided step                       | rounding                   | M (contract) | both        |
-| O16     | Several takes in lockstep                                        | AR                  | ~N× AR throughput per extra take                    | exact                      | M (pipeline) | Opus        |
-| O17–O21 | ONNX engine items                                                | ONNX                | see below                                           | —                          | —            | ONNX agents |
+| #       | Opportunity                                                                           | Area                | Est. gain                                           | Numerics                   | Effort       | Found by    |
+| ------- | ------------------------------------------------------------------------------------- | ------------------- | --------------------------------------------------- | -------------------------- | ------------ | ----------- |
+| O1      | Subgroup flash attention (SG64)                                                       | sound, prefill      | sound stage 2–3× (on top of batch 1)                | rounding (~3e-5)           | M–L          | both        |
+| O2      | Coalesced decode attention                                                            | music tokens        | −25 to −90 s of a 3-min song; −130 s of an 8-min    | rounding                   | S–M          | both        |
+| O3      | Decode GEMV rewrite + Q6_K bit layout                                                 | music tokens, score | −25–30% per AR step                                 | ~3e-7                      | M            | both        |
+| O4      | GEMM tile reshape / outer-product FMA / 2× occupancy                                  | sound, prefill, VAE | GEMMs up to 1.7×                                    | rounding                   | M            | both        |
+| O5      | Record and replay each decode step _(done)_                                           | music tokens, score | −1.5 to −3.5 ms per step (whatever caching leaves)  | exact                      | M            | both        |
+| O6      | VAE: crop the halo per block _(done)_                                                 | decoder             | RS x3 −18% FLOPs; ~42% faster on 128 MiB-limit GPUs | exact                      | S            | Gemini      |
+| O7      | VAE: fused transposed conv, fewer submits _(done)_                                    | decoder             | +8–15% on the decoder                               | exact                      | S            | Gemini      |
+| O8      | Q8_0 at 34 B per block, aligned rows _(done)_                                         | AR, sound           | −5.6% bytes for Q8_0 users                          | exact                      | S–M          | both        |
+| O9      | Prefill: subgroup softmax, causal split, no head on inner chunks _(exact parts done)_ | prefill             | prefill ~380 → ~600 tok/s                           | exact / rounding           | M            | Gemini      |
+| O10     | Elementwise kernels with vectors and subgroups _(exact parts done)_                   | all                 | ~1%                                                 | rounding (reduction order) | S            | Gemini      |
+| O11     | Skip LM-head work nobody reads _(done)_                                               | AR                  | small, fixed per song                               | exact                      | S            | both        |
+| O12     | Speculative n-gram drafting for the score                                             | score               | score stage 1.25–1.6× on repetitive scores          | needs proof                | M            | Gemini      |
+| O13     | Reuse the score's KV cache for the music stage                                        | both engines        | −2 to −5 s per song                                 | rounding                   | S            | Opus        |
+| O14     | Share long common prefixes between guidance streams                                   | both engines        | small                                               | exact                      | S            | Opus        |
+| O15     | Mix guidance on the GPU before the LM head                                            | AR                  | −0.3 to −1 ms per guided step                       | rounding                   | M (contract) | both        |
+| O16     | Several takes in lockstep                                                             | AR                  | ~N× AR throughput per extra take                    | exact                      | M (pipeline) | Opus        |
+| O17–O21 | ONNX engine items                                                                     | ONNX                | see below                                           | —                          | —            | ONNX agents |
 
 ---
 
@@ -185,7 +188,7 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
   break tolerances).
 - **Portability:** core WGSL for the f32 variants.
 
-### O5. Record and replay each decode step
+### O5. Record and replay each decode step — _done (batch 2, bit-identical)_
 
 - **Where:** `gpu.ts` (pipelines, bind groups, uniforms, readback); `model.ts` `arTokens`.
 - **Proposal:**
@@ -204,7 +207,7 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
   then run `validateRobust`.
 - **Prototype:** Opus `decode-graph.sketch.ts`.
 
-### O6. VAE: crop the halo block by block (bit-exact)
+### O6. VAE: crop the halo block by block — _done (batch 2, bit-identical)_
 
 - **Where:** `vae.ts` tile loop and `maxActivation`.
 - **Why it's wasteful:** each tile carries the full input halo (60 latent frames for RS x3, 115,200
@@ -222,7 +225,7 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
 - **Numerics:** exact (`maxDiff = 0` emulated on a conv + transposed-conv chain). Validate with
   `validateRS` (seams, last tile, end) and `validateVAE`.
 
-### O7. VAE: fused transposed conv and fewer submits (bit-exact)
+### O7. VAE: fused transposed conv and fewer submits — _done (batch 2, bit-identical)_
 
 - **Where:** `vae.ts` transposed-conv phases and the submit cadence.
 - **Proposal:**
@@ -235,7 +238,7 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
 - **Estimated gain:** +8–15% on the decoder; the decoder is ~1% of a long song.
 - **Numerics:** exact (emulated `maxDiff = 0` for strides 6/5/4/2).
 
-### O8. Q8_0 at 34 bytes per block with aligned rows (exact)
+### O8. Q8_0 at 34 bytes per block — _done (batch 2, bit-identical)_
 
 - **Where:** `kernels.ts` Q8_0 repack and `wfetch`, and `rowWords`.
 - **Proposal:** int8 values contiguous per row, with the f16 scales packed two per word at the
@@ -243,7 +246,7 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
 - **Estimated gain:** −5.6% of weight bytes for Q8_0 users (~1 ms per AR step); the NAR GEMMs also
   read fewer bytes.
 
-### O9. Prefill and flash-attention extras
+### O9. Prefill and flash-attention extras — _causal split and no head on inner chunks done (batch 2); subgroup softmax open_
 
 - **Subgroup softmax in the existing flash kernel:** the 8 threads per row are consecutive lanes,
   so `part` and three barriers can become `subgroupShuffleXor` (6 → 3 barriers per tile).
@@ -254,7 +257,7 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
   on a readback for every chunk. Only the last chunk needs it. Exact.
 - **Estimated gain:** prefill ~380 → ~600 tok/s together with O4, about −3.5 to −5.5 s per song.
 
-### O10. Elementwise kernels
+### O10. Elementwise kernels — _vec4 SwiGLU done (batch 2); subgroup reductions open_
 
 - **`RMSNORM`:** `vec4` loads, so X is read once into registers, and `subgroupAdd` with 1 barrier
   instead of 8.
@@ -265,7 +268,7 @@ today; **rounding** means it changes float rounding and needs the full yue2.cpp 
 - **Numerics:** RMSNorm and QK-norm reduction order changes rounding; SWIGLU vectorisation is
   exact.
 
-### O11. Skip LM-head work nobody reads (exact)
+### O11. Skip LM-head work nobody reads — _done (batch 2, bit-identical)_
 
 - The "owed" sealing steps that feed the end token through the KV cache don't need logits.
 - The final end-token forward is needed only for set 0, the conditional stream the NAR reads.

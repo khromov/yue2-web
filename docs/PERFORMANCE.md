@@ -30,7 +30,24 @@ quiet machine before you trust its gain.
   - a new readback buffer is made each step;
   - the sampler allocates ~2.4 MB per score token.
 
-## Applied first (bit-identical; branch `perf/bit-identical`)
+## Applied: bit-identical speed-ups (on main)
+
+Every change below is proven bit-identical to the engine before it, not just validated against
+yue2.cpp:
+
+- `tools/webgpu-gguf/run-validate.mjs --save-outputs` / `--compare-outputs` compare every output
+  of fixed inputs exactly (maxAbs 0). The inputs cover:
+  - prefill, including across the 2048-token chunk;
+  - 1- and 3-stream decode, both LM-head windows and sampler draws;
+  - the sound tower at several T;
+  - both decoders across every tile seam.
+- Variants are checked too: f32 and f16x32 attention, small-tile GPUs, small VAE cores and Q8_0
+  weights.
+- `tools/webgpu-gguf/ui-song.mjs` makes a fixed-seed song before and after, and its score, tokens
+  and WAV SHA-256 must match.
+- The evidence tables are in the commit messages.
+
+### Batch 1 (26.4 M values compared, 0 mismatches)
 
 1. Flash attention: XOR-swizzled Q/K tiles, P·V ownership remapped, K/V prefetched a phase ahead.
 2. GEMM and conv kernels: strided thread ownership removes the 8-way `Bs` bank conflict.
@@ -41,7 +58,33 @@ quiet machine before you trust its gain.
 5. Allocation-free sampler (size-k heap, streaming passes), with draws identical to yue2.cpp's.
 6. VAE: dedicated final 64→2 conv, snake `sin()` computed once per element, tiles up to 1024 frames.
 
+### Batch 2 (135.8 M values compared across 7 configurations, 0 mismatches)
+
+7. **Prefill:** key tiles wholly below the causal diagonal skip the per-key mask, and prefill
+   chunks before the last skip the final norm, the LM head and the readback.
+8. **Unread logits:** `rows = 0` is a documented "no logits" request, used on the sealing forwards.
+   The final end token is fed only to set 0, which the harness proved bit-identical for set 0's
+   KV and the sound tower.
+9. SwiGLU on `vec4`.
+10. Q8_0 at 34 B per block: int8 contiguous, then the f16 scales two to a word. That is 5.6% fewer
+    weight bytes.
+11. **VAE halo:** cropped block by block from a backward receptive-field pass.
+12. **VAE dispatches:** one transposed-conv dispatch per block with stacked phases, a reused
+    latent buffer, submits only around the heavy blocks, and each readback overlapped with the
+    next tile.
+13. **Decode replay:** each decode step is recorded once and replayed: explicit layouts, dynamic
+    uniform offsets, bind groups made once, `writeBuffer` for ids, info and rope. The
+    `--replayCheck` debug flag compares a replay with an immediate run.
+
+**Memory notes:**
+
+- 1024-frame VAE tiles need two ~480 MiB activation buffers. The halo is only ~10% of such a
+  tile, so cropping it saved little.
+- The sound tower's scratch grew to ~180 MB with 2048-row chunks.
+
 ## Deferred (changes rounding; validate against yue2.cpp before shipping)
+
+Item 10 below (decode record/replay) shipped in batch 2.
 
 | #   | Change                                                                                                                                                                        | Estimated gain                                   | Notes                                                                                        |
 | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------- |
