@@ -1197,10 +1197,11 @@ ${U(
  */
 export const CONV_SHAPE: GemmShape = GEMM_SHAPE;
 export const CONV_SMALL: GemmShape = GEMM_SMALL;
-export function convKernel(sh: GemmShape = CONV_SHAPE): string {
-	return cached(`conv ${shapeKey(sh)}`, () => convSource(sh));
+/** `xrw`: X bound read_write, for an input and an output that are two ranges of one buffer. */
+export function convKernel(sh: GemmShape = CONV_SHAPE, xrw = false): string {
+	return cached(`conv ${shapeKey(sh)} ${xrw}`, () => convSource(sh, xrw));
 }
-function convSource(sh: GemmShape): string {
+function convSource(sh: GemmShape, xrw: boolean): string {
 	const { BM, BN, TM, TN, BK } = sh;
 	if (TN !== 4 || (BM / TM) * (BN / TN) !== 256) throw new Error('bad conv shape');
 	const P = BK / 4 + 1;
@@ -1212,7 +1213,7 @@ function convSource(sh: GemmShape): string {
 	return /* wgsl */ `
 struct P { M: u32, N: u32, C: u32, taps: u32, Tin: u32, ia: i32, ib: i32, ic: i32, oa: u32, ob: u32, ldy: u32, flags: u32 }
 @group(0) @binding(0) var<storage, read> W: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read> X: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, ${xrw ? 'read_write' : 'read'}> X: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> Y: array<f32>;
 @group(0) @binding(3) var<storage, read> Bias: array<f32>;
 @group(0) @binding(4) var<storage, read> SA: array<vec4<f32>>;
@@ -1291,3 +1292,80 @@ ${U(TN, (j) => `      { let n = n0 + tx + ${tnx * j}u; if (n < pr.N) { cstore(ro
 )}
 }`;
 }
+
+/**
+ * Snake over time-major activations [T, C] (vec4 i of the buffer has channel group i % C4), the
+ * expression the conv kernels' aload() applies: x + ib * sin(a * x)^2. Applied once per element
+ * ahead of a conv instead of in every tap and every output-column tile that reads it.
+ * In place (X read_write) or from X into Y.
+ */
+export function snakeKernel(inPlace: boolean): string {
+	return cached(
+		`snake ${inPlace}`,
+		() => /* wgsl */ `
+struct P { n4: u32, C4: u32, p0: u32, p1: u32 }
+${
+	inPlace
+		? `@group(0) @binding(0) var<storage, read_write> X: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read> SA: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> SB: array<vec4<f32>>;
+@group(0) @binding(3) var<uniform> pr: P;`
+		: `@group(0) @binding(0) var<storage, read> X: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> Y: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> SA: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> SB: array<vec4<f32>>;
+@group(0) @binding(4) var<uniform> pr: P;`
+}
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let i = g.y * nw.x * 256u + g.x;
+  if (i >= pr.n4) { return; }
+  let so = i % pr.C4;
+  var a = X[i];
+  let s = sin(SA[so] * a);
+  a = a + SB[so] * s * s;
+  ${inPlace ? 'X' : 'Y'}[i] = a;
+}`
+	);
+}
+
+/**
+ * The decoder's last convolution (C -> 2 channels, the input already through its snake): one
+ * output frame (both channels) per thread instead of a 64-column GEMM tile that is 97% padding.
+ * Same uniform and accumulation as convKernel: taps in order, channels in vec4 groups in order,
+ * inputs outside [0, Tin) as zero vectors, then the bias, then the accumulation into Y.
+ */
+export const CONV_OUT2 = /* wgsl */ `
+struct P { M: u32, N: u32, C: u32, taps: u32, Tin: u32, ia: i32, ib: i32, ic: i32, oa: u32, ob: u32, ldy: u32, flags: u32 }
+@group(0) @binding(0) var<storage, read> W: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read> X: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> Y: array<f32>;
+@group(0) @binding(3) var<storage, read> Bias: array<f32>;
+@group(0) @binding(4) var<uniform> pr: P;
+fn cstore(i: u32, n: u32, v: f32) {
+  var r = v;
+  if ((pr.flags & 1u) != 0u) { r += Bias[n]; }
+  if ((pr.flags & 2u) != 0u) { r += Y[i]; }
+  Y[i] = r;
+}
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let m = g.y * nw.x * 256u + g.x;
+  if (m >= pr.M) { return; }
+  let C4 = pr.C >> 2u;
+  var acc = vec4<f32>(0.0);
+  for (var j = 0u; j < pr.taps; j++) {
+    let ti = i32(m) * pr.ia + pr.ib + i32(j) * pr.ic;
+    let inside = ti >= 0 && u32(ti) < pr.Tin;
+    for (var q = 0u; q < C4; q++) {
+      var a = vec4<f32>(0.0);
+      if (inside) { a = X[u32(ti) * C4 + q]; }
+      let b0 = W[j * C4 + q];
+      let b1 = W[(pr.taps + j) * C4 + q];
+      acc += vec4<f32>(dot(a, b0), dot(a, b1), 0.0, 0.0);
+    }
+  }
+  let row = (m * pr.oa + pr.ob) * pr.ldy;
+  cstore(row, 0u, acc.x);
+  cstore(row + 1u, 1u, acc.y);
+}`;

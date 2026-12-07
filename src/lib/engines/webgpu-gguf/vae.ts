@@ -8,8 +8,16 @@
 // earlier and differ only in the last few milliseconds.
 
 import type { GGUFFile } from './gguf';
-import { Gpu, p } from './gpu';
-import { CONV_SHAPE, CONV_SMALL, convKernel, gemmBytes, type GemmShape } from './kernels';
+import { Gpu, p, type Binding } from './gpu';
+import {
+	CONV_OUT2,
+	CONV_SHAPE,
+	CONV_SMALL,
+	convKernel,
+	gemmBytes,
+	snakeKernel,
+	type GemmShape
+} from './kernels';
 import type { WeightLoader } from './weights';
 
 interface Conv {
@@ -208,7 +216,7 @@ export function freeVae(gpu: Gpu, v: VaeWeights) {
 export const HOP = 1920;
 
 /** Most latent frames a tile keeps (its core); smaller when the GPU's buffers are smaller. */
-const MAX_CORE = 512;
+const MAX_CORE = 1024;
 const MIN_CORE = 16;
 
 export class VaeRunner {
@@ -219,6 +227,8 @@ export class VaeRunner {
 	private dummy: GPUBuffer;
 	private shape: GemmShape;
 	private code: string;
+	/** The conv kernel with a read_write input, for an input and output in one buffer. */
+	private codeRw: string;
 	/**
 	 * Latent frames each tile keeps. A tile of core + 2 * halo frames must fit the binding limit
 	 * (about 480 KiB per frame: 1920 samples x 64 channels in f32). The output does not depend on
@@ -238,6 +248,7 @@ export class VaeRunner {
 			);
 		this.shape = gpu.wgMem >= gemmBytes(CONV_SHAPE) ? CONV_SHAPE : CONV_SMALL;
 		this.code = convKernel(this.shape);
+		this.codeRw = convKernel(this.shape, true);
 		this.dummy = gpu.buffer(256, 'vae.dummy');
 	}
 
@@ -276,8 +287,8 @@ export class VaeRunner {
 	private convGemm(
 		w: GPUBuffer,
 		bias: GPUBuffer | null,
-		x: GPUBuffer,
-		y: GPUBuffer,
+		x: Binding,
+		y: Binding,
 		snake: Snake | null,
 		a: {
 			M: number;
@@ -291,6 +302,8 @@ export class VaeRunner {
 			oa: number;
 			ob: number;
 			acc?: boolean;
+			/** x and y are ranges of one buffer (the read_write kernel) */
+			shared?: boolean;
 		}
 	) {
 		const flags = (bias ? 1 : 0) | (a.acc ? 2 : 0) | (snake ? 4 : 0);
@@ -309,7 +322,7 @@ export class VaeRunner {
 			flags
 		);
 		this.gpu.dispatch(
-			this.code,
+			a.shared ? this.codeRw : this.code,
 			[w, x, y, bias ?? this.dummy, snake?.a ?? this.dummy, snake?.ib ?? this.dummy],
 			params,
 			[Math.ceil(a.N / this.shape.BN), Math.ceil(a.M / this.shape.BM)],
@@ -317,7 +330,15 @@ export class VaeRunner {
 		);
 	}
 
-	private conv(c: Conv, x: GPUBuffer, y: GPUBuffer, T: number, snake: Snake | null, acc = false) {
+	private conv(
+		c: Conv,
+		x: Binding,
+		y: Binding,
+		T: number,
+		snake: Snake | null,
+		acc = false,
+		shared = false
+	) {
 		const half = (c.taps - 1) / 2;
 		this.convGemm(c.w, c.b, x, y, snake, {
 			M: T,
@@ -330,17 +351,52 @@ export class VaeRunner {
 			ic: c.dil,
 			oa: 1,
 			ob: 0,
-			acc
+			acc,
+			shared
 		});
 	}
 
-	private unit(u: Unit, x: GPUBuffer, tmp: GPUBuffer, T: number) {
-		this.conv(u.c1, x, tmp, T, u.s1);
-		this.conv(u.c2, tmp, x, T, u.s2, true);
+	/**
+	 * The snake of `C` channels over `n` floats of x, once per element: in place, or into y. The
+	 * convs that follow read it without their own snake, which their aload() would otherwise
+	 * recompute in every tap and every 64-column output tile.
+	 */
+	private snake(s: Snake, x: Binding, n: number, C: number, y?: Binding) {
+		const n4 = n / 4;
+		const wgs = Math.ceil(n4 / 256);
+		const gx = Math.min(wgs, 32768);
+		this.gpu.dispatch(
+			snakeKernel(!y),
+			y ? [x, y, s.a, s.ib] : [x, s.a, s.ib],
+			p(n4, C / 4, 0, 0),
+			[gx, Math.ceil(wgs / gx)],
+			'snake'
+		);
 	}
 
-	/** ConvTranspose1d(k = 2s, stride s, padding ceil(s/2), output_padding s % 2) by phases. */
+	/**
+	 * Residual unit x += c2(snake2(c1(snake1(x)))), tmp as scratch. snake1(x) goes to tmp's upper
+	 * half when tmp holds twice x (every level but the last), c1 writes the lower half (one buffer,
+	 * two ranges: the read_write kernel); snake2 runs in place on c1's output.
+	 */
+	private unit(u: Unit, x: GPUBuffer, tmp: GPUBuffer, T: number) {
+		const n = T * u.c1.C;
+		if (2 * n <= this.cap && u.c1.N === u.c1.C) {
+			const lo = { buffer: tmp, offset: 0, size: n * 4 };
+			const hi = { buffer: tmp, offset: n * 4, size: n * 4 };
+			this.snake(u.s1, x, n, u.c1.C, hi);
+			this.conv(u.c1, hi, lo, T, null, false, true);
+		} else this.conv(u.c1, x, tmp, T, u.s1);
+		this.snake(u.s2, tmp, T * u.c2.C, u.c2.C);
+		this.conv(u.c2, tmp, x, T, null, true);
+	}
+
+	/**
+	 * ConvTranspose1d(k = 2s, stride s, padding ceil(s/2), output_padding s % 2) by phases, over
+	 * snake(x): x is dead afterwards, so the snake runs once, in place.
+	 */
 	private convT(c: ConvT, x: GPUBuffer, y: GPUBuffer, Tin: number, snake: Snake) {
+		this.snake(snake, x, Tin * c.IC, c.IC);
 		const s = c.stride;
 		const pad = Math.ceil(s / 2);
 		const Tout = Tin * s;
@@ -349,7 +405,7 @@ export class VaeRunner {
 			const qmax = Math.floor((Tout - 1 + pad - r) / s);
 			const M = qmax - qmin + 1;
 			if (M <= 0) continue;
-			this.convGemm(c.phases[r], c.b, x, y, snake, {
+			this.convGemm(c.phases[r], c.b, x, y, null, {
 				M,
 				N: c.OC,
 				C: c.IC,
@@ -363,6 +419,39 @@ export class VaeRunner {
 			});
 		}
 		return Tout;
+	}
+
+	/**
+	 * The last conv (64 -> 2 channels) over snake(x), x dead afterwards: the snake in place, then
+	 * one thread per output frame (CONV_OUT2) instead of a 64-column tile of 62 padding columns.
+	 */
+	private convOut(c: Conv, x: GPUBuffer, y: GPUBuffer, T: number, snake: Snake) {
+		if (c.N !== 2 || c.C % 4) return this.conv(c, x, y, T, snake);
+		this.snake(snake, x, T * c.C, c.C);
+		const half = (c.taps - 1) / 2;
+		const params = p(
+			T,
+			c.N,
+			c.C,
+			c.taps,
+			T,
+			['i', 1],
+			['i', -half * c.dil],
+			['i', c.dil],
+			1,
+			0,
+			c.N,
+			c.b ? 1 : 0
+		);
+		const wgs = Math.ceil(T / 256);
+		const gx = Math.min(wgs, 32768);
+		this.gpu.dispatch(
+			CONV_OUT2,
+			[c.w, x, y, c.b ?? this.dummy],
+			params,
+			[gx, Math.ceil(wgs / gx)],
+			'conv_out2'
+		);
 	}
 
 	/** Decode one window of latents [T, 64] -> interleaved stereo [T*1920, 2] in a GPU buffer. */
@@ -381,7 +470,7 @@ export class VaeRunner {
 				for (const u of blk.units) this.unit(u, a, b, t);
 				this.gpu.submit();
 			}
-			this.conv(this.w.conv2, a, b, t, this.w.snake);
+			this.convOut(this.w.conv2, a, b, t, this.w.snake);
 			this.gpu.submit();
 		} catch (e) {
 			this.gpu.discard();
