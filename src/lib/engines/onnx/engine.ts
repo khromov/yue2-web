@@ -20,7 +20,7 @@ import { openSource } from '../../yue2/storage';
 import { DECODER_GRAPHS, LM_VARIANTS, type GraphEntry, type LmVariant } from './catalog';
 import { ONNX_REPOS } from './descriptor';
 import { KvCache } from './kv';
-import { framePosEmbed, ropeRows, timestepFeatures, vaeWindows } from './math';
+import { framePosEmbed, narChunks, ropeRows, timestepFeatures, vaeWindows } from './math';
 import { loadOrt, type Ort, type OrtSession, type OrtTensor } from './ort';
 
 const H = 2048;
@@ -74,7 +74,19 @@ interface ArTower {
 interface NarTower {
 	key: string;
 	variant: LmVariant;
-	segments: Segment[];
+	/** nar_in, then per layer nar_kv<l> (once per evaluation) and nar_attn<l> (per query chunk). */
+	input: OrtSession;
+	kv: OrtSession[];
+	attn: OrtSession[];
+}
+
+/** GPU-resident inputs of the NAR for one shape: pe, cos, sin, and the layers' hidden states. */
+interface NarConst {
+	key: string;
+	tensors: Feeds;
+	/** Two [1, N, 2048] float32 buffers: layer l reads one and assembles its chunks into the other. */
+	hidden: { buf: GPUBuffer; tensor: OrtTensor }[];
+	buffers: GPUBuffer[];
 }
 
 /** Release sessions, each one even if another fails (a lost device makes release throw). */
@@ -117,8 +129,7 @@ class OnnxBackend implements YuE2Backend {
 	private probe: OrtSession | null = null;
 	private dummies = new Map<number, [GPUBuffer, GPUBuffer]>();
 	private layers = 0;
-	/** GPU-resident constant inputs of the NAR for the current shape: pe, cos, sin. */
-	private narConst: { key: string; tensors: Feeds; buffers: GPUBuffer[] } | null = null;
+	private narConst: NarConst | null = null;
 	private isLost = false;
 	private ctxMode: 'lm' | 'vae' | null = null;
 
@@ -339,17 +350,14 @@ class OnnxBackend implements YuE2Backend {
 		const acc = (globalThis as { __onnxNarFp32Acc?: boolean }).__onnxNarFp32Acc ?? true;
 		const s = await this.loadGraphs(
 			ONNX_REPOS[model],
-			v.nar.segments,
+			[v.nar.input, ...v.nar.kv, ...v.nar.attn],
 			'Sound tower',
 			onProgress,
 			{ ...contextOptions(this.ctxMode ?? 'lm'), enableMatmulFp32Accumulation: acc },
 			signal
 		);
-		this.nar = {
-			key,
-			variant: v,
-			segments: v.nar.segments.map((g, i) => ({ session: s[i], layers: g.layers! }))
-		};
+		const L = v.nar.kv.length;
+		this.nar = { key, variant: v, input: s[0], kv: s.slice(1, 1 + L), attn: s.slice(1 + L) };
 	}
 
 	async unloadNAR() {
@@ -357,7 +365,7 @@ class OnnxBackend implements YuE2Backend {
 		if (!this.nar) return;
 		const n = this.nar;
 		this.nar = null;
-		await releaseAll(n.segments.map((s) => s.session));
+		await releaseAll([n.input, ...n.kv, ...n.attn]);
 	}
 
 	async loadVAE(decoder: DecoderId, onProgress?: ProgressFn, signal?: AbortSignal) {
@@ -603,6 +611,7 @@ class OnnxBackend implements YuE2Backend {
 	private dropNarConst() {
 		if (!this.narConst) return;
 		for (const t of Object.values(this.narConst.tensors)) t.dispose();
+		for (const h of this.narConst.hidden) h.tensor.dispose();
 		for (const b of this.narConst.buffers) b.destroy();
 		this.narConst = null;
 	}
@@ -617,9 +626,9 @@ class OnnxBackend implements YuE2Backend {
 		return this.ort.Tensor.fromGpuBuffer(buf, { dataType: 'float32', dims });
 	}
 
-	private narConstants(N: number, arLen: number): Feeds {
+	private narConstants(N: number, arLen: number): NarConst {
 		const key = `${N}/${arLen}`;
-		if (this.narConst?.key === key) return this.narConst.tensors;
+		if (this.narConst?.key === key) return this.narConst;
 		this.dropNarConst();
 		const buffers: GPUBuffer[] = [];
 		const pos = Float64Array.from({ length: N }, (_, i) => arLen + i);
@@ -629,10 +638,31 @@ class OnnxBackend implements YuE2Backend {
 			cos: this.gpuTensor(cos, [N, HD / 2], buffers),
 			sin: this.gpuTensor(sin, [N, HD / 2], buffers)
 		};
-		this.narConst = { key, tensors, buffers };
-		return tensors;
+		const hidden = [0, 1].map(() => {
+			const buf = this.dev.createBuffer({
+				size: N * H * 4,
+				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+			});
+			buffers.push(buf);
+			const tensor = this.ort.Tensor.fromGpuBuffer(buf, { dataType: 'float32', dims: [1, N, H] });
+			return { buf, tensor };
+		});
+		this.narConst = { key, tensors, hidden, buffers };
+		return this.narConst;
 	}
 
+	/** The largest buffer (and storage binding) of the device. */
+	private get bufferLimit(): number {
+		return Math.min(this.dev.limits.maxBufferSize, this.dev.limits.maxStorageBufferBindingSize);
+	}
+
+	/**
+	 * One evaluation of the sound tower. Per layer, nar_kv<l> computes the keys and values over the
+	 * layer's whole input (the AR cache rows [0, arLen) and the block's own), then nar_attn<l> runs
+	 * attention, output projection and MLP once per chunk of query rows (narChunks: its attention
+	 * scores fit the device), and each chunk's rows are copied into the next layer's input. The GPU
+	 * memory of a run is that of one chunk, whatever the song's length.
+	 */
 	async narVelocity(x: Float32Array, T: number, arLen: number, set: number, t: number) {
 		const nar = this.nar;
 		if (!nar) throw new Error('The sound tower is not loaded.');
@@ -643,58 +673,96 @@ class OnnxBackend implements YuE2Backend {
 		this.narPreflight(T, arLen);
 		const N = T + 2;
 		const Tn = this.ort.Tensor;
+		// dev override: globalThis.__onnxNarChunk caps the query rows of one run
+		const maxRows = (globalThis as { __onnxNarChunk?: number }).__onnxNarChunk;
+		const { size: C, starts } = narChunks(N, arLen + N, this.bufferLimit, undefined, maxRows);
 		const xl = new Float32Array(N * LATENT_DIM);
 		xl.set(x.subarray(0, T * LATENT_DIM), LATENT_DIM);
 		const c = this.narConstants(N, arLen);
-		const pid = BigInt64Array.from({ length: N }, (_, i) => BigInt(i));
-		const common: Feeds = {
-			position_ids: new Tn('int64', pid, [1, N]),
-			cos: c.cos,
-			sin: c.sin,
-			ar_len: new Tn('int64', BigInt64Array.of(BigInt(arLen)), [1])
+		const i64 = (v: number[], dims: number[]) =>
+			new Tn('int64', BigInt64Array.from(v, BigInt), dims);
+		const rope = { cos: c.tensors.cos, sin: c.tensors.sin };
+		const kvFeeds: Feeds = {
+			...rope,
+			position_ids: i64(
+				Array.from({ length: N }, (_, i) => i),
+				[1, N]
+			),
+			ar_len: i64([arLen], [1])
 		};
-		let hidden: OrtTensor | null = null;
-		let velocity: OrtTensor | null = null;
+		const velocity = new Float32Array(N * LATENT_DIM);
+		const L = nar.kv.length;
+		let input: OrtTensor | null = null; // nar_in's output, layer 0's input (onnxruntime's buffer)
+		let key: OrtTensor | null = null;
+		let value: OrtTensor | null = null;
 		try {
-			for (let i = 0; i < nar.segments.length; i++) {
-				const seg = nar.segments[i];
-				const feeds: Feeds = { ...common };
-				if (i === 0) {
-					feeds.x = new Tn('float32', xl, [1, N, LATENT_DIM]);
-					feeds.tfeat = new Tn('float32', timestepFeatures(t), [1, 256]);
-					feeds.pe = c.pe;
-				} else feeds.hidden = hidden!;
-				for (let l = seg.layers[0]; l < seg.layers[1]; l++) {
-					const dims = [1, 8, kv.rows, HD];
-					feeds[`past_key.${l}`] = Tn.fromGpuBuffer(kv.K[set][l], { dataType: 'float16', dims });
-					feeds[`past_value.${l}`] = Tn.fromGpuBuffer(kv.V[set][l], { dataType: 'float16', dims });
+			input = (
+				await nar.input.run({
+					x: new Tn('float32', xl, [1, N, LATENT_DIM]),
+					tfeat: new Tn('float32', timestepFeatures(t), [1, 256]),
+					pe: c.tensors.pe
+				})
+			).hidden;
+			let hidden = input;
+			for (let l = 0; l < L; l++) {
+				const dims = [1, 8, kv.rows, HD];
+				({ key, value } = await nar.kv[l].run({
+					...kvFeeds,
+					hidden,
+					[`past_key.${l}`]: Tn.fromGpuBuffer(kv.K[set][l], { dataType: 'float16', dims }),
+					[`past_value.${l}`]: Tn.fromGpuBuffer(kv.V[set][l], { dataType: 'float16', dims })
+				}));
+				const last = l === L - 1;
+				const dst = c.hidden[l % 2]; // layer l reads the other one (or nar_in's output)
+				for (const s of starts) {
+					const out = await nar.attn[l].run({
+						...rope,
+						hidden,
+						key,
+						value,
+						q_start: i64([s], [1]),
+						q_end: i64([s + C], [1]),
+						position_ids: i64(
+							Array.from({ length: C }, (_, i) => s + i),
+							[1, C]
+						)
+					});
+					const o = last ? out.velocity : out.hidden_out;
+					try {
+						if (last) velocity.set((await o.getData()) as Float32Array, s * LATENT_DIM);
+						else {
+							// submitted after the run's commands (onnxruntime flushes at the end of a run)
+							const enc = this.dev.createCommandEncoder();
+							enc.copyBufferToBuffer(o.gpuBuffer, 0, dst.buf, s * H * 4, C * H * 4);
+							this.dev.queue.submit([enc.finish()]);
+						}
+					} finally {
+						disposeAll(o);
+					}
 				}
-				const out = await seg.session.run(feeds);
-				disposeAll(hidden);
-				hidden = null;
-				if (i === nar.segments.length - 1) velocity = out.velocity;
-				else hidden = out.hidden_out;
+				disposeAll(key, value, input);
+				key = value = input = null;
+				hidden = dst.tensor;
 			}
-			const v = (await velocity!.getData()) as Float32Array;
-			return v.slice(LATENT_DIM, (T + 1) * LATENT_DIM);
+			return velocity.slice(LATENT_DIM, (T + 1) * LATENT_DIM);
 		} finally {
-			disposeAll(hidden, velocity);
+			disposeAll(input, key, value);
 		}
 	}
 
 	/**
-	 * The sound tower's attention (MultiHeadAttention over the AR prefix and the block, without a
-	 * mask) takes onnxruntime's non-flash path, which materialises the scores of one layer in one
-	 * float16 buffer of [8 heads, 2N queries, arLen + N keys]. Past the device's largest buffer the
-	 * evaluation fails deep inside onnxruntime; say so first, with the longest song that fits.
+	 * A safety net, never hit within the sound window: the attention scores are chunked (narChunks),
+	 * but a layer's hidden state [N, 2048] float32 and its keys/values [8, arLen + N, 128] float16
+	 * still grow with the song. At the window's end (≈ 11,500 frames, 8 minutes, over a 1,500-token
+	 * prompt) they are 94 MB and 50 MB, under even WebGPU's default 128 MB binding limit. Past the
+	 * device's largest buffer the evaluation would fail deep inside onnxruntime; say so first.
 	 */
 	private narPreflight(T: number, arLen: number) {
-		const lim = Math.min(
-			this.dev.limits.maxBufferSize,
-			this.dev.limits.maxStorageBufferBindingSize
-		);
-		const prompt = Math.max(0, arLen - T - 1);
-		const bytes = (t: number) => 8 * 2 * (t + 2) * (prompt + t + 1 + t + 2) * 2;
+		const lim = this.bufferLimit;
+		// in a song the prefix holds the prompt and one music token per frame: it grows with T
+		const grows = arLen > T;
+		const bytes = (t: number) =>
+			Math.max(H * 4 * (t + 2), 8 * HD * 2 * (arLen + (grows ? t - T : 0) + t + 2));
 		if (bytes(T) <= lim) return;
 		let lo = 0,
 			hi = T;
@@ -703,12 +771,12 @@ class OnnxBackend implements YuE2Backend {
 			if (bytes(mid) <= lim) lo = mid;
 			else hi = mid - 1;
 		}
-		const gb = (b: number) => (b / 2 ** 30).toFixed(2);
+		const mb = (b: number) => Math.ceil(b / 2 ** 20);
 		const sec = (f: number) => Math.floor(f / FRAME_RATE);
 		throw new Error(
-			`This song is too long for the ONNX engine on this GPU: its sound stage needs a ${gb(bytes(T))} GB ` +
-				`attention buffer (${T} frames over a ${prompt}-token prompt) and the device allows ` +
-				`${gb(lim)} GB. With this prompt the longest song is about ${Math.floor(sec(lo) / 60)}:` +
+			`This song is too long for the ONNX engine on this GPU: its sound stage needs ${mb(bytes(T))} MB ` +
+				`buffers (${T} frames over a ${arLen}-row prefix) and the device allows ${mb(lim)} MB. ` +
+				`The longest song that fits is about ${Math.floor(sec(lo) / 60)}:` +
 				`${String(sec(lo) % 60).padStart(2, '0')}; the WebGPU · GGUF engine has no such limit.`
 		);
 	}

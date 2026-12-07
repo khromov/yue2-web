@@ -24,7 +24,8 @@ export interface LmVariant {
 		heads: Record<'abc' | 'semantic', GraphEntry>;
 		bytes: number;
 	};
-	nar: { segments: GraphEntry[]; bytes: number };
+	/** Sound tower: nar_in, then per layer nar_kv<l> (once) and nar_attn<l> (per query chunk). */
+	nar: { input: GraphEntry; kv: GraphEntry[]; attn: GraphEntry[]; bytes: number };
 }
 export interface DecoderGraph {
 	/** Stage graphs, run in turn on each tile. */
@@ -148,401 +149,808 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 				bytes: 2437073467
 			},
 			nar: {
-				segments: [
+				input: {
+					name: 'nar_in',
+					files: [
+						{
+							path: 'q8/nar_in.onnx',
+							size: 1314
+						},
+						{
+							path: 'q8/nar_in.onnx.data',
+							size: 19423232
+						}
+					]
+				},
+				kv: [
 					{
-						name: 'nar_s0',
+						name: 'nar_kv0',
 						files: [
 							{
-								path: 'q8/nar_s0.onnx',
-								size: 9817
+								path: 'q8/nar_kv0.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s0.onnx.data',
-								size: 72916992
+								path: 'q8/nar_kv0.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [0, 1]
 					},
 					{
-						name: 'nar_s1',
+						name: 'nar_kv1',
 						files: [
 							{
-								path: 'q8/nar_s1.onnx',
-								size: 8558
+								path: 'q8/nar_kv1.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s1.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv1.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [1, 2]
 					},
 					{
-						name: 'nar_s2',
+						name: 'nar_kv2',
 						files: [
 							{
-								path: 'q8/nar_s2.onnx',
-								size: 8558
+								path: 'q8/nar_kv2.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s2.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv2.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [2, 3]
 					},
 					{
-						name: 'nar_s3',
+						name: 'nar_kv3',
 						files: [
 							{
-								path: 'q8/nar_s3.onnx',
-								size: 8558
+								path: 'q8/nar_kv3.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s3.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv3.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [3, 4]
 					},
 					{
-						name: 'nar_s4',
+						name: 'nar_kv4',
 						files: [
 							{
-								path: 'q8/nar_s4.onnx',
-								size: 8558
+								path: 'q8/nar_kv4.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s4.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv4.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [4, 5]
 					},
 					{
-						name: 'nar_s5',
+						name: 'nar_kv5',
 						files: [
 							{
-								path: 'q8/nar_s5.onnx',
-								size: 8558
+								path: 'q8/nar_kv5.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s5.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv5.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [5, 6]
 					},
 					{
-						name: 'nar_s6',
+						name: 'nar_kv6',
 						files: [
 							{
-								path: 'q8/nar_s6.onnx',
-								size: 8558
+								path: 'q8/nar_kv6.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s6.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv6.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [6, 7]
 					},
 					{
-						name: 'nar_s7',
+						name: 'nar_kv7',
 						files: [
 							{
-								path: 'q8/nar_s7.onnx',
-								size: 8558
+								path: 'q8/nar_kv7.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s7.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv7.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [7, 8]
 					},
 					{
-						name: 'nar_s8',
+						name: 'nar_kv8',
 						files: [
 							{
-								path: 'q8/nar_s8.onnx',
-								size: 8558
+								path: 'q8/nar_kv8.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s8.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv8.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [8, 9]
 					},
 					{
-						name: 'nar_s9',
+						name: 'nar_kv9',
 						files: [
 							{
-								path: 'q8/nar_s9.onnx',
-								size: 8558
+								path: 'q8/nar_kv9.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s9.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv9.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [9, 10]
 					},
 					{
-						name: 'nar_s10',
+						name: 'nar_kv10',
 						files: [
 							{
-								path: 'q8/nar_s10.onnx',
-								size: 8615
+								path: 'q8/nar_kv10.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s10.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv10.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [10, 11]
 					},
 					{
-						name: 'nar_s11',
+						name: 'nar_kv11',
 						files: [
 							{
-								path: 'q8/nar_s11.onnx',
-								size: 8615
+								path: 'q8/nar_kv11.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s11.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv11.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [11, 12]
 					},
 					{
-						name: 'nar_s12',
+						name: 'nar_kv12',
 						files: [
 							{
-								path: 'q8/nar_s12.onnx',
-								size: 8615
+								path: 'q8/nar_kv12.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s12.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv12.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [12, 13]
 					},
 					{
-						name: 'nar_s13',
+						name: 'nar_kv13',
 						files: [
 							{
-								path: 'q8/nar_s13.onnx',
-								size: 8615
+								path: 'q8/nar_kv13.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s13.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv13.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [13, 14]
 					},
 					{
-						name: 'nar_s14',
+						name: 'nar_kv14',
 						files: [
 							{
-								path: 'q8/nar_s14.onnx',
-								size: 8615
+								path: 'q8/nar_kv14.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s14.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv14.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [14, 15]
 					},
 					{
-						name: 'nar_s15',
+						name: 'nar_kv15',
 						files: [
 							{
-								path: 'q8/nar_s15.onnx',
-								size: 8615
+								path: 'q8/nar_kv15.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s15.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv15.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [15, 16]
 					},
 					{
-						name: 'nar_s16',
+						name: 'nar_kv16',
 						files: [
 							{
-								path: 'q8/nar_s16.onnx',
-								size: 8615
+								path: 'q8/nar_kv16.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s16.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv16.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [16, 17]
 					},
 					{
-						name: 'nar_s17',
+						name: 'nar_kv17',
 						files: [
 							{
-								path: 'q8/nar_s17.onnx',
-								size: 8615
+								path: 'q8/nar_kv17.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s17.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv17.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [17, 18]
 					},
 					{
-						name: 'nar_s18',
+						name: 'nar_kv18',
 						files: [
 							{
-								path: 'q8/nar_s18.onnx',
-								size: 8615
+								path: 'q8/nar_kv18.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s18.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv18.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [18, 19]
 					},
 					{
-						name: 'nar_s19',
+						name: 'nar_kv19',
 						files: [
 							{
-								path: 'q8/nar_s19.onnx',
-								size: 8615
+								path: 'q8/nar_kv19.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s19.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv19.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [19, 20]
 					},
 					{
-						name: 'nar_s20',
+						name: 'nar_kv20',
 						files: [
 							{
-								path: 'q8/nar_s20.onnx',
-								size: 8615
+								path: 'q8/nar_kv20.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s20.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv20.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [20, 21]
 					},
 					{
-						name: 'nar_s21',
+						name: 'nar_kv21',
 						files: [
 							{
-								path: 'q8/nar_s21.onnx',
-								size: 8615
+								path: 'q8/nar_kv21.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s21.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv21.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [21, 22]
 					},
 					{
-						name: 'nar_s22',
+						name: 'nar_kv22',
 						files: [
 							{
-								path: 'q8/nar_s22.onnx',
-								size: 8615
+								path: 'q8/nar_kv22.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s22.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv22.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [22, 23]
 					},
 					{
-						name: 'nar_s23',
+						name: 'nar_kv23',
 						files: [
 							{
-								path: 'q8/nar_s23.onnx',
-								size: 8615
+								path: 'q8/nar_kv23.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s23.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv23.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [23, 24]
 					},
 					{
-						name: 'nar_s24',
+						name: 'nar_kv24',
 						files: [
 							{
-								path: 'q8/nar_s24.onnx',
-								size: 8615
+								path: 'q8/nar_kv24.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s24.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv24.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [24, 25]
 					},
 					{
-						name: 'nar_s25',
+						name: 'nar_kv25',
 						files: [
 							{
-								path: 'q8/nar_s25.onnx',
-								size: 8615
+								path: 'q8/nar_kv25.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s25.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv25.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [25, 26]
 					},
 					{
-						name: 'nar_s26',
+						name: 'nar_kv26',
 						files: [
 							{
-								path: 'q8/nar_s26.onnx',
-								size: 8615
+								path: 'q8/nar_kv26.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s26.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv26.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [26, 27]
 					},
 					{
-						name: 'nar_s27',
+						name: 'nar_kv27',
 						files: [
 							{
-								path: 'q8/nar_s27.onnx',
-								size: 9323
+								path: 'q8/nar_kv27.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s27.onnx.data',
-								size: 54026240
+								path: 'q8/nar_kv27.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [27, 28]
 					}
 				],
-				bytes: 1518023609
+				attn: [
+					{
+						name: 'nar_attn0',
+						files: [
+							{
+								path: 'q8/nar_attn0.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn0.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [0, 1]
+					},
+					{
+						name: 'nar_attn1',
+						files: [
+							{
+								path: 'q8/nar_attn1.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn1.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [1, 2]
+					},
+					{
+						name: 'nar_attn2',
+						files: [
+							{
+								path: 'q8/nar_attn2.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn2.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [2, 3]
+					},
+					{
+						name: 'nar_attn3',
+						files: [
+							{
+								path: 'q8/nar_attn3.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn3.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [3, 4]
+					},
+					{
+						name: 'nar_attn4',
+						files: [
+							{
+								path: 'q8/nar_attn4.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn4.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [4, 5]
+					},
+					{
+						name: 'nar_attn5',
+						files: [
+							{
+								path: 'q8/nar_attn5.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn5.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [5, 6]
+					},
+					{
+						name: 'nar_attn6',
+						files: [
+							{
+								path: 'q8/nar_attn6.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn6.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [6, 7]
+					},
+					{
+						name: 'nar_attn7',
+						files: [
+							{
+								path: 'q8/nar_attn7.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn7.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [7, 8]
+					},
+					{
+						name: 'nar_attn8',
+						files: [
+							{
+								path: 'q8/nar_attn8.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn8.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [8, 9]
+					},
+					{
+						name: 'nar_attn9',
+						files: [
+							{
+								path: 'q8/nar_attn9.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn9.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [9, 10]
+					},
+					{
+						name: 'nar_attn10',
+						files: [
+							{
+								path: 'q8/nar_attn10.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn10.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [10, 11]
+					},
+					{
+						name: 'nar_attn11',
+						files: [
+							{
+								path: 'q8/nar_attn11.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn11.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [11, 12]
+					},
+					{
+						name: 'nar_attn12',
+						files: [
+							{
+								path: 'q8/nar_attn12.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn12.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [12, 13]
+					},
+					{
+						name: 'nar_attn13',
+						files: [
+							{
+								path: 'q8/nar_attn13.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn13.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [13, 14]
+					},
+					{
+						name: 'nar_attn14',
+						files: [
+							{
+								path: 'q8/nar_attn14.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn14.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [14, 15]
+					},
+					{
+						name: 'nar_attn15',
+						files: [
+							{
+								path: 'q8/nar_attn15.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn15.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [15, 16]
+					},
+					{
+						name: 'nar_attn16',
+						files: [
+							{
+								path: 'q8/nar_attn16.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn16.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [16, 17]
+					},
+					{
+						name: 'nar_attn17',
+						files: [
+							{
+								path: 'q8/nar_attn17.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn17.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [17, 18]
+					},
+					{
+						name: 'nar_attn18',
+						files: [
+							{
+								path: 'q8/nar_attn18.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn18.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [18, 19]
+					},
+					{
+						name: 'nar_attn19',
+						files: [
+							{
+								path: 'q8/nar_attn19.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn19.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [19, 20]
+					},
+					{
+						name: 'nar_attn20',
+						files: [
+							{
+								path: 'q8/nar_attn20.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn20.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [20, 21]
+					},
+					{
+						name: 'nar_attn21',
+						files: [
+							{
+								path: 'q8/nar_attn21.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn21.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [21, 22]
+					},
+					{
+						name: 'nar_attn22',
+						files: [
+							{
+								path: 'q8/nar_attn22.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn22.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [22, 23]
+					},
+					{
+						name: 'nar_attn23',
+						files: [
+							{
+								path: 'q8/nar_attn23.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn23.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [23, 24]
+					},
+					{
+						name: 'nar_attn24',
+						files: [
+							{
+								path: 'q8/nar_attn24.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn24.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [24, 25]
+					},
+					{
+						name: 'nar_attn25',
+						files: [
+							{
+								path: 'q8/nar_attn25.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn25.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [25, 26]
+					},
+					{
+						name: 'nar_attn26',
+						files: [
+							{
+								path: 'q8/nar_attn26.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn26.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [26, 27]
+					},
+					{
+						name: 'nar_attn27',
+						files: [
+							{
+								path: 'q8/nar_attn27.onnx',
+								size: 6588
+							},
+							{
+								path: 'q8/nar_attn27.onnx.data',
+								size: 49569792
+							}
+						],
+						layers: [27, 28]
+					}
+				],
+				bytes: 1518276856
 			}
 		}
 	},
@@ -686,541 +1094,1088 @@ export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>
 				bytes: 3003551383
 			},
 			nar: {
-				segments: [
+				input: {
+					name: 'nar_in',
+					files: [
+						{
+							path: 'q8/nar_in.onnx',
+							size: 1314
+						},
+						{
+							path: 'q8/nar_in.onnx.data',
+							size: 19423232
+						}
+					]
+				},
+				kv: [
 					{
-						name: 'nar_s0',
+						name: 'nar_kv0',
 						files: [
 							{
-								path: 'q8/nar_s0.onnx',
-								size: 9817
+								path: 'q8/nar_kv0.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s0.onnx.data',
-								size: 72916992
+								path: 'q8/nar_kv0.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [0, 1]
 					},
 					{
-						name: 'nar_s1',
+						name: 'nar_kv1',
 						files: [
 							{
-								path: 'q8/nar_s1.onnx',
-								size: 8558
+								path: 'q8/nar_kv1.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s1.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv1.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [1, 2]
 					},
 					{
-						name: 'nar_s2',
+						name: 'nar_kv2',
 						files: [
 							{
-								path: 'q8/nar_s2.onnx',
-								size: 8558
+								path: 'q8/nar_kv2.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s2.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv2.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [2, 3]
 					},
 					{
-						name: 'nar_s3',
+						name: 'nar_kv3',
 						files: [
 							{
-								path: 'q8/nar_s3.onnx',
-								size: 8558
+								path: 'q8/nar_kv3.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s3.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv3.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [3, 4]
 					},
 					{
-						name: 'nar_s4',
+						name: 'nar_kv4',
 						files: [
 							{
-								path: 'q8/nar_s4.onnx',
-								size: 8558
+								path: 'q8/nar_kv4.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s4.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv4.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [4, 5]
 					},
 					{
-						name: 'nar_s5',
+						name: 'nar_kv5',
 						files: [
 							{
-								path: 'q8/nar_s5.onnx',
-								size: 8558
+								path: 'q8/nar_kv5.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s5.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv5.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [5, 6]
 					},
 					{
-						name: 'nar_s6',
+						name: 'nar_kv6',
 						files: [
 							{
-								path: 'q8/nar_s6.onnx',
-								size: 8558
+								path: 'q8/nar_kv6.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s6.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv6.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [6, 7]
 					},
 					{
-						name: 'nar_s7',
+						name: 'nar_kv7',
 						files: [
 							{
-								path: 'q8/nar_s7.onnx',
-								size: 8558
+								path: 'q8/nar_kv7.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s7.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv7.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [7, 8]
 					},
 					{
-						name: 'nar_s8',
+						name: 'nar_kv8',
 						files: [
 							{
-								path: 'q8/nar_s8.onnx',
-								size: 8558
+								path: 'q8/nar_kv8.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s8.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv8.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [8, 9]
 					},
 					{
-						name: 'nar_s9',
+						name: 'nar_kv9',
 						files: [
 							{
-								path: 'q8/nar_s9.onnx',
-								size: 8558
+								path: 'q8/nar_kv9.onnx',
+								size: 3565
 							},
 							{
-								path: 'q8/nar_s9.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv9.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [9, 10]
 					},
 					{
-						name: 'nar_s10',
+						name: 'nar_kv10',
 						files: [
 							{
-								path: 'q8/nar_s10.onnx',
-								size: 8615
+								path: 'q8/nar_kv10.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s10.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv10.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [10, 11]
 					},
 					{
-						name: 'nar_s11',
+						name: 'nar_kv11',
 						files: [
 							{
-								path: 'q8/nar_s11.onnx',
-								size: 8615
+								path: 'q8/nar_kv11.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s11.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv11.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [11, 12]
 					},
 					{
-						name: 'nar_s12',
+						name: 'nar_kv12',
 						files: [
 							{
-								path: 'q8/nar_s12.onnx',
-								size: 8615
+								path: 'q8/nar_kv12.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s12.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv12.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [12, 13]
 					},
 					{
-						name: 'nar_s13',
+						name: 'nar_kv13',
 						files: [
 							{
-								path: 'q8/nar_s13.onnx',
-								size: 8615
+								path: 'q8/nar_kv13.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s13.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv13.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [13, 14]
 					},
 					{
-						name: 'nar_s14',
+						name: 'nar_kv14',
 						files: [
 							{
-								path: 'q8/nar_s14.onnx',
-								size: 8615
+								path: 'q8/nar_kv14.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s14.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv14.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [14, 15]
 					},
 					{
-						name: 'nar_s15',
+						name: 'nar_kv15',
 						files: [
 							{
-								path: 'q8/nar_s15.onnx',
-								size: 8615
+								path: 'q8/nar_kv15.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s15.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv15.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [15, 16]
 					},
 					{
-						name: 'nar_s16',
+						name: 'nar_kv16',
 						files: [
 							{
-								path: 'q8/nar_s16.onnx',
-								size: 8615
+								path: 'q8/nar_kv16.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s16.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv16.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [16, 17]
 					},
 					{
-						name: 'nar_s17',
+						name: 'nar_kv17',
 						files: [
 							{
-								path: 'q8/nar_s17.onnx',
-								size: 8615
+								path: 'q8/nar_kv17.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s17.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv17.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [17, 18]
 					},
 					{
-						name: 'nar_s18',
+						name: 'nar_kv18',
 						files: [
 							{
-								path: 'q8/nar_s18.onnx',
-								size: 8615
+								path: 'q8/nar_kv18.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s18.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv18.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [18, 19]
 					},
 					{
-						name: 'nar_s19',
+						name: 'nar_kv19',
 						files: [
 							{
-								path: 'q8/nar_s19.onnx',
-								size: 8615
+								path: 'q8/nar_kv19.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s19.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv19.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [19, 20]
 					},
 					{
-						name: 'nar_s20',
+						name: 'nar_kv20',
 						files: [
 							{
-								path: 'q8/nar_s20.onnx',
-								size: 8615
+								path: 'q8/nar_kv20.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s20.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv20.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [20, 21]
 					},
 					{
-						name: 'nar_s21',
+						name: 'nar_kv21',
 						files: [
 							{
-								path: 'q8/nar_s21.onnx',
-								size: 8615
+								path: 'q8/nar_kv21.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s21.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv21.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [21, 22]
 					},
 					{
-						name: 'nar_s22',
+						name: 'nar_kv22',
 						files: [
 							{
-								path: 'q8/nar_s22.onnx',
-								size: 8615
+								path: 'q8/nar_kv22.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s22.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv22.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [22, 23]
 					},
 					{
-						name: 'nar_s23',
+						name: 'nar_kv23',
 						files: [
 							{
-								path: 'q8/nar_s23.onnx',
-								size: 8615
+								path: 'q8/nar_kv23.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s23.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv23.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [23, 24]
 					},
 					{
-						name: 'nar_s24',
+						name: 'nar_kv24',
 						files: [
 							{
-								path: 'q8/nar_s24.onnx',
-								size: 8615
+								path: 'q8/nar_kv24.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s24.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv24.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [24, 25]
 					},
 					{
-						name: 'nar_s25',
+						name: 'nar_kv25',
 						files: [
 							{
-								path: 'q8/nar_s25.onnx',
-								size: 8615
+								path: 'q8/nar_kv25.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s25.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv25.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [25, 26]
 					},
 					{
-						name: 'nar_s26',
+						name: 'nar_kv26',
 						files: [
 							{
-								path: 'q8/nar_s26.onnx',
-								size: 8615
+								path: 'q8/nar_kv26.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s26.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv26.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [26, 27]
 					},
 					{
-						name: 'nar_s27',
+						name: 'nar_kv27',
 						files: [
 							{
-								path: 'q8/nar_s27.onnx',
-								size: 8615
+								path: 'q8/nar_kv27.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s27.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv27.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [27, 28]
 					},
 					{
-						name: 'nar_s28',
+						name: 'nar_kv28',
 						files: [
 							{
-								path: 'q8/nar_s28.onnx',
-								size: 8615
+								path: 'q8/nar_kv28.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s28.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv28.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [28, 29]
 					},
 					{
-						name: 'nar_s29',
+						name: 'nar_kv29',
 						files: [
 							{
-								path: 'q8/nar_s29.onnx',
-								size: 8615
+								path: 'q8/nar_kv29.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s29.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv29.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [29, 30]
 					},
 					{
-						name: 'nar_s30',
+						name: 'nar_kv30',
 						files: [
 							{
-								path: 'q8/nar_s30.onnx',
-								size: 8615
+								path: 'q8/nar_kv30.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s30.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv30.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [30, 31]
 					},
 					{
-						name: 'nar_s31',
+						name: 'nar_kv31',
 						files: [
 							{
-								path: 'q8/nar_s31.onnx',
-								size: 8615
+								path: 'q8/nar_kv31.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s31.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv31.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [31, 32]
 					},
 					{
-						name: 'nar_s32',
+						name: 'nar_kv32',
 						files: [
 							{
-								path: 'q8/nar_s32.onnx',
-								size: 8615
+								path: 'q8/nar_kv32.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s32.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv32.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [32, 33]
 					},
 					{
-						name: 'nar_s33',
+						name: 'nar_kv33',
 						files: [
 							{
-								path: 'q8/nar_s33.onnx',
-								size: 8615
+								path: 'q8/nar_kv33.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s33.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv33.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [33, 34]
 					},
 					{
-						name: 'nar_s34',
+						name: 'nar_kv34',
 						files: [
 							{
-								path: 'q8/nar_s34.onnx',
-								size: 8615
+								path: 'q8/nar_kv34.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s34.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv34.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [34, 35]
 					},
 					{
-						name: 'nar_s35',
+						name: 'nar_kv35',
 						files: [
 							{
-								path: 'q8/nar_s35.onnx',
-								size: 8615
+								path: 'q8/nar_kv35.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s35.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv35.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [35, 36]
 					},
 					{
-						name: 'nar_s36',
+						name: 'nar_kv36',
 						files: [
 							{
-								path: 'q8/nar_s36.onnx',
-								size: 8615
+								path: 'q8/nar_kv36.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s36.onnx.data',
-								size: 53493760
+								path: 'q8/nar_kv36.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [36, 37]
 					},
 					{
-						name: 'nar_s37',
+						name: 'nar_kv37',
 						files: [
 							{
-								path: 'q8/nar_s37.onnx',
-								size: 9323
+								path: 'q8/nar_kv37.onnx',
+								size: 3587
 							},
 							{
-								path: 'q8/nar_s37.onnx.data',
-								size: 54026240
+								path: 'q8/nar_kv37.onnx.data',
+								size: 4464640
 							}
 						],
 						layers: [37, 38]
 					}
 				],
-				bytes: 2053047359
+				attn: [
+					{
+						name: 'nar_attn0',
+						files: [
+							{
+								path: 'q8/nar_attn0.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn0.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [0, 1]
+					},
+					{
+						name: 'nar_attn1',
+						files: [
+							{
+								path: 'q8/nar_attn1.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn1.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [1, 2]
+					},
+					{
+						name: 'nar_attn2',
+						files: [
+							{
+								path: 'q8/nar_attn2.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn2.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [2, 3]
+					},
+					{
+						name: 'nar_attn3',
+						files: [
+							{
+								path: 'q8/nar_attn3.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn3.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [3, 4]
+					},
+					{
+						name: 'nar_attn4',
+						files: [
+							{
+								path: 'q8/nar_attn4.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn4.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [4, 5]
+					},
+					{
+						name: 'nar_attn5',
+						files: [
+							{
+								path: 'q8/nar_attn5.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn5.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [5, 6]
+					},
+					{
+						name: 'nar_attn6',
+						files: [
+							{
+								path: 'q8/nar_attn6.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn6.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [6, 7]
+					},
+					{
+						name: 'nar_attn7',
+						files: [
+							{
+								path: 'q8/nar_attn7.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn7.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [7, 8]
+					},
+					{
+						name: 'nar_attn8',
+						files: [
+							{
+								path: 'q8/nar_attn8.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn8.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [8, 9]
+					},
+					{
+						name: 'nar_attn9',
+						files: [
+							{
+								path: 'q8/nar_attn9.onnx',
+								size: 5841
+							},
+							{
+								path: 'q8/nar_attn9.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [9, 10]
+					},
+					{
+						name: 'nar_attn10',
+						files: [
+							{
+								path: 'q8/nar_attn10.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn10.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [10, 11]
+					},
+					{
+						name: 'nar_attn11',
+						files: [
+							{
+								path: 'q8/nar_attn11.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn11.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [11, 12]
+					},
+					{
+						name: 'nar_attn12',
+						files: [
+							{
+								path: 'q8/nar_attn12.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn12.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [12, 13]
+					},
+					{
+						name: 'nar_attn13',
+						files: [
+							{
+								path: 'q8/nar_attn13.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn13.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [13, 14]
+					},
+					{
+						name: 'nar_attn14',
+						files: [
+							{
+								path: 'q8/nar_attn14.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn14.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [14, 15]
+					},
+					{
+						name: 'nar_attn15',
+						files: [
+							{
+								path: 'q8/nar_attn15.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn15.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [15, 16]
+					},
+					{
+						name: 'nar_attn16',
+						files: [
+							{
+								path: 'q8/nar_attn16.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn16.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [16, 17]
+					},
+					{
+						name: 'nar_attn17',
+						files: [
+							{
+								path: 'q8/nar_attn17.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn17.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [17, 18]
+					},
+					{
+						name: 'nar_attn18',
+						files: [
+							{
+								path: 'q8/nar_attn18.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn18.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [18, 19]
+					},
+					{
+						name: 'nar_attn19',
+						files: [
+							{
+								path: 'q8/nar_attn19.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn19.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [19, 20]
+					},
+					{
+						name: 'nar_attn20',
+						files: [
+							{
+								path: 'q8/nar_attn20.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn20.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [20, 21]
+					},
+					{
+						name: 'nar_attn21',
+						files: [
+							{
+								path: 'q8/nar_attn21.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn21.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [21, 22]
+					},
+					{
+						name: 'nar_attn22',
+						files: [
+							{
+								path: 'q8/nar_attn22.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn22.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [22, 23]
+					},
+					{
+						name: 'nar_attn23',
+						files: [
+							{
+								path: 'q8/nar_attn23.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn23.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [23, 24]
+					},
+					{
+						name: 'nar_attn24',
+						files: [
+							{
+								path: 'q8/nar_attn24.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn24.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [24, 25]
+					},
+					{
+						name: 'nar_attn25',
+						files: [
+							{
+								path: 'q8/nar_attn25.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn25.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [25, 26]
+					},
+					{
+						name: 'nar_attn26',
+						files: [
+							{
+								path: 'q8/nar_attn26.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn26.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [26, 27]
+					},
+					{
+						name: 'nar_attn27',
+						files: [
+							{
+								path: 'q8/nar_attn27.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn27.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [27, 28]
+					},
+					{
+						name: 'nar_attn28',
+						files: [
+							{
+								path: 'q8/nar_attn28.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn28.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [28, 29]
+					},
+					{
+						name: 'nar_attn29',
+						files: [
+							{
+								path: 'q8/nar_attn29.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn29.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [29, 30]
+					},
+					{
+						name: 'nar_attn30',
+						files: [
+							{
+								path: 'q8/nar_attn30.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn30.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [30, 31]
+					},
+					{
+						name: 'nar_attn31',
+						files: [
+							{
+								path: 'q8/nar_attn31.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn31.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [31, 32]
+					},
+					{
+						name: 'nar_attn32',
+						files: [
+							{
+								path: 'q8/nar_attn32.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn32.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [32, 33]
+					},
+					{
+						name: 'nar_attn33',
+						files: [
+							{
+								path: 'q8/nar_attn33.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn33.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [33, 34]
+					},
+					{
+						name: 'nar_attn34',
+						files: [
+							{
+								path: 'q8/nar_attn34.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn34.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [34, 35]
+					},
+					{
+						name: 'nar_attn35',
+						files: [
+							{
+								path: 'q8/nar_attn35.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn35.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [35, 36]
+					},
+					{
+						name: 'nar_attn36',
+						files: [
+							{
+								path: 'q8/nar_attn36.onnx',
+								size: 5880
+							},
+							{
+								path: 'q8/nar_attn36.onnx.data',
+								size: 49037312
+							}
+						],
+						layers: [36, 37]
+					},
+					{
+						name: 'nar_attn37',
+						files: [
+							{
+								path: 'q8/nar_attn37.onnx',
+								size: 6588
+							},
+							{
+								path: 'q8/nar_attn37.onnx.data',
+								size: 49569792
+							}
+						],
+						layers: [37, 38]
+					}
+				],
+				bytes: 2053391046
 			}
 		}
 	}

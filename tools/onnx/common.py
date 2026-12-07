@@ -65,6 +65,83 @@ class SafeTensors:
         return np.asarray(r, dtype=np.float32)
 
 
+def _to_f32(r: np.ndarray, dtype: str) -> np.ndarray:
+    if dtype == "BF16":
+        return (r.astype(np.uint32) << 16).view(np.float32)
+    return np.asarray(r, dtype=np.float32)
+
+
+class RemoteSafeTensors(SafeTensors):
+    """The same reader over HTTP: the header and then only the tensors (or rows of a tensor) asked
+    for, by Range requests, from a URL such as
+    https://huggingface.co/<repo>/resolve/<revision>/model.safetensors (the redirect to the CDN is
+    resolved once). Nothing is written to disk."""
+
+    def __init__(self, url: str):
+        import requests
+
+        self.path = url
+        self.sess = requests.Session()
+        r = self.sess.get(url, headers={"Range": "bytes=0-7"}, allow_redirects=True, timeout=60)
+        r.raise_for_status()
+        self.url = r.url  # the signed CDN URL
+        n = struct.unpack("<Q", r.content[:8])[0]
+        self.header = json.loads(self._get(8, 8 + n))
+        self.header.pop("__metadata__", None)
+        self.base = 8 + n
+        self.fetched = 0
+
+    def _get(self, a: int, b: int) -> bytes:
+        """Bytes [a, b), retried on transient failures."""
+        for attempt in range(6):
+            try:
+                r = self.sess.get(self.url, headers={"Range": f"bytes={a}-{b - 1}"}, timeout=120)
+                if r.status_code == 206 and len(r.content) == b - a:
+                    self.fetched = getattr(self, "fetched", 0) + (b - a)
+                    return r.content
+                if r.status_code in (403, 410):  # the signed URL expired: resolve again
+                    self.url = self.sess.get(self.path, headers={"Range": "bytes=0-0"}, timeout=60).url
+            except Exception:  # noqa: BLE001 (network errors)
+                pass
+            import time
+            time.sleep(1 + 2 * attempt)
+        raise IOError(f"Range {a}-{b} of {self.path} failed")
+
+    def raw(self, name) -> np.ndarray:
+        h = self.header[name]
+        a, b = h["data_offsets"]
+        return np.frombuffer(self._get(self.base + a, self.base + b), dtype=_DT[h["dtype"]]).reshape(h["shape"])
+
+    def _rows(self, name, r0: int, r1: int) -> np.ndarray:
+        h = self.header[name]
+        shape = h["shape"]
+        row = int(np.prod(shape[1:])) * np.dtype(_DT[h["dtype"]]).itemsize
+        a = self.base + h["data_offsets"][0]
+        buf = self._get(a + r0 * row, a + r1 * row)
+        return np.frombuffer(buf, dtype=_DT[h["dtype"]]).reshape([r1 - r0] + list(shape[1:]))
+
+    def f32(self, name, rows: slice | None = None) -> np.ndarray:
+        h = self.header[name]
+        if rows is None:
+            return _to_f32(self.raw(name), h["dtype"])
+        r0, r1, step = rows.indices(h["shape"][0])
+        assert step == 1
+        return _to_f32(self._rows(name, r0, r1), h["dtype"])
+
+    def take(self, name, idx) -> np.ndarray:
+        h = self.header[name]
+        idx = np.asarray(idx)
+        out = np.empty((len(idx),) + tuple(h["shape"][1:]), np.float32)
+        for i, r in enumerate(idx):
+            out[i] = _to_f32(self._rows(name, int(r), int(r) + 1), h["dtype"])[0]
+        return out
+
+
+def open_safetensors(src: str) -> SafeTensors:
+    """A local .safetensors path, or an http(s) URL read by Range requests."""
+    return RemoteSafeTensors(src) if src.startswith(("http://", "https://")) else SafeTensors(src)
+
+
 # ---------------------------------------------------------------- quantization (MatMulNBits layout)
 
 def quantize_sym(w: np.ndarray, bits: int, block: int = 32, scale_dtype=np.float32):

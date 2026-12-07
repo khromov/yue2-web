@@ -15,11 +15,11 @@ export const ONNX_HF_OWNER = 'skhromov';
 export const ONNX_REPOS = {
 	'yue2-3b': {
 		repo: `${ONNX_HF_OWNER}/YuE2-3B-ONNX-WebGPU`,
-		revision: '98bc4c7f9ff58a7192d9afcb20136d148e1e2063'
+		revision: '200e89e27f275188ce4d51ec197bd56088677936'
 	},
 	'ftw-4.6b': {
 		repo: `${ONNX_HF_OWNER}/YuE2-RS-FTW-4.6B-ONNX-WebGPU`,
-		revision: '6bc91f559d2658e1f768b577fdf00913363cc501'
+		revision: 'a1ded17d143f31d5ddf52e95a5322826d07fc8ca'
 	},
 	decoders: {
 		repo: `${ONNX_HF_OWNER}/YuE2-Decoders-ONNX-WebGPU`,

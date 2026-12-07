@@ -74,3 +74,30 @@ export function vaeWindows(T: number, core: number, halo: number) {
 	}
 	return out;
 }
+
+/** Largest float16 attention-score buffer of one sound-tower run (the chunk's [8, 2C, keys]). */
+export const NAR_SCORE_BUDGET = 512 * 2 ** 20;
+
+/**
+ * The query chunks of one sound-tower layer over N rows attending to `keys` keys. onnxruntime's
+ * MultiHeadAttention (non-flash path) materialises float16 scores [8 KV heads, 2 query heads × C
+ * rows, keys] in one buffer, and a run keeps every intermediate alive: C is the largest size whose
+ * scores stay under min(budget, limit / 2), `limit` being the device's largest buffer or binding.
+ * All chunks have the same size (one shape, so every run reuses the same buffers and pipelines),
+ * balanced over the rows; the last one ends at N and may overlap its predecessor (those rows are
+ * computed twice, identically). `maxRows` caps C (a dev override, to test the chunked path).
+ */
+export function narChunks(
+	N: number,
+	keys: number,
+	limit: number,
+	budget = NAR_SCORE_BUDGET,
+	maxRows = Infinity
+) {
+	const cap = Math.min(budget, Math.floor(limit / 2));
+	const max = Math.max(1, Math.min(maxRows, Math.floor(cap / (32 * keys))));
+	const n = Math.ceil(N / max);
+	const size = Math.ceil(N / n);
+	const starts = Array.from({ length: n }, (_, i) => Math.min(i * size, N - size));
+	return { size, starts };
+}

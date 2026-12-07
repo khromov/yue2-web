@@ -42,7 +42,8 @@ def main():
                 "layers": m["layers"], "bits": m["bits"], "block": m["block"],
                 "ar": {"embed": graph(m["ar"]["embed"], v), "segments": [graph(s, v) for s in m["ar"]["segments"]],
                        "heads": {k: graph(h, v) for k, h in m["ar"]["heads"].items()}, "bytes": m["ar"]["bytes"]},
-                "nar": {"segments": [graph(s, v) for s in m["nar"]["segments"]], "bytes": m["nar"]["bytes"]},
+                "nar": {"input": graph(m["nar"]["input"], v), "kv": [graph(g, v) for g in m["nar"]["kv"]],
+                        "attn": [graph(g, v) for g in m["nar"]["attn"]], "bytes": m["nar"]["bytes"]},
             }
     dec = {}
     for man_path in sorted((root / DECODERS_REPO).glob("*/manifest.json")):
@@ -58,7 +59,9 @@ def main():
           "\trow0?: number;\n\trows?: number;\n}\n"
           "export interface LmVariant {\n\tlayers: number;\n\tbits: number;\n\tblock: number;\n"
           "\tar: {\n\t\tembed: GraphEntry;\n\t\tsegments: GraphEntry[];\n\t\theads: Record<'abc' | 'semantic', GraphEntry>;\n"
-          "\t\tbytes: number;\n\t};\n\tnar: { segments: GraphEntry[]; bytes: number };\n}\n"
+          "\t\tbytes: number;\n\t};\n"
+          "\t/** Sound tower: nar_in, then per layer nar_kv<l> (once) and nar_attn<l> (per query chunk). */\n"
+          "\tnar: { input: GraphEntry; kv: GraphEntry[]; attn: GraphEntry[]; bytes: number };\n}\n"
           "export interface DecoderGraph {\n\t/** Stage graphs, run in turn on each tile. */\n\tgraphs: GraphEntry[];\n\tbytes: number;\n\tdtype: string;\n"
           "\t/** Latent frames of context each side that the decoder needs for exact tiles. */\n\treceptive: number;\n}\n\n"
           f"export const LM_VARIANTS: Partial<Record<ModelFamily, Record<string, LmVariant>>> = {json.dumps(lm, indent='\t')};\n\n"

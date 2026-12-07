@@ -53,8 +53,8 @@ The exports are public model repos on Hugging Face, pinned in `src/lib/engines/o
 
 | repo                                                                                                  | commit                                     | files | bytes         |
 | ----------------------------------------------------------------------------------------------------- | ------------------------------------------ | ----- | ------------- |
-| [skhromov/YuE2-3B-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-3B-ONNX-WebGPU)                   | `98bc4c7f9ff58a7192d9afcb20136d148e1e2063` | 77    | 3,955,140,645 |
-| [skhromov/YuE2-RS-FTW-4.6B-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-RS-FTW-4.6B-ONNX-WebGPU) | `6bc91f559d2658e1f768b577fdf00913363cc501` | 102   | 5,056,668,542 |
+| [skhromov/YuE2-3B-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-3B-ONNX-WebGPU)                   | `200e89e27f275188ce4d51ec197bd56088677936` | 135   | 3,955,411,272 |
+| [skhromov/YuE2-RS-FTW-4.6B-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-RS-FTW-4.6B-ONNX-WebGPU) | `a1ded17d143f31d5ddf52e95a5322826d07fc8ca` | 180   | 5,057,034,626 |
 | [skhromov/YuE2-Decoders-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-Decoders-ONNX-WebGPU)       | `902cb5e1ddbf5675ce9d02b112b970d252868dca` | 61    | 1,068,434,527 |
 
 Each holds the mirror folder as it is: the model card (`cards/*.md` as `README.md`), the licence
@@ -93,11 +93,22 @@ dummy token over a one-row dummy cache. The KV buffers are bound as GQA's past *
 tensors (shared buffer), so the new rows are written in place at each set's length. RoPE angles
 come from the engine (computed in float64) through `cos/sin` rows indexed by `position_ids`.
 
-**NAR (sound tower)**: `nar_s0 … nar_sK`; the first takes `x [1,N,64]` (START/END zero frames
-included), `tfeat [1,256]` (time features) and `pe [1,N,2048]` (frame embedding); the last
-outputs `velocity [1,N,64]`. Each layer reads rows `[0, ar_len)` of its layer's AR cache, joins its
-own K/V of the block and runs `MultiHeadAttention` without a mask (the two query heads of a KV head
-folded into the sequence axis).
+**NAR (sound tower)**, run in this order for one velocity evaluation:
+
+| graph         | inputs → outputs                                                                                                                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nar_in`      | `x [1,N,64]` (START/END zero frames included), `tfeat [1,256]` (time features), `pe [1,N,2048]` (frame embedding) → `hidden [1,N,2048]`                                                           |
+| `nar_kv<l>`   | `hidden`, `position_ids [1,N]`, `cos/sin [N,64]`, `ar_len [1]`, `past_key.l / past_value.l [1,8,R,128]` → `key / value [1,8,ar_len+N,128]` f16: the cache's prefix rows, then the block's own K/V |
+| `nar_attn<l>` | `hidden`, `q_start / q_end [1]`, `position_ids [1,C]`, `cos/sin`, `key / value` → `hidden_out [1,C,2048]` (the last layer: `velocity [1,C,64]`)                                                   |
+
+Per layer, `nar_kv<l>` runs once over the layer's whole input (input norm, K/V projections,
+QK-norm, RoPE at positions `ar_len + i`) and joins rows `[0, ar_len)` of its layer's AR cache;
+then `nar_attn<l>` runs once per chunk of C query rows: its own rows of `hidden`, the query
+projection, `MultiHeadAttention` without a mask over all the keys (the two query heads of a KV
+head folded into the sequence axis), the output projection and the MLP. The engine copies each
+chunk's rows into the next layer's input (two `[N, 2048]` buffers in turn); the last layer's chunks
+end with the final norm and `llm2vae`. One run's attention scores are `[8, 2C, ar_len + N]` float16,
+so the memory of a run is set by C, not by the song (see the design notes).
 
 **Decoder**: `vae_decoder`: `latent [1,64,T]` → `audio [1,2,L]`, weight norm folded, float32.
 The manifest's `receptive` is the exact halo (in latent frames) a tile needs: 12 for m-a-p's
@@ -136,6 +147,8 @@ npm run dev -- --port 5180 &
 node tools/onnx/browser/run.mjs runCase '"http://localhost:8091"' '"http://localhost:8091/onnx-dev/val/case-3b-q8"' '"yue2-3b"' '"q8"'
 node tools/onnx/browser/run.mjs runVae  '"http://localhost:8091"' '"http://localhost:8091/onnx-dev/val/vae-map"' '"map-vae"'
 node tools/onnx/browser/run.mjs bench   '"http://localhost:8091"' '"yue2-3b"' '"q8"' '{"decoder":"map-vae"}'
+# one sound-tower evaluation near the end of the window (T = 8000 over a 9500-row prefix)
+node tools/onnx/browser/run.mjs bench   '"http://localhost:8091"' '"yue2-3b"' '"q8"' '{"skipAR":true,"narT":[8000],"narPrefix":9500,"narReps":0}'
 node tools/onnx/browser/run.mjs song    '"http://localhost:8091"' '"yue2-3b"' '"q8"' '"map-vae"' '{"duration":10}'
 # the deployed path: production build under /yue2-web, files from Hugging Face cached in OPFS,
 # the pipeline in the app's engine worker; two songs, the second loading from the cache
@@ -162,14 +175,19 @@ vectors pick the same top token. The PyTorch reference runs the bf16 checkpoint 
 |      | decode (12)                 | cos ≥ 0.999963, max 0.150, 11/12¹     | cos ≥ 0.999963, max 0.147, 11/12¹ | cos 1.000000, max 0.023    |
 |      | continuation (3)            | cos ≥ 0.999949, max 0.088, 3/3        | cos ≥ 0.999950, max 0.088, 3/3    | cos 1.000000, max 0.0057   |
 |      | batched decode, 3 sets (15) | cos ≥ 0.999937, max 0.086, 15/15      | cos ≥ 0.999938, max 0.085, 15/15  | cos 1.000000, max 0.0056   |
-|      | NAR velocity (2)            | cos ≥ 0.999876, max 0.170             | cos ≥ 0.999877, max 0.180         | cos ≥ 0.999998, max 0.018  |
+|      | NAR velocity (2)²           | cos ≥ 0.999879, max 0.169             | cos ≥ 0.999880, max 0.171         | cos ≥ 0.999998, max 0.020  |
 | 4.6B | prefill (3)                 | cos ≥ 0.999989, max 0.067, 3/3        | cos ≥ 0.999989, max 0.068, 3/3    | cos 1.000000, max 0.0037   |
 |      | decode (12)                 | cos ≥ 0.999964, max 0.267, 12/12      | cos ≥ 0.999966, max 0.261, 12/12  | cos 1.000000, max 0.028    |
 |      | continuation (3)            | cos ≥ 0.999958, max 0.088, 3/3        | cos ≥ 0.999958, max 0.086, 3/3    | cos 1.000000, max 0.0061   |
 |      | batched decode, 3 sets (15) | cos ≥ 0.999974, max 0.062, 15/15      | cos ≥ 0.999974, max 0.061, 15/15  | cos 1.000000, max 0.0031   |
-|      | NAR velocity (2)            | cos ≥ 0.999806, max 0.043             | cos ≥ 0.999805, max 0.046         | cos ≥ 0.999997, max 0.0042 |
+|      | NAR velocity (2)²           | cos ≥ 0.999788, max 0.045             | cos ≥ 0.999789, max 0.045         | cos ≥ 0.999997, max 0.0055 |
 
 ¹ the one miss is a near-tie in the reference itself (top two logits 7.7444 and 7.7386).
+² the chunked sound tower (2026-12-07), run in 4 chunks of 51 query rows (`validate_cpu.py
+--nar-chunk 64`, `runCase`'s default) so the chunk seams are checked. The earlier one-run-per-layer
+graphs gave cos ≥ 0.999876 / 0.999806 against PyTorch (3B / 4.6B), and the two agree with each other
+at cos ≥ 0.999995 / 0.999982 on ORT CPU: the change is float16 rounding order (the residual add no
+longer fused into the next layer's norm), up in one case, down in the other.
 
 Decoders (seeded latents, tiles with the exact halo so the seams are checked; audio peak ≈ 0.9):
 
@@ -184,6 +202,12 @@ the halo is load-bearing, the recorded one exact.
 End to end through the shared pipeline (`window.yue2onnx.song`, and `workerSong` through the app's
 engine worker from the production build under `/yue2-web`): 3B + map-vae and 4.6B + RS x3, 10 s,
 dual guidance (3 streams), 24 multistep steps: sensible ABC scores, finite audio (RMS 0.09 / 0.17).
+
+The chunked sound tower (2026-12-07): one evaluation of the 3B at T = 8000 over a 9500-row prefix
+(`bench` with `narT: [8000]`, the device's `maxBufferSize` 4,294,967,292) completed with finite
+velocities, in 9 chunks of 890 query rows (475 MiB of scores per run); the earlier graphs needed
+one 4.48 GB score buffer there. A 10 s song through the main UI (`ui-song.mjs`, 3B) finished from
+the local mirror and again from Hugging Face at the pinned commits, on a temporary on-disk profile.
 
 ## Performance (Apple M3, 16 GB, Chrome 158, JSPI build, 2026-12-06)
 
@@ -204,6 +228,11 @@ best observed value and, in brackets, the range; re-run serially for a fair comp
 | GPU process peak (footprint)  | AR 3.7 GB (3 sets, 1792 rows); NAR 6.1 GB (T=4500)          | AR 4.5 GB; NAR 7.4 GB (T=4500)     |
 | Decoder peak                  | 6–7 GB (map-vae and RS x3, tiles of 128 frames)             |                                    |
 
+The NAR rows were measured with the earlier sound-tower graphs (one run per layer over the whole
+block, before 2026-12-07). The chunked graphs that replaced them do the same arithmetic in more,
+smaller runs and have not been re-timed; their GPU memory no longer grows with the attention
+scores (512 MiB at most per run instead of 1.5 GB at T = 4500).
+
 "GPU process peak" is the footprint of Chrome's GPU process (Metal allocations land there on
 macOS), sampled every 0.5 s by `run.mjs --gpumem`: weights + KV cache + onnxruntime's buffer cache.
 Downloads: 3B 3.96 GB (2.44 music tower + 1.52 sound tower), 4.6B 5.06 GB (3.00 + 2.05), decoders
@@ -214,18 +243,25 @@ Downloads: 3B 3.96 GB (2.44 music tower + 1.52 sound tower), 4.6B 5.06 GB (3.00 
 - **Flash attention only at batch 1.** onnxruntime's WebGPU GQA/MHA use flash attention (prefill
   and split-KV decode) only for batch 1; batched decode at B=3 fell back to a path 2–4× slower
   with length. Hence the slotted AR graphs (one batch-1 GQA per stream).
-- **NAR attention is the naive path, and it bounds the song length.** `MultiHeadAttention`
-  without a KV cache never takes the flash path in this build (tested with past/present inputs and
-  with 16 expanded heads too): its float16 score tensor [8, 2N, arLen + N] is materialised in one
-  buffer, about 1.5 GB at T = 4500 (3:00 with a 1500-token prompt) and 5.6 GB at T = 9000, past
-  the 4 GB `maxBufferSize` of Apple GPUs (≈ 5 minutes there). `narVelocity` checks it against the
-  device's limits before running and fails with the longest length that fits. Lifting the limit
-  needs new graphs (one run computing the block's K/V, then attention + MLP over query chunks in
-  separate runs, since chunks inside one run all stay alive): a re-export.
+- **NAR attention is the naive path, so it runs in query chunks.** `MultiHeadAttention` without
+  a KV cache never takes the flash path in this build (tested with past/present inputs and with 16
+  expanded heads too): its float16 scores are materialised in one buffer. Over the whole block
+  they were [8, 2N, arLen + N]: 1.5 GB at T = 4500 (3:00 with a 1500-token prompt), 5.6 GB at
+  T = 9000, past the 4 GB `maxBufferSize` of Apple GPUs, which limited songs to about 5 minutes
+  until 2026-12-07. Now each layer computes its keys/values once (`nar_kv<l>`) and the attention
+  and MLP run over chunks of C query rows in separate runs (`nar_attn<l>`; chunks inside one run
+  would all stay alive). `narChunks` (math.ts) picks C, the same for every chunk (one shape, so the
+  runs reuse their buffers; the last chunk ends at N and may overlap the one before), as large as
+  keeps the scores [8, 2C, arLen + N] under min(512 MiB, maxBuffer / 2): one chunk for short songs,
+  17 of 677 rows at the end of the sound window (T ≈ 11,500, 8:00, over a 1,500-token prompt). What
+  still grows with T is small: a layer's hidden state [N, 2048] float32 (94 MB at the window's end)
+  and its keys/values [8, arLen + N, 128] float16 (50 MB), under even WebGPU's default 128 MB
+  binding limit. `narVelocity` keeps a preflight on those as a safety net, which songs within the
+  window never reach.
 - **One run keeps all its intermediates.** onnxruntime-web's WebGPU buffer manager does not reuse
   a buffer within a run (and `storageBufferCacheMode: 'disabled'` crashes with "buffer used in
   submit while destroyed"), so a run's memory is the sum of its intermediates: the NAR runs one
-  layer per session, the decoders are split into stage graphs and decoded in uniform windows
+  layer's chunk per run, the decoders are split into stage graphs and decoded in uniform windows
   (128 frames + the halo each side, a short tail never decoded twice).
 - **The buffer cache never shrinks while onnxruntime's WebGPU context lives.** The engine reopens
   the context whenever nothing is resident (no tower, no KV cache), which in the pipeline happens

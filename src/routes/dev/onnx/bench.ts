@@ -10,11 +10,14 @@ import { setModelBaseOverride } from '../../../lib/yue2/models';
 type BlobInfo = { dtype: string; shape: number[]; offset: number; length: number };
 type Op = Record<string, unknown> & { op: string };
 
+/** The device limits of the last backend made (bench reports them). */
+let lastLimits: Record<string, number> | undefined;
+
 async function backend(models: string): Promise<YuE2Backend> {
 	setModelBaseOverride(models);
 	const { createBackend } = await import('../../../lib/engines/onnx/engine');
 	const b = await createBackend();
-	await b.init();
+	lastLimits = (await b.init()).limits;
 	return b;
 }
 
@@ -87,8 +90,21 @@ export async function runCase(
 	models: string,
 	caseBase: string,
 	model: ModelFamily,
-	weights: string
+	weights: string,
+	/** query rows per NAR attention run, as validate_cpu.py --nar-chunk (0: the engine's choice) */
+	narChunk = 64
 ) {
+	const g = globalThis as { __onnxNarChunk?: number };
+	const prevChunk = g.__onnxNarChunk;
+	g.__onnxNarChunk = narChunk > 0 ? narChunk : undefined;
+	try {
+		return await runCaseInner(models, caseBase, model, weights);
+	} finally {
+		g.__onnxNarChunk = prevChunk;
+	}
+}
+
+async function runCaseInner(models: string, caseBase: string, model: ModelFamily, weights: string) {
 	const meta = (await (await fetch(`${caseBase}.json`)).json()) as {
 		scenario: Op[];
 		blobs: Record<string, BlobInfo>;
@@ -199,6 +215,7 @@ export async function bench(
 ) {
 	const res: Record<string, unknown> = {};
 	const b = await backend(models);
+	res.limits = lastLimits;
 	const P = opts.prefill ?? 1500;
 	const steps = opts.decodeSteps ?? 32;
 	const rnd = (n: number, lo: number, span: number) =>
@@ -211,7 +228,6 @@ export async function bench(
 	}
 	const narPrefix = opts.narPrefix ?? 1500;
 	const narT = opts.narT ?? [250, 1500, 4500];
-	const maxT = Math.max(...narT);
 	if (!opts.skipAR) {
 		// prefill: twice, the faster kept (other GPU work on the machine adds noise)
 		await b.kvConfigure(3, Math.ceil((P + steps + 8) / 256) * 256);
@@ -257,7 +273,7 @@ export async function bench(
 	}
 	if (!opts.skipNAR) {
 		// the NAR reads a prefix of narPrefix rows: fill set 0 (any tokens) then swap towers
-		await b.kvConfigure(1, Math.ceil((narPrefix + maxT + 8) / 256) * 256);
+		await b.kvConfigure(1, Math.ceil((narPrefix + 8) / 256) * 256);
 		b.kvTrim(0, 0);
 		await b.arForward(0, rnd(narPrefix, 151853, 32768), sem.row0, sem.rows);
 		await b.unloadAR();
@@ -267,11 +283,18 @@ export async function bench(
 		const nar: Record<string, unknown> = {};
 		for (const T of narT) {
 			const x = Float32Array.from({ length: T * 64 }, (_, i) => Math.sin(i * 0.37));
-			await b.narVelocity(x, T, narPrefix, 0, 0.5); // warm-up (and shape upload)
+			const v = await b.narVelocity(x, T, narPrefix, 0, 0.5); // warm-up (and shape upload)
+			const rms = Math.sqrt(v.reduce((a, y) => a + y * y, 0) / v.length);
 			const reps = opts.narReps ?? 2;
 			t0 = performance.now();
 			for (let r = 0; r < reps; r++) await b.narVelocity(x, T, narPrefix, 0, 0.5 - r * 0.01);
-			nar[T] = { msPerEval: (performance.now() - t0) / reps, prefix: narPrefix };
+			nar[T] = {
+				msPerEval: reps ? (performance.now() - t0) / reps : null,
+				prefix: narPrefix,
+				frames: v.length / 64,
+				finite: v.every(Number.isFinite),
+				rms
+			};
 		}
 		res.nar = nar;
 		await b.unloadNAR();
