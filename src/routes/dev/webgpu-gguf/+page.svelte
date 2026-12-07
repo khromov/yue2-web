@@ -134,6 +134,10 @@
 			if (q.get('subgroups') === '0') b.gpu.info.subgroups = false;
 			const flash = q.get('flash');
 			if (flash === 'f32' || flash === 'f16x32' || flash === 'f16x64') b.lm.flashVariant = flash;
+			// decode steps: replay=0 dispatches each step anew; replayCheck=1 runs every replayed
+			// step immediately too and fails on any differing logit bit
+			if (q.get('replay') === '0') b.lm.replay = false;
+			if (q.get('replayCheck') === '1') b.lm.replayCheck = true;
 			log(`flash attention ${b.lm.flashVariant}, subgroups used ${b.lm.useSubgroups}`);
 			log(
 				`adapter ${info.adapter}; f16 ${b.gpu.info.f16}; subgroups ${b.gpu.info.subgroups} (${b.gpu.info.subgroupMin}-${b.gpu.info.subgroupMax})`
@@ -166,8 +170,15 @@
 						quant,
 						decoders,
 						log,
-						Number(q.get('vaeCore') ?? 0)
+						Number(q.get('vaeCore') ?? 0),
+						(q.get('sections') ?? 'ar,nar,vae').split(',')
 					);
+					if (b.lm.replayCheck)
+						log(
+							`replay check: ${b.lm.replayChecks} replayed decode steps equal their immediate run`
+						);
+					const gs = b.lm.graphStats;
+					log(`decode recordings: ${gs.recorded} made, ${gs.replayed} steps replayed`);
 					results.outputs = Object.fromEntries(
 						Object.entries(o).map(([k, a]) => [
 							k,

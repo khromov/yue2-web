@@ -122,13 +122,15 @@ export interface YuE2Backend {
 	 * Append `tokens` to set `set` at positions kvLength(set).. and run them causally (a prefill when
 	 * tokens.length > 1, one step when 1). Returns the logits of the LAST token for vocabulary rows
 	 * [row0, row0 + rows) only (see PHASES in constants.ts), as float32.
+	 * rows = 0 means no logits are wanted (the forward only extends the cache): the backend may
+	 * skip the LM head and returns an empty array. Here and in arForwardBatch.
 	 */
 	arForward(set: number, tokens: Int32Array, row0: number, rows: number): Promise<Float32Array>;
 
 	/**
 	 * One decode step for several sets at once (the guidance streams): token i is appended to set
 	 * sets[i] at its own position kvLength(sets[i]). Returns [N * rows] float32 logits, in the
-	 * order of `sets`. Sets may have different lengths.
+	 * order of `sets` (empty for rows = 0, see arForward). Sets may have different lengths.
 	 */
 	arForwardBatch(
 		tokens: Int32Array,

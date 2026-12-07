@@ -256,13 +256,14 @@ export class WebGpuGgufBackend implements YuE2Backend {
 
 	// ---------------------------------------------------------------- forward passes
 
+	/** rows = 0: no logits wanted (backend.ts), the LM head is skipped. */
 	private checkRows(row0: number, rows: number) {
 		const V = this.lm.cfg?.vocab ?? 0;
 		if (!(
 			Number.isInteger(row0) &&
 			Number.isInteger(rows) &&
 			row0 >= 0 &&
-			rows >= 1 &&
+			rows >= 0 &&
 			row0 + rows <= V
 		))
 			throw new Error(`Logit rows [${row0}, ${row0 + rows}) are outside the vocabulary of ${V}`);

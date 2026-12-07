@@ -225,8 +225,8 @@ interface TokenRun {
 
 /**
  * One AR stage over 1–3 guidance streams decoded in lockstep (yue2_generate, B = 1).
- * Streams: [conditional, unconditional?, lyricless?]. Each set ends holding its whole sequence,
- * end token included, which is what the NAR reads.
+ * Streams: [conditional, unconditional?, lyricless?]. Set 0 ends holding its whole sequence, end
+ * token included, which is what the NAR reads; the other sets end without the end token.
  */
 async function runStage(
 	b: YuE2Backend,
@@ -273,6 +273,8 @@ async function runStage(
 	const mixed = uncond ? new Float32Array(rows) : cond;
 	const sets = Int32Array.from({ length: N }, (_, i) => i);
 	const batch = new Int32Array(N);
+	const endOnly = Int32Array.of(end);
+	const set0 = Int32Array.of(0);
 	const tokens: number[] = [];
 	let truncated = true;
 	let owed = -1; // forwards still owed once the stage stops drawing; 0 = sealed
@@ -295,7 +297,11 @@ async function runStage(
 		}
 		if (owed === 0) break;
 		batch.fill(token);
-		logits.set(await b.arForwardBatch(batch, sets, row0, rows));
+		// a sealing forward's logits are never read: ask for none (rows = 0, backend.ts); the end
+		// token goes to set 0 alone, the only set read after the stage (the NAR reads it)
+		if (owed === 1) await b.arForwardBatch(endOnly, set0, row0, 0);
+		else if (owed > 0) await b.arForwardBatch(batch, sets, row0, 0);
+		else logits.set(await b.arForwardBatch(batch, sets, row0, rows));
 		if (owed > 0) owed--;
 	}
 	return {

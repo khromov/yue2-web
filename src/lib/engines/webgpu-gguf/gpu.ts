@@ -35,12 +35,59 @@ interface PendingDispatch {
 	label: string;
 }
 
+interface RecordedDispatch {
+	code: string;
+	buffers: Binding[];
+	params: ArrayBuffer | null;
+	wg: [number, number, number];
+	label: string;
+}
+
+/**
+ * A recorded dispatch list (Gpu.record), replayed by Gpu.replay with setPipeline / setBindGroup /
+ * dispatchWorkgroups only: explicit-layout pipelines, bind groups made once, and one persistent
+ * uniform buffer holding every dispatch's params at a dynamic offset.
+ */
+export interface Graph {
+	cmds: {
+		pipeline: GPUComputePipeline;
+		bg: GPUBindGroup;
+		offset: number | null;
+		wg: [number, number, number];
+	}[];
+	uniforms: GPUBuffer | null;
+}
+
+/** The bind-group layout entries of a kernel's group-0 bindings; its uniform at a dynamic offset. */
+function layoutEntries(code: string): GPUBindGroupLayoutEntry[] {
+	const out: GPUBindGroupLayoutEntry[] = [];
+	const re =
+		/@group\(0\)\s*@binding\((\d+)\)\s*var<(storage|uniform)(?:\s*,\s*(read_write|read))?>/g;
+	for (const m of code.matchAll(re)) {
+		const type: GPUBufferBindingType =
+			m[2] === 'uniform' ? 'uniform' : m[3] === 'read_write' ? 'storage' : 'read-only-storage';
+		out.push({
+			binding: Number(m[1]),
+			visibility: GPUShaderStage.COMPUTE,
+			buffer: { type, hasDynamicOffset: type === 'uniform' }
+		});
+	}
+	return out;
+}
+
 export class Gpu {
 	device!: GPUDevice;
 	/** Set by destroy(): every later call fails instead of touching a destroyed device. */
 	destroyed = false;
 	info!: GpuInfo;
 	private pipelines = new Map<string, GPUComputePipeline>();
+	/** The explicit-layout (dynamic uniform offset) pipelines of recorded graphs. */
+	private dynPipelines = new Map<
+		string,
+		{ pipeline: GPUComputePipeline; layout: GPUBindGroupLayout }
+	>();
+	/** While record() runs: the dispatches it captures (nothing is queued). */
+	private rec: RecordedDispatch[] | null = null;
 	/** Bind-group layout of each pipeline, fetched once (getBindGroupLayout makes a new object). */
 	private layouts = new WeakMap<GPUComputePipeline, GPUBindGroupLayout>();
 	private live = new Map<GPUBuffer, number>();
@@ -262,10 +309,121 @@ export class Gpu {
 							params.byteOffset,
 							params.byteOffset + params.byteLength
 						) as ArrayBuffer);
+		if (this.rec) {
+			this.rec.push({ code, buffers, params: p, wg: w, label });
+			return;
+		}
 		this.pending.push({ pipeline: this.pipeline(code, label), buffers, params: p, wg: w, label });
 	}
 
+	private dynPipeline(code: string, label: string) {
+		let d = this.dynPipelines.get(code);
+		if (!d) {
+			const layout = this.device.createBindGroupLayout({ entries: layoutEntries(code), label });
+			const module = this.device.createShaderModule({ code, label });
+			const pipeline = this.device.createComputePipeline({
+				layout: this.device.createPipelineLayout({ bindGroupLayouts: [layout], label }),
+				compute: { module, entryPoint: 'main' },
+				label
+			});
+			d = { pipeline, layout };
+			this.dynPipelines.set(code, d);
+		}
+		return d;
+	}
+
+	/**
+	 * Record the dispatches fn() makes (it may only dispatch: nothing runs or is queued) as a
+	 * Graph: explicit-layout pipelines, one bind group per distinct pipeline and bindings, and a
+	 * persistent uniform buffer with each dispatch's params at a 256-byte-aligned dynamic offset.
+	 * The graph holds its bindings' buffers by reference: it is valid while they live. Free it
+	 * with dropGraph.
+	 */
+	record(fn: () => void): Graph {
+		this.alive();
+		if (this.rec) throw new Error('record() does not nest');
+		this.rec = [];
+		let list: RecordedDispatch[];
+		try {
+			fn();
+		} finally {
+			list = this.rec;
+			this.rec = null;
+		}
+		const stride = Math.max(256, this.device.limits.minUniformBufferOffsetAlignment);
+		const n = list.filter((d) => d.params).length;
+		const uniforms = n
+			? this.buffer(n * stride, 'graph.uniforms', GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+			: null;
+		const packed = new Uint8Array(n * stride);
+		const groups = new Map<string, GPUBindGroup>();
+		const ids = new Map<GPUBuffer, number>();
+		const id = (b: GPUBuffer) => {
+			let i = ids.get(b);
+			if (i === undefined) ids.set(b, (i = ids.size));
+			return i;
+		};
+		const cmds: Graph['cmds'] = [];
+		let uo = 0;
+		for (const d of list) {
+			const { pipeline, layout } = this.dynPipeline(d.code, d.label);
+			const size = d.params ? Math.min(stride, d.params.byteLength) : 0;
+			const key = [
+				d.code,
+				size,
+				...d.buffers.map((b) =>
+					b instanceof GPUBuffer ? id(b) : `${id(b.buffer)}@${b.offset ?? 0}+${b.size ?? ''}`
+				)
+			].join('|');
+			let bg = groups.get(key);
+			if (!bg) {
+				const entries: GPUBindGroupEntry[] = d.buffers.map((b, i) => ({
+					binding: i,
+					resource: b instanceof GPUBuffer ? { buffer: b } : b
+				}));
+				if (d.params)
+					entries.push({
+						binding: d.buffers.length,
+						resource: { buffer: uniforms!, offset: 0, size }
+					});
+				bg = this.device.createBindGroup({ layout, entries, label: d.label });
+				groups.set(key, bg);
+			}
+			let offset: number | null = null;
+			if (d.params) {
+				packed.set(new Uint8Array(d.params, 0, size), uo);
+				offset = uo;
+				uo += stride;
+			}
+			cmds.push({ pipeline, bg, offset, wg: d.wg });
+		}
+		if (uniforms) this.device.queue.writeBuffer(uniforms, 0, packed);
+		return { cmds, uniforms };
+	}
+
+	/** Queue a recorded graph (after whatever is queued already). */
+	replay(g: Graph) {
+		this.alive();
+		this.flushDispatches();
+		const pass = this.enc().beginComputePass();
+		for (const c of g.cmds) {
+			pass.setPipeline(c.pipeline);
+			if (c.offset === null) pass.setBindGroup(0, c.bg);
+			else pass.setBindGroup(0, c.bg, [c.offset]);
+			pass.dispatchWorkgroups(c.wg[0], c.wg[1], c.wg[2]);
+		}
+		pass.end();
+	}
+
+	/** Free a graph's uniform buffer (submitted replays keep it alive until they complete). */
+	dropGraph(g: Graph) {
+		this.free(g.uniforms);
+		g.uniforms = null;
+		g.cmds = [];
+	}
+
 	copy(src: GPUBuffer, srcOff: number, dst: GPUBuffer, dstOff: number, size: number) {
+		if (this.rec) throw new Error('record(): only dispatches can be recorded');
 		this.flushDispatches();
 		this.enc().copyBufferToBuffer(src, srcOff, dst, dstOff, size);
 	}
