@@ -46,6 +46,12 @@
 	</a>{/snippet}
 {#snippet map()}<a href="https://huggingface.co/m-a-p/YuE2-3B">YuE2-3B</a>{/snippet}
 {#snippet cpp()}<a href="https://github.com/ServeurpersoCom/yue2.cpp">yue2.cpp</a>{/snippet}
+<!-- the MP3 export's encoder: its notice, its license and its exact source ship with the site -->
+{#snippet lame(text: string)}<a href={asset('licenses/NOTICE.txt')}>{text}</a>{/snippet}
+{#snippet lgpl(text: string)}<a href={asset('licenses/lame/COPYING.txt')}>{text}</a>{/snippet}
+{#snippet source(text: string)}<a href={asset('licenses/lame/lame-3.100-arseneyr-98db548.tar.gz')}>
+		{text}
+	</a>{/snippet}
 
 <div class="page">
 	<header class="top">
@@ -234,9 +240,7 @@
 	<footer>
 		<p>
 			<Rich parts={rich('footer')} slots={{ ftw, map, cpp }} />
-			MP3 export uses <a href={asset('licenses/NOTICE.txt')}>LAME</a>
-			(<a href={asset('licenses/lame/COPYING.txt')}>LGPL</a>,
-			<a href={asset('licenses/lame/lame-3.100-arseneyr-98db548.tar.gz')}>source</a>).
+			<Rich parts={rich('footer.mp3')} slots={{ lame, lgpl, source }} />
 		</p>
 	</footer>
 </div>

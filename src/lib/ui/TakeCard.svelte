@@ -1,6 +1,15 @@
 <script lang="ts">
 	import { ENGINES } from '../engines';
-	import { fixed, formatDate, formatNumber, t } from '../i18n/i18n.svelte';
+	import {
+		external,
+		fixed,
+		formatDate,
+		formatNumber,
+		rich,
+		shownInEnglish,
+		t
+	} from '../i18n/i18n.svelte';
+	import Rich from '../i18n/Rich.svelte';
 	import { downloadMp3, mp3Job } from '../mp3/downloads.svelte';
 	import { MODELS, DECODERS } from '../yue2/models';
 	import { app } from './app.svelte';
@@ -18,14 +27,17 @@
 	const filename = $derived(`${slug(title)}-${take.lmSeed}-${take.seed}`);
 	const mp3 = $derived(mp3Job(take.id));
 	const mp3Busy = $derived(mp3?.state === 'queued' || mp3?.state === 'encoding');
+	const mp3Error = $derived(mp3?.state === 'failed' ? mp3.error : '');
+	const percent = (fraction: number) =>
+		formatNumber(fraction, { style: 'percent', maximumFractionDigits: 0 });
 	/** For screen readers: the start, every quarter of the encoding, the end. */
 	const mp3Status = $derived.by(() => {
-		if (mp3?.state === 'queued') return 'MP3 queued';
+		if (mp3?.state === 'queued') return t('take.mp3Queued');
 		if (mp3?.state === 'encoding') {
-			const q = Math.min(75, Math.floor(mp3.progress * 4) * 25);
-			return q ? `Encoding MP3 ${q}%` : 'Encoding MP3';
+			const quarter = Math.min(3, Math.floor(mp3.progress * 4)) / 4;
+			return quarter ? t('take.mp3Progress', { percent: percent(quarter) }) : t('take.mp3Encoding');
 		}
-		if (mp3?.state === 'ready') return mp3.saved ? 'MP3 saved' : 'MP3 ready';
+		if (mp3?.state === 'ready') return t(mp3.saved ? 'take.mp3Saved' : 'take.mp3Ready');
 		return '';
 	});
 	const parent = $derived(take.parent ? app.takes.find((t) => t.id === take.parent) : undefined);
@@ -84,6 +96,11 @@
 	}
 </script>
 
+<!-- the encoder's own words, in English like the engines' -->
+{#snippet detail()}<span lang={shownInEnglish({ text: mp3Error }) ? 'en' : undefined}>
+		{external(mp3Error)}
+	</span>{/snippet}
+
 <article class="take" style={cover}>
 	<div class="art" aria-hidden="true">
 		<span class="grooves"></span>
@@ -129,8 +146,7 @@
 			</svg>
 			{t('take.downloadWav')}
 		</a>
-		<!-- MP3: encoded on the click, in a worker. Its UI strings: this button, mp3Status above and
-		     the error line below -->
+		<!-- MP3: encoded on the click, in a worker (strings: take.*Mp3, take.mp3*) -->
 		<button
 			type="button"
 			class="button small mp3"
@@ -145,10 +161,10 @@
 		>
 			{#if mp3?.state === 'encoding'}
 				<span class="led on pulse" aria-hidden="true"></span>
-				Encoding MP3 <span class="pct">{Math.round(mp3.progress * 100)}%</span>
+				{t('take.mp3Encoding')} <span class="pct">{percent(mp3.progress)}</span>
 			{:else if mp3?.state === 'queued'}
 				<span class="led" aria-hidden="true"></span>
-				MP3 queued
+				{t('take.mp3Queued')}
 			{:else}
 				<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
 					<path
@@ -160,7 +176,7 @@
 						stroke-linejoin="round"
 					/>
 				</svg>
-				{mp3?.state === 'ready' ? 'Save MP3' : 'Download MP3'}
+				{t(mp3?.state === 'ready' ? 'take.saveMp3' : 'take.downloadMp3')}
 			{/if}
 		</button>
 		<span class="sr-only" role="status">{mp3Status}</span>
@@ -197,7 +213,11 @@
 			{t('take.delete')}
 		</button>
 		{#if mp3?.state === 'failed'}
-			<p class="mp3-error" role="alert">MP3 export failed{mp3.error ? `: ${mp3.error}` : '.'}</p>
+			<p class="mp3-error" role="alert">
+				{#if mp3Error}<Rich parts={rich('take.mp3FailedDetail')} slots={{ detail }} />{:else}
+					{t('take.mp3Failed')}
+				{/if}
+			</p>
 		{/if}
 	</div>
 
@@ -453,7 +473,7 @@
 		height: 7px;
 	}
 	.pct {
-		min-width: 4ch;
+		min-width: 5ch; /* 100 %, as Swedish writes it */
 		font-family: var(--mono);
 		font-variant-numeric: tabular-nums;
 		text-align: right;

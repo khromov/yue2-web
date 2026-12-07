@@ -57,6 +57,8 @@ export const en = {
 		'Everything runs in this tab on WebGPU. The weights (3–5 GB) download from Hugging Face on first use and stay cached. A GPU with 8 GB or more and a recent Chrome, Edge or Safari work best.',
 	footer:
 		'Models: <ftw/> by Ruach Studio (CC BY-NC-SA 4.0) and <map/> by m-a-p (CC BY-NC 4.0); decoders by m-a-p and Ruach Studio (CC BY-NC 4.0). Non-commercial use only. Pipeline ported from <cpp/> (MIT). Weights are fetched from Hugging Face and never leave your machine; nothing you write is sent anywhere.',
+	// the MP3 export's encoder: <lame>, <lgpl> and <source> link its notice, license and source
+	'footer.mp3': 'MP3 export uses <lame>LAME</lame> (<lgpl>LGPL</lgpl>, <source>source</source>).',
 
 	// 01 Your song
 	'compose.region': 'Song',
@@ -301,6 +303,17 @@ export const en = {
 	'take.truncated': 'cut at the limit',
 	'take.newTakeOf': 'new take of “{title}”',
 	'take.downloadWav': 'Download WAV',
+	// the MP3 export, made on the click and kept for the session: {percent} comes formatted
+	// (25%, 25 %); <detail/> is the encoder's own message, shown in English
+	'take.downloadMp3': 'Download MP3',
+	'take.saveMp3': 'Save MP3',
+	'take.mp3Queued': 'MP3 queued',
+	'take.mp3Encoding': 'Encoding MP3',
+	'take.mp3Progress': 'Encoding MP3 {percent}',
+	'take.mp3Ready': 'MP3 ready to save',
+	'take.mp3Saved': 'MP3 saved',
+	'take.mp3Failed': 'MP3 export failed.',
+	'take.mp3FailedDetail': 'MP3 export failed: <detail/>',
 	'take.newTake': 'New take',
 	'take.newTakeNote': 'Same music, new sound seed',
 	'take.waitForRun': 'Wait for the current run to finish',

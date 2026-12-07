@@ -54,6 +54,8 @@ export const sv: Dictionary<'one' | 'other'> = {
 		'Allt körs i den här fliken med WebGPU. Vikterna (3–5 GB) laddas ned från Hugging Face första gången och cachas sedan. Bäst går det med ett grafikkort på minst 8 GB och en ny version av Chrome, Edge eller Safari.',
 	footer:
 		'Modeller: <ftw/> av Ruach Studio (CC BY-NC-SA 4.0) och <map/> av m-a-p (CC BY-NC 4.0); avkodare av m-a-p och Ruach Studio (CC BY-NC 4.0). Endast för icke-kommersiellt bruk. Pipelinen är portad från <cpp/> (MIT). Vikterna hämtas från Hugging Face och lämnar aldrig din dator; inget du skriver skickas någonstans.',
+	'footer.mp3':
+		'MP3-exporten använder <lame>LAME</lame> (<lgpl>LGPL</lgpl>, <source>källkod</source>).',
 
 	'compose.region': 'Låt',
 	'compose.title': 'Din låt',
@@ -290,6 +292,15 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'take.truncated': 'kapad vid gränsen',
 	'take.newTakeOf': 'ny tagning av ”{title}”',
 	'take.downloadWav': 'Ladda ned WAV',
+	'take.downloadMp3': 'Ladda ned MP3',
+	'take.saveMp3': 'Spara MP3',
+	'take.mp3Queued': 'MP3 i kö',
+	'take.mp3Encoding': 'Skapar MP3',
+	'take.mp3Progress': 'Skapar MP3 {percent}',
+	'take.mp3Ready': 'MP3-filen är klar att spara',
+	'take.mp3Saved': 'MP3-filen är sparad',
+	'take.mp3Failed': 'MP3-exporten misslyckades.',
+	'take.mp3FailedDetail': 'MP3-exporten misslyckades: <detail/>',
 	'take.newTake': 'Ny tagning',
 	'take.newTakeNote': 'Samma musik, ny seed för ljudet',
 	'take.waitForRun': 'Vänta tills den pågående körningen är klar',
