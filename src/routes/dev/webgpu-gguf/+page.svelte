@@ -166,7 +166,8 @@
 						quant,
 						decoders,
 						log,
-						Number(q.get('vaeCore') ?? 0)
+						Number(q.get('vaeCore') ?? 0),
+						(q.get('sections') ?? 'ar,nar,vae').split(',')
 					);
 					results.outputs = Object.fromEntries(
 						Object.entries(o).map(([k, a]) => [

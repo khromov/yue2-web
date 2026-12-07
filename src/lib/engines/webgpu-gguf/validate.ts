@@ -843,14 +843,140 @@ export function samplerDraws(logits: Float32Array[]): Int32Array {
 	return Int32Array.from(out);
 }
 
+/** Rows [r0, r1) of a KV set: K then V of every layer and kv head (f16 pairs, as i32). */
+async function kvRows(b: WebGpuGgufBackend, set: number, r0: number, r1: number) {
+	const kv = b.lm.kv;
+	const n = r1 - r0;
+	const out = new Int32Array(2 * kv.layers * 8 * n * 64);
+	let o = 0;
+	for (const bufs of [kv.k, kv.v])
+		for (const buf of bufs)
+			for (let h = 0; h < 8; h++) {
+				const off = (kv.base(set) + h * kv.rows + r0) * 256;
+				out.set(new Int32Array(await b.gpu.read(buf, off, n * 256)), o);
+				o += n * 64;
+			}
+	return out;
+}
+
+/**
+ * A forward whose logits nobody reads (pipeline.ts runStage's sealing steps): rows = 0 where the
+ * engine takes it (backend.ts), else the phase's window, as runStage asked before it could.
+ */
+async function sealing(
+	b: WebGpuGgufBackend,
+	tokens: Int32Array,
+	sets: Int32Array,
+	row0: number,
+	rows: number,
+	log: Log
+) {
+	try {
+		await b.arForwardBatch(tokens, sets, row0, 0);
+		log('  sealing forward: rows = 0');
+	} catch (e) {
+		if (!/outside the vocabulary/.test(String(e))) throw e;
+		await b.arForwardBatch(tokens, sets, row0, rows);
+		log(`  sealing forward: rows = ${rows} (rows = 0 not taken)`);
+	}
+}
+
+const argmaxRow = (a: Float32Array, o: number, n: number) => {
+	let best = 0;
+	for (let i = 1; i < n; i++) if (a[o + i] > a[o + best]) best = i;
+	return best;
+};
+
+/**
+ * AR paths beyond the reference prefills (into `out`): prefills that start at odd positions
+ * (the causal diagonal mid-tile, a 2,100-token prefill across the 2,048-token chunk, 97-, 5- and
+ * 1-token continuations), then a greedy decode run over 1-3 streams that crosses a
+ * decode-attention chunk-count change, a kvConfigure (grow) in between, both LM-head windows,
+ * sealing forwards (rows = 0) and a kvConfigure that drops a set.
+ */
+async function arExtras(
+	b: WebGpuGgufBackend,
+	seqs: Int32Array[],
+	V: number,
+	out: Record<string, Float32Array | Int32Array>,
+	log: Log
+) {
+	const [s1, s2, s3] = [seqs[1], seqs[2], seqs[3]];
+	const mus = PHASES.semantic;
+	const abc = PHASES.abc;
+	await b.kvConfigure(3, 2304);
+	for (let i = 0; i < 3; i++) b.kvTrim(i, 0);
+	out['pf-odd-0+37'] = await b.arForward(0, s3.subarray(0, 37), 0, V);
+	out['pf-odd-37+2100'] = await b.arForward(0, s3.subarray(37, 2137), mus.row0, mus.rows);
+	out['pf-odd-0+203'] = await b.arForward(1, s2.subarray(0, 203), 0, V);
+	out['pf-odd-203+97'] = await b.arForward(1, s2.subarray(203, 300), abc.row0, abc.rows);
+	out['pf-odd-300+5'] = await b.arForward(1, s2.subarray(300, 305), 0, V);
+	out['pf-odd-305+1'] = await b.arForward(1, s2.subarray(305, 306), 0, V);
+	out['pf-odd-0+9'] = await b.arForward(2, s1.subarray(0, 9), 0, V);
+	out['pf-odd-then-decode'] = await b.arForwardBatch(
+		Int32Array.of(s3[2137], s2[306], s1[9]),
+		Int32Array.of(0, 1, 2),
+		0,
+		V
+	);
+	// greedy decode run: prefixes of 250 / 123 / 77 tokens, so the 3-stream steps cross from 2 to
+	// 3 decode-attention chunks (128 rows each) at step 6
+	await b.kvConfigure(3, 768);
+	const src = [s3.subarray(0, 250), s2.subarray(0, 123), s3.subarray(600, 677)];
+	for (let i = 0; i < 3; i++) {
+		b.kvTrim(i, 0);
+		await b.arForward(i, src[i], mus.row0, mus.rows);
+	}
+	const logs: Float32Array[] = [];
+	const toks: number[] = [];
+	const last = Int32Array.of(s3[250], s2[123], s3[677]);
+	const step = async (sets: number[], w: { row0: number; rows: number }) => {
+		const ss = Int32Array.from(sets);
+		const t = Int32Array.from(sets, (s) => last[s]);
+		const l = await b.arForwardBatch(t, ss, w.row0, w.rows);
+		logs.push(l);
+		sets.forEach((s, i) => {
+			last[s] = w.row0 + argmaxRow(l, i * w.rows, w.rows);
+			toks.push(last[s]);
+		});
+	};
+	for (let k = 0; k < 10; k++) await step([0, 1, 2], mus);
+	await b.kvConfigure(3, 1024); // grow: new buffers, every set's rows copied
+	for (let k = 0; k < 5; k++) await step([0, 1, 2], mus);
+	for (let k = 0; k < 3; k++) await step([1], mus);
+	for (let k = 0; k < 2; k++) await step([0, 1, 2], abc);
+	// sealing: the last drawn token, then the end token, logits unread; then a step that reads them
+	const sets3 = Int32Array.of(0, 1, 2);
+	await sealing(b, Int32Array.from(last), sets3, mus.row0, mus.rows, log);
+	await sealing(b, Int32Array.of(mus.end, mus.end, mus.end), sets3, mus.row0, mus.rows, log);
+	await step([0, 1, 2], mus);
+	await b.kvConfigure(2, 1024); // drop set 2
+	for (let k = 0; k < 3; k++) await step([0, 1], mus);
+	let n = 0;
+	for (const l of logs) n += l.length;
+	const all = new Float32Array(n);
+	n = 0;
+	for (const l of logs) {
+		all.set(l, n);
+		n += l.length;
+	}
+	out['decode-run-logits'] = all;
+	out['decode-run-tokens'] = Int32Array.from(toks);
+	log(`  AR extras: odd-position prefills, a ${logs.length}-step decode run`);
+}
+
 /**
  * The engine's outputs on fixed inputs, to compare with exact equality across changes that must
  * keep every bit (tools/webgpu-gguf/run-validate.mjs --run outputs --save-outputs DIR, then
  * --compare-outputs DIR): prefill logits (one prefill past the 2048-token chunk), a 3-stream and
  * single-stream decode step (sets of 15 to 2,303 rows: 1 to 19 decode-attention chunks), both
- * LM-head windows, NAR velocities at T spanning one to three row chunks (one with a
- * tail of under 8 rows), both decoders on the RS latents (several tile seams), and sampler draws
- * on the logits. `vaeCore` forces the decoder's tile core (frames); decoders `none` skips them.
+ * LM-head windows, arExtras (odd-position prefills, a decode run), NAR velocities at T spanning
+ * one to three row chunks (one with a tail of under 8 rows), the end-token forward to all three
+ * streams or to the conditional one only (its KV row and the NAR on it), both decoders on the RS
+ * latents (several tile seams) and on 2,600 frames (an interior tile), and sampler draws on the
+ * logits. `vaeCore` forces the decoder's tile core (frames); decoders `none` skips them.
+ * `quant` picks the weights; the inputs are the reference's of that quant, or of the model's
+ * first quant when it has none (Q8_0). `sections` limits the run to some of ar, nar, vae.
  */
 export async function captureOutputs(
 	b: WebGpuGgufBackend,
@@ -859,78 +985,126 @@ export async function captureOutputs(
 	quant: string,
 	decoders: DecoderId[],
 	log: Log,
-	vaeCore = 0
+	vaeCore = 0,
+	sections = ['ar', 'nar', 'vae']
 ): Promise<Record<string, Float32Array | Int32Array>> {
 	const man = await manifest(ref);
 	const out: Record<string, Float32Array | Int32Array> = {};
-	const c = man.lm.find((e) => e.model === model && e.quant === quant);
-	const nc = man.nar.find((e) => e.model === model && e.quant === quant && e.T > 1000);
-	if (!c || !nc) throw new Error(`No LM / NAR reference for ${model} ${quant}`);
-	await b.loadAR(model, quant);
-	const seqs: Int32Array[] = [];
-	for (let i = 0; i < c.seqs; i++) seqs.push(await i32(ref, `${c.name}_ids_${i}.i32`));
-	const longest = Math.max(...seqs.map((x) => x.length));
-	await b.kvConfigure(c.seqs, Math.ceil((longest + 8) / 256) * 256);
-	const V = c.vocab;
-	const logits: Float32Array[] = [];
-	for (let i = 0; i < c.seqs; i++) {
-		b.kvTrim(i, 0);
-		const ids = seqs[i].subarray(0, seqs[i].length - 1);
-		logits.push((out[`prefill-${i}-${ids.length}tok`] = await b.arForward(i, ids, 0, V)));
-	}
-	const last = Int32Array.from(seqs, (s) => s[s.length - 1]);
-	const n3 = Math.min(3, c.seqs);
-	const sets3 = Int32Array.from({ length: n3 }, (_, i) => i);
-	const three = await b.arForwardBatch(last.subarray(0, n3), sets3, 0, V);
-	for (let i = 0; i < n3; i++)
-		logits.push((out[`decode-3streams-${i}`] = three.slice(i * V, (i + 1) * V)));
-	const s1 = c.seqs - 1;
-	logits.push(
-		(out['decode-1stream'] = await b.arForwardBatch(last.subarray(s1), Int32Array.of(s1), 0, V))
-	);
-	// both LM-head windows: the music tokens' (semantic) and the score's (abc)
+	const c =
+		man.lm.find((e) => e.model === model && e.quant === quant) ??
+		man.lm.find((e) => e.model === model);
+	const nar = (big: boolean) =>
+		man.nar.find((e) => e.model === model && e.quant === c?.quant && e.T > 1000 === big);
+	const nc = nar(true);
+	const ns = nar(false);
+	if (!c || !nc || !ns) throw new Error(`No LM / NAR reference for ${model}`);
+	if (c.quant !== quant) log(`  inputs of the ${c.quant} reference, ${quant} weights`);
 	const { row0, rows } = PHASES.semantic;
-	const tok = Int32Array.of(160001);
-	out['decode-1stream-window-music'] = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
-	const abc = PHASES.abc;
-	out['decode-1stream-window-score'] = await b.arForwardBatch(
-		Int32Array.of(1000),
-		Int32Array.of(1),
-		abc.row0,
-		abc.rows
-	);
-	out['sampler-draws'] = samplerDraws(logits);
-	log(`  AR outputs: ${Object.keys(out).join(', ')}`);
-	// NAR: the reference prefix, then velocities at T over 1 (with a short tail), 2 and 3 row chunks
-	const ids = await i32(ref, `${nc.name}_ids.i32`);
-	await b.kvConfigure(1, Math.ceil(ids.length / 256) * 256);
-	b.kvTrim(0, 0);
-	out[`prefill-window-music-${ids.length}tok`] = await b.arForward(0, ids, row0, rows);
-	await b.unloadAR();
-	await b.loadNAR(model, quant);
-	const xref = await f32(ref, `${nc.name}_x.f32`);
-	for (const [T, t] of [
-		[50, 0.7],
-		[nc.T, nc.t],
-		[1025, 0.5],
-		[2500, 0.2]
-	]) {
-		const x = T === nc.T ? xref : testValues(T * 64, T);
-		out[`nar-T${T}`] = await b.narVelocity(x, T, ids.length, 0, t);
+	if (sections.includes('ar')) {
+		await b.loadAR(model, quant);
+		const seqs: Int32Array[] = [];
+		for (let i = 0; i < c.seqs; i++) seqs.push(await i32(ref, `${c.name}_ids_${i}.i32`));
+		const longest = Math.max(...seqs.map((x) => x.length));
+		await b.kvConfigure(c.seqs, Math.ceil((longest + 8) / 256) * 256);
+		const V = c.vocab;
+		const logits: Float32Array[] = [];
+		for (let i = 0; i < c.seqs; i++) {
+			b.kvTrim(i, 0);
+			const ids = seqs[i].subarray(0, seqs[i].length - 1);
+			logits.push((out[`prefill-${i}-${ids.length}tok`] = await b.arForward(i, ids, 0, V)));
+		}
+		const last = Int32Array.from(seqs, (s) => s[s.length - 1]);
+		const n3 = Math.min(3, c.seqs);
+		const sets3 = Int32Array.from({ length: n3 }, (_, i) => i);
+		const three = await b.arForwardBatch(last.subarray(0, n3), sets3, 0, V);
+		for (let i = 0; i < n3; i++)
+			logits.push((out[`decode-3streams-${i}`] = three.slice(i * V, (i + 1) * V)));
+		const s1 = c.seqs - 1;
+		logits.push(
+			(out['decode-1stream'] = await b.arForwardBatch(last.subarray(s1), Int32Array.of(s1), 0, V))
+		);
+		// both LM-head windows: the music tokens' (semantic) and the score's (abc)
+		const tok = Int32Array.of(160001);
+		out['decode-1stream-window-music'] = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
+		const abc = PHASES.abc;
+		out['decode-1stream-window-score'] = await b.arForwardBatch(
+			Int32Array.of(1000),
+			Int32Array.of(1),
+			abc.row0,
+			abc.rows
+		);
+		out['sampler-draws'] = samplerDraws(logits);
+		log(`  AR outputs: ${Object.keys(out).join(', ')}`);
+		await arExtras(b, seqs, V, out, log);
 	}
-	await b.unloadNAR();
-	await b.kvFree();
-	log(`  NAR outputs at T = 50, ${nc.T}, 1025, 2500`);
-	// both decoders on the RS latents: every tile seam of the default (or forced) tile core
-	const rs = man.rs[0];
-	const lat = await f32(ref, 'rs_lat.f32');
-	for (const d of decoders.filter((x) => (x as string) !== 'none')) {
-		await b.loadVAE(d);
-		const runner = (b as unknown as { vae: { core: number } }).vae;
-		if (vaeCore) runner.core = vaeCore;
-		out[`vae-${d}`] = await b.vaeDecode(lat, rs.T);
-		log(`  ${d}: ${rs.T} frames in tiles of ${b.vaeCore}`);
-		await b.unloadVAE();
+	if (sections.includes('nar')) {
+		// NAR: the reference prefix (set 0), then velocities at T over 1 (with a short tail), 2 and 3
+		// row chunks; sets 1-4: the end-token forward to three streams or to the conditional only
+		const ids = await i32(ref, `${nc.name}_ids.i32`);
+		const sids = await i32(ref, `${ns.name}_ids.i32`);
+		const o1 = await i32(ref, `${c.name}_ids_1.i32`);
+		const o2 = await i32(ref, `${c.name}_ids_2.i32`);
+		await b.loadAR(model, quant);
+		await b.kvConfigure(5, Math.ceil(ids.length / 256) * 256);
+		b.kvTrim(0, 0);
+		out[`prefill-window-music-${ids.length}tok`] = await b.arForward(0, ids, row0, rows);
+		// the music stage's end: set 1 = the small NAR prefix but its last two ids, sets 2 and 3
+		// other streams; one 3-stream step, then the end token (the prefix's last id) as runStage
+		// feeds it: A to all three streams, B to the conditional one only
+		const L = sids.length;
+		const pre = [sids.subarray(0, L - 2), o1.subarray(0, 8), o2.subarray(0, 300)];
+		for (let i = 0; i < 3; i++) {
+			b.kvTrim(i + 1, 0);
+			await b.arForward(i + 1, pre[i], row0, rows);
+		}
+		const sets = Int32Array.of(1, 2, 3);
+		await sealing(b, Int32Array.of(sids[L - 2], o1[8], o2[300]), sets, row0, rows, log);
+		await b.kvCopy(1, 4);
+		const end = sids[L - 1];
+		await sealing(b, Int32Array.of(end, end, end), sets, row0, rows, log); // A
+		await b.kvCopy(1, 2); // keep A's conditional set
+		await b.kvCopy(4, 1);
+		await sealing(b, Int32Array.of(end), Int32Array.of(1), row0, rows, log); // B
+		if (b.kvLength(1) !== L || b.kvLength(2) !== L) throw new Error('end-token sets: lengths');
+		out['endtok-all-kvrow'] = await kvRows(b, 2, L - 1, L);
+		out['endtok-cond-kvrow'] = await kvRows(b, 1, L - 1, L);
+		await b.unloadAR();
+		await b.loadNAR(model, quant);
+		const xref = await f32(ref, `${nc.name}_x.f32`);
+		for (const [T, t] of [
+			[50, 0.7],
+			[nc.T, nc.t],
+			[1025, 0.5],
+			[2500, 0.2]
+		]) {
+			const x = T === nc.T ? xref : testValues(T * 64, T);
+			out[`nar-T${T}`] = await b.narVelocity(x, T, ids.length, 0, t);
+		}
+		const xs = testValues(ns.T * 64, 7);
+		out['endtok-all-nar'] = await b.narVelocity(xs, ns.T, L, 2, ns.t);
+		out['endtok-cond-nar'] = await b.narVelocity(xs, ns.T, L, 1, ns.t);
+		await b.unloadNAR();
+		await b.kvFree();
+		log(`  NAR outputs at T = 50, ${nc.T}, 1025, 2500; the end-token sets at T = ${ns.T}`);
+	}
+	if (sections.includes('vae')) {
+		// both decoders on the RS latents (every tile seam of the default or forced tile core), and
+		// on 2,600 frames (the RS latents, then their first 1,000 frames again): an interior tile
+		const rs = man.rs[0];
+		const lat = await f32(ref, 'rs_lat.f32');
+		const T2 = 2600;
+		const lat2 = new Float32Array(T2 * 64);
+		lat2.set(lat.subarray(0, rs.T * 64));
+		lat2.set(lat.subarray(0, (T2 - rs.T) * 64), rs.T * 64);
+		for (const d of decoders.filter((x) => (x as string) !== 'none')) {
+			await b.loadVAE(d);
+			const runner = (b as unknown as { vae: { core: number } }).vae;
+			if (vaeCore) runner.core = vaeCore;
+			out[`vae-${d}`] = await b.vaeDecode(lat, rs.T);
+			out[`vae-long-${d}`] = await b.vaeDecode(lat2, T2);
+			log(`  ${d}: ${rs.T} and ${T2} frames in tiles of ${b.vaeCore}`);
+			await b.unloadVAE();
+		}
 	}
 	return out;
 }
