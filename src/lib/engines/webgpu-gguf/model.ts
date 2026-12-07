@@ -657,7 +657,8 @@ export class Backbone {
 	 * Run tokens through the AR tower. info[2i], info[2i+1] = (cache base of the token's set,
 	 * the row it lands in = its position). `prefill` = all tokens belong to one set and form a
 	 * causal block starting at row p0. Returns logits of the selected rows (`lastOnly`: only the
-	 * final token) for vocabulary rows [row0, row0 + rows).
+	 * final token) for vocabulary rows [row0, row0 + rows); rows = 0: no final norm, LM head or
+	 * readback (the work is submitted), an empty array.
 	 */
 	async arTokens(
 		tokens: ArrayLike<number>,
@@ -742,6 +743,10 @@ export class Backbone {
 			// a long prefill in one command buffer can trip a GPU watchdog (Windows TDR)
 			if (S > GEMV_MAX && (l & 3) === 3) this.gpu.submit();
 		}
+		if (rows === 0) {
+			this.gpu.submit();
+			return new Float32Array(0);
+		}
 		const M = lastOnly ? 1 : S;
 		const first = lastOnly ? S - 1 : 0;
 		const logits = this.buf('logits', M * rows * 4);
@@ -784,8 +789,9 @@ export class Backbone {
 				info[2 * i + 1] = p0 + i;
 			}
 			const last = c + PREFILL_CHUNK >= tokens.length;
-			// intermediate chunks skip the LM head: one row of logits costs nothing worth saving
-			out = await this.arTokens(chunk, info, { set, p0 }, row0, last ? rows : 1, true);
+			// only the last chunk's logits are read: the others skip the final norm, the LM head and
+			// the readback (their work is submitted, the next chunk's uploads queue after it)
+			out = await this.arTokens(chunk, info, { set, p0 }, row0, last ? rows : 0, true);
 			p0 += S;
 			kv.lens[set] = p0;
 		}

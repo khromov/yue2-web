@@ -742,6 +742,67 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
 }`;
 
 /**
+ * The causal split of the flash kernels: key tiles [0, kfull) lie wholly below the diagonal of
+ * every query row of the workgroup, inside the keys, and the workgroup's rows are all real, so
+ * they skip the per-key mask (it would change no score there); the rest keep it. Every score,
+ * maximum and sum is the same arithmetic in the same order as one masked loop.
+ */
+const flashSplit = (bq: string, bk: string) => `  var kfull = 0u;
+  if (p0 + ${bq} <= pr.S) {
+    var lastfull = total;
+    if (pr.causal0 != 0xffffffffu) { lastfull = min(total, pr.causal0 + p0 + 1u); }
+    kfull = lastfull / ${bk} * ${bk};
+  }`;
+
+/** One key tile of ATTN_FLASH; `masked`: the per-key causal / bounds checks (see flashSplit). */
+const flashF32Tile = (
+	masked: boolean
+) => `${U(8, (i) => `    ks[(lj + ${4 * i}u) * 32u + (lq ^ (((lj + ${4 * i}u) >> 2u) & 7u))] = f16x4(kr${i});`)}
+    workgroupBarrier();
+    // this tile's V in flight during the scores
+${U(8, (i) => `    let vr${i} = kwords(kb + lj + ${4 * i}u, h, lq, true);`)}
+    var s = vec4<f32>(0.0);
+    for (var d = 0u; d < 32u; d++) {
+      let q = qs[sr * 32u + (d ^ (sr & 7u))];
+      s.x += dot(q, ks[(sk + 0u) * 32u + (d ^ kq)]);
+      s.y += dot(q, ks[(sk + 1u) * 32u + (d ^ kq)]);
+      s.z += dot(q, ks[(sk + 2u) * 32u + (d ^ kq)]);
+      s.w += dot(q, ks[(sk + 3u) * 32u + (d ^ kq)]);
+    }
+${masked ? U(4, (c) => `    { let j = kb + sk + ${c}u; var v = s.${XYZW[c]}; if (j >= total || j > lim || sp >= pr.S) { v = -3.0e38; } ps[sr * 33u + sk + ${c}u] = v; }`) : U(4, (c) => `    ps[sr * 33u + sk + ${c}u] = s.${XYZW[c]};`)}
+    workgroupBarrier();
+    if (t < 16u) {
+      var mx = rowm[t];
+      for (var c = 0u; c < 32u; c++) { mx = max(mx, ps[t * 33u + c]); }
+      var l = 0.0;
+      for (var c = 0u; c < 32u; c++) {
+        let e = select(exp(ps[t * 33u + c] - mx), 0.0, ps[t * 33u + c] <= -1.0e38);
+        ps[t * 33u + c] = e;
+        l += e;
+      }
+      let a = select(exp(rowm[t] - mx), 0.0, rowm[t] <= -1.0e38);
+      rowa[t] = a;
+      rowl[t] = rowl[t] * a + l;
+      rowm[t] = mx;
+    }
+    // V tile -> ks
+${U(8, (i) => `    ks[(lj + ${4 * i}u) * 32u + (lq ^ (((lj + ${4 * i}u) >> 2u) & 7u))] = f16x4(vr${i});`)}
+    workgroupBarrier();
+    // the next tile's K in flight during P V
+    if (kb + BK < kend) {
+${U(8, (i) => `      kr${i} = kwords(kb + BK + lj + ${4 * i}u, h, lq, false);`)}
+    }
+    let a = rowa[orow];
+${U(4, (c) => `    o${c} *= a;`)}
+    for (var j = 0u; j < BK; j++) {
+      let pj = ps[orow * 33u + j];
+      let sz = (j >> 2u) & 7u;
+${U(4, (c) => `      o${c} += pj * ks[j * 32u + ${8 * c}u + (oc ^ sz)];`)}
+    }
+    workgroupBarrier();
+`;
+
+/**
  * Flash attention for many queries (AR prefill, causal; NAR block, unmasked). Keys 0..nA-1 come
  * from the cache (Kc/Vc at row base aBase per head with stride aStride), keys nA..nA+nB-1 from a
  * second head-major source (Kb/Vb, stride bStride). Query position p (0..S-1) sees key j when
@@ -821,51 +882,12 @@ ${U(4, (c) => `  var o${c} = vec4<f32>(0.0);`)}
   let lq = t & 31u;
 ${U(8, (i) => `  var kr${i} = kwords(lj + ${4 * i}u, h, lq, false);`)}
   workgroupBarrier();
-  for (var kb = 0u; kb < kend; kb += BK) {
-${U(8, (i) => `    ks[(lj + ${4 * i}u) * 32u + (lq ^ (((lj + ${4 * i}u) >> 2u) & 7u))] = f16x4(kr${i});`)}
-    workgroupBarrier();
-    // this tile's V in flight during the scores
-${U(8, (i) => `    let vr${i} = kwords(kb + lj + ${4 * i}u, h, lq, true);`)}
-    var s = vec4<f32>(0.0);
-    for (var d = 0u; d < 32u; d++) {
-      let q = qs[sr * 32u + (d ^ (sr & 7u))];
-      s.x += dot(q, ks[(sk + 0u) * 32u + (d ^ kq)]);
-      s.y += dot(q, ks[(sk + 1u) * 32u + (d ^ kq)]);
-      s.z += dot(q, ks[(sk + 2u) * 32u + (d ^ kq)]);
-      s.w += dot(q, ks[(sk + 3u) * 32u + (d ^ kq)]);
-    }
-${U(4, (c) => `    { let j = kb + sk + ${c}u; var v = s.${XYZW[c]}; if (j >= total || j > lim || sp >= pr.S) { v = -3.0e38; } ps[sr * 33u + sk + ${c}u] = v; }`)}
-    workgroupBarrier();
-    if (t < 16u) {
-      var mx = rowm[t];
-      for (var c = 0u; c < 32u; c++) { mx = max(mx, ps[t * 33u + c]); }
-      var l = 0.0;
-      for (var c = 0u; c < 32u; c++) {
-        let e = select(exp(ps[t * 33u + c] - mx), 0.0, ps[t * 33u + c] <= -1.0e38);
-        ps[t * 33u + c] = e;
-        l += e;
-      }
-      let a = select(exp(rowm[t] - mx), 0.0, rowm[t] <= -1.0e38);
-      rowa[t] = a;
-      rowl[t] = rowl[t] * a + l;
-      rowm[t] = mx;
-    }
-    // V tile -> ks
-${U(8, (i) => `    ks[(lj + ${4 * i}u) * 32u + (lq ^ (((lj + ${4 * i}u) >> 2u) & 7u))] = f16x4(vr${i});`)}
-    workgroupBarrier();
-    // the next tile's K in flight during P V
-    if (kb + BK < kend) {
-${U(8, (i) => `      kr${i} = kwords(kb + BK + lj + ${4 * i}u, h, lq, false);`)}
-    }
-    let a = rowa[orow];
-${U(4, (c) => `    o${c} *= a;`)}
-    for (var j = 0u; j < BK; j++) {
-      let pj = ps[orow * 33u + j];
-      let sz = (j >> 2u) & 7u;
-${U(4, (c) => `      o${c} += pj * ks[j * 32u + ${8 * c}u + (oc ^ sz)];`)}
-    }
-    workgroupBarrier();
-  }
+${flashSplit('BQ', 'BK')}
+  var kb = 0u;
+  for (; kb < kfull; kb += BK) {
+${flashF32Tile(false)}  }
+  for (; kb < kend; kb += BK) {
+${flashF32Tile(true)}  }
   let p = p0 + (orow & 7u);
   if (p < pr.S) {
     let l = rowl[orow];
@@ -874,6 +896,81 @@ ${U(4, (c) => `      o${c} += pj * ks[j * 32u + ${8 * c}u + (oc ^ sz)];`)}
 ${U(4, (c) => `    { let v = o${c} * inv; Y[yo + ${32 * c}u] = v.x; Y[yo + ${32 * c + 1}u] = v.y; Y[yo + ${32 * c + 2}u] = v.z; Y[yo + ${32 * c + 3}u] = v.w; }`)}
   }
 }`;
+
+/** One key tile of ATTN_FLASH_F16_64; `masked`: the per-key causal / bounds checks (see flashSplit). */
+const flashF16x64Tile = (
+	masked: boolean
+) => `${U(4, (i) => `    Ks[(lj + ${8 * i}u) * 32u + (lq ^ (((lj + ${8 * i}u) >> 2u) & 7u))] = kr${i};`)}
+    workgroupBarrier();
+    // this tile's V in flight during the scores
+${U(4, (i) => `    let vr${i} = kv(kb + lj + ${8 * i}u, h, lq, true);`)}
+${U(2, (i) => U(4, (j) => `    var s${i}${j} = 0.0;`))}
+    for (var d = 0u; d < 32u; d++) {
+      let qa = vec4<f32>(Qs[ra * 32u + (d ^ (ra & 15u))]);
+      let qb = vec4<f32>(Qs[rb * 32u + (d ^ (rb & 15u))]);
+${U(4, (j) => `      { let k = vec4<f32>(Ks[(4u * kq + ${j}u) * 32u + (d ^ kq)]); s0${j} += dot(qa, k); s1${j} += dot(qb, k); }`)}
+    }
+    var ma = -3.0e38;
+    var mb = -3.0e38;
+${
+	masked
+		? U(
+				4,
+				(j) => `    { let key = kb + 4u * kq + ${j}u;
+      if (key >= total || key > lima || pa >= pr.S) { s0${j} = -3.0e38; }
+      if (key >= total || key > limb || pb >= pr.S) { s1${j} = -3.0e38; }
+      ma = max(ma, s0${j}); mb = max(mb, s1${j}); }`
+			)
+		: U(4, (j) => `    ma = max(ma, s0${j}); mb = max(mb, s1${j});`)
+}
+    part[ra * 8u + kq] = ma;
+    part[rb * 8u + kq] = mb;
+    workgroupBarrier();
+    var na = rowm[ra];
+    var nb = rowm[rb];
+    for (var c = 0u; c < 8u; c++) { na = max(na, part[ra * 8u + c]); nb = max(nb, part[rb * 8u + c]); }
+    workgroupBarrier();
+    var la = 0.0;
+    var lb = 0.0;
+${U(
+	4,
+	(j) => `    { let ea = select(exp(s0${j} - na), 0.0, s0${j} <= -1.0e38);
+      let eb = select(exp(s1${j} - nb), 0.0, s1${j} <= -1.0e38);
+      let pp = vec2<f16>(f16(ea), f16(eb));
+      Ps[(4u * kq + ${j}u) * 32u + (rp ^ (4u * kq))] = pp; la += f32(pp.x); lb += f32(pp.y); }`
+)}
+    part[ra * 8u + kq] = la;
+    part[rb * 8u + kq] = lb;
+    if (kq == 0u) { mnew[ra] = na; mnew[rb] = nb; }
+    workgroupBarrier();
+${U(4, (i) => `    Ks[(lj + ${8 * i}u) * 32u + (lq ^ (((lj + ${8 * i}u) >> 2u) & 7u))] = vr${i};`)}
+    if (t < 64u) {
+      var sum = 0.0;
+      for (var c = 0u; c < 8u; c++) { sum += part[t * 8u + c]; }
+      let a = select(exp(rowm[t] - mnew[t]), 0.0, rowm[t] <= -1.0e38);
+      rowa[t] = a;
+      rowl[t] = rowl[t] * a + sum;
+      rowm[t] = mnew[t];
+    }
+    workgroupBarrier();
+    // the next tile's K in flight during P V
+    if (kb + 32u < kend) {
+${U(4, (i) => `      kr${i} = kv(kb + 32u + lj + ${8 * i}u, h, lq, false);`)}
+    }
+${U(4, (i) => `    { let a = rowa[4u * rg + ${i}u]; o${i}a *= a; o${i}b *= a; }`)}
+    for (var j = 0u; j < 32u; j++) {
+      let sz = (j >> 2u) & 7u;
+      let va = vec4<f32>(Ks[j * 32u + (dg ^ sz)]);
+      let vb = vec4<f32>(Ks[j * 32u + 16u + (dg ^ sz)]);
+      let p01 = vec2<f32>(Ps[j * 32u + ((2u * rg) ^ (4u * sz))]);
+      let p23 = vec2<f32>(Ps[j * 32u + ((2u * rg + 1u) ^ (4u * sz))]);
+      o0a += p01.x * va; o0b += p01.x * vb;
+      o1a += p01.y * va; o1b += p01.y * vb;
+      o2a += p23.x * va; o2b += p23.x * vb;
+      o3a += p23.y * va; o3b += p23.y * vb;
+    }
+    workgroupBarrier();
+`;
 
 /**
  * Flash attention, f16 tiles, 64 query rows (32 positions x the 2 q heads of kv head h) per
@@ -951,74 +1048,12 @@ ${U(4, (i) => `  var o${i}a = vec4<f32>(0.0);\n  var o${i}b = vec4<f32>(0.0);`)}
   let lq = t & 31u;
 ${U(4, (i) => `  var kr${i} = kv(lj + ${8 * i}u, h, lq, false);`)}
   workgroupBarrier();
-  for (var kb = 0u; kb < kend; kb += 32u) {
-${U(4, (i) => `    Ks[(lj + ${8 * i}u) * 32u + (lq ^ (((lj + ${8 * i}u) >> 2u) & 7u))] = kr${i};`)}
-    workgroupBarrier();
-    // this tile's V in flight during the scores
-${U(4, (i) => `    let vr${i} = kv(kb + lj + ${8 * i}u, h, lq, true);`)}
-${U(2, (i) => U(4, (j) => `    var s${i}${j} = 0.0;`))}
-    for (var d = 0u; d < 32u; d++) {
-      let qa = vec4<f32>(Qs[ra * 32u + (d ^ (ra & 15u))]);
-      let qb = vec4<f32>(Qs[rb * 32u + (d ^ (rb & 15u))]);
-${U(4, (j) => `      { let k = vec4<f32>(Ks[(4u * kq + ${j}u) * 32u + (d ^ kq)]); s0${j} += dot(qa, k); s1${j} += dot(qb, k); }`)}
-    }
-    var ma = -3.0e38;
-    var mb = -3.0e38;
-${U(
-	4,
-	(j) => `    { let key = kb + 4u * kq + ${j}u;
-      if (key >= total || key > lima || pa >= pr.S) { s0${j} = -3.0e38; }
-      if (key >= total || key > limb || pb >= pr.S) { s1${j} = -3.0e38; }
-      ma = max(ma, s0${j}); mb = max(mb, s1${j}); }`
-)}
-    part[ra * 8u + kq] = ma;
-    part[rb * 8u + kq] = mb;
-    workgroupBarrier();
-    var na = rowm[ra];
-    var nb = rowm[rb];
-    for (var c = 0u; c < 8u; c++) { na = max(na, part[ra * 8u + c]); nb = max(nb, part[rb * 8u + c]); }
-    workgroupBarrier();
-    var la = 0.0;
-    var lb = 0.0;
-${U(
-	4,
-	(j) => `    { let ea = select(exp(s0${j} - na), 0.0, s0${j} <= -1.0e38);
-      let eb = select(exp(s1${j} - nb), 0.0, s1${j} <= -1.0e38);
-      let pp = vec2<f16>(f16(ea), f16(eb));
-      Ps[(4u * kq + ${j}u) * 32u + (rp ^ (4u * kq))] = pp; la += f32(pp.x); lb += f32(pp.y); }`
-)}
-    part[ra * 8u + kq] = la;
-    part[rb * 8u + kq] = lb;
-    if (kq == 0u) { mnew[ra] = na; mnew[rb] = nb; }
-    workgroupBarrier();
-${U(4, (i) => `    Ks[(lj + ${8 * i}u) * 32u + (lq ^ (((lj + ${8 * i}u) >> 2u) & 7u))] = vr${i};`)}
-    if (t < 64u) {
-      var sum = 0.0;
-      for (var c = 0u; c < 8u; c++) { sum += part[t * 8u + c]; }
-      let a = select(exp(rowm[t] - mnew[t]), 0.0, rowm[t] <= -1.0e38);
-      rowa[t] = a;
-      rowl[t] = rowl[t] * a + sum;
-      rowm[t] = mnew[t];
-    }
-    workgroupBarrier();
-    // the next tile's K in flight during P V
-    if (kb + 32u < kend) {
-${U(4, (i) => `      kr${i} = kv(kb + 32u + lj + ${8 * i}u, h, lq, false);`)}
-    }
-${U(4, (i) => `    { let a = rowa[4u * rg + ${i}u]; o${i}a *= a; o${i}b *= a; }`)}
-    for (var j = 0u; j < 32u; j++) {
-      let sz = (j >> 2u) & 7u;
-      let va = vec4<f32>(Ks[j * 32u + (dg ^ sz)]);
-      let vb = vec4<f32>(Ks[j * 32u + 16u + (dg ^ sz)]);
-      let p01 = vec2<f32>(Ps[j * 32u + ((2u * rg) ^ (4u * sz))]);
-      let p23 = vec2<f32>(Ps[j * 32u + ((2u * rg + 1u) ^ (4u * sz))]);
-      o0a += p01.x * va; o0b += p01.x * vb;
-      o1a += p01.y * va; o1b += p01.y * vb;
-      o2a += p23.x * va; o2b += p23.x * vb;
-      o3a += p23.y * va; o3b += p23.y * vb;
-    }
-    workgroupBarrier();
-  }
+${flashSplit('32u', '32u')}
+  var kb = 0u;
+  for (; kb < kfull; kb += 32u) {
+${flashF16x64Tile(false)}  }
+  for (; kb < kend; kb += 32u) {
+${flashF16x64Tile(true)}  }
 ${U(
 	4,
 	(i) => `  { let r = 4u * rg + ${i}u;
@@ -1032,6 +1067,76 @@ ${U(
     } }`
 )}
 }`;
+
+/** One key tile of ATTN_FLASH_F16; `masked`: the per-key causal / bounds checks (see flashSplit). */
+const flashF16x32Tile = (
+	masked: boolean
+) => `${U(8, (i) => `    Ks[(lj + ${4 * i}u) * 32u + (lq ^ (((lj + ${4 * i}u) >> 2u) & 7u))] = kr${i};`)}
+    workgroupBarrier();
+    // this tile's V in flight during the scores
+${U(8, (i) => `    let vr${i} = kv(kb + lj + ${4 * i}u, h, lq, true);`)}
+${U(2, (i) => U(4, (j) => `    var s${i}${j} = 0.0;`))}
+    for (var d = 0u; d < 32u; d++) {
+      let qa = vec4<f32>(Qs[ra * PAD + d]);
+      let qb = vec4<f32>(Qs[rb * PAD + d]);
+${U(4, (j) => `      { let k = vec4<f32>(Ks[(4u * kq + ${j}u) * 32u + (d ^ kq)]); s0${j} += dot(qa, k); s1${j} += dot(qb, k); }`)}
+    }
+    // mask, partial maxima
+    var ma = -3.0e38;
+    var mb = -3.0e38;
+${
+	masked
+		? U(
+				4,
+				(j) => `    { let key = kb + 4u * kq + ${j}u;
+      if (key >= total || key > lima || pa >= pr.S) { s0${j} = -3.0e38; }
+      if (key >= total || key > limb || pb >= pr.S) { s1${j} = -3.0e38; }
+      ma = max(ma, s0${j}); mb = max(mb, s1${j}); }`
+			)
+		: U(4, (j) => `    ma = max(ma, s0${j}); mb = max(mb, s1${j});`)
+}
+    part[ra * 8u + kq] = ma;
+    part[rb * 8u + kq] = mb;
+    workgroupBarrier();
+    var na = rowm[ra];
+    var nb = rowm[rb];
+    for (var c = 0u; c < 8u; c++) { na = max(na, part[ra * 8u + c]); nb = max(nb, part[rb * 8u + c]); }
+    workgroupBarrier();
+    var la = 0.0;
+    var lb = 0.0;
+${U(
+	4,
+	(j) => `    { let ea = select(exp(s0${j} - na), 0.0, s0${j} <= -1.0e38);
+      let eb = select(exp(s1${j} - nb), 0.0, s1${j} <= -1.0e38);
+      Ps[ra * 32u + ((4u * kq + ${j}u) ^ (rp & 3u))] = ea; Ps[rb * 32u + ((4u * kq + ${j}u) ^ (rp & 3u))] = eb; la += ea; lb += eb; }`
+)}
+    part[ra * 8u + kq] = la;
+    part[rb * 8u + kq] = lb;
+    if (kq == 0u) { mnew[ra] = na; mnew[rb] = nb; }
+    workgroupBarrier();
+${U(8, (i) => `    Ks[(lj + ${4 * i}u) * 32u + (lq ^ (((lj + ${4 * i}u) >> 2u) & 7u))] = vr${i};`)}
+    if (t < 32u) {
+      var sum = 0.0;
+      for (var c = 0u; c < 8u; c++) { sum += part[t * 8u + c]; }
+      let a = select(exp(rowm[t] - mnew[t]), 0.0, rowm[t] <= -1.0e38);
+      rowa[t] = a;
+      rowl[t] = rowl[t] * a + sum;
+      rowm[t] = mnew[t];
+    }
+    workgroupBarrier();
+    // the next tile's K in flight during P V
+    if (kb + 32u < kend) {
+${U(8, (i) => `      kr${i} = kv(kb + 32u + lj + ${4 * i}u, h, lq, false);`)}
+    }
+${U(4, (i) => `    { let a = rowa[4u * rg + ${i}u]; o${i}a *= a; o${i}b *= a; }`)}
+    for (var j = 0u; j < 32u; j++) {
+      let sz = (j >> 2u) & 7u;
+      let va = vec4<f32>(Ks[j * 32u + (dg ^ sz)]);
+      let vb = vec4<f32>(Ks[j * 32u + 16u + (dg ^ sz)]);
+${U(4, (i) => `      { let pj = Ps[(4u * rg + ${i}u) * 32u + (j ^ ((2u * rg + ${i >> 1}u) & 3u))]; o${i}a += pj * va; o${i}b += pj * vb; }`)}
+    }
+    workgroupBarrier();
+`;
 
 /**
  * Flash attention, f16 tiles (needs shader-f16). Same contract and uniform as ATTN_FLASH.
@@ -1109,69 +1214,12 @@ ${U(4, (i) => `  var o${i}a = vec4<f32>(0.0);\n  var o${i}b = vec4<f32>(0.0);`)}
   let lq = t & 31u;
 ${U(8, (i) => `  var kr${i} = kv(lj + ${4 * i}u, h, lq, false);`)}
   workgroupBarrier();
-  for (var kb = 0u; kb < kend; kb += 32u) {
-${U(8, (i) => `    Ks[(lj + ${4 * i}u) * 32u + (lq ^ (((lj + ${4 * i}u) >> 2u) & 7u))] = kr${i};`)}
-    workgroupBarrier();
-    // this tile's V in flight during the scores
-${U(8, (i) => `    let vr${i} = kv(kb + lj + ${4 * i}u, h, lq, true);`)}
-${U(2, (i) => U(4, (j) => `    var s${i}${j} = 0.0;`))}
-    for (var d = 0u; d < 32u; d++) {
-      let qa = vec4<f32>(Qs[ra * PAD + d]);
-      let qb = vec4<f32>(Qs[rb * PAD + d]);
-${U(4, (j) => `      { let k = vec4<f32>(Ks[(4u * kq + ${j}u) * 32u + (d ^ kq)]); s0${j} += dot(qa, k); s1${j} += dot(qb, k); }`)}
-    }
-    // mask, partial maxima
-    var ma = -3.0e38;
-    var mb = -3.0e38;
-${U(
-	4,
-	(j) => `    { let key = kb + 4u * kq + ${j}u;
-      if (key >= total || key > lima || pa >= pr.S) { s0${j} = -3.0e38; }
-      if (key >= total || key > limb || pb >= pr.S) { s1${j} = -3.0e38; }
-      ma = max(ma, s0${j}); mb = max(mb, s1${j}); }`
-)}
-    part[ra * 8u + kq] = ma;
-    part[rb * 8u + kq] = mb;
-    workgroupBarrier();
-    var na = rowm[ra];
-    var nb = rowm[rb];
-    for (var c = 0u; c < 8u; c++) { na = max(na, part[ra * 8u + c]); nb = max(nb, part[rb * 8u + c]); }
-    workgroupBarrier();
-    var la = 0.0;
-    var lb = 0.0;
-${U(
-	4,
-	(j) => `    { let ea = select(exp(s0${j} - na), 0.0, s0${j} <= -1.0e38);
-      let eb = select(exp(s1${j} - nb), 0.0, s1${j} <= -1.0e38);
-      Ps[ra * 32u + ((4u * kq + ${j}u) ^ (rp & 3u))] = ea; Ps[rb * 32u + ((4u * kq + ${j}u) ^ (rp & 3u))] = eb; la += ea; lb += eb; }`
-)}
-    part[ra * 8u + kq] = la;
-    part[rb * 8u + kq] = lb;
-    if (kq == 0u) { mnew[ra] = na; mnew[rb] = nb; }
-    workgroupBarrier();
-${U(8, (i) => `    Ks[(lj + ${4 * i}u) * 32u + (lq ^ (((lj + ${4 * i}u) >> 2u) & 7u))] = vr${i};`)}
-    if (t < 32u) {
-      var sum = 0.0;
-      for (var c = 0u; c < 8u; c++) { sum += part[t * 8u + c]; }
-      let a = select(exp(rowm[t] - mnew[t]), 0.0, rowm[t] <= -1.0e38);
-      rowa[t] = a;
-      rowl[t] = rowl[t] * a + sum;
-      rowm[t] = mnew[t];
-    }
-    workgroupBarrier();
-    // the next tile's K in flight during P V
-    if (kb + 32u < kend) {
-${U(8, (i) => `      kr${i} = kv(kb + 32u + lj + ${4 * i}u, h, lq, false);`)}
-    }
-${U(4, (i) => `    { let a = rowa[4u * rg + ${i}u]; o${i}a *= a; o${i}b *= a; }`)}
-    for (var j = 0u; j < 32u; j++) {
-      let sz = (j >> 2u) & 7u;
-      let va = vec4<f32>(Ks[j * 32u + (dg ^ sz)]);
-      let vb = vec4<f32>(Ks[j * 32u + 16u + (dg ^ sz)]);
-${U(4, (i) => `      { let pj = Ps[(4u * rg + ${i}u) * 32u + (j ^ ((2u * rg + ${i >> 1}u) & 3u))]; o${i}a += pj * va; o${i}b += pj * vb; }`)}
-    }
-    workgroupBarrier();
-  }
+${flashSplit('16u', '32u')}
+  var kb = 0u;
+  for (; kb < kfull; kb += 32u) {
+${flashF16x32Tile(false)}  }
+  for (; kb < kend; kb += 32u) {
+${flashF16x32Tile(true)}  }
 ${U(
 	4,
 	(i) => `  { let r = 4u * rg + ${i}u;
