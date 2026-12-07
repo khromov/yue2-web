@@ -12,6 +12,12 @@ export interface GpuInfo {
 	subgroups: boolean;
 	subgroupMin: number;
 	subgroupMax: number;
+	/**
+	 * The subgroup size of a 256-invocation kernel when its invocations are laid out in order
+	 * (subgroup_invocation_id = local_invocation_index % size, one size throughout), else 0.
+	 * Measured by the engine at init (fast mode's subgroup kernels rely on it).
+	 */
+	subgroupLinear: number;
 }
 
 const LIMIT_KEYS = [
@@ -142,7 +148,8 @@ export class Gpu {
 			f16: this.device.features.has('shader-f16'),
 			subgroups: this.device.features.has('subgroups'),
 			subgroupMin: ai?.subgroupMinSize ?? 0,
-			subgroupMax: ai?.subgroupMaxSize ?? 0
+			subgroupMax: ai?.subgroupMaxSize ?? 0,
+			subgroupLinear: 0
 		};
 		return this.info;
 	}

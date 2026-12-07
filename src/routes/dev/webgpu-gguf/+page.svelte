@@ -57,6 +57,7 @@
 					const preset = PRESETS.find((x) => x.id === (q.get('preset') ?? 'ruach'))!;
 					Object.assign(req, structuredClone(preset.values));
 					req.duration = Number(q.get('duration') ?? 10);
+					if (q.has('fast')) req.fast = q.get('fast') !== '0';
 					req.lmSeed = Number(q.get('lmSeed') ?? 42);
 					req.seed = Number(q.get('seed') ?? 42);
 					if (q.get('steps')) req.steps = Number(q.get('steps'));
@@ -126,6 +127,8 @@
 				b.gpu.info.limits.maxComputeWorkgroupStorageSize = wg;
 				b.lm.dispose();
 				b.lm = new Backbone(b.gpu);
+				const { checkFastKernels } = await import('../../../lib/engines/webgpu-gguf/fastcheck');
+				await checkFastKernels(b.lm);
 				log(
 					`workgroup memory limited to ${wg} bytes, GEMM tile ${b.lm.gemmShape.BM}x${b.lm.gemmShape.BN}`
 				);
@@ -138,6 +141,9 @@
 			// step immediately too and fails on any differing logit bit
 			if (q.get('replay') === '0') b.lm.replay = false;
 			if (q.get('replayCheck') === '1') b.lm.replayCheck = true;
+			// fast=0: the exact kernels (bit-identical to the engine before fast mode); default on
+			if (q.has('fast')) b.setFastMode(q.get('fast') !== '0');
+			log(`fast mode ${b.lm.fast ? 'on' : 'off'}: ${JSON.stringify(b.lm.fastPaths())}`);
 			log(`flash attention ${b.lm.flashVariant}, subgroups used ${b.lm.useSubgroups}`);
 			log(
 				`adapter ${info.adapter}; f16 ${b.gpu.info.f16}; subgroups ${b.gpu.info.subgroups} (${b.gpu.info.subgroupMin}-${b.gpu.info.subgroupMax})`
@@ -192,13 +198,16 @@
 				} else if (r === 'tiles') results.tiles = await v.tileParity(b, model, quant, log);
 				else if (r === 'kernels') results.kernels = await v.debugKernels(b, model, quant, log);
 				else if (r === 'formats') results.formats = await v.validateFormats(b, log);
+				else if (r === 'attention') results.attention = await v.validateAttention(b, log);
+				else if (r === 'sparsity')
+					results.sparsity = await v.attentionSparsity(b, ref, model, quant, log);
 				else if (r === 'robust') {
 					// last: it destroys the device
 					results.robust = await v.validateRobust(bk, model, quant, log);
 					break;
 				} else if (r === 'bench-gemm') results.benchGemm = await v.benchGemm(b, log);
 				else if (r.startsWith('bench-gemv')) {
-					// bench-gemv-<unroll>-<lanes>
+					// bench-gemv-<unroll>-<lanes> (the exact GEMV's knobs: run it with fast=0)
 					const { GEMV_TUNE } = await import('../../../lib/engines/webgpu-gguf/kernels');
 					const [u, l] = r.split('-').slice(2).map(Number);
 					if (u) GEMV_TUNE.unroll = u;

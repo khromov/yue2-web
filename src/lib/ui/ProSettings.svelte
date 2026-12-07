@@ -279,6 +279,25 @@
 			</label>
 		</div>
 	</div>
+
+	<div class="group">
+		<h3>Fast mode</h3>
+		<div class="row guard">
+			<label class="check">
+				<input
+					type="checkbox"
+					checked={app.request.fast !== false}
+					onchange={(e) => (app.request.fast = e.currentTarget.checked)}
+				/>
+				Faster GPU kernels (WebGPU · GGUF engine)
+			</label>
+		</div>
+		<p class="hint">
+			Fast mode rounds some float math differently, within yue2.cpp's own test tolerances. The same
+			seeds then make a different take than yue2.cpp or Ruach Studio would. Turn it off for an exact
+			match.
+		</p>
+	</div>
 </section>
 
 <style>

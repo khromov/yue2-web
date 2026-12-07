@@ -381,6 +381,7 @@ async function planScoreInner(
 ): Promise<PlanResult> {
 	if (req.cot === 'off') throw new Error('No score is written in “off” mode.');
 	const b = await session.useEngine(sel.engine, emit);
+	b.setFastMode?.(req.fast !== false);
 	const tok = await session.useTokenizer(emit, signal);
 	await session.useAR(sel, emit, signal);
 	const baseSeed = req.lmSeed >= 0 ? req.lmSeed : randomSeed();
@@ -444,6 +445,7 @@ async function generateInner(
 	opts: GenerateOptions
 ): Promise<GenerateResult> {
 	const b = await session.useEngine(sel.engine, emit);
+	b.setFastMode?.(req.fast !== false);
 	const tok = await session.useTokenizer(emit, signal);
 	const encode = (t: string) => tok.encode(t);
 	const timings: GenerateResult['timings'] = {};

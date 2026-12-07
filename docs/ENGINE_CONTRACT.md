@@ -88,6 +88,24 @@ streams are 2–3 sets. Size per token per set: `L × 2 × 8 × 128 × 2 B` (152
 The pipeline sizes `rows` to the stage (prompt + budget + end token, rounded up to 256) and
 shrinks to one set before the NAR (see the 4.6B's INTEGRATION.md §7).
 
+### Fast mode (optional)
+
+`setFastMode(on)` lets an engine switch to faster kernels that change float rounding but not
+the algorithm. The pipeline calls it before every run with the request's `fast` flag (default on).
+
+- **Off:** the engine's exact kernels. A seed gives the same song as yue2.cpp / Ruach Studio,
+  within the engine's usual parity.
+- **On:** the result must stay within the yue2.cpp tolerances:
+  - logits rel. RMS ~1e-4 with the same top token;
+  - sound-tower velocity cos ≥ 0.9999;
+  - decoders ≤ 1e-5 against float32.
+
+  Same-seed songs then differ from yue2.cpp's by rounding, so they become a different take once
+  sampling diverges.
+
+Weights stay loaded across the switch. An engine without fast kernels omits the method; the
+ONNX engine does.
+
 ## What the shared pipeline does (not the backend)
 
 - **Prompt** (`prompt.h`): `[EOD] + bpe(instruction + "\n[Tags]\n" + style + "\n[Lyrics]\n" + lyrics + "\n") + [ABC_START] + score + [ABC_END, MUSIC_START]`;
