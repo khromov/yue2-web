@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { external, rich, t } from '../i18n/i18n.svelte';
+	import type { MessageKey } from '../i18n/messages';
+	import Rich from '../i18n/Rich.svelte';
 	import { PRESETS } from '../yue2/request';
 	import { randomSeed } from '../yue2/rng';
 	import type { SamplingParams } from '../yue2/sampling';
@@ -15,26 +18,27 @@
 		app.request.steps * (SOLVERS.find((s) => s.id === app.request.solver)?.evalsPerStep ?? 1)
 	);
 	const sameLyrics = $derived(app.request.cfgLyrics === null);
+	const solver = $derived(SOLVERS.find((s) => s.id === app.request.solver));
 
-	const stages: { key: 'abcSampling' | 'semanticSampling'; label: string }[] = [
-		{ key: 'abcSampling', label: 'Score' },
-		{ key: 'semanticSampling', label: 'Music tokens' }
-	];
-	const fields: {
+	const stages = [
+		{ key: 'abcSampling', label: 'pro.samplingScore' },
+		{ key: 'semanticSampling', label: 'pro.samplingMusic' }
+	] as const;
+	const fields = [
+		{ key: 'temperature', label: 'pro.temperature', step: 0.01, min: 0, max: 5 },
+		{ key: 'topP', label: 'pro.topP', step: 0.01, min: 0.01, max: 1 },
+		{ key: 'topK', label: 'pro.topK', step: 1, min: 1, max: 1000 },
+		{ key: 'repetitionPenalty', label: 'pro.repetition', step: 0.005, min: 0.5, max: 3 },
+		{ key: 'penaltyWindow', label: 'pro.window', step: 1, min: 1, max: 100 },
+		{ key: 'minTokens', label: 'pro.minTokens', step: 1, min: 0, max: 24000 },
+		{ key: 'maxTokens', label: 'pro.maxTokens', step: 1, min: 1, max: 24000 }
+	] as const satisfies readonly {
 		key: keyof SamplingParams;
-		label: string;
+		label: MessageKey;
 		step: number;
 		min: number;
 		max: number;
-	}[] = [
-		{ key: 'temperature', label: 'Temperature', step: 0.01, min: 0, max: 5 },
-		{ key: 'topP', label: 'Top-p', step: 0.01, min: 0.01, max: 1 },
-		{ key: 'topK', label: 'Top-k', step: 1, min: 1, max: 1000 },
-		{ key: 'repetitionPenalty', label: 'Repetition', step: 0.005, min: 0.5, max: 3 },
-		{ key: 'penaltyWindow', label: 'Window', step: 1, min: 1, max: 100 },
-		{ key: 'minTokens', label: 'Min tokens', step: 1, min: 0, max: 24000 },
-		{ key: 'maxTokens', label: 'Max tokens', step: 1, min: 1, max: 24000 }
-	];
+	}[];
 </script>
 
 {#snippet die()}
@@ -57,35 +61,35 @@
 	</svg>
 {/snippet}
 
-<section class="panel pro" aria-label="Advanced settings">
+<section class="panel pro" aria-label={t('pro.region')}>
 	<div class="mod-head">
 		<span class="idx">03</span>
-		<h2>Generation</h2>
+		<h2>{t('pro.title')}</h2>
 		<select
 			class="preset"
-			aria-label="Apply a preset"
+			aria-label={t('pro.applyPreset')}
 			value=""
 			onchange={(e) => {
 				app.applyPreset(e.currentTarget.value);
 				e.currentTarget.value = '';
 			}}
 		>
-			<option value="" disabled>Apply preset…</option>
+			<option value="" disabled>{t('pro.presetPlaceholder')}</option>
 			{#each PRESETS as p (p.id)}
-				<option value={p.id}>{p.label}</option>
+				<option value={p.id}>{external(p.label)}</option>
 			{/each}
 		</select>
 	</div>
 
 	<div class="group">
 		<div class="group-head">
-			<h3>Guidance</h3>
-			<span class="readout mono">{streams} stream{streams > 1 ? 's' : ''} / token</span>
+			<h3>{t('pro.guidance')}</h3>
+			<span class="readout mono">{t('pro.streamsPerToken', { count: streams })}</span>
 		</div>
 		<div class="grid-2">
 			<div>
 				<label for="cfg">
-					Music (style) <span class="faint">· 1 = off · −1 = protocol default</span>
+					{t('pro.cfgMusic')} <span class="faint">{t('pro.cfgMusicNote')}</span>
 				</label>
 				<input
 					id="cfg"
@@ -101,7 +105,7 @@
 				/>
 			</div>
 			<div>
-				<label for="cfgl">Lyrics</label>
+				<label for="cfgl">{t('pro.cfgLyrics')}</label>
 				<div class="row nowrap">
 					<input
 						id="cfgl"
@@ -124,38 +128,37 @@
 							onchange={(e) =>
 								(app.request.cfgLyrics = e.currentTarget.checked ? null : app.request.cfgScale)}
 						/>
-						same
+						{t('pro.same')}
 					</label>
 				</div>
 			</div>
 		</div>
 		<p class="hint">
-			{streams} stream{streams > 1 ? 's' : ''} per music token. Dual guidance pulls toward the style and
-			the words at separate strengths: <span class="mono">U + g·(S − U) + gₗ·(C − S)</span>. Higher
-			lyrics guidance gives steadier pronunciation.
+			{t('pro.streams', { count: streams })}
+			<Rich parts={rich('pro.guidanceHint', { formula: 'U + g·(S − U) + gₗ·(C − S)' })} />
 		</p>
 	</div>
 
 	<details class="group">
-		<summary class="disclose"><h3>Sampling</h3></summary>
+		<summary class="disclose"><h3>{t('pro.sampling')}</h3></summary>
 		<div class="table-wrap">
 			<table class="sampling">
 				<thead>
 					<tr>
 						<th></th>
-						{#each stages as s (s.key)}<th scope="col">{s.label}</th>{/each}
+						{#each stages as s (s.key)}<th scope="col">{t(s.label)}</th>{/each}
 					</tr>
 				</thead>
 				<tbody>
 					{#each fields as f (f.key)}
 						<tr>
-							<th scope="row">{f.label}</th>
+							<th scope="row">{t(f.label)}</th>
 							{#each stages as s (s.key)}
 								<td>
 									<input
 										type="number"
 										class="mono"
-										aria-label={`${s.label} ${f.label}`}
+										aria-label={t('pro.samplingCell', { stage: t(s.label), field: t(f.label) })}
 										step={f.step}
 										min={f.min}
 										max={f.max}
@@ -168,47 +171,44 @@
 				</tbody>
 			</table>
 		</div>
-		<p class="hint">
-			The repetition penalty divides a logit by penalty<sup>count</sup> for every time its id appears
-			in the window. Music tokens run at 25 per second; the length slider caps them too.
-		</p>
+		<p class="hint"><Rich parts={rich('pro.samplingHint')} /></p>
 	</details>
 
 	<div class="group">
 		<div class="group-head">
-			<h3>Sound</h3>
-			<span class="readout mono">{evals} evals</span>
+			<h3>{t('pro.sound')}</h3>
+			<span class="readout mono">{t('pro.evals', { count: evals })}</span>
 		</div>
 		<div class="grid-2">
 			<div>
-				<label for="steps">Denoising steps</label>
+				<label for="steps">{t('pro.steps')}</label>
 				<input id="steps" type="number" min="1" max="200" step="1" bind:value={app.request.steps} />
 			</div>
 			<div>
-				<label for="solver">Solver</label>
+				<label for="solver">{t('pro.solver')}</label>
 				<select id="solver" bind:value={app.request.solver}>
 					{#each SOLVERS as s (s.id)}
-						<option value={s.id}>{s.label}</option>
+						<option value={s.id}>{external(s.label)}</option>
 					{/each}
 				</select>
 			</div>
 		</div>
 		<p class="hint">
-			{evals} network evaluations of the sound tower · {SOLVERS.find(
-				(s) => s.id === app.request.solver
-			)?.note}.
+			{t('pro.evalsHint', { count: evals, note: solver ? external(solver.note) : '' })}
 		</p>
 	</div>
 
 	<div class="group">
-		<h3>Seeds</h3>
+		<h3>{t('pro.seeds')}</h3>
 		<label class="check">
 			<input type="checkbox" bind:checked={app.keepSeeds} />
-			Keep these seeds (otherwise each run draws new ones)
+			{t('pro.keepSeeds')}
 		</label>
 		<div class="grid-2">
 			<div>
-				<label for="lmseed">Music seed <span class="faint">· score and tokens</span></label>
+				<label for="lmseed">
+					{t('pro.musicSeed')} <span class="faint">{t('pro.musicSeedNote')}</span>
+				</label>
 				<div class="seed">
 					<input
 						id="lmseed"
@@ -221,8 +221,8 @@
 					<button
 						type="button"
 						class="ghost dice"
-						title="New seed"
-						aria-label="New music seed"
+						title={t('pro.newSeed')}
+						aria-label={t('pro.newMusicSeed')}
 						onclick={() => (app.request.lmSeed = randomSeed())}
 					>
 						{@render die()}
@@ -230,7 +230,9 @@
 				</div>
 			</div>
 			<div>
-				<label for="seed">Sound seed <span class="faint">· the take</span></label>
+				<label for="seed">
+					{t('pro.soundSeed')} <span class="faint">{t('pro.soundSeedNote')}</span>
+				</label>
 				<div class="seed">
 					<input
 						id="seed"
@@ -243,8 +245,8 @@
 					<button
 						type="button"
 						class="ghost dice"
-						title="New seed"
-						aria-label="New sound seed"
+						title={t('pro.newSeed')}
+						aria-label={t('pro.newSoundSeed')}
 						onclick={() => (app.request.seed = randomSeed())}
 					>
 						{@render die()}
@@ -252,21 +254,18 @@
 				</div>
 			</div>
 		</div>
-		<p class="hint">
-			−1 draws a new seed. Keep the music seed of a take you like and change the sound seed for
-			other takes of it.
-		</p>
+		<p class="hint">{t('pro.seedsHint')}</p>
 	</div>
 
 	<div class="group">
-		<h3>Score guard</h3>
+		<h3>{t('pro.scoreGuard')}</h3>
 		<div class="row guard">
 			<label class="check">
 				<input type="checkbox" bind:checked={app.request.scoreGuard} />
-				Re-plan a broken score (no key or meter) before any music is made
+				{t('pro.replan')}
 			</label>
 			<label class="check retries">
-				retries
+				{t('pro.retries')}
 				<input
 					type="number"
 					class="mono"
@@ -281,7 +280,7 @@
 	</div>
 
 	<div class="group">
-		<h3>Fast mode</h3>
+		<h3>{t('pro.fastMode')}</h3>
 		<div class="row guard">
 			<label class="check">
 				<input
@@ -289,14 +288,10 @@
 					checked={app.request.fast !== false}
 					onchange={(e) => (app.request.fast = e.currentTarget.checked)}
 				/>
-				Faster GPU kernels (WebGPU · GGUF engine)
+				{t('pro.fastKernels')}
 			</label>
 		</div>
-		<p class="hint">
-			Fast mode rounds some float math differently, within yue2.cpp's own test tolerances. The same
-			seeds then make a different take than yue2.cpp or Ruach Studio would. Turn it off for an exact
-			match.
-		</p>
+		<p class="hint">{t('pro.fastHint')}</p>
 	</div>
 </section>
 

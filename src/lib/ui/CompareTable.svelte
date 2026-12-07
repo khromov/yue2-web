@@ -1,35 +1,33 @@
 <script lang="ts">
 	import { ENGINES } from '../engines';
+	import { fixed, t } from '../i18n/i18n.svelte';
 	import { MODELS } from '../yue2/models';
 	import { app } from './app.svelte';
 	import { formatDuration, formatMs } from './format';
 	import { statsOf } from './stats';
 
 	const rows = $derived(app.takes.map((t) => ({ t, s: statsOf(t) })));
-	const fmt = (v: number | undefined, digits = 1) => (v === undefined ? '–' : v.toFixed(digits));
+	const fmt = (v: number | undefined, digits = 1) => (v === undefined ? '–' : fixed(v, digits));
 </script>
 
 {#if rows.length > 1}
 	<details class="panel compare">
-		<summary class="disclose"><h2>Compare runs</h2></summary>
-		<p class="hint note">
-			Speed of every take on this device, so the two engines and the quantizations can be compared.
-			Runs with the same settings compare best.
-		</p>
+		<summary class="disclose"><h2>{t('compare.title')}</h2></summary>
+		<p class="hint note">{t('compare.note')}</p>
 		<div class="scroll">
 			<table>
 				<thead>
 					<tr>
-						<th>Take</th>
-						<th>Engine</th>
-						<th>Model</th>
-						<th>Length</th>
-						<th title="Score tokens per second">Score tok/s</th>
-						<th title="Milliseconds per music-token step (all guidance streams)">Music ms/step</th>
-						<th title="Prefill tokens per second">Prefill tok/s</th>
-						<th title="Seconds per evaluation of the sound tower">Sound /eval</th>
-						<th title="Decoder seconds per minute of audio">VAE s/min</th>
-						<th>Total</th>
+						<th>{t('compare.take')}</th>
+						<th>{t('compare.engine')}</th>
+						<th>{t('compare.model')}</th>
+						<th>{t('compare.length')}</th>
+						<th title={t('compare.scoreNote')}>{t('compare.score')}</th>
+						<th title={t('compare.musicNote')}>{t('compare.music')}</th>
+						<th title={t('compare.prefillNote')}>{t('compare.prefill')}</th>
+						<th title={t('compare.soundNote')}>{t('compare.sound')}</th>
+						<th title={t('compare.vaeNote')}>{t('compare.vae')}</th>
+						<th>{t('compare.total')}</th>
 					</tr>
 				</thead>
 				<tbody>

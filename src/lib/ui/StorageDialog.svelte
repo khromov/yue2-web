@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { rich, t } from '../i18n/i18n.svelte';
+	import Rich from '../i18n/Rich.svelte';
 	import { clearCache, deleteCached, listCached, type CachedEntry } from '../yue2/storage';
 	import { app } from './app.svelte';
 	import { formatBytes } from './format';
@@ -48,8 +50,7 @@
 	}
 
 	async function removeAll() {
-		if (!confirm('Delete every downloaded model file? They will be downloaded again when needed.'))
-			return;
+		if (!confirm(t('storage.confirmDeleteAll'))) return;
 		if (locked) return;
 		busy = true;
 		try {
@@ -64,11 +65,18 @@
 	const total = $derived(entries.reduce((a, e) => a + e.size, 0));
 </script>
 
+{#snippet size()}<span class="lcd total">{formatBytes(total)}</span>{/snippet}
+
 <dialog bind:this={dialog} onclose={() => (open = false)} aria-labelledby="storage-title">
 	<div class="mod-head head">
 		<span class="idx">OPFS</span>
-		<h2 id="storage-title">Storage</h2>
-		<button type="button" class="ghost close" onclick={() => (open = false)} aria-label="Close">
+		<h2 id="storage-title">{t('storage.title')}</h2>
+		<button
+			type="button"
+			class="ghost close"
+			onclick={() => (open = false)}
+			aria-label={t('storage.close')}
+		>
 			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
 				<path
 					d="m4 4 8 8M12 4l-8 8"
@@ -80,12 +88,15 @@
 		</button>
 	</div>
 	<p class="muted lead">
-		Model files are downloaded once and kept in this browser's private storage (OPFS) for this site.
+		{t('storage.lead')}
 		{#if estimate.quota}
-			Using {formatBytes(estimate.usage ?? 0)} of {formatBytes(estimate.quota)} available.
+			{t('storage.usage', {
+				usage: formatBytes(estimate.usage ?? 0),
+				quota: formatBytes(estimate.quota)
+			})}
 		{/if}
 		{#if persisted === false}
-			<br /><span class="faint">The browser may evict them under storage pressure.</span>
+			<br /><span class="faint">{t('storage.evict')}</span>
 		{/if}
 	</p>
 	{#if estimate.quota}
@@ -99,41 +110,41 @@
 			{#each entries as e (e.name)}
 				<li>
 					<span class="mono fname" title={e.name}>{e.name.replace(/^[0-9a-f]{16}-/, '')}</span>
-					<span class="size mono">{e.partial ? 'partial · ' : ''}{formatBytes(e.size)}</span>
+					<span class="size mono">
+						{e.partial ? `${t('storage.partial')} · ` : ''}{formatBytes(e.size)}
+					</span>
 					<button
 						type="button"
 						class="small ghost danger"
 						disabled={locked}
 						onclick={() => remove(e.name)}
 					>
-						Delete
+						{t('storage.delete')}
 					</button>
 				</li>
 			{/each}
 		</ul>
 		<div class="foot">
 			<span class="muted">
-				<span class="lcd total">{formatBytes(total)}</span> in {entries.length} files
+				<Rich parts={rich('storage.total', { count: entries.length })} slots={{ size }} />
 			</span>
 			<button type="button" class="danger small" disabled={locked} onclick={removeAll}>
-				Delete all
+				{t('storage.deleteAll')}
 			</button>
 		</div>
 	{:else}
-		<p class="nothing faint mono">Nothing downloaded yet.</p>
+		<p class="nothing faint mono">{t('storage.empty')}</p>
 	{/if}
 
 	<details class="advanced">
-		<summary class="disclose">Advanced: local model mirror</summary>
+		<summary class="disclose">{t('storage.mirror')}</summary>
 		<p class="hint">
-			Read model files from a local server laid out as <span class="mono">
-				&lt;repo&gt;/&lt;path&gt;
-			</span> (with CORS and Range support) instead of Hugging Face. Files read this way are not cached.
+			<Rich parts={rich('storage.mirrorHint', { layout: '<repo>/<path>' })} />
 		</p>
 		<div class="mirror">
 			<input type="url" placeholder="http://localhost:8090" bind:value={base} />
 			<button type="button" class="small" onclick={() => app.setModelBase(base.trim() || null)}>
-				Use
+				{t('storage.use')}
 			</button>
 			{#if app.modelBase}
 				<button
@@ -144,11 +155,13 @@
 						app.setModelBase(null);
 					}}
 				>
-					Reset
+					{t('storage.reset')}
 				</button>
 			{/if}
 		</div>
-		{#if app.modelBase}<p class="hint">Using <span class="mono">{app.modelBase}</span></p>{/if}
+		{#if app.modelBase}<p class="hint">
+				<Rich parts={rich('storage.using', { url: app.modelBase })} />
+			</p>{/if}
 	</details>
 </dialog>
 

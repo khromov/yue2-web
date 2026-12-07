@@ -1,6 +1,9 @@
 // App state and actions. One instance, shared by the page's components.
 
 import { DEFAULT_ENGINE, ENGINES } from '../engines';
+import { t, translate, type UiText } from '../i18n/i18n.svelte';
+import type { MessageKey } from '../i18n/messages';
+import { forgetMp3 } from '../mp3/downloads.svelte';
 import type { BackendDescriptor, BackendId, DecoderId, ModelFamily } from '../yue2/backend';
 import { CancelledError, EngineClient, checkWebGPU } from '../yue2/client';
 import { FRAME_RATE, SAMPLE_RATE } from '../yue2/constants';
@@ -18,11 +21,13 @@ export type StageStatus = 'pending' | 'active' | 'done';
 
 export interface StageState {
 	stage: Stage;
+	/** The stage's name in English (shown translated by its stage id). */
 	label: string;
 	status: StageStatus;
 	done: number;
 	total: number;
 	unit: 'bytes' | 'tokens' | 'evals' | 'frames' | '';
+	/** The pipeline's own line for the stage, in English (see external() for its translation). */
 	detail: string;
 	startedAt: number;
 	endedAt: number;
@@ -33,9 +38,19 @@ export interface RunState {
 	startedAt: number;
 	stages: StageState[];
 	scoreText: string;
+	/** Technical lines, in English. */
 	log: string[];
-	error: string | null;
+	/** Why the run stopped early: a failure, or the cancellation itself. */
+	error: UiText | null;
+	cancelled: boolean;
 	finished: boolean;
+}
+
+/** An error the UI raises itself: the message is a dictionary key, translated when shown. */
+class UiError extends Error {
+	constructor(readonly key: MessageKey) {
+		super(translate('en', key));
+	}
 }
 
 const STAGE_ORDER: Stage[] = [
@@ -50,17 +65,8 @@ const STAGE_ORDER: Stage[] = [
 	'decode'
 ];
 
-const STAGE_LABELS: Record<Stage, string> = {
-	engine: 'Start the engine',
-	tokenizer: 'Tokenizer',
-	'load-ar': 'Load the music tower',
-	score: 'Write the score',
-	music: 'Write the music tokens',
-	'load-nar': 'Load the sound tower',
-	sound: 'Paint the sound',
-	'load-vae': 'Load the decoder',
-	decode: 'Decode the audio'
-};
+/** A stage's name in English (the UI shows it in its own language by the stage id). */
+const stageLabel = (stage: Stage) => translate('en', `stage.${stage}`);
 
 const STAGE_UNITS: Record<Stage, StageState['unit']> = {
 	engine: '',
@@ -110,7 +116,7 @@ function titleOf(req: GenerateRequest): string {
 		.find((l) => l && !/^\[.*\]$/.test(l));
 	if (line) return line.length > 60 ? line.slice(0, 57) + '…' : line;
 	const style = req.style.split(',').slice(0, 3).join(',').trim();
-	return style || 'Untitled';
+	return style || t('take.untitled');
 }
 
 class App {
@@ -247,6 +253,8 @@ class App {
 				style: r.style,
 				lyrics: r.lyrics,
 				duration: r.duration,
+				// the engine switch (Pro settings) holds in every mode: it is the way out of fast kernels
+				fast: r.fast !== false,
 				lmSeed: randomSeed(),
 				seed: randomSeed()
 			};
@@ -277,7 +285,7 @@ class App {
 			return true;
 		}).map((stage): StageState => ({
 			stage,
-			label: STAGE_LABELS[stage],
+			label: stageLabel(stage),
 			status: 'pending',
 			done: 0,
 			total: 0,
@@ -293,6 +301,7 @@ class App {
 			scoreText: '',
 			log: [],
 			error: null,
+			cancelled: false,
 			finished: false
 		};
 		return this.run;
@@ -307,7 +316,7 @@ class App {
 			if (!s) {
 				s = {
 					stage,
-					label: STAGE_LABELS[stage],
+					label: stageLabel(stage),
 					status: 'pending',
 					done: 0,
 					total: 0,
@@ -382,10 +391,14 @@ class App {
 			}
 		}
 		if (error) {
+			run.cancelled = error instanceof CancelledError;
+			const message = error instanceof Error ? error.message : JSON.stringify(error);
 			run.error =
-				error instanceof CancelledError
-					? 'Cancelled.'
-					: (error instanceof Error ? error.message : JSON.stringify(error)) || 'Unknown error.';
+				error instanceof UiError
+					? { key: error.key }
+					: message
+						? { text: message }
+						: { key: 'error.unknown' };
 		}
 		run.finished = true;
 	}
@@ -431,15 +444,12 @@ class App {
 				semanticTokens: [...from.tokens],
 				lmSeed: from.lmSeed,
 				seed: randomSeed(),
-				// the take's own kernels (takes from before fast mode were made with the exact ones)
-				fast: from.request.fast ?? false
+				// the current switch decides the kernels; the new take records which ran
+				fast: this.request.fast !== false
 			};
 			if (!Object.hasOwn(ENGINES, from.selection.engine)) {
 				const run = this.startRun('generate', req, true);
-				this.finish(
-					new Error('This take was made with an engine this version no longer has.'),
-					run
-				);
+				this.finish(new UiError('error.engineGone'), run);
 				return;
 			}
 			selection = { ...from.selection };
@@ -493,13 +503,14 @@ class App {
 			id: crypto.randomUUID(),
 			createdAt: Date.now(),
 			selection,
-			// fast mode resolved as the pipeline did (a missing flag means on)
+			// fast mode resolved as the pipeline did (a missing flag means on); only the WebGPU ·
+			// GGUF engine has it
 			request: {
 				...req,
 				semanticTokens: undefined,
 				lmSeed: r.lmSeed,
 				seed: r.seed,
-				fast: req.fast !== false
+				fast: selection.engine === 'webgpu-gguf' ? req.fast !== false : undefined
 			},
 			score: r.score,
 			abcIds: r.abcIds.length ? r.abcIds : undefined,
@@ -530,8 +541,7 @@ class App {
 	restartEngine() {
 		this.client?.terminate();
 		this.client = null;
-		if (this.run && !this.run.finished)
-			this.finish(new Error('The engine was restarted.'), this.run);
+		if (this.run && !this.run.finished) this.finish(new UiError('error.restarted'), this.run);
 	}
 
 	/** Ask the browser to keep the multi-GB model cache (a window-only API, so not in the worker). */
@@ -560,6 +570,7 @@ class App {
 		if (url) URL.revokeObjectURL(url);
 		this.wavUrls.delete(id);
 		forgetPeaks(id);
+		forgetMp3(id);
 		// A save still in flight would otherwise bring the take back after a reload
 		await this.saving.get(id);
 		await deleteTake(id).catch((e) => console.warn('Deleting the take failed:', e));
@@ -572,8 +583,8 @@ class App {
 			abc: take.score,
 			lmSeed: take.lmSeed,
 			seed: take.seed,
-			// takes from before fast mode were made with the exact kernels: the same take again
-			fast: take.request.fast ?? false,
+			// an engine preference, not part of the take: the switch stays as the user set it
+			fast: this.request.fast,
 			semanticTokens: undefined
 		};
 		this.selection = { ...take.selection };

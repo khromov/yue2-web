@@ -1,0 +1,406 @@
+// English: the source of every key and of each message's {placeholders}. Plural messages have one
+// form per plural category of the language; rich messages use the markup described in messages.ts.
+// Names stay as they are in every language: YuE2, WebGPU, GGUF, ONNX, Q6_K, yue2.cpp, Ruach
+// Studio, m-a-p, Hugging Face. So do style tags and section tags, which the model reads.
+
+export const en = {
+	// <head>
+	'meta.title': 'YuE2 in the browser · lyrics to song on WebGPU',
+	'meta.description':
+		'Make full songs with vocals from a style line and lyrics, entirely in your browser on WebGPU: YuE2-RS-FTW-4.6B and YuE2-3B.',
+
+	// top bar
+	'top.where': 'in your browser',
+	'top.gpuReady': 'ready',
+	'top.noGpu': 'No WebGPU',
+	'top.mode': 'Mode',
+	'top.simple': 'Simple',
+	'top.pro': 'Pro',
+	'top.language': 'Language',
+	'top.languageAuto': 'Automatic ({language})',
+
+	// hero
+	'hero.eyebrow': 'Lyrics to song · WebGPU · in this tab',
+	'hero.line1': 'Lyrics in.',
+	'hero.line2': 'A whole song out.',
+	'hero.lede':
+		'Full songs with vocals from a style line and your words, made by YuE2 on your own GPU. The weights download once; nothing you write leaves this machine.',
+
+	// notices
+	'notice.noGpu': 'This browser can’t run the model.',
+	'notice.mirror': '<b>Model files come from a mirror:</b> <url/>, not Hugging Face.',
+	'notice.useHf': 'Use Hugging Face',
+
+	// the go dock
+	'dock.working': 'Working…',
+	'dock.makeFromScore': 'Make the song from this score',
+	'dock.make': 'Make the song',
+	'dock.simplePreset':
+		'Ruach Studio’s preset: dual guidance {cfg} / {lyrics}, {steps}, new seeds every time.',
+	'dock.seedsKept': 'Seeds kept from the form.',
+	'dock.seedsNew': 'New seeds every run.',
+	'dock.time': 'A minute of music takes several minutes on a laptop GPU.',
+
+	// takes and the empty state
+	'takes.title': 'Your takes',
+	'how.title': 'How it works',
+	'how.scoreTitle': 'The score.',
+	'how.score':
+		'The music tower writes an ABC score of your song: key, meter, tempo, sections, melody and chords.',
+	'how.tokensTitle': 'The music tokens.',
+	'how.tokens':
+		'Following the style, the lyrics and its score, it writes {rate} semantic tokens per second.',
+	'how.soundTitle': 'The sound.',
+	'how.sound':
+		'The sound tower turns them into acoustic latents by flow matching, and the decoder renders 48 kHz stereo.',
+	'how.note':
+		'Everything runs in this tab on WebGPU. The weights (3–5 GB) download from Hugging Face on first use and stay cached. A GPU with 8 GB or more and a recent Chrome, Edge or Safari work best.',
+	footer:
+		'Models: <ftw/> by Ruach Studio (CC BY-NC-SA 4.0) and <map/> by m-a-p (CC BY-NC 4.0); decoders by m-a-p and Ruach Studio (CC BY-NC 4.0). Non-commercial use only. Pipeline ported from <cpp/> (MIT). Weights are fetched from Hugging Face and never leave your machine; nothing you write is sent anywhere.',
+	// the MP3 export's encoder: <lame>, <lgpl> and <source> link its notice, license and source
+	'footer.mp3': 'MP3 export uses <lame>LAME</lame> (<lgpl>LGPL</lgpl>, <source>source</source>).',
+
+	// 01 Your song
+	'compose.region': 'Song',
+	'compose.title': 'Your song',
+	'compose.examples': 'Load an example',
+	'compose.examplesPlaceholder': 'Examples…',
+	'compose.style': 'Style',
+	'compose.browseTags': 'Browse tags',
+	'compose.hideTags': 'Hide tags',
+	'compose.styleHint':
+		'Start with the language (or <em>Instrumental</em>), then genre, voice, instruments, mood, key and BPM. Any words work; separate tags with commas.',
+	'compose.vocabHint': {
+		one: 'Suggestions and counts come from the <link>{count} training track</link> of YuE2-RS-FTW-4.6B: a word the model met often is a word it understands.',
+		other:
+			'Suggestions and counts come from the <link>{count} training tracks</link> of YuE2-RS-FTW-4.6B: a word the model met often is a word it understands.'
+	},
+	'compose.wordGroups': 'Style word groups',
+	'compose.trainingTracks': { one: '{count} training track', other: '{count} training tracks' },
+	'compose.lyrics': 'Lyrics',
+	'compose.sections': { one: '{count} section', other: '{count} sections' },
+	'compose.sungLines': { one: '{count} sung line', other: '{count} sung lines' },
+	'compose.insertTag': 'Insert a section tag',
+	'compose.lyricsPlaceholder':
+		'[Verse]\nOne sung phrase per line\n\n[Chorus]\n…\n\nLeave empty for an instrumental.',
+	'compose.lyricsHint':
+		'Section tags stay in English in every language. One line is one sung phrase; a stress mark helps a word that is often misread.',
+	'compose.length': 'Length, at most',
+	'compose.lengthHint':
+		'The model ends the song where the song ends; this only caps it. Every extra second costs generation time.',
+
+	// the style box
+	'style.placeholder': 'Language, genre, voice, instruments, mood, key, tempo',
+	'style.together': 'Often together with your tags',
+	'style.startWithLanguage': 'A style line starts with the language',
+	'style.suggestions': 'Tags from the training data',
+	'style.sung': '{count} of them with sung lyrics',
+	'style.yourTags': 'Your tags in the training data',
+	'style.known': {
+		one: '{category} · {count} training track, {sung} with lyrics',
+		other: '{category} · {count} training tracks, {sung} with lyrics'
+	},
+	'style.unknown':
+		'Your own tag: not in the training data, so the model has to guess what it means',
+
+	// tag categories of the training vocabulary
+	'category.language': 'Language',
+	'category.instrumental': 'Instrumental',
+	'category.genre': 'Genre',
+	'category.voice': 'Voice',
+	'category.instrument': 'Instruments',
+	'category.mood': 'Mood',
+	'category.emotion': 'Emotion',
+	'category.key': 'Key',
+	'category.tempo': 'Tempo',
+	'category.sound': 'Sound',
+	'category.theme': 'Theme',
+	'category.form': 'Form',
+	'category.trigger': 'Trigger',
+	'category.other': 'Other',
+
+	// the examples menu
+	'example.folk': 'Indie folk · English',
+	'example.synthpop': 'Synth-pop · English',
+	'example.blues': 'Chicago blues · English',
+	'example.chanson': 'Chanson, a waltz · French',
+	'example.jpop': 'J-pop · Japanese',
+	'example.instrumental': 'Instrumental · lo-fi',
+
+	// 02 Score & chords
+	'score.region': 'Score',
+	'score.title': 'Score & chords',
+	'score.mode': 'Score mode',
+	'score.full': 'Full score',
+	'score.fullNote': 'melody and chords',
+	'score.melody': 'Melody',
+	'score.melodyNote': 'free accompaniment',
+	'score.off': 'Off',
+	'score.offNote': 'no score',
+	'score.introOff':
+		'No score: the music tokens follow the style and the lyrics directly. Switch to <em>Full score</em> to plan melody and chords first.',
+	'score.introFull':
+		'The model first writes an ABC score of the song: key, meter, tempo, sections, a vocal line and chords; the music then follows it. Write it now to edit chords and notes before the song is made, paste your own, or leave it empty and the model writes it during generation.',
+	'score.introMelody':
+		'The model first writes an ABC score of the song: key, meter, tempo, sections, a vocal line; the music then follows it. Write it now to edit chords and notes before the song is made, paste your own, or leave it empty and the model writes it during generation.',
+	'score.write': 'Write the score',
+	'score.writeNew': 'Write a new score',
+	'score.stop': 'Stop',
+	'score.transpose': 'Transpose',
+	'score.down': 'Transpose down a semitone',
+	'score.up': 'Transpose up a semitone',
+	'score.undo': 'Undo edits',
+	'score.clear': 'Clear',
+	'score.key': 'Key',
+	'score.meter': 'Meter',
+	'score.tempo': 'Tempo',
+	'score.edited': 'edited',
+	'score.chords': 'Chords',
+	'score.chordsHint': '· click one to change every use',
+	'score.replaceChord': 'Replace chord {chord}',
+	'score.uses': { one: '{count} use', other: '{count} uses' },
+	'score.sheet': 'Sheet',
+	'score.abcText': 'ABC text',
+	'score.writing': 'writing…',
+	'score.none': 'No score yet.',
+	'score.renderFailed': 'Notation preview failed: {error}',
+
+	// 03 Generation
+	'pro.region': 'Advanced settings',
+	'pro.title': 'Generation',
+	'pro.applyPreset': 'Apply a preset',
+	'pro.presetPlaceholder': 'Apply preset…',
+	'pro.guidance': 'Guidance',
+	'pro.streamsPerToken': { one: '{count} stream / token', other: '{count} streams / token' },
+	'pro.cfgMusic': 'Music (style)',
+	'pro.cfgMusicNote': '· 1 = off · −1 = protocol default',
+	'pro.cfgLyrics': 'Lyrics',
+	'pro.same': 'same',
+	'pro.streams': {
+		one: '{count} stream per music token.',
+		other: '{count} streams per music token.'
+	},
+	'pro.guidanceHint':
+		'Dual guidance pulls toward the style and the words at separate strengths: <code>{formula}</code>. Higher lyrics guidance gives steadier pronunciation.',
+	'pro.sampling': 'Sampling',
+	'pro.samplingScore': 'Score',
+	'pro.samplingMusic': 'Music tokens',
+	'pro.samplingCell': '{stage} {field}',
+	'pro.temperature': 'Temperature',
+	'pro.topP': 'Top-p',
+	'pro.topK': 'Top-k',
+	'pro.repetition': 'Repetition',
+	'pro.window': 'Window',
+	'pro.minTokens': 'Min tokens',
+	'pro.maxTokens': 'Max tokens',
+	'pro.samplingHint':
+		'The repetition penalty divides a logit by penalty<sup>count</sup> for every time its id appears in the window. Music tokens run at 25 per second; the length slider caps them too.',
+	'pro.sound': 'Sound',
+	'pro.evals': { one: '{count} eval', other: '{count} evals' },
+	'pro.steps': 'Denoising steps',
+	'pro.solver': 'Solver',
+	'pro.evalsHint': {
+		one: '{count} network evaluation of the sound tower · {note}.',
+		other: '{count} network evaluations of the sound tower · {note}.'
+	},
+	'pro.seeds': 'Seeds',
+	'pro.keepSeeds': 'Keep these seeds (otherwise each run draws new ones)',
+	'pro.musicSeed': 'Music seed',
+	'pro.musicSeedNote': '· score and tokens',
+	'pro.soundSeed': 'Sound seed',
+	'pro.soundSeedNote': '· the take',
+	'pro.newSeed': 'New seed',
+	'pro.newMusicSeed': 'New music seed',
+	'pro.newSoundSeed': 'New sound seed',
+	'pro.seedsHint':
+		'−1 draws a new seed. Keep the music seed of a take you like and change the sound seed for other takes of it.',
+	'pro.scoreGuard': 'Score guard',
+	'pro.replan': 'Re-plan a broken score (no key or meter) before any music is made',
+	'pro.retries': 'retries',
+	'pro.fastMode': 'Fast mode',
+	'pro.fastKernels': 'Faster GPU kernels (WebGPU · GGUF engine)',
+	'pro.fastHint':
+		'Fast mode rounds some float math differently, within yue2.cpp’s own test tolerances. The same seeds then make a different take than yue2.cpp or Ruach Studio would. Turn it off for an exact match.',
+
+	// Rig
+	'rig.region': 'Model',
+	'rig.title': 'Rig',
+	'rig.storage': 'Storage…',
+	'rig.model': 'Model',
+	'rig.layers': { one: '{count} layer', other: '{count} layers' },
+	'rig.engine': 'Engine',
+	'rig.notYet': '{description} (not available yet)',
+	'rig.soon': 'soon',
+	'rig.weights': 'Weights',
+	'rig.decoder': 'Decoder',
+	'rig.download': 'first-run download, cached in your browser afterwards',
+
+	// the run
+	'run.region': 'Progress',
+	'run.composing': 'Composing',
+	'run.rendering': 'Rendering',
+	'run.ready': 'Ready',
+	'run.error': 'Error',
+	'run.stopped': 'Stopped',
+	'run.cancel': 'Cancel',
+	'run.writingScore': 'Writing the score…',
+	'run.makingSong': 'Making the song…',
+	'run.failed': 'Something went wrong',
+	'run.done': 'Done',
+	'run.scoreReady': 'The score is ready to edit.',
+	'run.takeBelow': 'Your take is below.',
+	'run.elapsed': 'Elapsed',
+	'run.allStages': { one: '{count} stage', other: 'All {count} stages' },
+	'run.scorePreview': 'Score the model wrote',
+	'run.showLog': 'Show log ({count})',
+	'run.hideLog': 'Hide log ({count})',
+	'run.tokens': { one: '{count} token', other: '{count} tokens' },
+	'run.musicSeconds': '{seconds} s of music',
+	'run.upTo': 'up to {total}',
+	'run.each': '{seconds} s each',
+	'run.left': '~{time} left',
+
+	// stages of a run
+	'stage.engine': 'Start the engine',
+	'stage.tokenizer': 'Tokenizer',
+	'stage.load-ar': 'Load the music tower',
+	'stage.score': 'Write the score',
+	'stage.music': 'Write the music tokens',
+	'stage.load-nar': 'Load the sound tower',
+	'stage.sound': 'Paint the sound',
+	'stage.load-vae': 'Load the decoder',
+	'stage.decode': 'Decode the audio',
+
+	// the pipeline's own stage lines that carry a number (the fixed ones are in external.ts)
+	'pipeline.scoreAgain': 'Writing the score again (try {n})',
+	'pipeline.musicStreams': {
+		one: 'Writing the music tokens ({count} stream)',
+		other: 'Writing the music tokens ({count} streams)'
+	},
+	'pipeline.downloading': 'Downloading {file}',
+	'pipeline.uploadMusic': 'Uploading the music tower ({file})',
+	'pipeline.uploadSound': 'Uploading the sound tower ({file})',
+	'pipeline.uploadDecoder': 'Uploading the decoder ({file})',
+	'pipeline.graphMusic': 'Music tower: {graph}',
+	'pipeline.graphSound': 'Sound tower: {graph}',
+	'pipeline.graphDecoder': 'Decoder: {graph}',
+	'pipeline.graphUploadMusic': 'Music tower: uploading {graph}',
+	'pipeline.graphUploadSound': 'Sound tower: uploading {graph}',
+	'pipeline.graphUploadDecoder': 'Decoder: uploading {graph}',
+
+	// errors the UI itself raises
+	'error.engineGone': 'This take was made with an engine this version no longer has.',
+	'error.restarted': 'The engine was restarted.',
+	'error.unknown': 'Unknown error.',
+	'error.unknownEngine': 'Unknown engine “{id}”.',
+	'error.deviceLost': 'The GPU device was lost; the engine restarts on the next run.',
+
+	// a take
+	'take.untitled': 'Untitled',
+	'take.noStyle': 'No style line',
+	'take.seeds': 'Music seed · sound seed',
+	'take.truncatedNote': 'A stage hit its token budget',
+	'take.truncated': 'cut at the limit',
+	'take.newTakeOf': 'new take of “{title}”',
+	'take.downloadWav': 'Download WAV',
+	// the MP3 export, made on the click and kept for the session: {percent} comes formatted
+	// (25%, 25 %); <detail/> is the encoder's own message, shown in English
+	'take.downloadMp3': 'Download MP3',
+	'take.saveMp3': 'Save MP3',
+	'take.mp3Queued': 'MP3 queued',
+	'take.mp3Encoding': 'Encoding MP3',
+	'take.mp3Progress': 'Encoding MP3 {percent}',
+	'take.mp3Ready': 'MP3 ready to save',
+	'take.mp3Saved': 'MP3 saved',
+	'take.mp3Failed': 'MP3 export failed.',
+	'take.mp3FailedDetail': 'MP3 export failed: <detail/>',
+	'take.newTake': 'New take',
+	'take.newTakeNote': 'Same music, new sound seed',
+	'take.waitForRun': 'Wait for the current run to finish',
+	'take.reuse': 'Edit & reuse',
+	'take.replayJson': 'Replay JSON',
+	'take.delete': 'Delete',
+	'take.details': 'Details',
+	'take.made': 'Made',
+	'take.madeIn': 'Made in',
+	'take.madeInValue': '{time} ({factor}× the song’s length)',
+	'take.score': 'Score',
+	'take.scoreValue': {
+		one: '{count} token at {rate} tok/s',
+		other: '{count} tokens at {rate} tok/s'
+	},
+	'take.music': 'Music tokens',
+	'take.musicValue': '{tokens}, {ms} ms/step over {streams}',
+	'take.tokens': { one: '{count} token', other: '{count} tokens' },
+	'take.streams': { one: '{count} stream', other: '{count} streams' },
+	'take.prefill': 'Prefill',
+	'take.rate': '{rate} tok/s',
+	'take.sound': 'Sound',
+	'take.soundValue': '{evaluations}, {each} each ({solver}, {steps})',
+	'take.evaluations': { one: '{count} evaluation', other: '{count} evaluations' },
+	'take.steps': { one: '{count} step', other: '{count} steps' },
+	'take.decoder': 'Decoder',
+	'take.decoderValue': '{seconds} s per minute of audio',
+	'take.kernels': 'Kernels',
+	'take.kernelsFast': 'fast (rounding differs from yue2.cpp)',
+	'take.kernelsExact': 'exact (same as yue2.cpp for the same seeds)',
+	'take.guidance': 'Guidance',
+	'take.guidanceLyrics': '{cfg} / lyrics {lyrics}',
+
+	// the player
+	'player.play': 'Play “{title}”',
+	'player.pause': 'Pause “{title}”',
+	'player.position': 'Position in “{title}”',
+	'player.time': '{time} of {total}',
+
+	// Compare runs
+	'compare.title': 'Compare runs',
+	'compare.note':
+		'Speed of every take on this device, so the two engines and the quantizations can be compared. Runs with the same settings compare best.',
+	'compare.take': 'Take',
+	'compare.engine': 'Engine',
+	'compare.model': 'Model',
+	'compare.length': 'Length',
+	'compare.score': 'Score tok/s',
+	'compare.scoreNote': 'Score tokens per second',
+	'compare.music': 'Music ms/step',
+	'compare.musicNote': 'Milliseconds per music-token step (all guidance streams)',
+	'compare.prefill': 'Prefill tok/s',
+	'compare.prefillNote': 'Prefill tokens per second',
+	'compare.sound': 'Sound /eval',
+	'compare.soundNote': 'Seconds per evaluation of the sound tower',
+	'compare.vae': 'VAE s/min',
+	'compare.vaeNote': 'Decoder seconds per minute of audio',
+	'compare.total': 'Total',
+
+	// Storage
+	'storage.title': 'Storage',
+	'storage.close': 'Close',
+	'storage.lead':
+		'Model files are downloaded once and kept in this browser’s private storage (OPFS) for this site.',
+	'storage.usage': 'Using {usage} of {quota} available.',
+	'storage.evict': 'The browser may evict them under storage pressure.',
+	'storage.partial': 'partial',
+	'storage.delete': 'Delete',
+	'storage.total': { one: '<size/> in {count} file', other: '<size/> in {count} files' },
+	'storage.deleteAll': 'Delete all',
+	'storage.confirmDeleteAll':
+		'Delete every downloaded model file? They will be downloaded again when needed.',
+	'storage.empty': 'Nothing downloaded yet.',
+	'storage.mirror': 'Advanced: local model mirror',
+	'storage.mirrorHint':
+		'Read model files from a local server laid out as <code>{layout}</code> (with CORS and Range support) instead of Hugging Face. Files read this way are not cached.',
+	'storage.use': 'Use',
+	'storage.reset': 'Reset',
+	'storage.using': 'Using <code>{url}</code>',
+
+	// units
+	'unit.B': 'B',
+	'unit.KB': 'KB',
+	'unit.MB': 'MB',
+	'unit.GB': 'GB',
+	'unit.TB': 'TB',
+	'unit.ms': '{value} ms',
+	'unit.s': '{value} s',
+	'unit.perSecond': '{value}/s'
+} as const;

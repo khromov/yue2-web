@@ -7,6 +7,7 @@
 	import '../app.css';
 	import favicon from '#lib/assets/favicon.svg';
 	import { afterNavigate } from '$app/navigation';
+	import { t } from '../lib/i18n/i18n.svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -25,11 +26,8 @@
 <svelte:head>
 	<link rel="icon" href={favicon} />
 	<meta name="theme-color" content="#09090b" />
-	<title>YuE2 in the browser · lyrics to song on WebGPU</title>
-	<meta
-		name="description"
-		content="Make full songs with vocals from a style line and lyrics, entirely in your browser on WebGPU: YuE2-RS-FTW-4.6B and YuE2-3B."
-	/>
+	<title>{t('meta.title')}</title>
+	<meta name="description" content={t('meta.description')} />
 </svelte:head>
 
 {@render children()}

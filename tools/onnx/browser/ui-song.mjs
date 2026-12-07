@@ -35,8 +35,10 @@ const launch = { channel: 'chrome', headless: true, args: ['--enable-unsafe-webg
 const profile = argv.includes('--persistent')
 	? mkdtempSync(join(tmpdir(), 'yue2-onnx-profile-'))
 	: null;
+// The steps find controls by their English names: keep the UI in English whatever the OS language
+const locale = 'en-US';
 const browser = profile
-	? await chromium.launchPersistentContext(profile, launch)
+	? await chromium.launchPersistentContext(profile, { ...launch, locale })
 	: await chromium.launch(launch);
 const main = procs().find((p) => isMain(p) && !before.has(p.pid))?.pid;
 const timeline = [];
@@ -66,7 +68,7 @@ let result = 'unknown';
 try {
 	const page = profile
 		? (browser.pages()[0] ?? (await browser.newPage()))
-		: await browser.newPage();
+		: await browser.newPage({ locale });
 	page.on('pageerror', (e) => errors.push(e.message));
 	page.on('console', (m) => {
 		if (m.type() === 'error') errors.push(m.text());

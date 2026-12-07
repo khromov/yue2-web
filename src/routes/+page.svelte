@@ -1,15 +1,21 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { asset } from '$app/paths';
+	import { external, fixed, rich, t } from '../lib/i18n/i18n.svelte';
+	import Rich from '../lib/i18n/Rich.svelte';
 	import { app } from '../lib/ui/app.svelte';
 	import Bars from '../lib/ui/Bars.svelte';
 	import CompareTable from '../lib/ui/CompareTable.svelte';
 	import Compose from '../lib/ui/Compose.svelte';
+	import LanguageSwitch from '../lib/ui/LanguageSwitch.svelte';
 	import ModelBar from '../lib/ui/ModelBar.svelte';
 	import ProSettings from '../lib/ui/ProSettings.svelte';
 	import RunPanel from '../lib/ui/RunPanel.svelte';
 	import ScoreEditor from '../lib/ui/ScoreEditor.svelte';
 	import StorageDialog from '../lib/ui/StorageDialog.svelte';
 	import TakeCard from '../lib/ui/TakeCard.svelte';
+	import { PRESETS } from '../lib/yue2/request';
+	import { FRAME_RATE } from '../lib/yue2/constants';
 
 	let storageOpen = $state(false);
 	let ready = $state(false);
@@ -31,45 +37,64 @@
 		app.mode === 'pro' && app.request.cot !== 'off' && !!app.request.abc.trim()
 	);
 	const pro = $derived(app.mode === 'pro');
+	const preset = PRESETS[0].values;
 </script>
+
+{#snippet url()}<span class="mono">{app.modelBase}</span>{/snippet}
+{#snippet ftw()}<a href="https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B">
+		YuE2-RS-FTW-4.6B
+	</a>{/snippet}
+{#snippet map()}<a href="https://huggingface.co/m-a-p/YuE2-3B">YuE2-3B</a>{/snippet}
+{#snippet cpp()}<a href="https://github.com/ServeurpersoCom/yue2.cpp">yue2.cpp</a>{/snippet}
+<!-- the MP3 export's encoder: its notice, its license and its exact source ship with the site -->
+{#snippet lame(text: string)}<a href={asset('licenses/NOTICE.txt')}>{text}</a>{/snippet}
+{#snippet lgpl(text: string)}<a href={asset('licenses/lame/COPYING.txt')}>{text}</a>{/snippet}
+{#snippet source(text: string)}<a href={asset('licenses/lame/lame-3.100-arseneyr-98db548.tar.gz')}>
+		{text}
+	</a>{/snippet}
 
 <div class="page">
 	<header class="top">
 		<div class="brand">
 			<span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
 			<span class="wordmark">YuE2</span>
-			<span class="where mono">in your browser</span>
+			<span class="where mono">{t('top.where')}</span>
 		</div>
-		<div class="controls">
-			{#if app.gpu}
-				<span class="gpu mono" class:bad={!app.gpu.ok} title={app.gpu.adapter ?? app.gpu.reason}>
-					<span class="led" class:on={app.gpu.ok} class:bad={!app.gpu.ok}></span>
-					<span class="gpu-text">
-						{app.gpu.ok ? `WebGPU · ${app.gpu.adapter || 'ready'}` : 'No WebGPU'}
-					</span>
+		{#if app.gpu}
+			<span
+				class="gpu mono"
+				class:bad={!app.gpu.ok}
+				title={app.gpu.adapter ?? (app.gpu.reason ? external(app.gpu.reason) : undefined)}
+			>
+				<span class="led" class:on={app.gpu.ok} class:bad={!app.gpu.ok}></span>
+				<span class="gpu-text">
+					{app.gpu.ok ? `WebGPU · ${app.gpu.adapter || t('top.gpuReady')}` : t('top.noGpu')}
 				</span>
-			{/if}
-			<div class="modes" role="radiogroup" aria-label="Mode">
-				<span class="thumb" class:right={pro} aria-hidden="true"></span>
-				<button
-					type="button"
-					role="radio"
-					aria-checked={app.mode === 'simple'}
-					class:on={app.mode === 'simple'}
-					onclick={() => (app.mode = 'simple')}
-				>
-					Simple
-				</button>
-				<button
-					type="button"
-					role="radio"
-					aria-checked={app.mode === 'pro'}
-					class:on={app.mode === 'pro'}
-					onclick={() => (app.mode = 'pro')}
-				>
-					Pro
-				</button>
-			</div>
+			</span>
+		{/if}
+		<div class="modes" role="radiogroup" aria-label={t('top.mode')}>
+			<span class="thumb" class:right={pro} aria-hidden="true"></span>
+			<button
+				type="button"
+				role="radio"
+				aria-checked={app.mode === 'simple'}
+				class:on={app.mode === 'simple'}
+				onclick={() => (app.mode = 'simple')}
+			>
+				{t('top.simple')}
+			</button>
+			<button
+				type="button"
+				role="radio"
+				aria-checked={app.mode === 'pro'}
+				class:on={app.mode === 'pro'}
+				onclick={() => (app.mode = 'pro')}
+			>
+				{t('top.pro')}
+			</button>
+		</div>
+		<div class="aux">
+			<LanguageSwitch />
 			<a class="gh" href="https://github.com/khromov/yue2-web" target="_blank" rel="noreferrer">
 				<svg viewBox="0 0 16 16" aria-hidden="true">
 					<path
@@ -86,16 +111,13 @@
 		<div class="hero-copy">
 			<p class="eyebrow mono">
 				<span class="led on" class:pulse={app.busy}></span>
-				Lyrics to song · WebGPU · in this tab
+				{t('hero.eyebrow')}
 			</p>
 			<h1 id="hero-title">
-				<span class="l1">Lyrics in.</span>
-				<span class="l2">A whole song out.</span>
+				<span class="l1">{t('hero.line1')}</span>
+				<span class="l2">{t('hero.line2')}</span>
 			</h1>
-			<p class="lede">
-				Full songs with vocals from a style line and your words, made by YuE2 on your own GPU. The
-				weights download once; nothing you write leaves this machine.
-			</p>
+			<p class="lede">{t('hero.lede')}</p>
 		</div>
 		<div class="skyline" aria-hidden="true">
 			<Bars count={88} tone="ghost" live={app.busy} seed={5} />
@@ -105,7 +127,10 @@
 	{#if app.gpu && !app.gpu.ok}
 		<div class="notice error" role="status">
 			<span class="led bad" aria-hidden="true"></span>
-			<span><strong>This browser can't run the model.</strong> {app.gpu.reason}</span>
+			<span>
+				<strong>{t('notice.noGpu')}</strong>
+				{app.gpu.reason ? external(app.gpu.reason) : ''}
+			</span>
 		</div>
 	{/if}
 
@@ -113,10 +138,9 @@
 		<div class="notice" role="status">
 			<span class="led" aria-hidden="true"></span>
 			<span>
-				<strong>Model files come from a mirror:</strong>
-				<span class="mono">{app.modelBase}</span>, not Hugging Face.
+				<Rich parts={rich('notice.mirror')} slots={{ url }} />
 				<button type="button" class="ghost small" onclick={() => app.setModelBase(null)}>
-					Use Hugging Face
+					{t('notice.useHf')}
 				</button>
 			</span>
 		</div>
@@ -149,17 +173,22 @@
 						{/if}
 					</span>
 					<span class="go-label">
-						{#if app.busy}Working…{:else if usesScore}Make the song from this score{:else}Make the
-							song{/if}
+						{#if app.busy}{t('dock.working')}{:else if usesScore}{t('dock.makeFromScore')}{:else}{t(
+								'dock.make'
+							)}{/if}
 					</span>
 				</button>
 				<p class="caption">
 					{#if app.mode === 'simple'}
-						Ruach Studio's preset: dual guidance 2.4 / 1.6, 48 steps, new seeds every time.
+						{t('dock.simplePreset', {
+							cfg: fixed(preset.cfgScale, 1),
+							lyrics: fixed(preset.cfgLyrics ?? preset.cfgScale, 1),
+							steps: t('take.steps', { count: preset.steps })
+						})}
 					{:else}
-						{app.keepSeeds ? 'Seeds kept from the form.' : 'New seeds every run.'}
+						{t(app.keepSeeds ? 'dock.seedsKept' : 'dock.seedsNew')}
 					{/if}
-					A minute of music takes several minutes on a laptop GPU.
+					{t('dock.time')}
 				</p>
 			</div>
 		</div>
@@ -167,9 +196,9 @@
 		<div class="col right-col">
 			<RunPanel />
 			{#if app.takes.length}
-				<section class="takes" aria-label="Your takes">
+				<section class="takes" aria-label={t('takes.title')}>
 					<div class="takes-head">
-						<h2 class="section-title">Your takes</h2>
+						<h2 class="section-title">{t('takes.title')}</h2>
 						<span class="count lcd" aria-hidden="true">
 							{String(app.takes.length).padStart(2, '0')}
 						</span>
@@ -183,36 +212,26 @@
 				<section class="panel empty">
 					<div class="mod-head">
 						<span class="idx">↳</span>
-						<h2>How it works</h2>
+						<h2>{t('how.title')}</h2>
 					</div>
 					<ol>
 						<li>
 							<span class="num" aria-hidden="true">1</span>
-							<div>
-								<strong>The score.</strong> The music tower writes an ABC score of your song: key, meter,
-								tempo, sections, melody and chords.
-							</div>
+							<div><strong>{t('how.scoreTitle')}</strong> {t('how.score')}</div>
 						</li>
 						<li>
 							<span class="num" aria-hidden="true">2</span>
 							<div>
-								<strong>The music tokens.</strong> Following the style, the lyrics and its score, it writes
-								25 semantic tokens per second.
+								<strong>{t('how.tokensTitle')}</strong>
+								{t('how.tokens', { rate: FRAME_RATE })}
 							</div>
 						</li>
 						<li>
 							<span class="num" aria-hidden="true">3</span>
-							<div>
-								<strong>The sound.</strong> The sound tower turns them into acoustic latents by flow matching,
-								and the decoder renders 48 kHz stereo.
-							</div>
+							<div><strong>{t('how.soundTitle')}</strong> {t('how.sound')}</div>
 						</li>
 					</ol>
-					<p class="faint note">
-						Everything runs in this tab on WebGPU. The weights (3–5 GB) download from Hugging Face
-						on first use and stay cached. A GPU with 8 GB or more and a recent Chrome, Edge or
-						Safari work best.
-					</p>
+					<p class="faint note">{t('how.note')}</p>
 				</section>
 			{/if}
 		</div>
@@ -220,12 +239,8 @@
 
 	<footer>
 		<p>
-			Models: <a href="https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B">YuE2-RS-FTW-4.6B</a> by
-			Ruach Studio (CC BY-NC-SA 4.0) and <a href="https://huggingface.co/m-a-p/YuE2-3B">YuE2-3B</a>
-			by m-a-p (CC BY-NC 4.0); decoders by m-a-p and Ruach Studio (CC BY-NC 4.0). Non-commercial use only.
-			Pipeline ported from
-			<a href="https://github.com/ServeurpersoCom/yue2.cpp">yue2.cpp</a> (MIT). Weights are fetched from
-			Hugging Face and never leave your machine; nothing you write is sent anywhere.
+			<Rich parts={rich('footer')} slots={{ ftw, map, cpp }} />
+			<Rich parts={rich('footer.mp3')} slots={{ lame, lgpl, source }} />
 		</p>
 	</footer>
 </div>
@@ -242,17 +257,27 @@
 	}
 
 	/* ---------- top bar ---------- */
+	/* one row on wide screens; below that two: the brand and the mode switch, then the GPU status,
+	   the language and GitHub. Both follow the DOM order, so Tab moves as the eye reads. */
 	.top {
-		display: flex;
-		justify-content: space-between;
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto auto;
+		grid-template-areas: 'brand gpu modes aux';
 		align-items: center;
-		gap: 14px;
-		flex-wrap: wrap;
+		gap: 14px 12px;
 	}
 	.brand {
+		grid-area: brand;
 		display: flex;
 		align-items: center;
 		gap: 11px;
+		min-width: 0;
+	}
+	.aux {
+		grid-area: aux;
+		display: flex;
+		align-items: center;
+		gap: 12px;
 	}
 	.mark {
 		display: inline-flex;
@@ -294,15 +319,13 @@
 		letter-spacing: 0.06em;
 		padding-top: 3px;
 	}
-	.controls {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
 	.gpu {
+		grid-area: gpu;
+		justify-self: end;
 		display: inline-flex;
 		align-items: center;
 		gap: 8px;
+		min-width: 0;
 		max-width: 280px;
 		padding: 5px 12px;
 		border-radius: 999px;
@@ -323,6 +346,7 @@
 
 	/* the mode switch: a two-way hardware toggle */
 	.modes {
+		grid-area: modes;
 		position: relative;
 		display: grid;
 		grid-template-columns: 1fr 1fr;
@@ -639,6 +663,19 @@
 		}
 		.right-col {
 			align-self: start;
+		}
+		.top {
+			grid-template-columns: minmax(0, 1fr) auto;
+			grid-template-areas:
+				'brand modes'
+				'gpu aux';
+		}
+		.gpu {
+			justify-self: start;
+		}
+		.modes,
+		.aux {
+			justify-self: end;
 		}
 	}
 	@media (max-width: 720px) {

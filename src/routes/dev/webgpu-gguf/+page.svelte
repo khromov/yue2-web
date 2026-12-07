@@ -127,8 +127,6 @@
 				b.gpu.info.limits.maxComputeWorkgroupStorageSize = wg;
 				b.lm.dispose();
 				b.lm = new Backbone(b.gpu);
-				const { checkFastKernels } = await import('../../../lib/engines/webgpu-gguf/fastcheck');
-				await checkFastKernels(b.lm);
 				log(
 					`workgroup memory limited to ${wg} bytes, GEMM tile ${b.lm.gemmShape.BM}x${b.lm.gemmShape.BN}`
 				);
@@ -142,7 +140,7 @@
 			if (q.get('replay') === '0') b.lm.replay = false;
 			if (q.get('replayCheck') === '1') b.lm.replayCheck = true;
 			// fast=0: the exact kernels (bit-identical to the engine before fast mode); default on
-			if (q.has('fast')) b.setFastMode(q.get('fast') !== '0');
+			await b.setFastMode(q.get('fast') !== '0');
 			log(`fast mode ${b.lm.fast ? 'on' : 'off'}: ${JSON.stringify(b.lm.fastPaths())}`);
 			log(`flash attention ${b.lm.flashVariant}, subgroups used ${b.lm.useSubgroups}`);
 			log(

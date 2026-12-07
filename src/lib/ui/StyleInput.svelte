@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { formatNumber, t } from '../i18n/i18n.svelte';
 	import { app } from './app.svelte';
+	import { categoryName } from './labels';
 	import {
-		categoryLabel,
 		isLanguage,
-		formatCount,
 		searchTags,
 		segmentAt,
 		styleTags,
@@ -47,8 +47,8 @@
 		segment.text
 			? null
 			: results[0] && !isLanguage(results[0].category)
-				? 'Often together with your tags'
-				: 'A style line starts with the language'
+				? t('style.together')
+				: t('style.startWithLanguage')
 	);
 	const chips = $derived(
 		present.map((t) => ({ text: t, known: vocab?.byLower.get(t.toLowerCase()) ?? null }))
@@ -125,7 +125,7 @@
 		aria-autocomplete="list"
 		aria-activedescendant={showing && active >= 0 ? `${listId}-${active}` : undefined}
 		bind:value={app.request.style}
-		placeholder="Language, genre, voice, instruments, mood, key, tempo"
+		placeholder={t('style.placeholder')}
 		autocomplete="off"
 		spellcheck="false"
 		oninput={() => {
@@ -153,12 +153,12 @@
 			class="list"
 			id={listId}
 			role="listbox"
-			aria-label="Tags from the training data"
+			aria-label={t('style.suggestions')}
 			onmousedown={(e) => e.preventDefault()}
 		>
 			{#if heading}<li class="heading faint" role="presentation">{heading}</li>{/if}
-			{#each results as t, i (t.lower)}
-				{@const [a, b, c] = highlight(t.tag, segment.text)}
+			{#each results as tag, i (tag.lower)}
+				{@const [a, b, c] = highlight(tag.tag, segment.text)}
 				<li
 					id={`${listId}-${i}`}
 					role="option"
@@ -166,14 +166,14 @@
 					class:active={i === active}
 					onmousedown={(e) => {
 						e.preventDefault();
-						if (e.button === 0) accept(t);
+						if (e.button === 0) accept(tag);
 					}}
 					onmouseenter={() => (active = i)}
 				>
 					<span class="tag">{a}<mark>{b}</mark>{c}</span>
-					<span class="cat">{categoryLabel(t.category)}</span>
-					<span class="count mono" title={`${formatCount(t.sung)} of them with sung lyrics`}>
-						{formatCount(t.tracks)}
+					<span class="cat">{categoryName(tag.category)}</span>
+					<span class="count mono" title={t('style.sung', { count: tag.sung })}>
+						{formatNumber(tag.tracks)}
 					</span>
 				</li>
 			{/each}
@@ -182,20 +182,21 @@
 </div>
 
 {#if vocab && chips.length}
-	<div class="row known" aria-label="Your tags in the training data">
+	<div class="row known" aria-label={t('style.yourTags')}>
 		{#each chips as c, i (i)}
 			{#if c.known}
 				<span
 					class="chip ok"
-					title={`${categoryLabel(c.known.category)} · ${formatCount(c.known.tracks)} training tracks, ${formatCount(c.known.sung)} with lyrics`}
+					title={t('style.known', {
+						category: categoryName(c.known.category),
+						count: c.known.tracks,
+						sung: c.known.sung
+					})}
 				>
-					{c.text}<span class="n mono">{formatCount(c.known.tracks)}</span>
+					{c.text}<span class="n mono">{formatNumber(c.known.tracks)}</span>
 				</span>
 			{:else}
-				<span
-					class="chip unknown"
-					title="Your own tag: not in the training data, so the model has to guess what it means"
-				>
+				<span class="chip unknown" title={t('style.unknown')}>
 					{c.text}<span class="n">?</span>
 				</span>
 			{/if}
