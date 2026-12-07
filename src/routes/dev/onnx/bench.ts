@@ -224,7 +224,6 @@ export async function bench(
 	}
 	const narPrefix = opts.narPrefix ?? 1500;
 	const narT = opts.narT ?? [250, 1500, 4500];
-	const maxT = Math.max(...narT);
 	if (!opts.skipAR) {
 		// prefill: twice, the faster kept (other GPU work on the machine adds noise)
 		await b.kvConfigure(3, Math.ceil((P + steps + 8) / 256) * 256);
@@ -270,7 +269,7 @@ export async function bench(
 	}
 	if (!opts.skipNAR) {
 		// the NAR reads a prefix of narPrefix rows: fill set 0 (any tokens) then swap towers
-		await b.kvConfigure(1, Math.ceil((narPrefix + maxT + 8) / 256) * 256);
+		await b.kvConfigure(1, Math.ceil((narPrefix + 8) / 256) * 256);
 		b.kvTrim(0, 0);
 		await b.arForward(0, rnd(narPrefix, 151853, 32768), sem.row0, sem.rows);
 		await b.unloadAR();
