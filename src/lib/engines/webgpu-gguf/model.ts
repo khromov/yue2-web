@@ -400,12 +400,33 @@ const QKV = 4096;
 const FF = 6144;
 /** Rows per chunk of the row-wise work (prefill tokens, NAR MLP rows). */
 const PREFILL_CHUNK = 2048;
-const NAR_CHUNK = 1024;
+const NAR_CHUNK = 2048;
 /** Workgroups below which a GEMM uses the 64 x 64 tile. */
 const SMALL_GRID = 320;
 const GEMM_SMALL: GemmShape = { BM: 64, BN: 64, TM: 4, TN: 4, BK: 32 };
 /** Activation rows up to which the matrix-vector kernel is used instead of the tiled GEMM. */
 const GEMV_MAX = 8;
+/** Sound-tower rows beyond which every layer is its own command buffer (GPU watchdogs). */
+const NAR_SUBMIT_EVERY_LAYER = 1024;
+
+/**
+ * Row chunks [start, end) of the sound tower's row-wise work (QKV, MLP): at most NAR_CHUNK rows,
+ * sizes within a row of each other, so the down projection keeps a grid for the large GEMM tile
+ * instead of 1024-row chunks and a small tail. The tile does not change a row's bits (validate.ts
+ * tileParity). Rows that 1024-row chunks left in a tail of at most GEMV_MAX rows stay a chunk of
+ * their own: those went through the matrix-vector kernel, whose sums run in another order, and
+ * still do.
+ */
+export function narChunks(N: number): [number, number][] {
+	const tail = N > 1024 && N % 1024 <= GEMV_MAX ? N % 1024 : 0;
+	const body = N - tail;
+	const k = Math.ceil(body / NAR_CHUNK);
+	const out: [number, number][] = [];
+	for (let i = 0; i < k; i++)
+		out.push([Math.floor((i * body) / k), Math.floor(((i + 1) * body) / k)]);
+	if (tail) out.push([body, N]);
+	return out;
+}
 
 export interface ForwardTimes {
 	gpuMs?: number;
@@ -847,7 +868,8 @@ export class Backbone {
 		const att = this.buf('nar.att', N * H * 4);
 		const kb = this.buf('nar.kb', N * 8 * 128 * 2);
 		const vb = this.buf('nar.vb', N * 8 * 128 * 2);
-		const C = Math.min(N, NAR_CHUNK);
+		const chunks = narChunks(N);
+		const C = Math.max(...chunks.map(([a, b]) => b - a));
 		const qkv = this.buf('nar.qkv', C * QKV * 4);
 		this.mm(w.vae2llm, xb, 0, 64, N, h, 0, H, { bias: w.vae2llmB });
 		const ne = Math.ceil((N * H) / 256);
@@ -857,8 +879,8 @@ export class Backbone {
 		for (let l = 0; l < cfg.layers; l++) {
 			const ly = w.layers[l];
 			this.rmsnorm(h, 0, N, ly.inNorm, n, 0);
-			for (let c0 = 0; c0 < N; c0 += C) {
-				const M = Math.min(C, N - c0);
+			for (const [c0, c1] of chunks) {
+				const M = c1 - c0;
 				this.mm(ly.qkv, n, c0 * H, H, M, qkv, 0, QKV);
 				this.gpu.dispatch(
 					QKNORM_ROPE,
@@ -884,8 +906,10 @@ export class Backbone {
 				0xffffffff
 			);
 			this.mm(ly.o, att, 0, H, N, h, 0, H, { acc: true });
-			for (let c0 = 0; c0 < N; c0 += C) this.mlp(ly, h, n, c0, Math.min(C, N - c0));
-			if ((l & 3) === 3) this.gpu.submit();
+			for (const [c0, c1] of chunks) this.mlp(ly, h, n, c0, c1 - c0);
+			// four layers of a long song in one command buffer can outlast a GPU watchdog
+			// (Windows TDR, 2 s): past NAR_SUBMIT_EVERY_LAYER rows each layer is submitted alone
+			if (N > NAR_SUBMIT_EVERY_LAYER || (l & 3) === 3) this.gpu.submit();
 		}
 		this.rmsnorm(h, H, T, w.norm, n, 0);
 		const v = this.buf('nar.v', T * 64 * 4);

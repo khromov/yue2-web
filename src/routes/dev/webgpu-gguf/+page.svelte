@@ -174,7 +174,8 @@
 							`${a instanceof Int32Array ? 'i32' : 'f32'}:${v.toBase64(a)}`
 						])
 					);
-				} else if (r === 'kernels') results.kernels = await v.debugKernels(b, model, quant, log);
+				} else if (r === 'tiles') results.tiles = await v.tileParity(b, model, quant, log);
+				else if (r === 'kernels') results.kernels = await v.debugKernels(b, model, quant, log);
 				else if (r === 'formats') results.formats = await v.validateFormats(b, log);
 				else if (r === 'robust') {
 					// last: it destroys the device

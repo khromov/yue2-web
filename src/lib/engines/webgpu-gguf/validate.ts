@@ -935,6 +935,57 @@ export async function captureOutputs(
 	return out;
 }
 
+/**
+ * The large and the small GEMM tile on the same rows of the sound tower's layer-0 weights: the
+ * per-output arithmetic is the same, so the bits must be (rows chunked differently move a GEMM
+ * between the tiles). Returns the differing outputs per weight.
+ */
+export async function tileParity(
+	b: WebGpuGgufBackend,
+	model: ModelFamily,
+	quant: string,
+	log: Log
+): Promise<Record<string, { n: number; differing: number }>> {
+	const { GEMM_SHAPE, GEMM_SMALL } = await import('./kernels');
+	await b.loadNAR(model, quant);
+	const lm = b.lm;
+	const ly = lm.nar!.layers[0];
+	const out: Record<string, { n: number; differing: number }> = {};
+	const saved = lm.gemmShape;
+	const M = 2047; // a partial last row tile in both shapes; every grid takes the large tile
+	try {
+		for (const [name, w] of [
+			['qkv', ly.qkv],
+			['gateUp', ly.gateUp],
+			['down', ly.down],
+			['o', ly.o]
+		] as const) {
+			const x = b.gpu.buffer(M * w.K * 4, 'tiles.x');
+			const y = b.gpu.buffer(M * w.N * 4, 'tiles.y');
+			try {
+				b.gpu.write(x, 0, testValues(M * w.K, w.K));
+				const got: Uint32Array[] = [];
+				for (const sh of [GEMM_SHAPE, GEMM_SMALL]) {
+					lm.gemmShape = sh;
+					lm.mm(w, x, 0, w.K, M, y, 0, w.N);
+					got.push(new Uint32Array((await b.gpu.readF32(y, 0, M * w.N)).buffer));
+				}
+				let differing = 0;
+				for (let i = 0; i < got[0].length; i++) if (got[0][i] !== got[1][i]) differing++;
+				out[`${name} ${w.fmt} [${M} x ${w.K}] x [${w.N}]`] = { n: got[0].length, differing };
+			} finally {
+				b.gpu.free(x);
+				b.gpu.free(y);
+			}
+		}
+	} finally {
+		lm.gemmShape = saved;
+		await b.unloadNAR();
+	}
+	for (const [k, v] of Object.entries(out)) log(`  ${k}: ${v.differing} of ${v.n} outputs differ`);
+	return out;
+}
+
 /** Base64 of a typed array's bytes, for window.__wg (the page's results are JSON). */
 export function toBase64(a: Float32Array | Int32Array): string {
 	const u8 = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
