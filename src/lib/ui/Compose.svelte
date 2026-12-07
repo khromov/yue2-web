@@ -1,19 +1,14 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { formatNumber, rich, t } from '../i18n/i18n.svelte';
+	import Rich from '../i18n/Rich.svelte';
 	import { app } from './app.svelte';
 	import { EXAMPLES, SECTION_TAGS, STYLE_WORDS } from './examples';
 	import { formatDuration } from './format';
+	import { categoryName, exampleLabel } from './labels';
 	import StyleInput from './StyleInput.svelte';
-	import {
-		BROWSE_ORDER,
-		categoryLabel,
-		VOCABULARY_PAGE,
-		formatCount,
-		topByCategory
-	} from './vocabulary';
+	import { BROWSE_ORDER, VOCABULARY_PAGE, topByCategory } from './vocabulary';
 
-	const LYRICS_PLACEHOLDER =
-		'[Verse]\nOne sung phrase per line\n\n[Chorus]\n…\n\nLeave empty for an instrumental.';
 	const MIN_LEN = 10;
 	const MAX_LEN = 480;
 	let lyricsEl: HTMLTextAreaElement | undefined = $state();
@@ -27,14 +22,14 @@
 		app.vocab
 			? BROWSE_ORDER.filter((c) => app.vocab!.categories.includes(c)).map((c) => ({
 					id: c,
-					label: categoryLabel(c),
+					label: categoryName(c),
 					words: topByCategory(app.vocab!, c, c === 'language' ? 40 : 48).map(
 						(t): { tag: string; tracks: number | null } => ({ tag: t.tag, tracks: t.tracks })
 					)
 				}))
 			: STYLE_WORDS.map((g) => ({
 					id: g.group.toLowerCase(),
-					label: g.group,
+					label: categoryName(g.group.toLowerCase()),
 					words: g.words.map((w) => ({ tag: w, tracks: null as number | null }))
 				}))
 	);
@@ -90,29 +85,34 @@
 	const fill = $derived(`${(100 * (app.request.duration - MIN_LEN)) / (MAX_LEN - MIN_LEN)}%`);
 </script>
 
-<section class="panel compose" aria-label="Song">
+{#snippet vocabLink(text: string)}
+	<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- external page -->
+	<a href={VOCABULARY_PAGE} target="_blank" rel="noreferrer">{text}</a>
+{/snippet}
+
+<section class="panel compose" aria-label={t('compose.region')}>
 	<div class="mod-head">
 		<span class="idx">01</span>
-		<h2>Your song</h2>
+		<h2>{t('compose.title')}</h2>
 		<select
 			class="examples"
-			aria-label="Load an example"
+			aria-label={t('compose.examples')}
 			value=""
 			onchange={(e) => {
 				loadExample(e.currentTarget.value);
 				e.currentTarget.value = '';
 			}}
 		>
-			<option value="" disabled>Examples…</option>
+			<option value="" disabled>{t('compose.examplesPlaceholder')}</option>
 			{#each EXAMPLES as ex (ex.id)}
-				<option value={ex.id}>{ex.label}</option>
+				<option value={ex.id}>{exampleLabel(ex)}</option>
 			{/each}
 		</select>
 	</div>
 
 	<div class="field">
 		<div class="field-head">
-			<label for="style">Style</label>
+			<label for="style">{t('compose.style')}</label>
 			<button
 				type="button"
 				class="ghost small browse"
@@ -128,25 +128,22 @@
 						stroke-width="1.4"
 					/>
 				</svg>
-				{showWords ? 'Hide' : 'Browse'} tags
+				{t(showWords ? 'compose.hideTags' : 'compose.browseTags')}
 			</button>
 		</div>
 		<StyleInput vocab={app.vocab} />
 		<p class="hint">
-			Start with the language (or <em>Instrumental</em>), then genre, voice, instruments, mood, key
-			and BPM. Any words work; separate tags with commas.
+			<Rich parts={rich('compose.styleHint')} />
 			{#if app.vocab}
-				Suggestions and counts come from the
-				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- external page -->
-				<a href={VOCABULARY_PAGE} target="_blank" rel="noreferrer">
-					{formatCount(app.vocab.tracks)} training tracks
-				</a>
-				of YuE2-RS-FTW-4.6B: a word the model met often is a word it understands.
+				<Rich
+					parts={rich('compose.vocabHint', { count: app.vocab.tracks })}
+					slots={{ link: vocabLink }}
+				/>
 			{/if}
 		</p>
 		{#if showWords}
 			<div class="words">
-				<div class="tabs" role="tablist" aria-label="Style word groups">
+				<div class="tabs" role="tablist" aria-label={t('compose.wordGroups')}>
 					{#each groups as g (g.id)}
 						<button
 							type="button"
@@ -166,10 +163,10 @@
 							class="chip"
 							disabled={styleParts.includes(w.tag.toLowerCase())}
 							onclick={() => addWord(w.tag)}
-							title={w.tracks ? `${formatCount(w.tracks)} training tracks` : undefined}
+							title={w.tracks ? t('compose.trainingTracks', { count: w.tracks }) : undefined}
 						>
 							<span class="plus" aria-hidden="true">+</span>{w.tag}{#if w.tracks}<span class="n">
-									{formatCount(w.tracks)}
+									{formatNumber(w.tracks)}
 								</span>{/if}
 						</button>
 					{/each}
@@ -180,12 +177,12 @@
 
 	<div class="field">
 		<div class="field-head">
-			<label for="lyrics">Lyrics</label>
+			<label for="lyrics">{t('compose.lyrics')}</label>
 			<span class="counter mono">
-				{sections} section{sections === 1 ? '' : 's'} · {lines} sung line{lines === 1 ? '' : 's'}
+				{t('compose.sections', { count: sections })} · {t('compose.sungLines', { count: lines })}
 			</span>
 		</div>
-		<div class="pads" role="group" aria-label="Insert a section tag">
+		<div class="pads" role="group" aria-label={t('compose.insertTag')}>
 			{#each SECTION_TAGS as tag (tag)}
 				<button type="button" class="pad" onclick={() => insertTag(tag)}>{tag}</button>
 			{/each}
@@ -197,16 +194,13 @@
 			bind:value={app.request.lyrics}
 			rows="12"
 			spellcheck="false"
-			placeholder={LYRICS_PLACEHOLDER}></textarea>
-		<p class="hint">
-			Section tags stay in English in every language. One line is one sung phrase; a stress mark
-			helps a word that is often misread.
-		</p>
+			placeholder={t('compose.lyricsPlaceholder')}></textarea>
+		<p class="hint">{t('compose.lyricsHint')}</p>
 	</div>
 
 	<div class="field length">
 		<div class="field-head">
-			<label for="duration">Length, at most</label>
+			<label for="duration">{t('compose.length')}</label>
 			<output class="lcd readout" for="duration">{formatDuration(app.request.duration)}</output>
 		</div>
 		<input
@@ -221,10 +215,7 @@
 		<div class="ticks mono" aria-hidden="true">
 			<span>{formatDuration(MIN_LEN)}</span><span>{formatDuration(MAX_LEN)}</span>
 		</div>
-		<p class="hint">
-			The model ends the song where the song ends; this only caps it. Every extra second costs
-			generation time.
-		</p>
+		<p class="hint">{t('compose.lengthHint')}</p>
 	</div>
 </section>
 

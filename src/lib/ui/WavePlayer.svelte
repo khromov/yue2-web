@@ -5,6 +5,7 @@
 
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { t } from '../i18n/i18n.svelte';
 	import { formatDuration } from './format';
 	import { barsFrom, loadPeaks } from './peaks';
 
@@ -223,7 +224,7 @@
 		<button
 			type="button"
 			class="play"
-			aria-label={playing ? `Pause “${title}”` : `Play “${title}”`}
+			aria-label={t(playing ? 'player.pause' : 'player.play', { title })}
 			onclick={toggle}
 		>
 			{#if playing}
@@ -253,11 +254,14 @@
 				bind:clientHeight={height}
 				role="slider"
 				tabindex="0"
-				aria-label={`Position in “${title}”`}
+				aria-label={t('player.position', { title })}
 				aria-valuemin={0}
 				aria-valuemax={Math.round(total)}
 				aria-valuenow={Math.round(time)}
-				aria-valuetext={`${formatDuration(time)} of ${formatDuration(total)}`}
+				aria-valuetext={t('player.time', {
+					time: formatDuration(time),
+					total: formatDuration(total)
+				})}
 				onpointerdown={(e) => {
 					if (e.button !== 0) return;
 					dragging = true;

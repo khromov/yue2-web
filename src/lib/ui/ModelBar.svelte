@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { ENGINES, visibleEngines } from '../engines';
+	import { external, t } from '../i18n/i18n.svelte';
 	import type { BackendId, ModelFamily } from '../yue2/backend';
 	import { MODELS, DECODERS } from '../yue2/models';
 	import { app, engineReady } from './app.svelte';
@@ -13,7 +14,12 @@
 	const weight = $derived(weightOptions.find((w) => w.id === app.selection.weights));
 	const decoder = $derived(engine.decoders.find((d) => d.id === app.selection.decoder));
 	const download = $derived((weight?.bytes ?? 0) + (decoder?.bytes ?? 0));
-	const notes = $derived([weight?.note, decoder?.note].filter(Boolean).join(' · '));
+	const notes = $derived(
+		[weight?.note, decoder?.note]
+			.filter((n): n is string => !!n)
+			.map(external)
+			.join(' · ')
+	);
 
 	function pickModel(m: ModelFamily) {
 		app.selection.model = m;
@@ -25,10 +31,10 @@
 	}
 </script>
 
-<section class="panel models" aria-label="Model">
+<section class="panel models" aria-label={t('rig.region')}>
 	<div class="mod-head">
 		<span class="idx">{index}</span>
-		<h2>Rig</h2>
+		<h2>{t('rig.title')}</h2>
 		<button type="button" class="ghost small" onclick={onStorage}>
 			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
 				<path
@@ -38,11 +44,11 @@
 					stroke-width="1.4"
 				/>
 			</svg>
-			Storage…
+			{t('rig.storage')}
 		</button>
 	</div>
 
-	<div class="cards" role="radiogroup" aria-label="Model">
+	<div class="cards" role="radiogroup" aria-label={t('rig.model')}>
 		{#each Object.values(MODELS) as m (m.id)}
 			{@const available = !!engine.models[m.id]?.length}
 			<button
@@ -59,15 +65,15 @@
 					<span class="led" class:on={app.selection.model === m.id} aria-hidden="true"></span>
 					<span class="params">{m.params}</span>
 				</span>
-				<span class="meta mono">{m.layers} layers · {m.license}</span>
-				<span class="desc">{m.description}</span>
+				<span class="meta mono">{t('rig.layers', { count: m.layers })} · {m.license}</span>
+				<span class="desc">{external(m.description)}</span>
 			</button>
 		{/each}
 	</div>
 
 	<div class="settings">
 		<div class="engine">
-			<span class="label" id="engine-label">Engine</span>
+			<span class="label" id="engine-label">{t('rig.engine')}</span>
 			<div class="segmented" role="radiogroup" aria-labelledby="engine-label">
 				{#each engines as e (e.id)}
 					{@const ready = engineReady(e)}
@@ -77,18 +83,20 @@
 						aria-checked={app.selection.engine === e.id}
 						class:on={app.selection.engine === e.id}
 						disabled={!ready || app.busy}
-						title={ready ? e.description : `${e.description} (not available yet)`}
+						title={ready
+							? external(e.description)
+							: t('rig.notYet', { description: external(e.description) })}
 						onclick={() => pickEngine(e.id)}
 					>
 						<span class="led" class:on={app.selection.engine === e.id} aria-hidden="true"></span>
 						{e.label}
-						{#if !ready}<span class="soon">soon</span>{/if}
+						{#if !ready}<span class="soon">{t('rig.soon')}</span>{/if}
 					</button>
 				{/each}
 			</div>
 		</div>
 		<div>
-			<label for="weights">Weights</label>
+			<label for="weights">{t('rig.weights')}</label>
 			<select id="weights" bind:value={app.selection.weights} disabled={app.busy}>
 				{#each weightOptions as w (w.id)}
 					<option value={w.id}>{w.label} · {formatBytes(w.bytes)}</option>
@@ -96,7 +104,7 @@
 			</select>
 		</div>
 		<div>
-			<label for="decoder">Decoder</label>
+			<label for="decoder">{t('rig.decoder')}</label>
 			<select id="decoder" bind:value={app.selection.decoder} disabled={app.busy}>
 				{#each engine.decoders as d (d.id)}
 					<option value={d.id}>{DECODERS[d.id].label} · {formatBytes(d.bytes)}</option>
@@ -108,7 +116,7 @@
 	<div class="foot">
 		<span class="dl">
 			<span class="size">{formatBytes(download)}</span>
-			<span class="faint">first-run download, cached in your browser afterwards</span>
+			<span class="faint">{t('rig.download')}</span>
 		</span>
 	</div>
 </section>

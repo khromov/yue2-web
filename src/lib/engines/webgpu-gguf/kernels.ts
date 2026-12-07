@@ -483,8 +483,9 @@ ${U(
 )}
 ${U(
 	R,
-	(r) => `    if (n0 + ${r}u < pr.N) {
-      let base = (n0 + ${r}u + pr.wrow) * pr.rw;
+	// rows past N read the last row (no branch between the R rows' loads); only real rows store
+	(r) => `    {
+      let base = (min(n0 + ${r}u, pr.N - 1u) + pr.wrow) * pr.rw;
       let w = wqi(base, g);
       let d = wsd(base, g);
 ${U(M, (m) => `      acc${id(m, r)} += (dot(w[0], x${m}[0]) + dot(w[1], x${m}[1]) + dot(w[2], x${m}[2]) + dot(w[3], x${m}[3])) * d;`)}
@@ -1595,15 +1596,17 @@ ${U(
 }`;
 }
 
-/** Fast mode's subgroup layout probe: each invocation's subgroup lane and size. */
+/** Fast mode's subgroup layout probe: each invocation's subgroup lane, size and first invocation. */
 export const SUBGROUP_PROBE = /* wgsl */ `
 enable subgroups;
 @group(0) @binding(0) var<storage, read_write> O: array<u32>;
 @compute @workgroup_size(256)
 fn main(@builtin(local_invocation_index) li: u32, @builtin(subgroup_invocation_id) sid: u32,
         @builtin(subgroup_size) ssz: u32) {
-  O[2u * li] = sid;
-  O[2u * li + 1u] = ssz;
+  O[3u * li] = sid;
+  O[3u * li + 1u] = ssz;
+  // the subgroup's first invocation: consecutive invocations share a subgroup iff it is li - sid
+  O[3u * li + 2u] = subgroupBroadcastFirst(li);
 }`;
 
 /** One key tile of ATTN_FLASH_F16; `masked`: the per-key causal / bounds checks (see flashSplit). */

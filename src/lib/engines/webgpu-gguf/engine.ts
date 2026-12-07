@@ -13,7 +13,7 @@ import { openSource } from '../../yue2/storage';
 import { parseGGUF, type ByteSource, type GGUFFile } from './gguf';
 import { Gpu } from './gpu';
 import { SUBGROUP_PROBE, minWorkgroupBytes } from './kernels';
-import { checkFastKernels } from './fastcheck';
+import { enableFastMode } from './fastcheck';
 import { Backbone, loadARWeights, loadNARWeights, readConfig, type LMConfig } from './model';
 import { VaeRunner, freeVae, loadVae } from './vae';
 import { WeightLoader } from './weights';
@@ -50,10 +50,16 @@ export class WebGpuGgufBackend implements YuE2Backend {
 
 	private fast = true;
 
-	/** Fast mode (backend.ts): faster kernels that change rounding only; off = the exact kernels. */
-	setFastMode(on: boolean) {
+	/**
+	 * Fast mode (backend.ts): faster kernels that change rounding only; off = the exact kernels.
+	 * The first time it is turned on (with the device up), the subgroup probe and the self-test
+	 * run (fastcheck.ts enableFastMode); with fast mode off neither ever runs.
+	 */
+	async setFastMode(on: boolean) {
 		this.fast = on;
-		if (this.lm) this.lm.fast = on;
+		if (!this.lm) return;
+		this.lm.fast = on;
+		if (on && !this.lm.fastReady) await enableFastMode(this.lm, () => this.probeSubgroups());
 	}
 
 	/** True once the device is lost: the session disposes this backend and makes a new one. */
@@ -70,12 +76,8 @@ export class WebGpuGgufBackend implements YuE2Backend {
 					throw new Error(
 						`This GPU gives a compute kernel ${this.gpu.wgMem} bytes of shared (workgroup) memory; the WebGPU engine needs at least ${need}. Try the ONNX engine or another browser or GPU.`
 					);
-				await this.probeSubgroups();
 				this.lm = new Backbone(this.gpu);
 				this.lm.fast = this.fast;
-				await checkFastKernels(this.lm);
-				if (this.gpu.lost)
-					throw new Error(`The GPU device was lost while the engine started (${this.gpu.lost}).`);
 			} catch (e) {
 				// a failed start leaves no device behind (the session drops this backend)
 				if (!this.gpu.destroyed) this.gpu.destroy();
@@ -100,12 +102,15 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		g.device.pushErrorScope('internal');
 		g.device.pushErrorScope('validation');
 		try {
-			b = g.buffer(256 * 2 * 4, 'subgroup probe');
+			b = g.buffer(256 * 3 * 4, 'subgroup probe');
 			g.dispatch(SUBGROUP_PROBE, [b], null, 1, 'subgroup_probe');
-			const o = new Uint32Array(await g.read(b, 0, 256 * 2 * 4));
-			let ok = o[1] >= 4 && o[1] <= 128 && (o[1] & (o[1] - 1)) === 0;
-			for (let i = 0; ok && i < 256; i++) ok = o[2 * i] === i % o[1] && o[2 * i + 1] === o[1];
-			if (ok) size = o[1];
+			const o = new Uint32Array(await g.read(b, 0, 256 * 3 * 4));
+			const n = o[1];
+			let ok = n >= 4 && n <= 128 && (n & (n - 1)) === 0;
+			// lane li % n, one size, and the subgroup's first invocation li - lane: in order
+			for (let i = 0; ok && i < 256; i++)
+				ok = o[3 * i] === i % n && o[3 * i + 1] === n && o[3 * i + 2] === i - (i % n);
+			if (ok) size = n;
 		} catch (e) {
 			console.warn('Subgroup probe failed; fast mode keeps its subgroup-free kernels', e);
 			if (!g.destroyed) g.discard();

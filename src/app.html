@@ -4,6 +4,38 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="text-scale" content="scale" />
+		<script>
+			// <html lang> before the app loads, as src/lib/i18n/locales.ts detectLocale() chooses it:
+			// the language picked in the switch, else the first browser language the UI has, else
+			// English. locales.spec.ts runs this script to keep the two in step.
+			(function () {
+				var known = /^(en|sv|uk)$/;
+				var lang = null;
+				try {
+					lang = localStorage.getItem('yue2.locale');
+				} catch (e) {
+					/* storage blocked */
+				}
+				if (!known.test(lang)) {
+					lang = 'en';
+					var tags =
+						navigator.languages && navigator.languages.length
+							? navigator.languages
+							: [navigator.language];
+					for (var i = 0; i < tags.length; i++) {
+						var primary = String(tags[i] || '')
+							.trim()
+							.toLowerCase()
+							.split(/[-_]/)[0];
+						if (known.test(primary)) {
+							lang = primary;
+							break;
+						}
+					}
+				}
+				document.documentElement.lang = lang;
+			})();
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">

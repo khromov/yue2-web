@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { ENGINES } from '../engines';
+	import { fixed, formatDate, formatNumber, t } from '../i18n/i18n.svelte';
 	import { downloadMp3, mp3Job } from '../mp3/downloads.svelte';
 	import { MODELS, DECODERS } from '../yue2/models';
 	import { app } from './app.svelte';
@@ -30,7 +31,7 @@
 	const parent = $derived(take.parent ? app.takes.find((t) => t.id === take.parent) : undefined);
 	const cover = $derived(coverStyle(take.request.style, take.lmSeed, take.seed));
 	const made = $derived(
-		new Date(take.createdAt).toLocaleString(undefined, {
+		formatDate(take.createdAt, {
 			month: 'short',
 			day: 'numeric',
 			hour: '2-digit',
@@ -70,7 +71,7 @@
 			// not read by yue2.cpp: where this take came from
 			yue2_web: {
 				...take.selection,
-				fast: take.request.fast ?? false,
+				...(take.selection.engine === 'webgpu-gguf' ? { fast: take.request.fast ?? false } : {}),
 				made: new Date(take.createdAt).toISOString()
 			}
 		};
@@ -91,7 +92,7 @@
 
 	<header class="head">
 		<h3 class="title" {title}>{title}</h3>
-		<p class="style">{take.request.style || 'No style line'}</p>
+		<p class="style">{take.request.style || t('take.noStyle')}</p>
 	</header>
 
 	<div class="player">
@@ -104,11 +105,13 @@
 			{ENGINES[take.selection.engine]?.label ?? take.selection.engine} · {take.selection.weights}
 		</span>
 		<span class="chip">{DECODERS[take.selection.decoder]?.label ?? take.selection.decoder}</span>
-		<span class="chip mono" title="Music seed · sound seed">{take.lmSeed} · {take.seed}</span>
-		{#if take.truncated}<span class="chip warn" title="A stage hit its token budget">
-				cut at the limit
+		<span class="chip mono" title={t('take.seeds')}>{take.lmSeed} · {take.seed}</span>
+		{#if take.truncated}<span class="chip warn" title={t('take.truncatedNote')}>
+				{t('take.truncated')}
 			</span>{/if}
-		{#if parent}<span class="chip parent">new take of “{app.titleOf(parent.request)}”</span>{/if}
+		{#if parent}<span class="chip parent">
+				{t('take.newTakeOf', { title: app.titleOf(parent.request) })}
+			</span>{/if}
 	</div>
 
 	<div class="actions">
@@ -124,7 +127,7 @@
 					stroke-linejoin="round"
 				/>
 			</svg>
-			Download WAV
+			{t('take.downloadWav')}
 		</a>
 		<!-- MP3: encoded on the click, in a worker. Its UI strings: this button, mp3Status above and
 		     the error line below -->
@@ -166,7 +169,7 @@
 			class="small"
 			disabled={app.busy}
 			onclick={() => app.generate(take)}
-			title="Same music, new sound seed"
+			title={t('take.newTakeNote')}
 		>
 			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
 				<path
@@ -178,20 +181,20 @@
 					stroke-linejoin="round"
 				/>
 			</svg>
-			New take
+			{t('take.newTake')}
 		</button>
 		<button
 			type="button"
 			class="ghost small"
 			disabled={app.busy}
-			title={app.busy ? 'Wait for the current run to finish' : undefined}
+			title={app.busy ? t('take.waitForRun') : undefined}
 			onclick={() => app.reuse(take)}
 		>
-			Edit &amp; reuse
+			{t('take.reuse')}
 		</button>
-		<button type="button" class="ghost small" onclick={downloadJson}>Replay JSON</button>
+		<button type="button" class="ghost small" onclick={downloadJson}>{t('take.replayJson')}</button>
 		<button type="button" class="ghost small danger delete" onclick={() => app.removeTake(take.id)}>
-			Delete
+			{t('take.delete')}
 		</button>
 		{#if mp3?.state === 'failed'}
 			<p class="mp3-error" role="alert">MP3 export failed{mp3.error ? `: ${mp3.error}` : '.'}</p>
@@ -199,39 +202,55 @@
 	</div>
 
 	<details class="more">
-		<summary class="disclose">Details</summary>
+		<summary class="disclose">{t('take.details')}</summary>
 		<dl class="stats">
-			<dt>Made</dt>
+			<dt>{t('take.made')}</dt>
 			<dd>{made}</dd>
-			<dt>Made in</dt>
-			<dd>{formatDuration(stats.totalSec)} ({stats.realtime.toFixed(1)}× the song's length)</dd>
-			{#if stats.scoreTokS}<dt>Score</dt>
-				<dd>{take.timings.score?.units} tokens at {stats.scoreTokS.toFixed(1)} tok/s</dd>{/if}
-			{#if stats.musicMsPerStep}<dt>Music tokens</dt>
-				<dd>
-					{take.timings.music?.units} tokens, {stats.musicMsPerStep.toFixed(1)} ms/step over {stats.musicStreams}
-					stream{stats.musicStreams > 1 ? 's' : ''}
-				</dd>{/if}
-			{#if stats.prefillTokS}<dt>Prefill</dt>
-				<dd>{stats.prefillTokS.toFixed(0)} tok/s</dd>{/if}
-			{#if stats.soundSecPerEval}<dt>Sound</dt>
-				<dd>
-					{take.timings.sound?.units} evaluations, {formatMs(stats.soundSecPerEval * 1000)} each ({take
-						.request.solver}, {take.request.steps} steps)
-				</dd>{/if}
-			{#if stats.decodeSecPerMin}<dt>Decoder</dt>
-				<dd>{stats.decodeSecPerMin.toFixed(1)} s per minute of audio</dd>{/if}
-			{#if take.selection.engine === 'webgpu-gguf'}<dt>Kernels</dt>
-				<dd>
-					{take.request.fast
-						? 'fast (rounding differs from yue2.cpp)'
-						: 'exact (same as yue2.cpp for the same seeds)'}
-				</dd>{/if}
-			<dt>Guidance</dt>
+			<dt>{t('take.madeIn')}</dt>
 			<dd>
-				{take.request.cfgScale}{take.request.cfgLyrics !== null
-					? ` / lyrics ${take.request.cfgLyrics}`
-					: ''}
+				{t('take.madeInValue', {
+					time: formatDuration(stats.totalSec),
+					factor: fixed(stats.realtime, 1)
+				})}
+			</dd>
+			{#if stats.scoreTokS}<dt>{t('take.score')}</dt>
+				<dd>
+					{t('take.scoreValue', {
+						count: take.timings.score?.units ?? 0,
+						rate: fixed(stats.scoreTokS, 1)
+					})}
+				</dd>{/if}
+			{#if stats.musicMsPerStep}<dt>{t('take.music')}</dt>
+				<dd>
+					{t('take.musicValue', {
+						tokens: t('take.tokens', { count: take.timings.music?.units ?? 0 }),
+						ms: fixed(stats.musicMsPerStep, 1),
+						streams: t('take.streams', { count: stats.musicStreams })
+					})}
+				</dd>{/if}
+			{#if stats.prefillTokS}<dt>{t('take.prefill')}</dt>
+				<dd>{t('take.rate', { rate: fixed(stats.prefillTokS, 0) })}</dd>{/if}
+			{#if stats.soundSecPerEval}<dt>{t('take.sound')}</dt>
+				<dd>
+					{t('take.soundValue', {
+						evaluations: t('take.evaluations', { count: take.timings.sound?.units ?? 0 }),
+						each: formatMs(stats.soundSecPerEval * 1000),
+						solver: take.request.solver,
+						steps: t('take.steps', { count: take.request.steps })
+					})}
+				</dd>{/if}
+			{#if stats.decodeSecPerMin}<dt>{t('take.decoder')}</dt>
+				<dd>{t('take.decoderValue', { seconds: fixed(stats.decodeSecPerMin, 1) })}</dd>{/if}
+			{#if take.selection.engine === 'webgpu-gguf'}<dt>{t('take.kernels')}</dt>
+				<dd>{t(take.request.fast ? 'take.kernelsFast' : 'take.kernelsExact')}</dd>{/if}
+			<dt>{t('take.guidance')}</dt>
+			<dd>
+				{take.request.cfgLyrics !== null
+					? t('take.guidanceLyrics', {
+							cfg: take.request.cfgScale,
+							lyrics: take.request.cfgLyrics
+						})
+					: formatNumber(take.request.cfgScale)}
 			</dd>
 		</dl>
 		{#if take.score}
