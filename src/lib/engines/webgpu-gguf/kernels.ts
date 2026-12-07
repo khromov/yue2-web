@@ -17,6 +17,21 @@ const U = (n: number, f: (i: number) => string, sep = '\n') =>
 	Array.from({ length: n }, (_, i) => f(i)).join(sep);
 const XYZW = 'xyzw';
 
+/**
+ * Generated kernel sources by their arguments: each is built once, and every dispatch passes the
+ * same string object, so the pipeline cache's lookup hashes it once (V8 keeps a string's hash).
+ */
+const sources = new Map<string, string>();
+function cached(key: string, build: () => string): string {
+	let s = sources.get(key);
+	if (s === undefined) {
+		s = build();
+		sources.set(key, s);
+	}
+	return s;
+}
+const shapeKey = (sh: GemmShape) => `${sh.BM},${sh.BN},${sh.TM},${sh.TN},${sh.BK}`;
+
 /** u32 words per row of K elements. */
 export function rowWords(fmt: WFormat, K: number): number {
 	if (fmt === 'q6k') return (K / 256) * 53;
@@ -72,6 +87,9 @@ fn wq(base: u32, g: u32) -> mat4x4<f32> {
 
 /** GGUF block bytes -> engine format. One thread per block (q6k, q8) or per word pair (f16/bf16). */
 export function repackKernel(src: 'q6k' | 'q8' | 'f16' | 'bf16'): string {
+	return cached(`repack ${src}`, () => repackSource(src));
+}
+function repackSource(src: 'q6k' | 'q8' | 'f16' | 'bf16'): string {
 	const head = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> R: array<u32>;
 @group(0) @binding(1) var<storage, read_write> D: array<u32>;
@@ -201,6 +219,19 @@ export function gemvKernel(
 	/** K of the call when X is staged in shared memory (rows * K <= GEMV_XS_MAX), else 0. */
 	xsK = 0
 ): string {
+	return cached(`gemv ${fmt} ${rows} ${subgroups} ${unroll} ${lanes} ${mode} ${xsK}`, () =>
+		gemvSource(fmt, rows, subgroups, unroll, lanes, mode, xsK)
+	);
+}
+function gemvSource(
+	fmt: WFormat,
+	rows: number,
+	subgroups: boolean,
+	unroll: number,
+	lanes: number,
+	mode: GemvMode,
+	xsK: number
+): string {
 	const xs = mode === 'plain' && xsK > 0;
 	const xv = (m: number, g: string, i: number) =>
 		xs
@@ -312,7 +343,9 @@ export function gemmBytes(sh: GemmShape): number {
 
 /**
  * Workgroup memory (bytes) of the kernels that need the most; init() checks the device against
- * them and the engine picks the attention kernel and tiles that fit.
+ * them and the engine picks the attention kernel and tiles that fit. The attention figures are
+ * those of the unswizzled tiles (the swizzled kernels use 31,744 / 22,272 / 26,880 bytes): they
+ * stay the selection thresholds, so every device keeps the kernel (and the bits) it had.
  */
 export const WG_BYTES = {
 	flashF16x64: 32000,
@@ -331,12 +364,18 @@ export function minWorkgroupBytes(f16: boolean): number {
  * per workgroup of 256 threads, each owning TM x TN outputs, K steps of BK. Weights are
  * dequantized into shared memory. Shared tiles are k-contiguous rows of vec4 (padded by one vec4
  * against bank conflicts) and every thread writes whole vectors: a component store into a shared
- * vec4 is a racy read-modify-write on some backends.
+ * vec4 is a racy read-modify-write on some backends. Thread (tx, ty) owns the strided rows
+ * ty + (BM / TM) i and columns tx + (BN / TN) j, so the 16 column threads of a subgroup read 16
+ * different Bs rows of distinct banks (contiguous blocks put them 4 rows apart: 8-way conflicts).
  */
 export function gemmKernel(fmt: WFormat, sh: GemmShape = GEMM_SHAPE): string {
+	return cached(`gemm ${fmt} ${shapeKey(sh)}`, () => gemmSource(fmt, sh));
+}
+function gemmSource(fmt: WFormat, sh: GemmShape): string {
 	const { BM, BN, TM, TN, BK } = sh;
 	const P = BK / 4 + 1; // vec4 per shared row
 	const tnx = BN / TN; // threads along n
+	const tny = BM / TM; // threads along m
 	if ((BM / TM) * tnx !== 256 || TN % 4) throw new Error('bad GEMM shape');
 	const aPer = (BM * BK) / 4 / 256; // vec4 of A per thread
 	const aVecRow = BK / 4;
@@ -387,10 +426,10 @@ ${U(aPer, (r) => `      if (aok${r}) { areg${r} = X[abase${r} + (kn >> 2u)]; }`)
       if (bok) { wreg = wq(bbase, (kn >> 4u) + bg); }
     }
     for (var kk = 0u; kk < ${BK / 4}u; kk++) {
-${U(TN, (j) => `      let b${j} = Bs[(tx * ${TN}u + ${j}u) * ${P}u + kk];`)}
+${U(TN, (j) => `      let b${j} = Bs[(tx + ${tnx * j}u) * ${P}u + kk];`)}
 ${U(
 	TM,
-	(i) => `      { let a = As[(ty * ${TM}u + ${i}u) * ${P}u + kk];
+	(i) => `      { let a = As[(ty + ${tny * i}u) * ${P}u + kk];
 ${U(nb, (q) => `        acc${i}_${q} += vec4<f32>(dot(a, b${4 * q}), dot(a, b${4 * q + 1}), dot(a, b${4 * q + 2}), dot(a, b${4 * q + 3}));`)} }`
 )}
     }
@@ -398,9 +437,9 @@ ${U(nb, (q) => `        acc${i}_${q} += vec4<f32>(dot(a, b${4 * q}), dot(a, b${4
   }
 ${U(
 	TM,
-	(i) => `  { let m = m0 + ty * ${TM}u + ${i}u;
+	(i) => `  { let m = m0 + ty + ${tny * i}u;
     if (m < pr.M) {
-${U(TN, (j) => `      { let n = n0 + tx * ${TN}u + ${j}u; if (n < pr.N) { store(m, n, acc${i}_${j >> 2}.${XYZW[j & 3]}); } }`)}
+${U(TN, (j) => `      { let n = n0 + tx + ${tnx * j}u; if (n < pr.N) { store(m, n, acc${i}_${j >> 2}.${XYZW[j & 3]}); } }`)}
     } }`
 )}
 }`;
@@ -527,6 +566,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
 
 /** Embedding gather: Y[i, :] = dequant(W[ids[i] - row0, :]) for ids inside this part. */
 export function embedKernel(fmt: WFormat): string {
+	return cached(`embed ${fmt}`, () => embedSource(fmt));
+}
+function embedSource(fmt: WFormat): string {
 	return /* wgsl */ `
 struct P { H: u32, rw: u32, row0: u32, rows: u32 }
 @group(0) @binding(0) var<storage, read> W: array<u32>;
@@ -705,6 +747,9 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
  * second head-major source (Kb/Vb, stride bStride). Query position p (0..S-1) sees key j when
  * j <= causal0 + p (causal) or always (causal0 = 0xffffffff).
  * Workgroup: 8 query positions x 2 q heads of one kv head; key tiles of 32.
+ * Shared tiles are XOR-swizzled (vec4 q of row r at r * 32 + (q ^ swizzle(r))) so the score and
+ * P V reads of a subgroup hit distinct banks; the next tile's K and this tile's V are fetched
+ * into registers one phase ahead. Every output keeps the same arithmetic in the same order.
  */
 export const ATTN_FLASH = /* wgsl */ `
 struct P { S: u32, nA: u32, nB: u32, aBase: u32, aStride: u32, bStride: u32, causal0: u32, qoff: u32, yoff: u32, scale: f32, p0: u32, p1: u32 }
@@ -718,9 +763,9 @@ struct P { S: u32, nA: u32, nB: u32, aBase: u32, aStride: u32, bStride: u32, cau
 const BQ = 8u;
 const NR = 16u;
 const BK = 32u;
-var<workgroup> qs: array<vec4<f32>, 512>;   // [16 rows][32 vec4]
-var<workgroup> ks: array<vec4<f32>, 1056>;  // [32 keys][33 vec4] (padded)
-var<workgroup> ps: array<f32, 512>;         // [16 rows][32 keys]
+var<workgroup> qs: array<vec4<f32>, 512>;   // [16 rows][32 vec4], vec4 q of row r at r * 32 + (q ^ (r & 7))
+var<workgroup> ks: array<vec4<f32>, 1024>;  // [32 keys][32 vec4], vec4 q of key j at j * 32 + (q ^ ((j >> 2) & 7))
+var<workgroup> ps: array<f32, 528>;         // [16 rows][32 keys] (padded to 33)
 var<workgroup> rowm: array<f32, 16>;
 var<workgroup> rowl: array<f32, 16>;
 var<workgroup> rowa: array<f32, 16>;
@@ -733,6 +778,15 @@ fn kword(j: u32, h: u32, w: u32, isv: bool) -> u32 {
   let o = (h * pr.bStride + j - pr.nA) * 64u + w;
   if (isv) { return Vb[o]; }
   return Kb[o];
+}
+// the two f16x2 words of vec4 q of key j, or zero past the last key
+fn kwords(j: u32, h: u32, q: u32, isv: bool) -> vec2<u32> {
+  var v = vec2<u32>(0u);
+  if (j < pr.nA + pr.nB) { v = vec2<u32>(kword(j, h, 2u * q, isv), kword(j, h, 2u * q + 1u, isv)); }
+  return v;
+}
+fn f16x4(w: vec2<u32>) -> vec4<f32> {
+  return vec4<f32>(unpack2x16float(w.x), unpack2x16float(w.y));
 }
 @compute @workgroup_size(128)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) t: u32) {
@@ -747,48 +801,48 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
       let qo = (pr.qoff + p) * 512u + (2u * h + (r >> 3u)) * 32u + (e & 31u);
       v = vec4<f32>(Q[4u * qo], Q[4u * qo + 1u], Q[4u * qo + 2u], Q[4u * qo + 3u]);
     }
-    qs[e] = v * pr.scale;
+    qs[e ^ (r & 7u)] = v * pr.scale;
   }
   if (t < 16u) { rowm[t] = -3.0e38; rowl[t] = 0.0; }
   let total = pr.nA + pr.nB;
   var kend = total;
   if (pr.causal0 != 0xffffffffu) { kend = min(total, pr.causal0 + min(p0 + BQ, pr.S)); }
   let sr = t >> 3u;          // score row
-  let sk = (t & 7u) * 4u;    // score keys sk..sk+3
+  let kq = t & 7u;
+  let sk = kq * 4u;          // score keys sk..sk+3
   let orow = t >> 3u;        // output row
-  let od = (t & 7u) * 4u;    // output vec4 columns od..od+3 (dims 16*(t&7) ..)
+  let oc = t & 7u;           // output vec4 columns oc + 8c (dims 4 * oc + 32c ..)
 ${U(4, (c) => `  var o${c} = vec4<f32>(0.0);`)}
   let sp = p0 + (sr & 7u);
   var lim = 0xffffffffu;
   if (pr.causal0 != 0xffffffffu) { lim = pr.causal0 + sp; }
+  // tile loads: thread t moves vec4 lq of keys lj + 4u * i
+  let lj = t >> 5u;
+  let lq = t & 31u;
+${U(8, (i) => `  var kr${i} = kwords(lj + ${4 * i}u, h, lq, false);`)}
   workgroupBarrier();
   for (var kb = 0u; kb < kend; kb += BK) {
-    // K tile -> ks (f32)
-    for (var e = t; e < BK * 32u; e += 128u) {
-      let j = e >> 5u;
-      let w = (e & 31u) * 2u;
-      var v = vec4<f32>(0.0);
-      if (kb + j < total) { v = vec4<f32>(unpack2x16float(kword(kb + j, h, w, false)), unpack2x16float(kword(kb + j, h, w + 1u, false))); }
-      ks[j * 33u + (e & 31u)] = v;
-    }
+${U(8, (i) => `    ks[(lj + ${4 * i}u) * 32u + (lq ^ (((lj + ${4 * i}u) >> 2u) & 7u))] = f16x4(kr${i});`)}
     workgroupBarrier();
+    // this tile's V in flight during the scores
+${U(8, (i) => `    let vr${i} = kwords(kb + lj + ${4 * i}u, h, lq, true);`)}
     var s = vec4<f32>(0.0);
     for (var d = 0u; d < 32u; d++) {
-      let q = qs[sr * 32u + d];
-      s.x += dot(q, ks[(sk + 0u) * 33u + d]);
-      s.y += dot(q, ks[(sk + 1u) * 33u + d]);
-      s.z += dot(q, ks[(sk + 2u) * 33u + d]);
-      s.w += dot(q, ks[(sk + 3u) * 33u + d]);
+      let q = qs[sr * 32u + (d ^ (sr & 7u))];
+      s.x += dot(q, ks[(sk + 0u) * 32u + (d ^ kq)]);
+      s.y += dot(q, ks[(sk + 1u) * 32u + (d ^ kq)]);
+      s.z += dot(q, ks[(sk + 2u) * 32u + (d ^ kq)]);
+      s.w += dot(q, ks[(sk + 3u) * 32u + (d ^ kq)]);
     }
-${U(4, (c) => `    { let j = kb + sk + ${c}u; var v = s.${XYZW[c]}; if (j >= total || j > lim || sp >= pr.S) { v = -3.0e38; } ps[sr * 32u + sk + ${c}u] = v; }`)}
+${U(4, (c) => `    { let j = kb + sk + ${c}u; var v = s.${XYZW[c]}; if (j >= total || j > lim || sp >= pr.S) { v = -3.0e38; } ps[sr * 33u + sk + ${c}u] = v; }`)}
     workgroupBarrier();
     if (t < 16u) {
       var mx = rowm[t];
-      for (var c = 0u; c < 32u; c++) { mx = max(mx, ps[t * 32u + c]); }
+      for (var c = 0u; c < 32u; c++) { mx = max(mx, ps[t * 33u + c]); }
       var l = 0.0;
       for (var c = 0u; c < 32u; c++) {
-        let e = select(exp(ps[t * 32u + c] - mx), 0.0, ps[t * 32u + c] <= -1.0e38);
-        ps[t * 32u + c] = e;
+        let e = select(exp(ps[t * 33u + c] - mx), 0.0, ps[t * 33u + c] <= -1.0e38);
+        ps[t * 33u + c] = e;
         l += e;
       }
       let a = select(exp(rowm[t] - mx), 0.0, rowm[t] <= -1.0e38);
@@ -797,19 +851,18 @@ ${U(4, (c) => `    { let j = kb + sk + ${c}u; var v = s.${XYZW[c]}; if (j >= tot
       rowm[t] = mx;
     }
     // V tile -> ks
-    for (var e = t; e < BK * 32u; e += 128u) {
-      let j = e >> 5u;
-      let w = (e & 31u) * 2u;
-      var v = vec4<f32>(0.0);
-      if (kb + j < total) { v = vec4<f32>(unpack2x16float(kword(kb + j, h, w, true)), unpack2x16float(kword(kb + j, h, w + 1u, true))); }
-      ks[j * 33u + (e & 31u)] = v;
-    }
+${U(8, (i) => `    ks[(lj + ${4 * i}u) * 32u + (lq ^ (((lj + ${4 * i}u) >> 2u) & 7u))] = f16x4(vr${i});`)}
     workgroupBarrier();
+    // the next tile's K in flight during P V
+    if (kb + BK < kend) {
+${U(8, (i) => `      kr${i} = kwords(kb + BK + lj + ${4 * i}u, h, lq, false);`)}
+    }
     let a = rowa[orow];
 ${U(4, (c) => `    o${c} *= a;`)}
     for (var j = 0u; j < BK; j++) {
-      let pj = ps[orow * 32u + j];
-${U(4, (c) => `      o${c} += pj * ks[j * 33u + od + ${c}u];`)}
+      let pj = ps[orow * 33u + j];
+      let sz = (j >> 2u) & 7u;
+${U(4, (c) => `      o${c} += pj * ks[j * 32u + ${8 * c}u + (oc ^ sz)];`)}
     }
     workgroupBarrier();
   }
@@ -817,8 +870,8 @@ ${U(4, (c) => `      o${c} += pj * ks[j * 33u + od + ${c}u];`)}
   if (p < pr.S) {
     let l = rowl[orow];
     let inv = select(1.0 / l, 0.0, l == 0.0);
-    let yo = (pr.yoff + p) * 2048u + (2u * h + (orow >> 3u)) * 128u + od * 4u;
-${U(4, (c) => `    { let v = o${c} * inv; Y[yo + ${4 * c}u] = v.x; Y[yo + ${4 * c + 1}u] = v.y; Y[yo + ${4 * c + 2}u] = v.z; Y[yo + ${4 * c + 3}u] = v.w; }`)}
+    let yo = (pr.yoff + p) * 2048u + (2u * h + (orow >> 3u)) * 128u + oc * 4u;
+${U(4, (c) => `    { let v = o${c} * inv; Y[yo + ${32 * c}u] = v.x; Y[yo + ${32 * c + 1}u] = v.y; Y[yo + ${32 * c + 2}u] = v.z; Y[yo + ${32 * c + 3}u] = v.w; }`)}
   }
 }`;
 
@@ -828,9 +881,13 @@ ${U(4, (c) => `    { let v = o${c} * inv; Y[yo + ${4 * c}u] = v.x; Y[yo + ${4 * 
  * ATTN_FLASH_F16. P is kept in f16 as [key][row pair] so P V reads two rows per load; the
  * softmax normaliser sums those same rounded weights, so numerator and denominator agree even
  * where a GPU flushes f16 subnormals to zero.
- * Shared memory: Q 16 KiB + K/V 8.25 KiB + P 4 KiB + stats 3 KiB = 32,000 bytes.
- * Scores: each thread 2 rows x 4 keys; P V: each thread 4 rows x 8 dims.
+ * Shared memory: Q 16 KiB + K/V 8 KiB + P 4 KiB + stats 3 KiB = 31,744 bytes.
+ * Scores: each thread 2 rows x 4 keys; P V: each thread 4 rows x the vec4 columns dg, dg + 16.
  * Row r -> position p0 + (r & 31), q head 2h + (r >> 5).
+ * Q and K/V tiles are XOR-swizzled (vec4 q of Q row r at r * 32 + (q ^ (r & 15)), of key j at
+ * j * 32 + (q ^ ((j >> 2) & 7))) so a subgroup's score and P V reads hit distinct banks, and the
+ * next tile's K and this tile's V are fetched into registers one phase ahead. Every output keeps
+ * the same arithmetic in the same order.
  */
 export const ATTN_FLASH_F16_64 = /* wgsl */ `
 enable f16;
@@ -842,17 +899,17 @@ struct P { S: u32, nA: u32, nB: u32, aBase: u32, aStride: u32, bStride: u32, cau
 @group(0) @binding(4) var<storage, read> Vb: array<vec2<u32>>;
 @group(0) @binding(5) var<storage, read_write> Y: array<vec4<f32>>;
 @group(0) @binding(6) var<uniform> pr: P;
-const PAD = 33u;
-var<workgroup> Qs: array<vec4<f16>, 2048>;   // [64 rows][32]
-var<workgroup> Ks: array<vec4<f16>, 1056>;   // [32 keys][33], K then V
-var<workgroup> Ps: array<vec2<f16>, 1024>;   // [32 keys][32 row pairs]
+var<workgroup> Qs: array<vec4<f16>, 2048>;   // [64 rows][32], swizzled
+var<workgroup> Ks: array<vec4<f16>, 1024>;   // [32 keys][32], K then V, swizzled
+var<workgroup> Ps: array<vec2<f16>, 1024>;   // [32 keys][32 row pairs], pair q of key j at j * 32 + (q ^ (4 * ((j >> 2) & 7)))
 var<workgroup> part: array<f32, 512>;        // [64 rows][8] partial max / sum
 var<workgroup> rowm: array<f32, 64>;
 var<workgroup> rowl: array<f32, 64>;
 var<workgroup> rowa: array<f32, 64>;
 var<workgroup> mnew: array<f32, 64>;
 fn kv(j: u32, h: u32, q: u32, isv: bool) -> vec4<f16> {
-  var w: vec2<u32>;
+  var w = vec2<u32>(0u);
+  if (j >= pr.nA + pr.nB) { return vec4<f16>(0.0); }
   if (j < pr.nA) {
     let o = (pr.aBase + h * pr.aStride + j) * 32u + q;
     if (isv) { w = Vc[o]; } else { w = Kc[o]; }
@@ -871,7 +928,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
     let p = p0 + (r & 31u);
     var v = vec4<f32>(0.0);
     if (p < pr.S) { v = Q[(pr.qoff + p) * 512u + (2u * h + (r >> 5u)) * 32u + (e & 31u)] * pr.scale; }
-    Qs[e] = vec4<f16>(v);
+    Qs[e ^ (r & 15u)] = vec4<f16>(v);
   }
   if (t < 64u) { rowm[t] = -3.0e38; rowl[t] = 0.0; }
   let total = pr.nA + pr.nB;
@@ -889,20 +946,21 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   let rg = t >> 4u;
   let dg = t & 15u;
 ${U(4, (i) => `  var o${i}a = vec4<f32>(0.0);\n  var o${i}b = vec4<f32>(0.0);`)}
+  // tile loads: thread t moves vec4 lq of keys lj + 8u * i
+  let lj = t >> 5u;
+  let lq = t & 31u;
+${U(4, (i) => `  var kr${i} = kv(lj + ${8 * i}u, h, lq, false);`)}
   workgroupBarrier();
   for (var kb = 0u; kb < kend; kb += 32u) {
-    for (var e = t; e < 1024u; e += 256u) {
-      let j = e >> 5u;
-      var v = vec4<f16>(0.0);
-      if (kb + j < total) { v = kv(kb + j, h, e & 31u, false); }
-      Ks[j * PAD + (e & 31u)] = v;
-    }
+${U(4, (i) => `    Ks[(lj + ${8 * i}u) * 32u + (lq ^ (((lj + ${8 * i}u) >> 2u) & 7u))] = kr${i};`)}
     workgroupBarrier();
+    // this tile's V in flight during the scores
+${U(4, (i) => `    let vr${i} = kv(kb + lj + ${8 * i}u, h, lq, true);`)}
 ${U(2, (i) => U(4, (j) => `    var s${i}${j} = 0.0;`))}
     for (var d = 0u; d < 32u; d++) {
-      let qa = vec4<f32>(Qs[ra * 32u + d]);
-      let qb = vec4<f32>(Qs[rb * 32u + d]);
-${U(4, (j) => `      { let k = vec4<f32>(Ks[(4u * kq + ${j}u) * PAD + d]); s0${j} += dot(qa, k); s1${j} += dot(qb, k); }`)}
+      let qa = vec4<f32>(Qs[ra * 32u + (d ^ (ra & 15u))]);
+      let qb = vec4<f32>(Qs[rb * 32u + (d ^ (rb & 15u))]);
+${U(4, (j) => `      { let k = vec4<f32>(Ks[(4u * kq + ${j}u) * 32u + (d ^ kq)]); s0${j} += dot(qa, k); s1${j} += dot(qb, k); }`)}
     }
     var ma = -3.0e38;
     var mb = -3.0e38;
@@ -927,18 +985,13 @@ ${U(
 	(j) => `    { let ea = select(exp(s0${j} - na), 0.0, s0${j} <= -1.0e38);
       let eb = select(exp(s1${j} - nb), 0.0, s1${j} <= -1.0e38);
       let pp = vec2<f16>(f16(ea), f16(eb));
-      Ps[(4u * kq + ${j}u) * 32u + rp] = pp; la += f32(pp.x); lb += f32(pp.y); }`
+      Ps[(4u * kq + ${j}u) * 32u + (rp ^ (4u * kq))] = pp; la += f32(pp.x); lb += f32(pp.y); }`
 )}
     part[ra * 8u + kq] = la;
     part[rb * 8u + kq] = lb;
     if (kq == 0u) { mnew[ra] = na; mnew[rb] = nb; }
     workgroupBarrier();
-    for (var e = t; e < 1024u; e += 256u) {
-      let j = e >> 5u;
-      var v = vec4<f16>(0.0);
-      if (kb + j < total) { v = kv(kb + j, h, e & 31u, true); }
-      Ks[j * PAD + (e & 31u)] = v;
-    }
+${U(4, (i) => `    Ks[(lj + ${8 * i}u) * 32u + (lq ^ (((lj + ${8 * i}u) >> 2u) & 7u))] = vr${i};`)}
     if (t < 64u) {
       var sum = 0.0;
       for (var c = 0u; c < 8u; c++) { sum += part[t * 8u + c]; }
@@ -948,12 +1001,17 @@ ${U(
       rowm[t] = mnew[t];
     }
     workgroupBarrier();
+    // the next tile's K in flight during P V
+    if (kb + 32u < kend) {
+${U(4, (i) => `      kr${i} = kv(kb + 32u + lj + ${8 * i}u, h, lq, false);`)}
+    }
 ${U(4, (i) => `    { let a = rowa[4u * rg + ${i}u]; o${i}a *= a; o${i}b *= a; }`)}
     for (var j = 0u; j < 32u; j++) {
-      let va = vec4<f32>(Ks[j * PAD + 2u * dg]);
-      let vb = vec4<f32>(Ks[j * PAD + 2u * dg + 1u]);
-      let p01 = vec2<f32>(Ps[j * 32u + 2u * rg]);
-      let p23 = vec2<f32>(Ps[j * 32u + 2u * rg + 1u]);
+      let sz = (j >> 2u) & 7u;
+      let va = vec4<f32>(Ks[j * 32u + (dg ^ sz)]);
+      let vb = vec4<f32>(Ks[j * 32u + 16u + (dg ^ sz)]);
+      let p01 = vec2<f32>(Ps[j * 32u + ((2u * rg) ^ (4u * sz))]);
+      let p23 = vec2<f32>(Ps[j * 32u + ((2u * rg + 1u) ^ (4u * sz))]);
       o0a += p01.x * va; o0b += p01.x * vb;
       o1a += p01.y * va; o1b += p01.y * vb;
       o2a += p23.x * va; o2b += p23.x * vb;
@@ -968,9 +1026,9 @@ ${U(
     if (p < pr.S) {
       let l = rowl[r];
       let inv = select(1.0 / l, 0.0, l == 0.0);
-      let yo = (pr.yoff + p) * 512u + (2u * h + (r >> 5u)) * 32u + 2u * dg;
+      let yo = (pr.yoff + p) * 512u + (2u * h + (r >> 5u)) * 32u + dg;
       Y[yo] = o${i}a * inv;
-      Y[yo + 1u] = o${i}b * inv;
+      Y[yo + 16u] = o${i}b * inv;
     } }`
 )}
 }`;
@@ -980,7 +1038,11 @@ ${U(
  * Workgroup of 128 threads: 32 query rows (16 positions x the 2 q heads of kv head h), key tiles
  * of 32. Q (pre-scaled), K and V tiles live in shared memory as f16 (K/V are f16 in the cache
  * already); scores and outputs accumulate in f32. Scores: each thread 2 rows x 4 keys; P V: each
- * thread 4 rows x 8 dims. Row r -> position p0 + (r & 15), q head 2h + (r >> 4).
+ * thread 4 rows x the vec4 columns dg, dg + 16. Row r -> position p0 + (r & 15), q head
+ * 2h + (r >> 4). The K/V tile is XOR-swizzled (vec4 q of key j at j * 32 + (q ^ ((j >> 2) & 7)))
+ * so a subgroup's score and P V reads hit distinct banks, and the next tile's K and this tile's V
+ * are fetched into registers one phase ahead. Every output keeps the same arithmetic in the same
+ * order.
  */
 export const ATTN_FLASH_F16 = /* wgsl */ `
 enable f16;
@@ -994,15 +1056,16 @@ struct P { S: u32, nA: u32, nB: u32, aBase: u32, aStride: u32, bStride: u32, cau
 @group(0) @binding(6) var<uniform> pr: P;
 const PAD = 33u;
 var<workgroup> Qs: array<vec4<f16>, 1056>;   // [32 rows][33]
-var<workgroup> Ks: array<vec4<f16>, 1056>;   // [32 keys][33], K then V
-var<workgroup> Ps: array<f32, 1024>;         // [32 rows][32 keys]
+var<workgroup> Ks: array<vec4<f16>, 1024>;   // [32 keys][32], K then V, swizzled
+var<workgroup> Ps: array<f32, 1024>;         // [32 rows][32 keys], key k of row r at r * 32 + (k ^ ((r >> 1) & 3))
 var<workgroup> part: array<f32, 256>;        // [32 rows][8] partial max / sum
 var<workgroup> rowm: array<f32, 32>;
 var<workgroup> rowl: array<f32, 32>;
 var<workgroup> rowa: array<f32, 32>;
 var<workgroup> mnew: array<f32, 32>;
 fn kv(j: u32, h: u32, q: u32, isv: bool) -> vec4<f16> {
-  var w: vec2<u32>;
+  var w = vec2<u32>(0u);
+  if (j >= pr.nA + pr.nB) { return vec4<f16>(0.0); }
   if (j < pr.nA) {
     let o = (pr.aBase + h * pr.aStride + j) * 32u + q;
     if (isv) { w = Vc[o]; } else { w = Kc[o]; }
@@ -1037,24 +1100,25 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) 
   var lima = 0xffffffffu;
   var limb = 0xffffffffu;
   if (pr.causal0 != 0xffffffffu) { lima = pr.causal0 + pa; limb = pr.causal0 + pb; }
-  // output mapping: rows 4*rg .. 4*rg+3, dims 8*dg .. 8*dg+7
+  // output mapping: rows 4*rg .. 4*rg+3, vec4 columns dg and dg + 16
   let rg = t >> 4u;
   let dg = t & 15u;
 ${U(4, (i) => `  var o${i}a = vec4<f32>(0.0);\n  var o${i}b = vec4<f32>(0.0);`)}
+  // tile loads: thread t moves vec4 lq of keys lj + 4u * i
+  let lj = t >> 5u;
+  let lq = t & 31u;
+${U(8, (i) => `  var kr${i} = kv(lj + ${4 * i}u, h, lq, false);`)}
   workgroupBarrier();
   for (var kb = 0u; kb < kend; kb += 32u) {
-    for (var e = t; e < 1024u; e += 128u) {
-      let j = e >> 5u;
-      var v = vec4<f16>(0.0);
-      if (kb + j < total) { v = kv(kb + j, h, e & 31u, false); }
-      Ks[j * PAD + (e & 31u)] = v;
-    }
+${U(8, (i) => `    Ks[(lj + ${4 * i}u) * 32u + (lq ^ (((lj + ${4 * i}u) >> 2u) & 7u))] = kr${i};`)}
     workgroupBarrier();
+    // this tile's V in flight during the scores
+${U(8, (i) => `    let vr${i} = kv(kb + lj + ${4 * i}u, h, lq, true);`)}
 ${U(2, (i) => U(4, (j) => `    var s${i}${j} = 0.0;`))}
     for (var d = 0u; d < 32u; d++) {
       let qa = vec4<f32>(Qs[ra * PAD + d]);
       let qb = vec4<f32>(Qs[rb * PAD + d]);
-${U(4, (j) => `      { let k = vec4<f32>(Ks[(4u * kq + ${j}u) * PAD + d]); s0${j} += dot(qa, k); s1${j} += dot(qb, k); }`)}
+${U(4, (j) => `      { let k = vec4<f32>(Ks[(4u * kq + ${j}u) * 32u + (d ^ kq)]); s0${j} += dot(qa, k); s1${j} += dot(qb, k); }`)}
     }
     // mask, partial maxima
     var ma = -3.0e38;
@@ -1079,18 +1143,13 @@ ${U(
 	4,
 	(j) => `    { let ea = select(exp(s0${j} - na), 0.0, s0${j} <= -1.0e38);
       let eb = select(exp(s1${j} - nb), 0.0, s1${j} <= -1.0e38);
-      Ps[ra * 32u + 4u * kq + ${j}u] = ea; Ps[rb * 32u + 4u * kq + ${j}u] = eb; la += ea; lb += eb; }`
+      Ps[ra * 32u + ((4u * kq + ${j}u) ^ (rp & 3u))] = ea; Ps[rb * 32u + ((4u * kq + ${j}u) ^ (rp & 3u))] = eb; la += ea; lb += eb; }`
 )}
     part[ra * 8u + kq] = la;
     part[rb * 8u + kq] = lb;
     if (kq == 0u) { mnew[ra] = na; mnew[rb] = nb; }
     workgroupBarrier();
-    for (var e = t; e < 1024u; e += 128u) {
-      let j = e >> 5u;
-      var v = vec4<f16>(0.0);
-      if (kb + j < total) { v = kv(kb + j, h, e & 31u, true); }
-      Ks[j * PAD + (e & 31u)] = v;
-    }
+${U(8, (i) => `    Ks[(lj + ${4 * i}u) * 32u + (lq ^ (((lj + ${4 * i}u) >> 2u) & 7u))] = vr${i};`)}
     if (t < 32u) {
       var sum = 0.0;
       for (var c = 0u; c < 8u; c++) { sum += part[t * 8u + c]; }
@@ -1100,11 +1159,16 @@ ${U(
       rowm[t] = mnew[t];
     }
     workgroupBarrier();
+    // the next tile's K in flight during P V
+    if (kb + 32u < kend) {
+${U(8, (i) => `      kr${i} = kv(kb + 32u + lj + ${4 * i}u, h, lq, false);`)}
+    }
 ${U(4, (i) => `    { let a = rowa[4u * rg + ${i}u]; o${i}a *= a; o${i}b *= a; }`)}
     for (var j = 0u; j < 32u; j++) {
-      let va = vec4<f32>(Ks[j * PAD + 2u * dg]);
-      let vb = vec4<f32>(Ks[j * PAD + 2u * dg + 1u]);
-${U(4, (i) => `      { let pj = Ps[(4u * rg + ${i}u) * 32u + j]; o${i}a += pj * va; o${i}b += pj * vb; }`)}
+      let sz = (j >> 2u) & 7u;
+      let va = vec4<f32>(Ks[j * 32u + (dg ^ sz)]);
+      let vb = vec4<f32>(Ks[j * 32u + 16u + (dg ^ sz)]);
+${U(4, (i) => `      { let pj = Ps[(4u * rg + ${i}u) * 32u + (j ^ ((2u * rg + ${i >> 1}u) & 3u))]; o${i}a += pj * va; o${i}b += pj * vb; }`)}
     }
     workgroupBarrier();
   }
@@ -1115,9 +1179,9 @@ ${U(
     if (p < pr.S) {
       let l = rowl[r];
       let inv = select(1.0 / l, 0.0, l == 0.0);
-      let yo = (pr.yoff + p) * 512u + (2u * h + (r >> 4u)) * 32u + 2u * dg;
+      let yo = (pr.yoff + p) * 512u + (2u * h + (r >> 4u)) * 32u + dg;
       Y[yo] = o${i}a * inv;
-      Y[yo + 1u] = o${i}b * inv;
+      Y[yo + 16u] = o${i}b * inv;
     } }`
 )}
 }`;
@@ -1128,22 +1192,28 @@ ${U(
  * Convolution as an implicit GEMM over time-major activations X [Tin, C] (f32), with an optional
  * snake on the input and bias / accumulation on the output:
  *   Y[(o*oa + ob), n] (+)= bias[n] + sum_{j < taps} sum_c snake(X[o*ia + ib + j*ic, c]) * W[n, j, c]
- * Inputs outside [0, Tin) read as zero. Tiles 64 (outputs) x 64 (channels out) x 32.
+ * Inputs outside [0, Tin) read as zero. Tiles BM (outputs) x 64 (channels out) x 32, with the
+ * strided thread ownership of gemmKernel.
  */
 export const CONV_SHAPE: GemmShape = GEMM_SHAPE;
 export const CONV_SMALL: GemmShape = GEMM_SMALL;
-export function convKernel(sh: GemmShape = CONV_SHAPE): string {
+/** `xrw`: X bound read_write, for an input and an output that are two ranges of one buffer. */
+export function convKernel(sh: GemmShape = CONV_SHAPE, xrw = false): string {
+	return cached(`conv ${shapeKey(sh)} ${xrw}`, () => convSource(sh, xrw));
+}
+function convSource(sh: GemmShape, xrw: boolean): string {
 	const { BM, BN, TM, TN, BK } = sh;
 	if (TN !== 4 || (BM / TM) * (BN / TN) !== 256) throw new Error('bad conv shape');
 	const P = BK / 4 + 1;
 	const tnx = BN / TN;
+	const tny = BM / TM;
 	const aPer = (BM * BK) / 4 / 256;
 	const bPer = (BN * BK) / 4 / 256;
 	const vrow = BK / 4;
 	return /* wgsl */ `
 struct P { M: u32, N: u32, C: u32, taps: u32, Tin: u32, ia: i32, ib: i32, ic: i32, oa: u32, ob: u32, ldy: u32, flags: u32 }
 @group(0) @binding(0) var<storage, read> W: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read> X: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, ${xrw ? 'read_write' : 'read'}> X: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> Y: array<f32>;
 @group(0) @binding(3) var<storage, read> Bias: array<f32>;
 @group(0) @binding(4) var<storage, read> SA: array<vec4<f32>>;
@@ -1207,18 +1277,95 @@ ${U(aPer, (r) => `      areg${r} = aload(m0 + arow${r}, j, c0, acol${r});`)}
 ${U(bPer, (r) => `      breg${r} = bload(n0 + brow${r}, j, c0, bcol${r});`)}
     }
     for (var kk = 0u; kk < ${BK / 4}u; kk++) {
-${U(TN, (j) => `      let b${j} = Bs[(tx * ${TN}u + ${j}u) * ${P}u + kk];`)}
-${U(TM, (i) => `      { let a = As[(ty * ${TM}u + ${i}u) * ${P}u + kk]; acc${i} += vec4<f32>(dot(a, b0), dot(a, b1), dot(a, b2), dot(a, b3)); }`)}
+${U(TN, (j) => `      let b${j} = Bs[(tx + ${tnx * j}u) * ${P}u + kk];`)}
+${U(TM, (i) => `      { let a = As[(ty + ${tny * i}u) * ${P}u + kk]; acc${i} += vec4<f32>(dot(a, b0), dot(a, b1), dot(a, b2), dot(a, b3)); }`)}
     }
     workgroupBarrier();
   }
 ${U(
 	TM,
-	(i) => `  { let m = m0 + ty * ${TM}u + ${i}u;
+	(i) => `  { let m = m0 + ty + ${tny * i}u;
     if (m < pr.M) {
       let row = (m * pr.oa + pr.ob) * pr.ldy;
-${U(TN, (j) => `      { let n = n0 + tx * ${TN}u + ${j}u; if (n < pr.N) { cstore(row + n, n, acc${i}.${XYZW[j]}); } }`)}
+${U(TN, (j) => `      { let n = n0 + tx + ${tnx * j}u; if (n < pr.N) { cstore(row + n, n, acc${i}.${XYZW[j]}); } }`)}
     } }`
 )}
 }`;
 }
+
+/**
+ * Snake over time-major activations [T, C] (vec4 i of the buffer has channel group i % C4), the
+ * expression the conv kernels' aload() applies: x + ib * sin(a * x)^2. Applied once per element
+ * ahead of a conv instead of in every tap and every output-column tile that reads it.
+ * In place (X read_write) or from X into Y.
+ */
+export function snakeKernel(inPlace: boolean): string {
+	return cached(
+		`snake ${inPlace}`,
+		() => /* wgsl */ `
+struct P { n4: u32, C4: u32, p0: u32, p1: u32 }
+${
+	inPlace
+		? `@group(0) @binding(0) var<storage, read_write> X: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read> SA: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> SB: array<vec4<f32>>;
+@group(0) @binding(3) var<uniform> pr: P;`
+		: `@group(0) @binding(0) var<storage, read> X: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> Y: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> SA: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> SB: array<vec4<f32>>;
+@group(0) @binding(4) var<uniform> pr: P;`
+}
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let i = g.y * nw.x * 256u + g.x;
+  if (i >= pr.n4) { return; }
+  let so = i % pr.C4;
+  var a = X[i];
+  let s = sin(SA[so] * a);
+  a = a + SB[so] * s * s;
+  ${inPlace ? 'X' : 'Y'}[i] = a;
+}`
+	);
+}
+
+/**
+ * The decoder's last convolution (C -> 2 channels, the input already through its snake): one
+ * output frame (both channels) per thread instead of a 64-column GEMM tile that is 97% padding.
+ * Same uniform and accumulation as convKernel: taps in order, channels in vec4 groups in order,
+ * inputs outside [0, Tin) as zero vectors, then the bias, then the accumulation into Y.
+ */
+export const CONV_OUT2 = /* wgsl */ `
+struct P { M: u32, N: u32, C: u32, taps: u32, Tin: u32, ia: i32, ib: i32, ic: i32, oa: u32, ob: u32, ldy: u32, flags: u32 }
+@group(0) @binding(0) var<storage, read> W: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read> X: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> Y: array<f32>;
+@group(0) @binding(3) var<storage, read> Bias: array<f32>;
+@group(0) @binding(4) var<uniform> pr: P;
+fn cstore(i: u32, n: u32, v: f32) {
+  var r = v;
+  if ((pr.flags & 1u) != 0u) { r += Bias[n]; }
+  if ((pr.flags & 2u) != 0u) { r += Y[i]; }
+  Y[i] = r;
+}
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let m = g.y * nw.x * 256u + g.x;
+  if (m >= pr.M) { return; }
+  let C4 = pr.C >> 2u;
+  var acc = vec4<f32>(0.0);
+  for (var j = 0u; j < pr.taps; j++) {
+    let ti = i32(m) * pr.ia + pr.ib + i32(j) * pr.ic;
+    let inside = ti >= 0 && u32(ti) < pr.Tin;
+    for (var q = 0u; q < C4; q++) {
+      var a = vec4<f32>(0.0);
+      if (inside) { a = X[u32(ti) * C4 + q]; }
+      let b0 = W[j * C4 + q];
+      let b1 = W[(pr.taps + j) * C4 + q];
+      acc += vec4<f32>(dot(a, b0), dot(a, b1), 0.0, 0.0);
+    }
+  }
+  let row = (m * pr.oa + pr.ob) * pr.ldy;
+  cstore(row, 0u, acc.x);
+  cstore(row + 1u, 1u, acc.y);
+}`;

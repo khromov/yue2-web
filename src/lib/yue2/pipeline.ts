@@ -269,7 +269,8 @@ async function runStage(
 	const cond = logits.subarray(0, rows);
 	const uncond = N >= 2 ? logits.subarray(rows, 2 * rows) : null;
 	const styled = N >= 3 ? logits.subarray(2 * rows, 3 * rows) : null;
-	const mixed = new Float32Array(rows);
+	// one stream samples its logits in place (mixGuidance would only copy them)
+	const mixed = uncond ? new Float32Array(rows) : cond;
 	const sets = Int32Array.from({ length: N }, (_, i) => i);
 	const batch = new Int32Array(N);
 	const tokens: number[] = [];
@@ -281,7 +282,7 @@ async function runStage(
 		signal?.throwIfAborted();
 		let token = end;
 		if (owed < 0) {
-			mixGuidance(mixed, cond, uncond, styled, cfgScale, cfgLyrics);
+			if (uncond) mixGuidance(mixed, cond, uncond, styled, cfgScale, cfgLyrics);
 			token = draw(distribution(mixed, s, tokens, step, phase), seed, step);
 			if (token === end) {
 				truncated = false;

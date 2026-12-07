@@ -1,7 +1,8 @@
 // Thin WebGPU runtime for the engine: device acquisition with the adapter's largest limits,
 // buffer accounting (current and peak bytes), a pipeline cache keyed by WGSL source, and a
 // recorder that batches dispatches into one command buffer per forward pass with all uniform
-// parameters packed into a single buffer.
+// parameters packed into a single buffer (pooled: reused once its submit completed), and one
+// persistent map-read buffer for readbacks.
 
 export interface GpuInfo {
 	adapter: string;
@@ -40,6 +41,8 @@ export class Gpu {
 	destroyed = false;
 	info!: GpuInfo;
 	private pipelines = new Map<string, GPUComputePipeline>();
+	/** Bind-group layout of each pipeline, fetched once (getBindGroupLayout makes a new object). */
+	private layouts = new WeakMap<GPUComputePipeline, GPUBindGroupLayout>();
 	private live = new Map<GPUBuffer, number>();
 	/** Creation serial of each live buffer (see mark / freeSince). */
 	private serial = new Map<GPUBuffer, number>();
@@ -181,6 +184,10 @@ export class Gpu {
 		this.encoder = null;
 		for (const b of this.transient) b.destroy();
 		this.transient = [];
+		// never submitted: no GPU work reads them
+		const u = this.uniformsOpen;
+		this.uniformsOpen = [];
+		this.returnUniforms(u);
 		this.pendingReads = [];
 		this.qlabels = [];
 		this.qn = 0;
@@ -202,6 +209,15 @@ export class Gpu {
 			this.pipelines.set(code, p);
 		}
 		return p;
+	}
+
+	private layout(p: GPUComputePipeline): GPUBindGroupLayout {
+		let l = this.layouts.get(p);
+		if (!l) {
+			l = p.getBindGroupLayout(0);
+			this.layouts.set(p, l);
+		}
+		return l;
 	}
 
 	/** Compile pipelines ahead of use (createComputePipelineAsync) so the first forward does not stall. */
@@ -269,22 +285,21 @@ export class Gpu {
 		for (const d of list) if (d.params) need += stride;
 		let ubuf: GPUBuffer | null = null;
 		if (need) {
-			// a fresh buffer per flush: earlier flushes of this submit still read theirs
-			ubuf = this.device.createBuffer({
-				size: need,
-				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-				mappedAtCreation: true,
-				label: 'uniforms'
-			});
-			const dst = new Uint8Array(ubuf.getMappedRange());
+			// a buffer of its own per flush (earlier flushes of this submit still read theirs),
+			// taken from the pool of buffers whose submits completed
+			ubuf = this.takeUniforms(need);
+			if (this.ustage.byteLength < need) this.ustage = new Uint8Array(need);
+			const dst = this.ustage;
 			let o = 0;
 			for (const d of list) {
 				if (!d.params) continue;
-				dst.set(new Uint8Array(d.params).subarray(0, stride), o);
+				const n = Math.min(stride, d.params.byteLength);
+				dst.set(new Uint8Array(d.params, 0, n), o);
+				dst.fill(0, o + n, o + stride);
 				o += stride;
 			}
-			ubuf.unmap();
-			this.transient.push(ubuf);
+			this.device.queue.writeBuffer(ubuf, 0, dst, 0, need);
+			this.uniformsOpen.push(ubuf);
 		}
 		const enc = this.enc();
 		const profiling = !!this.profile && !!this.querySet;
@@ -302,10 +317,7 @@ export class Gpu {
 				});
 				uo += stride;
 			}
-			const bg = this.device.createBindGroup({
-				layout: d.pipeline.getBindGroupLayout(0),
-				entries
-			});
+			const bg = this.device.createBindGroup({ layout: this.layout(d.pipeline), entries });
 			if (profiling) {
 				pass = enc.beginComputePass({
 					timestampWrites: {
@@ -326,6 +338,33 @@ export class Gpu {
 			}
 		}
 		if (!profiling) pass!.end();
+	}
+
+	/** Uniform buffers free for reuse: every submit that read them has completed. */
+	private uniformPool: GPUBuffer[] = [];
+	/** Uniform buffers of dispatches recorded but not submitted yet. */
+	private uniformsOpen: GPUBuffer[] = [];
+	private ustage = new Uint8Array(0);
+
+	/** A pooled uniform buffer of at least `bytes` (sizes are powers of two from 4 KiB). */
+	private takeUniforms(bytes: number): GPUBuffer {
+		const i = this.uniformPool.findIndex((b) => b.size >= bytes);
+		if (i >= 0) return this.uniformPool.splice(i, 1)[0];
+		let size = 4096;
+		while (size < bytes) size *= 2;
+		return this.device.createBuffer({
+			size,
+			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+			label: 'uniforms'
+		});
+	}
+
+	/** Back to the pool (at most 32 kept; the smallest go first). */
+	private returnUniforms(bufs: GPUBuffer[]) {
+		if (this.destroyed) return;
+		this.uniformPool.push(...bufs);
+		this.uniformPool.sort((a, b) => a.size - b.size);
+		while (this.uniformPool.length > 32) this.uniformPool.shift()!.destroy();
 	}
 
 	private transient: GPUBuffer[] = [];
@@ -385,6 +424,14 @@ export class Gpu {
 			this.transient = [];
 			void this.device.queue.onSubmittedWorkDone().then(() => t.forEach((b) => b.destroy()));
 		}
+		if (this.uniformsOpen.length) {
+			const u = this.uniformsOpen;
+			this.uniformsOpen = [];
+			void this.device.queue.onSubmittedWorkDone().then(
+				() => this.returnUniforms(u),
+				() => {}
+			);
+		}
 		if (this.pendingReads.length) {
 			const r = this.pendingReads;
 			this.pendingReads = [];
@@ -401,22 +448,46 @@ export class Gpu {
 	/** Submit and read back `size` bytes of `src` at `offset`. */
 	async read(src: GPUBuffer, offset: number, size: number): Promise<ArrayBuffer> {
 		this.alive();
-		const rd = this.device.createBuffer({
-			size: Math.ceil(size / 4) * 4,
-			usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
-		});
+		const n = Math.ceil(size / 4) * 4;
+		// one persistent map-read buffer (grown when needed); a read that overlaps another one
+		// in flight takes a buffer of its own
+		const temp = this.readBusy;
+		let rd: GPUBuffer;
+		if (temp) rd = this.mapReadBuffer(n);
+		else {
+			if (!this.readBuf || this.readBuf.size < n) {
+				this.readBuf?.destroy();
+				this.readBuf = null;
+				this.readBuf = this.mapReadBuffer(Math.max(n, 1 << 16));
+			}
+			rd = this.readBuf;
+			this.readBusy = true;
+		}
 		try {
 			this.flushDispatches();
-			this.enc().copyBufferToBuffer(src, offset, rd, 0, Math.ceil(size / 4) * 4);
+			this.enc().copyBufferToBuffer(src, offset, rd, 0, n);
 			this.submit();
-			await rd.mapAsync(GPUMapMode.READ);
+			await rd.mapAsync(GPUMapMode.READ, 0, n);
 			this.check();
-			const out = rd.getMappedRange().slice(0, size);
-			rd.unmap();
-			return out;
+			return rd.getMappedRange(0, n).slice(0, size);
 		} finally {
-			rd.destroy();
+			if (temp) rd.destroy();
+			else {
+				if (rd.mapState === 'mapped') rd.unmap();
+				this.readBusy = false;
+			}
 		}
+	}
+
+	private readBuf: GPUBuffer | null = null;
+	private readBusy = false;
+
+	private mapReadBuffer(size: number): GPUBuffer {
+		return this.device.createBuffer({
+			size,
+			usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+			label: 'readback'
+		});
 	}
 
 	async readF32(src: GPUBuffer, offsetFloats: number, count: number): Promise<Float32Array> {
@@ -461,6 +532,10 @@ export class Gpu {
 	/** Release every buffer and the device. Safe on a lost device and when called twice. */
 	destroy() {
 		this.discard();
+		for (const b of this.uniformPool) b.destroy();
+		this.uniformPool = [];
+		this.readBuf?.destroy();
+		this.readBuf = null;
 		for (const b of this.live.keys()) b.destroy();
 		this.live.clear();
 		this.serial.clear();

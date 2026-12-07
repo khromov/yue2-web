@@ -3,7 +3,8 @@
 // the dumps come from tools/webgpu-gguf/make-reference.mjs.
 
 import type { DecoderId, ModelFamily } from '../../yue2/backend';
-import { PHASES } from '../../yue2/constants';
+import { PHASES, type Phase } from '../../yue2/constants';
+import { distribution, draw, type SamplingParams } from '../../yue2/sampling';
 import { WebGpuGgufBackend } from './engine';
 
 export interface Metrics {
@@ -783,4 +784,213 @@ export async function profileOnce(b: WebGpuGgufBackend, f: () => Promise<unknown
 				[...res.entries()].sort((a, c) => c[1] - a[1]).map(([k, v]) => [k, +v.toFixed(2)])
 			)
 		: null;
+}
+
+// ------------------------------------------------------------------------ bit-identity outputs
+
+/** Deterministic test values in [-2, 2) (an LCG; no Math.random). */
+function testValues(n: number, seed: number): Float32Array {
+	const out = new Float32Array(n);
+	let s = seed >>> 0;
+	for (let i = 0; i < n; i++) {
+		s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+		out[i] = (s / 2 ** 32) * 4 - 2;
+	}
+	return out;
+}
+
+/**
+ * Sampler draws on full-vocabulary logits: both phases, temperatures 0 to 1.5, top-k 1 to 400,
+ * top-p, repetition penalties over a history of the phase's best ids, the end-token floor.
+ * Each case records the number of candidates and the drawn id.
+ */
+export function samplerDraws(logits: Float32Array[]): Int32Array {
+	const out: number[] = [];
+	for (const full of logits)
+		for (const phase of ['abc', 'semantic'] as Phase[]) {
+			const ph = PHASES[phase];
+			const lg = full.subarray(ph.row0);
+			// a history of the phase's 12 best ids, each repeated 1 to 3 times
+			const best = Array.from({ length: ph.hi - ph.lo }, (_, i) => i)
+				.sort((a, c) => lg[c + ph.lo - ph.row0] - lg[a + ph.lo - ph.row0] || a - c)
+				.slice(0, 12)
+				.map((i) => i + ph.lo);
+			const history = best.flatMap((id, i) => Array<number>((i % 3) + 1).fill(id));
+			let n = 0;
+			for (const temperature of [0, 0.7, 1, 1.5])
+				for (const topK of [1, 7, 50, 400])
+					for (const topP of [0.3, 0.93, 1])
+						for (const [repetitionPenalty, penaltyWindow] of [
+							[1, 30],
+							[1.1, 30],
+							[1.4, 5]
+						]) {
+							const s: SamplingParams = {
+								temperature,
+								topP,
+								topK,
+								repetitionPenalty,
+								penaltyWindow,
+								minTokens: n % 2 ? 0 : 1000,
+								maxTokens: 3000
+							};
+							const step = 7 + (n % 5);
+							const c = distribution(lg, s, history, step, phase);
+							out.push(c.length, draw(c, 42 + n, step));
+							n++;
+						}
+		}
+	return Int32Array.from(out);
+}
+
+/**
+ * The engine's outputs on fixed inputs, to compare with exact equality across changes that must
+ * keep every bit (tools/webgpu-gguf/run-validate.mjs --run outputs --save-outputs DIR, then
+ * --compare-outputs DIR): prefill logits (one prefill past the 2048-token chunk), a 3-stream and
+ * single-stream decode step (sets of 15 to 2,303 rows: 1 to 19 decode-attention chunks), both
+ * LM-head windows, NAR velocities at T spanning one to three row chunks (one with a
+ * tail of under 8 rows), both decoders on the RS latents (several tile seams), and sampler draws
+ * on the logits. `vaeCore` forces the decoder's tile core (frames); decoders `none` skips them.
+ */
+export async function captureOutputs(
+	b: WebGpuGgufBackend,
+	ref: string,
+	model: ModelFamily,
+	quant: string,
+	decoders: DecoderId[],
+	log: Log,
+	vaeCore = 0
+): Promise<Record<string, Float32Array | Int32Array>> {
+	const man = await manifest(ref);
+	const out: Record<string, Float32Array | Int32Array> = {};
+	const c = man.lm.find((e) => e.model === model && e.quant === quant);
+	const nc = man.nar.find((e) => e.model === model && e.quant === quant && e.T > 1000);
+	if (!c || !nc) throw new Error(`No LM / NAR reference for ${model} ${quant}`);
+	await b.loadAR(model, quant);
+	const seqs: Int32Array[] = [];
+	for (let i = 0; i < c.seqs; i++) seqs.push(await i32(ref, `${c.name}_ids_${i}.i32`));
+	const longest = Math.max(...seqs.map((x) => x.length));
+	await b.kvConfigure(c.seqs, Math.ceil((longest + 8) / 256) * 256);
+	const V = c.vocab;
+	const logits: Float32Array[] = [];
+	for (let i = 0; i < c.seqs; i++) {
+		b.kvTrim(i, 0);
+		const ids = seqs[i].subarray(0, seqs[i].length - 1);
+		logits.push((out[`prefill-${i}-${ids.length}tok`] = await b.arForward(i, ids, 0, V)));
+	}
+	const last = Int32Array.from(seqs, (s) => s[s.length - 1]);
+	const n3 = Math.min(3, c.seqs);
+	const sets3 = Int32Array.from({ length: n3 }, (_, i) => i);
+	const three = await b.arForwardBatch(last.subarray(0, n3), sets3, 0, V);
+	for (let i = 0; i < n3; i++)
+		logits.push((out[`decode-3streams-${i}`] = three.slice(i * V, (i + 1) * V)));
+	const s1 = c.seqs - 1;
+	logits.push(
+		(out['decode-1stream'] = await b.arForwardBatch(last.subarray(s1), Int32Array.of(s1), 0, V))
+	);
+	// both LM-head windows: the music tokens' (semantic) and the score's (abc)
+	const { row0, rows } = PHASES.semantic;
+	const tok = Int32Array.of(160001);
+	out['decode-1stream-window-music'] = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
+	const abc = PHASES.abc;
+	out['decode-1stream-window-score'] = await b.arForwardBatch(
+		Int32Array.of(1000),
+		Int32Array.of(1),
+		abc.row0,
+		abc.rows
+	);
+	out['sampler-draws'] = samplerDraws(logits);
+	log(`  AR outputs: ${Object.keys(out).join(', ')}`);
+	// NAR: the reference prefix, then velocities at T over 1 (with a short tail), 2 and 3 row chunks
+	const ids = await i32(ref, `${nc.name}_ids.i32`);
+	await b.kvConfigure(1, Math.ceil(ids.length / 256) * 256);
+	b.kvTrim(0, 0);
+	out[`prefill-window-music-${ids.length}tok`] = await b.arForward(0, ids, row0, rows);
+	await b.unloadAR();
+	await b.loadNAR(model, quant);
+	const xref = await f32(ref, `${nc.name}_x.f32`);
+	for (const [T, t] of [
+		[50, 0.7],
+		[nc.T, nc.t],
+		[1025, 0.5],
+		[2500, 0.2]
+	]) {
+		const x = T === nc.T ? xref : testValues(T * 64, T);
+		out[`nar-T${T}`] = await b.narVelocity(x, T, ids.length, 0, t);
+	}
+	await b.unloadNAR();
+	await b.kvFree();
+	log(`  NAR outputs at T = 50, ${nc.T}, 1025, 2500`);
+	// both decoders on the RS latents: every tile seam of the default (or forced) tile core
+	const rs = man.rs[0];
+	const lat = await f32(ref, 'rs_lat.f32');
+	for (const d of decoders.filter((x) => (x as string) !== 'none')) {
+		await b.loadVAE(d);
+		const runner = (b as unknown as { vae: { core: number } }).vae;
+		if (vaeCore) runner.core = vaeCore;
+		out[`vae-${d}`] = await b.vaeDecode(lat, rs.T);
+		log(`  ${d}: ${rs.T} frames in tiles of ${b.vaeCore}`);
+		await b.unloadVAE();
+	}
+	return out;
+}
+
+/**
+ * The large and the small GEMM tile on the same rows of the sound tower's layer-0 weights: the
+ * per-output arithmetic is the same, so the bits must be (rows chunked differently move a GEMM
+ * between the tiles). Returns the differing outputs per weight.
+ */
+export async function tileParity(
+	b: WebGpuGgufBackend,
+	model: ModelFamily,
+	quant: string,
+	log: Log
+): Promise<Record<string, { n: number; differing: number }>> {
+	const { GEMM_SHAPE, GEMM_SMALL } = await import('./kernels');
+	await b.loadNAR(model, quant);
+	const lm = b.lm;
+	const ly = lm.nar!.layers[0];
+	const out: Record<string, { n: number; differing: number }> = {};
+	const saved = lm.gemmShape;
+	const M = 2047; // a partial last row tile in both shapes; every grid takes the large tile
+	try {
+		for (const [name, w] of [
+			['qkv', ly.qkv],
+			['gateUp', ly.gateUp],
+			['down', ly.down],
+			['o', ly.o]
+		] as const) {
+			const x = b.gpu.buffer(M * w.K * 4, 'tiles.x');
+			const y = b.gpu.buffer(M * w.N * 4, 'tiles.y');
+			try {
+				b.gpu.write(x, 0, testValues(M * w.K, w.K));
+				const got: Uint32Array[] = [];
+				for (const sh of [GEMM_SHAPE, GEMM_SMALL]) {
+					lm.gemmShape = sh;
+					lm.mm(w, x, 0, w.K, M, y, 0, w.N);
+					got.push(new Uint32Array((await b.gpu.readF32(y, 0, M * w.N)).buffer));
+				}
+				let differing = 0;
+				for (let i = 0; i < got[0].length; i++) if (got[0][i] !== got[1][i]) differing++;
+				out[`${name} ${w.fmt} [${M} x ${w.K}] x [${w.N}]`] = { n: got[0].length, differing };
+			} finally {
+				b.gpu.free(x);
+				b.gpu.free(y);
+			}
+		}
+	} finally {
+		lm.gemmShape = saved;
+		await b.unloadNAR();
+	}
+	for (const [k, v] of Object.entries(out)) log(`  ${k}: ${v.differing} of ${v.n} outputs differ`);
+	return out;
+}
+
+/** Base64 of a typed array's bytes, for window.__wg (the page's results are JSON). */
+export function toBase64(a: Float32Array | Int32Array): string {
+	const u8 = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+	let bin = '';
+	for (let i = 0; i < u8.length; i += 0x8000)
+		bin += String.fromCharCode(...u8.subarray(i, i + 0x8000));
+	return btoa(bin);
 }
