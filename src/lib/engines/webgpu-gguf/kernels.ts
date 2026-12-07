@@ -17,6 +17,21 @@ const U = (n: number, f: (i: number) => string, sep = '\n') =>
 	Array.from({ length: n }, (_, i) => f(i)).join(sep);
 const XYZW = 'xyzw';
 
+/**
+ * Generated kernel sources by their arguments: each is built once, and every dispatch passes the
+ * same string object, so the pipeline cache's lookup hashes it once (V8 keeps a string's hash).
+ */
+const sources = new Map<string, string>();
+function cached(key: string, build: () => string): string {
+	let s = sources.get(key);
+	if (s === undefined) {
+		s = build();
+		sources.set(key, s);
+	}
+	return s;
+}
+const shapeKey = (sh: GemmShape) => `${sh.BM},${sh.BN},${sh.TM},${sh.TN},${sh.BK}`;
+
 /** u32 words per row of K elements. */
 export function rowWords(fmt: WFormat, K: number): number {
 	if (fmt === 'q6k') return (K / 256) * 53;
@@ -72,6 +87,9 @@ fn wq(base: u32, g: u32) -> mat4x4<f32> {
 
 /** GGUF block bytes -> engine format. One thread per block (q6k, q8) or per word pair (f16/bf16). */
 export function repackKernel(src: 'q6k' | 'q8' | 'f16' | 'bf16'): string {
+	return cached(`repack ${src}`, () => repackSource(src));
+}
+function repackSource(src: 'q6k' | 'q8' | 'f16' | 'bf16'): string {
 	const head = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> R: array<u32>;
 @group(0) @binding(1) var<storage, read_write> D: array<u32>;
@@ -200,6 +218,19 @@ export function gemvKernel(
 	mode: GemvMode = 'plain',
 	/** K of the call when X is staged in shared memory (rows * K <= GEMV_XS_MAX), else 0. */
 	xsK = 0
+): string {
+	return cached(`gemv ${fmt} ${rows} ${subgroups} ${unroll} ${lanes} ${mode} ${xsK}`, () =>
+		gemvSource(fmt, rows, subgroups, unroll, lanes, mode, xsK)
+	);
+}
+function gemvSource(
+	fmt: WFormat,
+	rows: number,
+	subgroups: boolean,
+	unroll: number,
+	lanes: number,
+	mode: GemvMode,
+	xsK: number
 ): string {
 	const xs = mode === 'plain' && xsK > 0;
 	const xv = (m: number, g: string, i: number) =>
@@ -338,6 +369,9 @@ export function minWorkgroupBytes(f16: boolean): number {
  * different Bs rows of distinct banks (contiguous blocks put them 4 rows apart: 8-way conflicts).
  */
 export function gemmKernel(fmt: WFormat, sh: GemmShape = GEMM_SHAPE): string {
+	return cached(`gemm ${fmt} ${shapeKey(sh)}`, () => gemmSource(fmt, sh));
+}
+function gemmSource(fmt: WFormat, sh: GemmShape): string {
 	const { BM, BN, TM, TN, BK } = sh;
 	const P = BK / 4 + 1; // vec4 per shared row
 	const tnx = BN / TN; // threads along n
@@ -532,6 +566,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
 
 /** Embedding gather: Y[i, :] = dequant(W[ids[i] - row0, :]) for ids inside this part. */
 export function embedKernel(fmt: WFormat): string {
+	return cached(`embed ${fmt}`, () => embedSource(fmt));
+}
+function embedSource(fmt: WFormat): string {
 	return /* wgsl */ `
 struct P { H: u32, rw: u32, row0: u32, rows: u32 }
 @group(0) @binding(0) var<storage, read> W: array<u32>;
@@ -1161,6 +1198,9 @@ ${U(
 export const CONV_SHAPE: GemmShape = GEMM_SHAPE;
 export const CONV_SMALL: GemmShape = GEMM_SMALL;
 export function convKernel(sh: GemmShape = CONV_SHAPE): string {
+	return cached(`conv ${shapeKey(sh)}`, () => convSource(sh));
+}
+function convSource(sh: GemmShape): string {
 	const { BM, BN, TM, TN, BK } = sh;
 	if (TN !== 4 || (BM / TM) * (BN / TN) !== 256) throw new Error('bad conv shape');
 	const P = BK / 4 + 1;
