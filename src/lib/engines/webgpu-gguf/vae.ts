@@ -215,8 +215,12 @@ export function freeVae(gpu: Gpu, v: VaeWeights) {
 
 export const HOP = 1920;
 
-/** Most latent frames a tile keeps (its core); smaller when the GPU's buffers are smaller. */
-const MAX_CORE = 1024;
+/**
+ * Most latent frames a tile keeps (its core); smaller when the GPU's buffers are smaller. With the
+ * halo cropped block by block, a 512-frame core wastes little work, and its two activation
+ * buffers are ~240 MiB each instead of ~480 MiB at 1024. The output does not depend on the core.
+ */
+const MAX_CORE = 512;
 const MIN_CORE = 16;
 
 /** The last blocks, which hold most of the samples: a submit after each, one before them. */
@@ -240,22 +244,32 @@ export class VaeRunner {
 	/** The latents of a tile (reused, grown when a tile needs more). */
 	private lat: GPUBuffer | null = null;
 	/**
-	 * Latent frames each tile keeps. A tile of core + 2 * halo frames must fit the binding limit
-	 * (about 480 KiB per frame: 1920 samples x 64 channels in f32). The output does not depend on
-	 * it: every kept sample sees its whole receptive field inside the halo.
+	 * Latent frames each tile keeps: the largest core (up to MAX_CORE) whose cropped interior tile
+	 * (core + 2 * halo frames, keeping the core's samples) fits the binding limit. The crop keeps
+	 * only a few samples of halo at the widest levels, so small-buffer GPUs get a much larger core
+	 * than an uncropped tile would allow. The output does not depend on it: every kept sample sees
+	 * its whole receptive field inside the halo.
 	 */
 	core: number;
 
 	constructor(gpu: Gpu, w: VaeWeights) {
 		this.gpu = gpu;
 		this.w = w;
-		const perFrame = this.maxActivation(1) * 4;
-		const frames = Math.floor(gpu.maxBinding / perFrame);
-		this.core = Math.min(MAX_CORE, frames - 2 * w.halo);
-		if (this.core < MIN_CORE)
+		const tileBytes = (core: number) =>
+			this.plan(core + 2 * w.halo, w.halo * HOP, (w.halo + core) * HOP).floats * 4;
+		if (tileBytes(MIN_CORE) > gpu.maxBinding)
 			throw new Error(
-				`This GPU's buffer binding limit (${(gpu.maxBinding / 2 ** 20).toFixed(0)} MiB) is too small for the decoder: a tile of ${MIN_CORE} + 2 x ${w.halo} latent frames needs ${(((MIN_CORE + 2 * w.halo) * perFrame) / 2 ** 20).toFixed(0)} MiB.`
+				`This GPU's buffer binding limit (${(gpu.maxBinding / 2 ** 20).toFixed(0)} MiB) is too small for the decoder: a tile of ${MIN_CORE} latent frames needs ${(tileBytes(MIN_CORE) / 2 ** 20).toFixed(0)} MiB.`
 			);
+		// the cropped tile grows with its core: the largest core that fits, by bisection
+		let lo = MIN_CORE;
+		let hi = MAX_CORE;
+		while (lo < hi) {
+			const mid = Math.ceil((lo + hi) / 2);
+			if (tileBytes(mid) <= gpu.maxBinding) lo = mid;
+			else hi = mid - 1;
+		}
+		this.core = lo;
 		this.shape = gpu.wgMem >= gemmBytes(CONV_SHAPE) ? CONV_SHAPE : CONV_SMALL;
 		this.code = convKernel(this.shape);
 		this.codeRw = convKernel(this.shape, true);
@@ -623,7 +637,9 @@ export class VaeRunner {
 		const out = new Float32Array(2 * total);
 		const core = this.core;
 		const halo = this.w.halo;
-		const tiles = T <= core + 2 * halo ? 1 : Math.ceil(T / core);
+		// one tile only when the whole song's window fits (it is not cropped): else tiles of `core`
+		const single = T <= core + 2 * halo && this.plan(T, 0, total).floats * 4 <= this.gpu.maxBinding;
+		const tiles = single ? 1 : Math.ceil(T / core);
 		// tile i's readback is in flight while tile i + 1 is queued (its copy is queued first, so
 		// the next tile cannot overwrite the samples before they are copied)
 		let pending: { read: Promise<Float32Array>; o: number; len: number } | null = null;

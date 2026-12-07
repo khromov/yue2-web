@@ -78,8 +78,12 @@ yue2.cpp:
 
 **Memory notes:**
 
-- 1024-frame VAE tiles need two ~480 MiB activation buffers. The halo is only ~10% of such a
-  tile, so cropping it saved little.
+- Decoder tiles are capped at 512 frames: two ~240 MiB activation buffers. Batch 1's 1024-frame
+  tiles needed ~480 MiB each, and the cropped halo makes larger tiles save little work.
+- The tile core is sized from the cropped tile, so GPUs with 128 MiB buffers get 272–273-frame
+  tiles instead of 153–241.
+- Both changes are proven bit-identical. Captures at the default and the 128 MiB limit compare
+  equal to their baselines and to each other, so the output does not depend on the tile size.
 - The sound tower's scratch grew to ~180 MB with 2048-row chunks.
 
 ## Deferred (changes rounding; validate against yue2.cpp before shipping)
