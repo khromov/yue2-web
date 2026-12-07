@@ -10,6 +10,8 @@
 //   node tools/webgpu-gguf/ui-song.mjs --out after.json    # on the new one, then diff the two
 //   [--url http://localhost:5199] [--models http://localhost:8090] [--quant Q6_K]
 //   [--decoder map-vae] [--duration 10] [--lmSeed 42] [--seed 42] [--headed]
+//   [--fast 0|1]: set the Pro settings' fast-mode switch (left as it is when omitted; a build
+//   before fast mode has no switch: compare it with --fast 0)
 
 import { writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
@@ -46,6 +48,8 @@ try {
 	await page.getByLabel(/Keep these seeds/).check();
 	await page.locator('#lmseed').fill(String(args.lmSeed ?? 42));
 	await page.locator('#seed').fill(String(args.seed ?? 42));
+	if (args.fast !== undefined)
+		await page.getByLabel(/Faster GPU kernels/).setChecked(String(args.fast) !== '0');
 	await page.getByRole('button', { name: 'Make the song', exact: true }).click();
 	await page.getByRole('heading', { name: 'Done' }).waitFor({ timeout: 30 * 60_000 });
 	// the newest take, from the app's IndexedDB store

@@ -20,7 +20,9 @@
 // forces the decoder's tile core, --bindingLimit BYTES behaves like a GPU whose buffers are that
 // small (e.g. 134217728, the WebGPU default), --sections ar,nar,vae runs only some parts, --quant Q8_0 takes
 // the Q8_0 weights (on the Q6_K reference's inputs), --replayCheck 1 checks every replayed decode
-// step against an immediate run of it (--replay 0: no recording). End to end through the main UI:
+// step against an immediate run of it (--replay 0: no recording). --fast 0 runs the exact kernels
+// (fast mode is on by default): a capture of the engine before fast mode compares equal to it.
+// End to end through the main UI:
 // tools/webgpu-gguf/ui-song.mjs.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -61,7 +63,8 @@ for (const k of [
 	'bindingLimit',
 	'sections',
 	'replay',
-	'replayCheck'
+	'replayCheck',
+	'fast'
 ])
 	if (args[k]) q.set(k, args[k]);
 const timeout = Number(args.timeout ?? 3600) * 1000;

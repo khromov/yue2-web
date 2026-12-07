@@ -726,7 +726,9 @@ export async function benchGemm(
 	if (tiles) {
 		const out: Record<string, number> = {};
 		for (const t of tiles) {
+			// the exact GEMM's tile, and fast mode's (whichever mode runs)
 			b.lm.gemmShape = t;
+			b.lm.fastShape = t;
 			log(`tile ${JSON.stringify(t)}`);
 			Object.assign(out, await benchGemm(b, log, [[1024, 2048, 4096]]));
 		}
@@ -1133,12 +1135,13 @@ export async function tileParity(
 	quant: string,
 	log: Log
 ): Promise<Record<string, { n: number; differing: number }>> {
-	const { GEMM_SHAPE, GEMM_SMALL } = await import('./kernels');
+	const { GEMM_FAST, GEMM_SHAPE, GEMM_SMALL } = await import('./kernels');
 	await b.loadNAR(model, quant);
 	const lm = b.lm;
 	const ly = lm.nar!.layers[0];
 	const out: Record<string, { n: number; differing: number }> = {};
 	const saved = lm.gemmShape;
+	const savedFast = lm.fastShape;
 	const M = 2047; // a partial last row tile in both shapes; every grid takes the large tile
 	try {
 		for (const [name, w] of [
@@ -1152,8 +1155,10 @@ export async function tileParity(
 			try {
 				b.gpu.write(x, 0, testValues(M * w.K, w.K));
 				const got: Uint32Array[] = [];
-				for (const sh of [GEMM_SHAPE, GEMM_SMALL]) {
-					lm.gemmShape = sh;
+				// fast mode: its own large tile against the small one (both FMA, k in order)
+				for (const sh of lm.fast ? [GEMM_FAST, GEMM_SMALL] : [GEMM_SHAPE, GEMM_SMALL]) {
+					if (lm.fast) lm.fastShape = sh;
+					else lm.gemmShape = sh;
 					lm.mm(w, x, 0, w.K, M, y, 0, w.N);
 					got.push(new Uint32Array((await b.gpu.readF32(y, 0, M * w.N)).buffer));
 				}
@@ -1167,6 +1172,7 @@ export async function tileParity(
 		}
 	} finally {
 		lm.gemmShape = saved;
+		lm.fastShape = savedFast;
 		await b.unloadNAR();
 	}
 	for (const [k, v] of Object.entries(out)) log(`  ${k}: ${v.differing} of ${v.n} outputs differ`);
@@ -1180,4 +1186,280 @@ export function toBase64(a: Float32Array | Int32Array): string {
 	for (let i = 0; i < u8.length; i += 0x8000)
 		bin += String.fromCharCode(...u8.subarray(i, i + 0x8000));
 	return btoa(bin);
+}
+
+/**
+ * Fast mode's attention kernels on random inputs, against an f64 reference and against the exact
+ * kernels: flash (ATTN_FLASH_SG64 vs ATTN_FLASH_F16_64) over partial query and key tiles,
+ * unmasked over both key sources and causal from the cache; decode (ATTN_DECODE_SG vs
+ * ATTN_DECODE, then ATTN_COMBINE) for three queries over 1 to 35 chunks. Needs shader-f16 and
+ * subgroups (fast mode's kernels are skipped, with a log line, without them).
+ */
+export async function validateAttention(b: WebGpuGgufBackend, log: Log) {
+	const k = await import('./kernels');
+	const { p } = await import('./gpu');
+	const gpu = b.gpu;
+	const out: Record<string, Metrics> = {};
+	let seed = 12345;
+	const rnd = () => {
+		seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+		return seed / 2 ** 32 - 0.5;
+	};
+	const f16bits = (x: number) => {
+		const s = x < 0 ? 0x8000 : 0;
+		x = Math.abs(x);
+		let e = Math.floor(Math.log2(x));
+		if (!(x > 0) || e < -14) return s;
+		let m = Math.round((x / 2 ** e - 1) * 1024);
+		if (m === 1024) {
+			m = 0;
+			e++;
+		}
+		return s | ((e + 15) << 10) | m;
+	};
+	const f16val = (h: number) => {
+		const e = (h >> 10) & 31;
+		const v = e === 0 ? (h & 1023) * 2 ** -24 : (1 + (h & 1023) / 1024) * 2 ** (e - 15);
+		return h & 0x8000 ? -v : v;
+	};
+	/** [heads][rows][128] f16 values with a few keys aligned to the queries (sharp rows). */
+	const kvData = (heads: number, rows: number, spread: number) => {
+		const v = new Float64Array(heads * rows * 128);
+		const words = new Uint32Array(heads * rows * 64);
+		for (let i = 0; i < v.length; i += 2) {
+			const a = f16bits(rnd() * spread);
+			const c = f16bits(rnd() * spread);
+			v[i] = f16val(a);
+			v[i + 1] = f16val(c);
+			words[i / 2] = a | (c << 16);
+		}
+		return { v, words };
+	};
+	const upload = (data: Uint32Array | Float32Array, name: string) => {
+		const buf = gpu.buffer(Math.max(256, data.byteLength), name);
+		gpu.write(buf, 0, data);
+		return buf;
+	};
+	const scale = 1 / Math.sqrt(128);
+	/** softmax(q K^T * scale) V over the allowed keys, in f64. */
+	const attend = (
+		q: Float32Array,
+		qo: number,
+		keys: number[],
+		K: (j: number, d: number) => number,
+		Vv: (j: number, d: number) => number,
+		y: Float64Array,
+		yo: number
+	) => {
+		const s = keys.map((j) => {
+			let a = 0;
+			for (let d = 0; d < 128; d++) a += q[qo + d] * K(j, d);
+			return a * scale;
+		});
+		const m = Math.max(...s);
+		const e = s.map((x) => Math.exp(x - m));
+		const l = e.reduce((a, c) => a + c, 0);
+		for (let d = 0; d < 128; d++) {
+			let o = 0;
+			keys.forEach((j, n) => (o += e[n] * Vv(j, d)));
+			y[yo + d] = o / l;
+		}
+	};
+	// what fast mode would use on this device, whatever the current setting
+	const fastOn = b.lm.fast;
+	b.lm.fast = true;
+	const canSg64 = b.lm.fastPaths().flash === 'sg64';
+	const canDecode = b.lm.fastPaths().decodeAttention === 'subgroups';
+	b.lm.fast = fastOn;
+	const bufs: GPUBuffer[] = [];
+	try {
+		// ---- flash: [name, S, nA, nB, causal0 (or -1 for unmasked), spread]
+		const flashCases: [string, number, number, number, number, number][] = [
+			['nar-like S=77 nA=50 nB=77', 77, 50, 77, -1, 4],
+			['nar-like S=300 nA=333 nB=300 sharp', 300, 333, 300, -1, 9],
+			['prefill S=200 p0=77', 200, 277, 0, 77, 4],
+			['prefill S=130 p0=0 sharp', 130, 130, 0, 0, 9]
+		];
+		if (!gpu.info.f16) log('  flash: no shader-f16, skipped');
+		for (const [name, S, nA, nB, causal0, spread] of gpu.info.f16 ? flashCases : []) {
+			const q = new Float32Array(S * 16 * 128).map(() => rnd() * spread);
+			const A = kvData(8, nA, spread);
+			const AV = kvData(8, nA, 2);
+			const B = kvData(8, Math.max(1, nB), spread);
+			const BV = kvData(8, Math.max(1, nB), 2);
+			const qb = upload(q, 'attn.q');
+			const kc = upload(A.words, 'attn.kc');
+			const vc = upload(AV.words, 'attn.vc');
+			const kb = upload(B.words, 'attn.kb');
+			const vb = upload(BV.words, 'attn.vb');
+			const yb = gpu.buffer(S * 2048 * 4, 'attn.y');
+			bufs.push(qb, kc, vc, kb, vb, yb);
+			const ref = new Float64Array(S * 2048);
+			for (let pos = 0; pos < S; pos++)
+				for (let qh = 0; qh < 16; qh++) {
+					const h = qh >> 1;
+					const keys: number[] = [];
+					for (let j = 0; j < nA + nB; j++) if (causal0 < 0 || j <= causal0 + pos) keys.push(j);
+					const K = (j: number, d: number) =>
+						j < nA ? A.v[(h * nA + j) * 128 + d] : B.v[(h * nB + j - nA) * 128 + d];
+					const V = (j: number, d: number) =>
+						j < nA ? AV.v[(h * nA + j) * 128 + d] : BV.v[(h * nB + j - nA) * 128 + d];
+					attend(q, (pos * 16 + qh) * 128, keys, K, V, ref, (pos * 16 + qh) * 128);
+				}
+			const params = p(
+				S,
+				nA,
+				nB,
+				0,
+				nA,
+				Math.max(1, nB),
+				causal0 < 0 ? 0xffffffff : causal0,
+				0,
+				0,
+				['f', scale],
+				0,
+				0
+			);
+			const run = async (code: string, positions = 32) => {
+				gpu.dispatch(
+					code,
+					[qb, kc, vc, kb, vb, yb],
+					params,
+					[Math.ceil(S / positions), 8],
+					'attn_test'
+				);
+				return gpu.readF32(yb, 0, S * 2048);
+			};
+			// the exact f16 kernel this device runs (f16x64 needs 32,000 bytes of workgroup memory)
+			const x64 = gpu.wgMem >= k.WG_BYTES.flashF16x64;
+			const exact = await run(x64 ? k.ATTN_FLASH_F16_64 : k.ATTN_FLASH_F16, x64 ? 32 : 16);
+			out[`flash ${x64 ? 'f16x64' : 'f16x32'} vs f64: ${name}`] = compare(exact, ref);
+			if (canSg64) {
+				const fast = await run(k.ATTN_FLASH_SG64);
+				out[`flash sg64 vs f64: ${name}`] = compare(fast, ref);
+				out[`flash sg64 vs f16x64: ${name}`] = compare(fast, exact);
+			}
+		}
+		if (!canSg64) log('  flash sg64: not available on this device, skipped');
+		// ---- decode: three queries of their own sets, lengths per case
+		const decodeCases: [string, number[]][] = [
+			['lengths 1 / 128 / 129', [1, 128, 129]],
+			['lengths 1000 / 4417 / 2500', [1000, 4417, 2500]]
+		];
+		for (const [name, lens] of decodeCases) {
+			const S = lens.length;
+			const rows = Math.ceil(Math.max(...lens) / 256) * 256;
+			const q = new Float32Array(S * 2048).map(() => rnd() * 4);
+			const K = kvData(S * 8, rows, 4);
+			const V = kvData(S * 8, rows, 2);
+			const info = new Uint32Array(2 * S);
+			lens.forEach((len, i) => {
+				info[2 * i] = i * 8 * rows;
+				info[2 * i + 1] = len - 1;
+			});
+			const nchunks = Math.ceil(Math.max(...lens) / k.DECODE_CHUNK);
+			const qb = upload(q, 'dec.q');
+			const kc = upload(K.words, 'dec.k');
+			const vc = upload(V.words, 'dec.v');
+			const ib = upload(info, 'dec.info');
+			const part = gpu.buffer(S * 16 * nchunks * 130 * 4, 'dec.part');
+			const yb = gpu.buffer(S * 2048 * 4, 'dec.y');
+			bufs.push(qb, kc, vc, ib, part, yb);
+			const ref = new Float64Array(S * 2048);
+			for (let i = 0; i < S; i++)
+				for (let qh = 0; qh < 16; qh++) {
+					const h = qh >> 1;
+					const keys = Array.from({ length: lens[i] }, (_, j) => j);
+					const o = (j: number, d: number) => ((i * 8 + h) * rows + j) * 128 + d;
+					attend(
+						q,
+						(i * 16 + qh) * 128,
+						keys,
+						(j, d) => K.v[o(j, d)],
+						(j, d) => V.v[o(j, d)],
+						ref,
+						(i * 16 + qh) * 128
+					);
+				}
+			const run = async (code: string) => {
+				gpu.dispatch(
+					code,
+					[qb, kc, vc, ib, part],
+					p(k.DECODE_CHUNK, nchunks, rows, ['f', scale]),
+					[nchunks, 8, S],
+					'dec_test'
+				);
+				gpu.dispatch(k.ATTN_COMBINE, [part, yb], p(nchunks, 0, 0, 0), [16, S], 'dec_combine');
+				return gpu.readF32(yb, 0, S * 2048);
+			};
+			const exact = await run(k.ATTN_DECODE);
+			out[`decode exact vs f64: ${name}`] = compare(exact, ref);
+			if (canDecode) {
+				const fast = await run(k.ATTN_DECODE_SG);
+				out[`decode subgroups vs f64: ${name}`] = compare(fast, ref);
+				out[`decode subgroups vs exact: ${name}`] = compare(fast, exact);
+			}
+		}
+		if (!canDecode) log('  decode subgroups: not available on this device, skipped');
+	} finally {
+		for (const x of bufs) gpu.free(x);
+	}
+	for (const [key, m] of Object.entries(out)) log(`  ${key}: ${fmt(m)}`);
+	return out;
+}
+
+/**
+ * Debug: how sparse fast mode's flash attention weights are on the NAR reference states (real
+ * song latents): the share of P V key steps whose f16 weights are all zero for a whole subgroup
+ * (2 row groups, 8 rows: the work a skip would save on 32-lane GPUs) and for one 16-lane row group.
+ */
+export async function attentionSparsity(
+	b: WebGpuGgufBackend,
+	ref: string,
+	model: ModelFamily,
+	quant: string,
+	log: Log
+) {
+	const man = await manifest(ref);
+	const cases = man.nar.filter((e) => e.model === model && e.quant === quant);
+	if (!cases.length) throw new Error(`No NAR reference for ${model} ${quant}`);
+	if (b.lm.fastPaths().flash !== 'sg64') throw new Error('attentionSparsity needs fast mode sg64');
+	const out: Record<string, { steps: number; zeroSubgroup: number; zeroRowGroup: number }> = {};
+	await b.loadAR(model, quant);
+	const rows = Math.ceil(Math.max(...cases.map((c) => c.arLen)) / 256) * 256;
+	await b.kvConfigure(cases.length, rows);
+	for (let i = 0; i < cases.length; i++) {
+		const ids = await i32(ref, `${cases[i].name}_ids.i32`);
+		b.kvTrim(i, 0);
+		await b.arForward(i, ids, PHASES.semantic.row0, PHASES.semantic.rows);
+	}
+	await b.unloadAR();
+	await b.loadNAR(model, quant);
+	const cnt = b.gpu.buffer(256, 'attn.count');
+	try {
+		for (let i = 0; i < cases.length; i++) {
+			const c = cases[i];
+			b.gpu.write(cnt, 0, new Uint32Array(4));
+			b.lm.attnCount = cnt;
+			const x = await f32(ref, `${c.name}_x.f32`);
+			await b.narVelocity(x, c.T, c.arLen, i, c.t);
+			b.lm.attnCount = null;
+			const u = new Uint32Array(await b.gpu.read(cnt, 0, 16));
+			const r = {
+				steps: u[0],
+				zeroSubgroup: u[1] / Math.max(1, u[0]),
+				zeroRowGroup: u[2] / Math.max(1, u[3])
+			};
+			out[`${c.name} (T=${c.T}, prefix ${c.arLen}, t=${c.t.toFixed(2)})`] = r;
+			log(
+				`  ${c.name}: ${u[0]} key steps; all-zero P: ${(100 * r.zeroSubgroup).toFixed(1)}% of subgroup steps, ${(100 * r.zeroRowGroup).toFixed(1)}% of row-group steps`
+			);
+		}
+	} finally {
+		b.lm.attnCount = null;
+		b.gpu.free(cnt);
+		await b.unloadNAR();
+		await b.kvFree();
+	}
+	return out;
 }
