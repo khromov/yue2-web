@@ -333,12 +333,15 @@ export function minWorkgroupBytes(f16: boolean): number {
  * per workgroup of 256 threads, each owning TM x TN outputs, K steps of BK. Weights are
  * dequantized into shared memory. Shared tiles are k-contiguous rows of vec4 (padded by one vec4
  * against bank conflicts) and every thread writes whole vectors: a component store into a shared
- * vec4 is a racy read-modify-write on some backends.
+ * vec4 is a racy read-modify-write on some backends. Thread (tx, ty) owns the strided rows
+ * ty + (BM / TM) i and columns tx + (BN / TN) j, so the 16 column threads of a subgroup read 16
+ * different Bs rows of distinct banks (contiguous blocks put them 4 rows apart: 8-way conflicts).
  */
 export function gemmKernel(fmt: WFormat, sh: GemmShape = GEMM_SHAPE): string {
 	const { BM, BN, TM, TN, BK } = sh;
 	const P = BK / 4 + 1; // vec4 per shared row
 	const tnx = BN / TN; // threads along n
+	const tny = BM / TM; // threads along m
 	if ((BM / TM) * tnx !== 256 || TN % 4) throw new Error('bad GEMM shape');
 	const aPer = (BM * BK) / 4 / 256; // vec4 of A per thread
 	const aVecRow = BK / 4;
@@ -389,10 +392,10 @@ ${U(aPer, (r) => `      if (aok${r}) { areg${r} = X[abase${r} + (kn >> 2u)]; }`)
       if (bok) { wreg = wq(bbase, (kn >> 4u) + bg); }
     }
     for (var kk = 0u; kk < ${BK / 4}u; kk++) {
-${U(TN, (j) => `      let b${j} = Bs[(tx * ${TN}u + ${j}u) * ${P}u + kk];`)}
+${U(TN, (j) => `      let b${j} = Bs[(tx + ${tnx * j}u) * ${P}u + kk];`)}
 ${U(
 	TM,
-	(i) => `      { let a = As[(ty * ${TM}u + ${i}u) * ${P}u + kk];
+	(i) => `      { let a = As[(ty + ${tny * i}u) * ${P}u + kk];
 ${U(nb, (q) => `        acc${i}_${q} += vec4<f32>(dot(a, b${4 * q}), dot(a, b${4 * q + 1}), dot(a, b${4 * q + 2}), dot(a, b${4 * q + 3}));`)} }`
 )}
     }
@@ -400,9 +403,9 @@ ${U(nb, (q) => `        acc${i}_${q} += vec4<f32>(dot(a, b${4 * q}), dot(a, b${4
   }
 ${U(
 	TM,
-	(i) => `  { let m = m0 + ty * ${TM}u + ${i}u;
+	(i) => `  { let m = m0 + ty + ${tny * i}u;
     if (m < pr.M) {
-${U(TN, (j) => `      { let n = n0 + tx * ${TN}u + ${j}u; if (n < pr.N) { store(m, n, acc${i}_${j >> 2}.${XYZW[j & 3]}); } }`)}
+${U(TN, (j) => `      { let n = n0 + tx + ${tnx * j}u; if (n < pr.N) { store(m, n, acc${i}_${j >> 2}.${XYZW[j & 3]}); } }`)}
     } }`
 )}
 }`;
@@ -1152,7 +1155,8 @@ ${U(
  * Convolution as an implicit GEMM over time-major activations X [Tin, C] (f32), with an optional
  * snake on the input and bias / accumulation on the output:
  *   Y[(o*oa + ob), n] (+)= bias[n] + sum_{j < taps} sum_c snake(X[o*ia + ib + j*ic, c]) * W[n, j, c]
- * Inputs outside [0, Tin) read as zero. Tiles 64 (outputs) x 64 (channels out) x 32.
+ * Inputs outside [0, Tin) read as zero. Tiles BM (outputs) x 64 (channels out) x 32, with the
+ * strided thread ownership of gemmKernel.
  */
 export const CONV_SHAPE: GemmShape = GEMM_SHAPE;
 export const CONV_SMALL: GemmShape = GEMM_SMALL;
@@ -1161,6 +1165,7 @@ export function convKernel(sh: GemmShape = CONV_SHAPE): string {
 	if (TN !== 4 || (BM / TM) * (BN / TN) !== 256) throw new Error('bad conv shape');
 	const P = BK / 4 + 1;
 	const tnx = BN / TN;
+	const tny = BM / TM;
 	const aPer = (BM * BK) / 4 / 256;
 	const bPer = (BN * BK) / 4 / 256;
 	const vrow = BK / 4;
@@ -1231,17 +1236,17 @@ ${U(aPer, (r) => `      areg${r} = aload(m0 + arow${r}, j, c0, acol${r});`)}
 ${U(bPer, (r) => `      breg${r} = bload(n0 + brow${r}, j, c0, bcol${r});`)}
     }
     for (var kk = 0u; kk < ${BK / 4}u; kk++) {
-${U(TN, (j) => `      let b${j} = Bs[(tx * ${TN}u + ${j}u) * ${P}u + kk];`)}
-${U(TM, (i) => `      { let a = As[(ty * ${TM}u + ${i}u) * ${P}u + kk]; acc${i} += vec4<f32>(dot(a, b0), dot(a, b1), dot(a, b2), dot(a, b3)); }`)}
+${U(TN, (j) => `      let b${j} = Bs[(tx + ${tnx * j}u) * ${P}u + kk];`)}
+${U(TM, (i) => `      { let a = As[(ty + ${tny * i}u) * ${P}u + kk]; acc${i} += vec4<f32>(dot(a, b0), dot(a, b1), dot(a, b2), dot(a, b3)); }`)}
     }
     workgroupBarrier();
   }
 ${U(
 	TM,
-	(i) => `  { let m = m0 + ty * ${TM}u + ${i}u;
+	(i) => `  { let m = m0 + ty + ${tny * i}u;
     if (m < pr.M) {
       let row = (m * pr.oa + pr.ob) * pr.ldy;
-${U(TN, (j) => `      { let n = n0 + tx * ${TN}u + ${j}u; if (n < pr.N) { cstore(row + n, n, acc${i}.${XYZW[j]}); } }`)}
+${U(TN, (j) => `      { let n = n0 + tx + ${tnx * j}u; if (n < pr.N) { cstore(row + n, n, acc${i}.${XYZW[j]}); } }`)}
     } }`
 )}
 }`;
