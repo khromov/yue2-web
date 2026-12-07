@@ -32,14 +32,18 @@ function cached(key: string, build: () => string): string {
 }
 const shapeKey = (sh: GemmShape) => `${sh.BM},${sh.BN},${sh.TM},${sh.TN},${sh.BK}`;
 
-/** u32 words per row of K elements. */
+/**
+ * u32 words per row of K elements. q8: the K int8 values (K / 4 words), then the f16 scales of
+ * the K / 32 blocks two to a word (34 bytes a block).
+ */
 export function rowWords(fmt: WFormat, K: number): number {
 	if (fmt === 'q6k') return (K / 256) * 53;
-	if (fmt === 'q8') return (K / 32) * 9;
+	if (fmt === 'q8') return K / 4 + Math.ceil(K / 64);
 	return K;
 }
 
-function wfetch(fmt: WFormat, name = 'W'): string {
+/** wq(base, g): the 16 weights of group g of the row at word `base`; `K` the row length (WGSL). */
+function wfetch(fmt: WFormat, name = 'W', K = 'pr.K'): string {
 	if (fmt === 'q6k')
 		return /* wgsl */ `
 fn wq(base: u32, g: u32) -> mat4x4<f32> {
@@ -68,9 +72,9 @@ fn i8x4(w: u32) -> vec4<f32> {
   return vec4<f32>(vec4<i32>(extractBits(x, 0u, 8u), extractBits(x, 8u, 8u), extractBits(x, 16u, 8u), extractBits(x, 24u, 8u)));
 }
 fn wq(base: u32, g: u32) -> mat4x4<f32> {
-  let b = base + (g >> 1u) * 9u;
-  let o = b + (g & 1u) * 4u;
-  let d = bitcast<f32>(${name}[b + 8u]);
+  let o = base + g * 4u;
+  // block g / 2's scale: half (g / 2) & 1 of word g / 4 after the row's values
+  let d = unpack2x16float(${name}[base + (${K} >> 2u) + (g >> 2u)])[(g >> 1u) & 1u];
   return mat4x4<f32>(i8x4(${name}[o]) * d, i8x4(${name}[o + 1u]) * d, i8x4(${name}[o + 2u]) * d, i8x4(${name}[o + 3u]) * d);
 }`;
 	return /* wgsl */ `
@@ -85,7 +89,10 @@ fn wq(base: u32, g: u32) -> mat4x4<f32> {
 
 // ---------------------------------------------------------------------------------- repack
 
-/** GGUF block bytes -> engine format. One thread per block (q6k, q8) or per word pair (f16/bf16). */
+/**
+ * GGUF block bytes -> engine format. One thread per block (q6k), per pair of blocks of a row
+ * (q8: P.pad0 blocks a row, P.pad1 words a row) or per word pair (f16/bf16).
+ */
 export function repackKernel(src: 'q6k' | 'q8' | 'f16' | 'bf16'): string {
 	return cached(`repack ${src}`, () => repackSource(src));
 }
@@ -142,15 +149,26 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
 			/* wgsl */ `
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-  let blk = gid.x + gid.y * nw.x * 64u;
-  if (blk >= pr.n) { return; }
-  let s = blk * 34u;
-  let o = pr.dst + blk * 9u;
-  for (var w = 0u; w < 8u; w++) {
-    let b = s + 2u + 4u * w;
-    D[o + w] = byte(b) | (byte(b + 1u) << 8u) | (byte(b + 2u) << 16u) | (byte(b + 3u) << 24u);
+  let i = gid.x + gid.y * nw.x * 64u;
+  if (i >= pr.n) { return; }
+  let bpr = pr.pad0;
+  let pairs = (bpr + 1u) / 2u;
+  let row = i / pairs;
+  let k = i - row * pairs;
+  let o = pr.dst + row * pr.pad1;
+  var sc = 0u;
+  for (var h = 0u; h < 2u; h++) {
+    let blk = 2u * k + h;
+    if (blk < bpr) {
+      let s = (row * bpr + blk) * 34u;
+      for (var w = 0u; w < 8u; w++) {
+        let b = s + 2u + 4u * w;
+        D[o + blk * 8u + w] = byte(b) | (byte(b + 1u) << 8u) | (byte(b + 2u) << 16u) | (byte(b + 3u) << 24u);
+      }
+      sc |= half16(s) << (16u * h);
+    }
   }
-  D[o + 8u] = bitcast<u32>(unpack2x16float(half16(s)).x);
+  D[o + bpr * 8u + k] = sc;
 }`
 		);
 	// f16 / bf16 -> f32, one thread per source word (two values)
@@ -579,7 +597,7 @@ struct P { H: u32, rw: u32, row0: u32, rows: u32 }
 @group(0) @binding(1) var<storage, read> Ids: array<u32>;
 @group(0) @binding(2) var<storage, read_write> Y: array<vec4<f32>>;
 @group(0) @binding(3) var<uniform> pr: P;
-${wfetch(fmt)}
+${wfetch(fmt, 'W', 'pr.H')}
 @compute @workgroup_size(128)
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) t: u32) {
   let i = wid.x;

@@ -204,15 +204,26 @@ export class WeightLoader {
 			if (t.type === GGML.F32) {
 				this.gpu.write(part.buf, dstRow * rw * 4, bytes);
 			} else {
-				this.upload(t.type, bytes, part.buf, dstRow * rw, (n * t.dims[0]) / blk.elems);
+				this.upload(t.type, bytes, part.buf, dstRow * rw, n, t.dims[0] / blk.elems, rw);
 				await this.gpu.sync();
 			}
 			this.progress(n * rowBytes);
 		}
 	}
 
-	/** Raw GGUF bytes -> staging buffer -> repack kernel -> dst at word offset dstWord. */
-	private upload(type: number, bytes: Uint8Array, dst: GPUBuffer, dstWord: number, units: number) {
+	/**
+	 * Raw GGUF bytes of `rows` rows of `blocks` blocks -> staging buffer -> repack kernel -> dst
+	 * at word offset dstWord (rows of rw words).
+	 */
+	private upload(
+		type: number,
+		bytes: Uint8Array,
+		dst: GPUBuffer,
+		dstWord: number,
+		rows: number,
+		blocks: number,
+		rw: number
+	) {
 		const need = Math.ceil(bytes.byteLength / 4) * 4;
 		if (!this.staging || this.staging.size < need) {
 			this.gpu.free(this.staging);
@@ -220,10 +231,13 @@ export class WeightLoader {
 		}
 		this.gpu.write(this.staging, 0, bytes);
 		let kind: 'q6k' | 'q8' | 'f16' | 'bf16';
-		let n = units; // blocks for q6k/q8, source words for f16/bf16
+		// threads: blocks for q6k, block pairs of a row for q8, source words for f16/bf16
+		let n = rows * blocks;
 		if (type === GGML.Q6_K) kind = 'q6k';
-		else if (type === GGML.Q8_0) kind = 'q8';
-		else if (type === GGML.F16 || type === GGML.BF16) {
+		else if (type === GGML.Q8_0) {
+			kind = 'q8';
+			n = rows * Math.ceil(blocks / 2);
+		} else if (type === GGML.F16 || type === GGML.BF16) {
 			kind = type === GGML.F16 ? 'f16' : 'bf16';
 			n = bytes.byteLength / 4;
 		} else throw new Error(`No repack for ${GGML_TYPE_NAMES[type]}`);
@@ -233,7 +247,7 @@ export class WeightLoader {
 		this.gpu.dispatch(
 			repackKernel(kind),
 			[this.staging, dst],
-			p(n, dstWord, 0, 0),
+			p(n, dstWord, blocks, rw),
 			[gx, gy],
 			'repack'
 		);

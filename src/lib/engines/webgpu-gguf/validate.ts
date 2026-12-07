@@ -744,7 +744,8 @@ export async function benchGemm(
 			const words = new Uint32Array(N * rw);
 			for (let i = 0; i < words.length; i++) words[i] = (Math.random() * 2 ** 32) >>> 0;
 			if (fmt === 'q6k') for (let i = 52; i < words.length; i += 53) words[i] = 0x3a800000; // d = 2^-10
-			if (fmt === 'q8') for (let i = 8; i < words.length; i += 9) words[i] = 0x3a800000;
+			if (fmt === 'q8')
+				for (let r = 0; r < N; r++) for (let i = K / 4; i < rw; i++) words[r * rw + i] = 0x14001400; // two f16 2^-10
 			if (fmt === 'f32')
 				for (let i = 0; i < words.length; i++) words[i] = 0x3c000000 + (words[i] & 0xffff);
 			gpu.write(wb, 0, words);
