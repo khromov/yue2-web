@@ -268,7 +268,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'rig.download': 'завантаження під час першого запуску, далі — з кешу браузера',
 
 	'run.region': 'Хід виконання',
-	'run.composing': 'Компонування',
+	'run.composing': 'Складання партитури',
 	'run.rendering': 'Рендеринг',
 	'run.ready': 'Готово',
 	'run.error': 'Помилка',
@@ -280,7 +280,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'run.done': 'Готово',
 	'run.scoreReady': 'Партитура готова до редагування.',
 	'run.takeBelow': 'Ваш дубль — нижче.',
-	'run.elapsed': 'Минулий час',
+	'run.elapsed': 'Час виконання',
 	'run.allStages': {
 		one: '{count} етап',
 		few: 'Усі {count} етапи',
@@ -345,7 +345,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'take.newTake': 'Новий дубль',
 	'take.newTakeNote': 'Та сама музика, новий сід звуку',
 	'take.waitForRun': 'Дочекайтеся завершення поточного запуску',
-	'take.reuse': 'Змінити й повторити',
+	'take.reuse': 'Редагувати й використати знову',
 	'take.replayJson': 'JSON для повтору',
 	'take.delete': 'Видалити',
 	'take.details': 'Подробиці',
@@ -427,7 +427,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 		'Файли моделей завантажуються один раз і зберігаються в приватному сховищі браузера (OPFS) для цього сайту.',
 	'storage.usage': 'Використано {usage} з {quota} доступних.',
 	'storage.evict': 'Браузер може видалити їх, якщо забракне місця.',
-	'storage.partial': 'частково',
+	'storage.partial': 'неповний',
 	'storage.delete': 'Видалити',
 	'storage.total': {
 		one: '<size/> у {count} файлі',
@@ -439,7 +439,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'storage.confirmDeleteAll':
 		'Видалити всі завантажені файли моделей? Їх буде завантажено знову, коли знадобляться.',
 	'storage.empty': 'Ще нічого не завантажено.',
-	'storage.mirror': 'Додатково: локальне дзеркало моделей',
+	'storage.mirror': 'Розширене: локальне дзеркало моделей',
 	'storage.mirrorHint':
 		'Читати файли моделей із локального сервера зі структурою <code>{layout}</code> (з підтримкою CORS і Range) замість Hugging Face. Прочитані так файли не кешуються.',
 	'storage.use': 'Застосувати',

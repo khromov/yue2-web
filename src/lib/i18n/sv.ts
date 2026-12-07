@@ -147,7 +147,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'score.key': 'Tonart',
 	'score.meter': 'Taktart',
 	'score.tempo': 'Tempo',
-	'score.edited': 'ändrad',
+	'score.edited': 'ändrade',
 	'score.chords': 'Ackord',
 	'score.chordsHint': '· klicka på ett för att ändra det överallt',
 	'score.replaceChord': 'Ersätt ackordet {chord}',
@@ -186,7 +186,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'pro.minTokens': 'Min. tokens',
 	'pro.maxTokens': 'Max. tokens',
 	'pro.samplingHint':
-		'Upprepningsstraffet delar en logit med straff<sup>antal</sup> för varje gång dess id förekommer i fönstret. Musiktokens kommer i 25 per sekund; längdreglaget begränsar dem också.',
+		'Upprepningsstraffet delar en logit med straff<sup>antal</sup> för varje gång dess id förekommer i fönstret. Det blir 25 musiktokens per sekund musik; längdreglaget begränsar dem också.',
 	'pro.sound': 'Ljud',
 	'pro.evals': { one: '{count} anrop', other: '{count} anrop' },
 	'pro.steps': 'Avbrusningssteg',
@@ -196,7 +196,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 		other: '{count} anrop till ljudtornet · {note}.'
 	},
 	'pro.seeds': 'Seeds',
-	'pro.keepSeeds': 'Behåll de här seeds (annars dras nya vid varje körning)',
+	'pro.keepSeeds': 'Behåll dessa seeds (annars dras nya vid varje körning)',
 	'pro.musicSeed': 'Seed för musiken',
 	'pro.musicSeedNote': '· noter och tokens',
 	'pro.soundSeed': 'Seed för ljudet',
@@ -306,7 +306,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 		other: '{count} tokens i {rate} tok/s'
 	},
 	'take.music': 'Musiktokens',
-	'take.musicValue': '{tokens}, {ms} ms/steg över {streams}',
+	'take.musicValue': '{tokens}, {ms} ms/steg med {streams}',
 	'take.tokens': { one: '{count} token', other: '{count} tokens' },
 	'take.streams': { one: '{count} ström', other: '{count} strömmar' },
 	'take.prefill': 'Prefill',
@@ -388,7 +388,7 @@ export const svExternal: ExternalCatalog = {
 	'Ruach Studio · Music up to 8:00': 'Ruach Studio · Musik upp till 8:00',
 	'Fast draft': 'Snabbt utkast',
 	'm-a-p reference': 'm-a-p-referens',
-	'Multistep (AB2)': 'Flerstegs (AB2)',
+	'Multistep (AB2)': 'Flerstegsmetod (AB2)',
 	Midpoint: 'Mittpunkt',
 	Heun: 'Heun',
 	Euler: 'Euler',
@@ -402,7 +402,7 @@ export const svExternal: ExternalCatalog = {
 	'onnxruntime-web on the WebGPU execution provider, running ONNX exports of the models.':
 		'onnxruntime-web med WebGPU som exekveringsleverantör, som kör ONNX-exporter av modellerna.',
 	'A stand-in engine for testing the interface: no GPU, no download, sine tones.':
-		'En låtsasmotor för att testa gränssnittet: ingen GPU, ingen nedladdning, sinustoner.',
+		'En testmotor för gränssnittet: ingen GPU, ingen nedladdning, sinustoner.',
 	'official quant, up to 2.2 GB of weights on the GPU per tower; validated against yue2.cpp':
 		'officiell kvantisering, upp till 2,2 GB vikter på GPU:n per torn; validerad mot yue2.cpp',
 	'recommended by the authors, up to 3.0 GB per tower; Q8_0 path validated on synthetic tensors only':
