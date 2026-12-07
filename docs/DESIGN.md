@@ -90,6 +90,14 @@ and the duration-on-artwork thumbnails of
 [Suno](https://mobbin.com/screens/2a5abfaf-8e98-4110-8796-b034b13f1983?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).
 Each card also takes a faint glow of its own cover colour.
 
+**Languages.** The interface speaks English, Swedish and Ukrainian (`src/lib/i18n/`). The
+language switch is a pill in the top bar next to the mode toggle, a globe and the language's own
+name (`EN` / `SV` / `УКР` on narrow screens) over a native select, so the keyboard, screen
+readers and a phone's picker all work as usual. "Automatic" follows the browser. Below 1024 px the
+top bar takes two rows: the brand with the language and GitHub, then the mode toggle and the GPU
+status. Style tags, section tags, the examples and the scores stay in English in every language,
+because the model reads them; the composer's hints and placeholders ask for tags in English.
+
 **Motion.** Few things move, and each movement means something: the hero lines rise in once,
 the mode toggle's lime thumb slides, the run's LEDs pulse and its bars play while work is
 happening, a new take arrives with a short rise. All of it stops under
@@ -113,3 +121,4 @@ happening, a new take arrives with a short rise. All of it stops under
 - `src/lib/ui/Bars.svelte`: the level-bar visualizer (hero and run).
 - `src/lib/ui/WavePlayer.svelte`, `src/lib/ui/peaks.ts`: the waveform player and its peaks.
 - `src/lib/ui/cover.ts`: generative cover art.
+- `src/lib/ui/LanguageSwitch.svelte`, `src/lib/i18n/`: the language switch and the dictionaries.

@@ -6,6 +6,7 @@
 	import Bars from '../lib/ui/Bars.svelte';
 	import CompareTable from '../lib/ui/CompareTable.svelte';
 	import Compose from '../lib/ui/Compose.svelte';
+	import LanguageSwitch from '../lib/ui/LanguageSwitch.svelte';
 	import ModelBar from '../lib/ui/ModelBar.svelte';
 	import ProSettings from '../lib/ui/ProSettings.svelte';
 	import RunPanel from '../lib/ui/RunPanel.svelte';
@@ -86,6 +87,9 @@
 					{t('top.pro')}
 				</button>
 			</div>
+		</div>
+		<div class="aux">
+			<LanguageSwitch />
 			<a class="gh" href="https://github.com/khromov/yue2-web" target="_blank" rel="noreferrer">
 				<svg viewBox="0 0 16 16" aria-hidden="true">
 					<path
@@ -245,17 +249,24 @@
 	}
 
 	/* ---------- top bar ---------- */
+	/* one row on wide screens; below that the brand shares its row with the language and GitHub,
+	   and the GPU status and the mode switch get a row of their own */
 	.top {
-		display: flex;
-		justify-content: space-between;
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
 		align-items: center;
-		gap: 14px;
-		flex-wrap: wrap;
+		gap: 14px 12px;
 	}
 	.brand {
 		display: flex;
 		align-items: center;
 		gap: 11px;
+		min-width: 0;
+	}
+	.aux {
+		display: flex;
+		align-items: center;
+		gap: 12px;
 	}
 	.mark {
 		display: inline-flex;
@@ -300,12 +311,15 @@
 	.controls {
 		display: flex;
 		align-items: center;
+		justify-content: flex-end;
 		gap: 12px;
+		min-width: 0;
 	}
 	.gpu {
 		display: inline-flex;
 		align-items: center;
 		gap: 8px;
+		min-width: 0;
 		max-width: 280px;
 		padding: 5px 12px;
 		border-radius: 999px;
@@ -327,6 +341,7 @@
 	/* the mode switch: a two-way hardware toggle */
 	.modes {
 		position: relative;
+		flex: none;
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		padding: 4px;
@@ -642,6 +657,17 @@
 		}
 		.right-col {
 			align-self: start;
+		}
+		.top {
+			grid-template-columns: minmax(0, 1fr) auto;
+		}
+		.controls {
+			grid-row: 2;
+			grid-column: 1 / -1;
+			justify-content: flex-start;
+		}
+		.modes {
+			order: -1;
 		}
 	}
 	@media (max-width: 720px) {
