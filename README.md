@@ -38,4 +38,6 @@ publishes it to GitHub Pages.
 ## License
 
 The app's code is MIT. The model weights are not part of this repository and keep their own
-non-commercial licenses.
+non-commercial licenses. The MP3 export uses the LAME encoder (LGPL), loaded as a separate
+module only when a take is exported; its notice, licenses and source ship with the site from
+`static/licenses/`: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

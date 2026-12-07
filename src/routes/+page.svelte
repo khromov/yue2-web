@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { asset } from '$app/paths';
 	import { app } from '../lib/ui/app.svelte';
 	import Bars from '../lib/ui/Bars.svelte';
 	import CompareTable from '../lib/ui/CompareTable.svelte';
@@ -223,7 +224,10 @@
 			Models: <a href="https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B">YuE2-RS-FTW-4.6B</a> by
 			Ruach Studio (CC BY-NC-SA 4.0) and <a href="https://huggingface.co/m-a-p/YuE2-3B">YuE2-3B</a>
 			by m-a-p (CC BY-NC 4.0); decoders by m-a-p and Ruach Studio (CC BY-NC 4.0). Non-commercial use only.
-			Pipeline ported from
+			MP3 export uses <a href={asset('licenses/NOTICE.txt')}>LAME</a>
+			(<a href={asset('licenses/lame/COPYING.txt')}>LGPL</a>,
+			<a href={asset('licenses/lame/lame-3.100-arseneyr-98db548.tar.gz')}>source</a>). Pipeline
+			ported from
 			<a href="https://github.com/ServeurpersoCom/yue2.cpp">yue2.cpp</a> (MIT). Weights are fetched from
 			Hugging Face and never leave your machine; nothing you write is sent anywhere.
 		</p>
