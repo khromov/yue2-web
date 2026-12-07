@@ -47,6 +47,7 @@
 		"@fontsource-variable/geist-mono": "^5.3.1",
 		"@fontsource-variable/unbounded": "^5.3.1",
 		"abcjs": "^6.7.3",
-		"onnxruntime-web": "^1.31.1"
+		"onnxruntime-web": "^1.31.1",
+		"wasm-media-encoders": "0.7.0"
 	}
 }

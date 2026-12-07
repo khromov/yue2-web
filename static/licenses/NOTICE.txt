@@ -1,0 +1,61 @@
+Third-party code in this site's MP3 export
+==========================================
+
+yue2-web's own code is MIT licensed (https://github.com/khromov/yue2-web). When you export a take
+as MP3, the page loads one more JavaScript module (in _app/immutable/workers/chunks/, the one that
+contains the LAME notice) holding the code below. Nothing else on the site uses it.
+
+
+LAME 3.100 MP3 encoder
+----------------------
+https://lame.sourceforge.io
+
+LAME is free software: you can redistribute it and/or modify it under the terms of the GNU Library
+General Public License as published by the Free Software Foundation, version 2 of the License, or
+(at your option) any later version. It is distributed WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the license:
+
+  lame/COPYING.txt     GNU Library General Public License, version 2 (LAME's COPYING file)
+  lame/LICENSE.txt     LAME's own note on using it in other programs
+
+Source code of the LAME that is in this site, exactly as compiled:
+
+  lame/lame-3.100-arseneyr-98db548.tar.gz   (1.5 MB; SHA-256
+      f1200e482fcab276bbc12fa18f47fee2221a5b6d8ce62ce9c8a3465399043c66)
+
+  This is LAME 3.100 with one change: its diagnostic printf output is compiled out
+  (libmp3lame/util.c, lame_report_def, under NO_STDIO). It is commit 98db548 of
+  https://github.com/arseneyr/lame, the copy that wasm-media-encoders 0.7.0 builds from; the
+  original release is at https://sourceforge.net/projects/lame/files/lame/3.100/
+
+
+wasm-media-encoders 0.7.0
+-------------------------
+https://github.com/arseneyr/wasm-media-encoders (MIT, Copyright (c) 2020-2024 arseneyr)
+
+Compiles LAME to WebAssembly and wraps it for JavaScript.
+
+  wasm-media-encoders/LICENSE.txt                          MIT license
+  wasm-media-encoders/wasm-media-encoders-0.7.0-mp3-sources.tar.gz
+                                                           its C bridge to LAME and build files
+
+
+@swc/helpers 0.5
+----------------
+https://github.com/swc-project/swc (Apache License 2.0), small helpers bundled with
+wasm-media-encoders' JavaScript.
+
+  swc-helpers/LICENSE.txt                                  Apache License, version 2.0
+
+
+Using a modified LAME
+---------------------
+The encoder is compiled into the site, so it is replaced by building the site again:
+
+  1. Unpack the LAME source above and change it.
+  2. Build wasm-media-encoders 0.7.0 with it: clone the repository at tag v0.7.0, put your LAME in
+     src/wasm/lame/lame-src (a git submodule there) and run `make` with the emscripten SDK it
+     names (its README has the steps). This produces wasm/mp3.wasm and the dist/ JavaScript.
+  3. In a checkout of https://github.com/khromov/yue2-web, install that build in place of the
+     package (npm install /path/to/wasm-media-encoders) and run `npm run build`; the site in
+     build/ then encodes with your LAME.

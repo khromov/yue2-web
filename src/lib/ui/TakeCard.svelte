@@ -1,6 +1,16 @@
 <script lang="ts">
 	import { ENGINES } from '../engines';
-	import { fixed, formatDate, formatNumber, t } from '../i18n/i18n.svelte';
+	import {
+		external,
+		fixed,
+		formatDate,
+		formatNumber,
+		rich,
+		shownInEnglish,
+		t
+	} from '../i18n/i18n.svelte';
+	import Rich from '../i18n/Rich.svelte';
+	import { downloadMp3, mp3Job } from '../mp3/downloads.svelte';
 	import { MODELS, DECODERS } from '../yue2/models';
 	import { app } from './app.svelte';
 	import { coverStyle } from './cover';
@@ -15,6 +25,21 @@
 	const stats = $derived(statsOf(take));
 	const url = $derived(app.wavUrl(take));
 	const filename = $derived(`${slug(title)}-${take.lmSeed}-${take.seed}`);
+	const mp3 = $derived(mp3Job(take.id));
+	const mp3Busy = $derived(mp3?.state === 'queued' || mp3?.state === 'encoding');
+	const mp3Error = $derived(mp3?.state === 'failed' ? mp3.error : '');
+	const percent = (fraction: number) =>
+		formatNumber(fraction, { style: 'percent', maximumFractionDigits: 0 });
+	/** For screen readers: the start, every quarter of the encoding, the end. */
+	const mp3Status = $derived.by(() => {
+		if (mp3?.state === 'queued') return t('take.mp3Queued');
+		if (mp3?.state === 'encoding') {
+			const quarter = Math.min(3, Math.floor(mp3.progress * 4)) / 4;
+			return quarter ? t('take.mp3Progress', { percent: percent(quarter) }) : t('take.mp3Encoding');
+		}
+		if (mp3?.state === 'ready') return t(mp3.saved ? 'take.mp3Saved' : 'take.mp3Ready');
+		return '';
+	});
 	const parent = $derived(take.parent ? app.takes.find((t) => t.id === take.parent) : undefined);
 	const cover = $derived(coverStyle(take.request.style, take.lmSeed, take.seed));
 	const made = $derived(
@@ -71,6 +96,11 @@
 	}
 </script>
 
+<!-- the encoder's own words, in English like the engines' -->
+{#snippet detail()}<span lang={shownInEnglish({ text: mp3Error }) ? 'en' : undefined}>
+		{external(mp3Error)}
+	</span>{/snippet}
+
 <article class="take" style={cover}>
 	<div class="art" aria-hidden="true">
 		<span class="grooves"></span>
@@ -116,6 +146,40 @@
 			</svg>
 			{t('take.downloadWav')}
 		</a>
+		<!-- MP3: encoded on the click, in a worker (strings: take.*Mp3, take.mp3*) -->
+		<button
+			type="button"
+			class="button small mp3"
+			class:busy={mp3Busy}
+			class:encoding={mp3?.state === 'encoding'}
+			class:ready={mp3?.state === 'ready'}
+			class:unsaved={mp3?.state === 'ready' && !mp3.saved}
+			aria-disabled={mp3Busy}
+			aria-busy={mp3Busy}
+			style:--progress={mp3?.state === 'encoding' ? mp3.progress : 0}
+			onclick={() => downloadMp3(take, title, `${filename}.mp3`)}
+		>
+			{#if mp3?.state === 'encoding'}
+				<span class="led on pulse" aria-hidden="true"></span>
+				{t('take.mp3Encoding')} <span class="pct">{percent(mp3.progress)}</span>
+			{:else if mp3?.state === 'queued'}
+				<span class="led" aria-hidden="true"></span>
+				{t('take.mp3Queued')}
+			{:else}
+				<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+					<path
+						d="M8 2v8.2m0 0L4.8 7M8 10.2 11.2 7M3 13.5h10"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.6"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+					/>
+				</svg>
+				{t(mp3?.state === 'ready' ? 'take.saveMp3' : 'take.downloadMp3')}
+			{/if}
+		</button>
+		<span class="sr-only" role="status">{mp3Status}</span>
 		<button
 			type="button"
 			class="small"
@@ -148,6 +212,13 @@
 		<button type="button" class="ghost small danger delete" onclick={() => app.removeTake(take.id)}>
 			{t('take.delete')}
 		</button>
+		{#if mp3?.state === 'failed'}
+			<p class="mp3-error" role="alert">
+				{#if mp3Error}<Rich parts={rich('take.mp3FailedDetail')} slots={{ detail }} />{:else}
+					{t('take.mp3Failed')}
+				{/if}
+			</p>
+		{/if}
 	</div>
 
 	<details class="more">
@@ -359,6 +430,59 @@
 	}
 	.delete {
 		margin-left: auto;
+	}
+	.mp3 {
+		position: relative;
+		overflow: hidden;
+	}
+	.mp3.busy {
+		cursor: progress;
+		border-color: var(--signal-line);
+	}
+	/* made: the icon lights up; made but not saved yet (the click that asked for it had expired):
+	   the whole key lights up until it is pressed */
+	.mp3.ready .btn-icon {
+		color: var(--signal);
+	}
+	.mp3.unsaved,
+	.mp3.unsaved:hover {
+		color: var(--signal);
+		border-color: var(--signal-line);
+		background: var(--signal-soft);
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.06),
+			0 0 18px -6px rgba(214, 255, 60, 0.6);
+	}
+	.mp3.unsaved:hover {
+		border-color: var(--signal);
+	}
+	/* a thin meter along the key's lower edge, lit as far as the encoding has got */
+	.mp3.encoding::after {
+		content: '';
+		position: absolute;
+		left: 0;
+		bottom: 0;
+		height: 2px;
+		width: calc(var(--progress) * 100%);
+		background: var(--signal);
+		box-shadow: 0 0 8px rgba(214, 255, 60, 0.6);
+		transition: width 0.2s linear;
+	}
+	.mp3 .led {
+		width: 7px;
+		height: 7px;
+	}
+	.pct {
+		min-width: 5ch; /* 100 %, as Swedish writes it */
+		font-family: var(--mono);
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+	}
+	.mp3-error {
+		flex-basis: 100%;
+		margin: 2px 0 0;
+		font-size: 0.78rem;
+		color: var(--err);
 	}
 
 	.more {

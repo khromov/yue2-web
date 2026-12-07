@@ -54,6 +54,8 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 		'Усе працює в цій вкладці на WebGPU. Ваги (3–5 ГБ) завантажуються з Hugging Face під час першого використання й залишаються в кеші. Найкраще працюють відеокарта з 8 ГБ памʼяті або більше та свіжий Chrome, Edge чи Safari.',
 	footer:
 		'Моделі: <ftw/> від Ruach Studio (CC BY-NC-SA 4.0) і <map/> від m-a-p (CC BY-NC 4.0); декодери від m-a-p і Ruach Studio (CC BY-NC 4.0). Лише для некомерційного використання. Конвеєр портовано з <cpp/> (MIT). Ваги завантажуються з Hugging Face і ніколи не залишають вашого компʼютера; нічого з написаного вами нікуди не надсилається.',
+	'footer.mp3':
+		'Експорт у MP3 використовує <lame>LAME</lame> (<lgpl>LGPL</lgpl>, <source>вихідний код</source>).',
 
 	'compose.region': 'Пісня',
 	'compose.title': 'Ваша пісня',
@@ -342,6 +344,15 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'take.truncated': 'обрізано на ліміті',
 	'take.newTakeOf': 'новий дубль «{title}»',
 	'take.downloadWav': 'Завантажити WAV',
+	'take.downloadMp3': 'Завантажити MP3',
+	'take.saveMp3': 'Зберегти MP3',
+	'take.mp3Queued': 'MP3 у черзі',
+	'take.mp3Encoding': 'Створюємо MP3',
+	'take.mp3Progress': 'Створюємо MP3 {percent}',
+	'take.mp3Ready': 'MP3-файл готовий до збереження',
+	'take.mp3Saved': 'MP3-файл збережено',
+	'take.mp3Failed': 'Не вдалося експортувати MP3.',
+	'take.mp3FailedDetail': 'Не вдалося експортувати MP3: <detail/>',
 	'take.newTake': 'Новий дубль',
 	'take.newTakeNote': 'Та сама музика, новий сід звуку',
 	'take.waitForRun': 'Дочекайтеся завершення поточного запуску',
