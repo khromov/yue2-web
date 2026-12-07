@@ -1267,11 +1267,17 @@ ${U(
  */
 export const CONV_SHAPE: GemmShape = GEMM_SHAPE;
 export const CONV_SMALL: GemmShape = GEMM_SMALL;
-/** `xrw`: X bound read_write, for an input and an output that are two ranges of one buffer. */
-export function convKernel(sh: GemmShape = CONV_SHAPE, xrw = false): string {
-	return cached(`conv ${shapeKey(sh)} ${xrw}`, () => convSource(sh, xrw));
+/**
+ * `xrw`: X bound read_write, for an input and an output that are two ranges of one buffer.
+ * `convT`: a transposed conv with its s phases stacked on N (N = s * OC, ldy = OC, ob signed):
+ * column n of output row o goes to frame o * oa + ob + floor(n / ldy), stored only inside
+ * [0, yrows), so each input frame writes its s output frames in one dispatch. The arithmetic of
+ * every output is the one of its phase's dispatch.
+ */
+export function convKernel(sh: GemmShape = CONV_SHAPE, xrw = false, convT = false): string {
+	return cached(`conv ${shapeKey(sh)} ${xrw} ${convT}`, () => convSource(sh, xrw, convT));
 }
-function convSource(sh: GemmShape, xrw: boolean): string {
+function convSource(sh: GemmShape, xrw: boolean, convT: boolean): string {
 	const { BM, BN, TM, TN, BK } = sh;
 	if (TN !== 4 || (BM / TM) * (BN / TN) !== 256) throw new Error('bad conv shape');
 	const P = BK / 4 + 1;
@@ -1281,7 +1287,7 @@ function convSource(sh: GemmShape, xrw: boolean): string {
 	const bPer = (BN * BK) / 4 / 256;
 	const vrow = BK / 4;
 	return /* wgsl */ `
-struct P { M: u32, N: u32, C: u32, taps: u32, Tin: u32, ia: i32, ib: i32, ic: i32, oa: u32, ob: u32, ldy: u32, flags: u32 }
+struct P { M: u32, N: u32, C: u32, taps: u32, Tin: u32, ia: i32, ib: i32, ic: i32, oa: u32, ob: ${convT ? 'i32' : 'u32'}, ldy: u32, flags: u32${convT ? ', yrows: u32, p0: u32, p1: u32, p2: u32' : ''} }
 @group(0) @binding(0) var<storage, read> W: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, ${xrw ? 'read_write' : 'read'}> X: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> Y: array<f32>;
@@ -1352,9 +1358,18 @@ ${U(TM, (i) => `      { let a = As[(ty + ${tny * i}u) * ${P}u + kk]; acc${i} += 
     }
     workgroupBarrier();
   }
+${U(TM, (i) =>
+	convT
+		? `  { let m = m0 + ty + ${tny * i}u;
+    if (m < pr.M) {
+      let row = i32(m * pr.oa) + pr.ob;
 ${U(
-	TM,
-	(i) => `  { let m = m0 + ty + ${tny * i}u;
+	TN,
+	(j) => `      { let n = n0 + tx + ${tnx * j}u; let f = row + i32(n / pr.ldy);
+        if (n < pr.N && f >= 0 && u32(f) < pr.yrows) { cstore(u32(f) * pr.ldy + n % pr.ldy, n, acc${i}.${XYZW[j]}); } }`
+)}
+    } }`
+		: `  { let m = m0 + ty + ${tny * i}u;
     if (m < pr.M) {
       let row = (m * pr.oa + pr.ob) * pr.ldy;
 ${U(TN, (j) => `      { let n = n0 + tx + ${tnx * j}u; if (n < pr.N) { cstore(row + n, n, acc${i}.${XYZW[j]}); } }`)}
