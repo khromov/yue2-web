@@ -3,7 +3,7 @@
 
 import type { GGUFFile } from './gguf';
 import { metaString } from './gguf';
-import { Gpu, p } from './gpu';
+import { Gpu, p, type Graph } from './gpu';
 import {
 	ADD_ROWS,
 	ATTN_COMBINE,
@@ -217,6 +217,8 @@ export class KvCache {
 	lens: number[] = [];
 	k: GPUBuffer[] = [];
 	v: GPUBuffer[] = [];
+	/** Bumped whenever the K / V buffers are replaced or freed (decode recordings bind them). */
+	gen = 0;
 	private gpu: Gpu;
 	constructor(gpu: Gpu) {
 		this.gpu = gpu;
@@ -297,6 +299,7 @@ export class KvCache {
 		const old = [...this.k, ...this.v];
 		this.k = nk;
 		this.v = nv;
+		this.gen++;
 		this.sets = sets;
 		this.rows = rows;
 		this.layers = L;
@@ -337,6 +340,7 @@ export class KvCache {
 	}
 
 	free() {
+		this.gen++;
 		for (const b of [...this.k, ...this.v]) this.gpu.free(b);
 		this.k = [];
 		this.v = [];
@@ -404,6 +408,8 @@ const NAR_CHUNK = 2048;
 /** Workgroups below which a GEMM uses the 64 x 64 tile. */
 const SMALL_GRID = 320;
 const GEMM_SMALL: GemmShape = { BM: 64, BN: 64, TM: 4, TN: 4, BK: 32 };
+/** Decode-step recordings kept (stream counts x LM-head windows x chunk counts). */
+const MAX_GRAPHS = 8;
 /** Activation rows up to which the matrix-vector kernel is used instead of the tiled GEMM. */
 const GEMV_MAX = 8;
 /** Sound-tower rows beyond which every layer is its own command buffer (GPU watchdogs). */
@@ -465,10 +471,14 @@ export class Backbone {
 		const nb = this.gpu.buffer(bytes, name);
 		this.scratch.set(name, nb);
 		this.gpu.free(b);
+		this.gen++;
+		this.dropGraphs();
 		return nb;
 	}
 
 	freeScratch() {
+		this.gen++;
+		this.dropGraphs();
 		for (const b of this.scratch.values()) this.gpu.free(b);
 		this.scratch.clear();
 		if (this.narCache) {
@@ -659,6 +669,7 @@ export class Backbone {
 	 * causal block starting at row p0. Returns logits of the selected rows (`lastOnly`: only the
 	 * final token) for vocabulary rows [row0, row0 + rows); rows = 0: no final norm, LM head or
 	 * readback (the work is submitted), an empty array.
+	 * Decode steps (no `prefill`) replay a recording of their dispatches (see `replay`).
 	 */
 	async arTokens(
 		tokens: ArrayLike<number>,
@@ -668,21 +679,112 @@ export class Backbone {
 		rows: number,
 		lastOnly: boolean
 	): Promise<Float32Array> {
-		const w = this.ar!;
 		const S = tokens.length;
 		const cfg = this.cfg!;
+		await this.kv.ensure(cfg.layers);
+		const maxLen = prefill
+			? prefill.p0 + S
+			: Math.max(...Array.from({ length: S }, (_, i) => info[2 * i + 1] + 1));
+		const nchunks = Math.ceil(maxLen / DECODE_CHUNK);
+		const M = lastOnly ? 1 : S;
+		// every buffer of the pass first (a replaced one bumps gen before a recording is keyed)
+		const b = {
+			h: this.buf('h', S * H * 4),
+			n: this.buf('n', S * H * 4),
+			qkv: this.buf('qkv', S * QKV * 4),
+			q: this.buf('q', S * H * 4),
+			att: this.buf('att', S * H * 4),
+			gu: this.buf('gu', S * 2 * FF * 4),
+			ff: this.buf('ff', S * FF * 4),
+			ids: this.upload('ids', Uint32Array.from(tokens)),
+			inf: this.upload('info', info),
+			rope: this.upload(
+				'rope',
+				ropeTable(
+					Float64Array.from({ length: S }, (_, i) => info[2 * i + 1]),
+					cfg.ropeTheta
+				)
+			),
+			part: prefill && S > 1 ? null : this.buf('part', S * 16 * nchunks * 130 * 4),
+			logits: rows ? this.buf('logits', M * rows * 4) : null
+		};
+		if (prefill || !this.replay || this.gpu.profile) {
+			this.arPass(S, b, prefill, nchunks, row0, rows, lastOnly);
+			if (!rows) {
+				this.gpu.submit();
+				return new Float32Array(0);
+			}
+			return this.gpu.readF32(b.logits!, 0, M * rows);
+		}
+		const w = this.ar!;
+		const key = [
+			S,
+			row0,
+			rows,
+			nchunks,
+			this.gen,
+			this.kv.gen,
+			this.weightsId(w),
+			this.fuse.norm,
+			this.fuse.swiglu,
+			GEMV_TUNE.unroll,
+			GEMV_TUNE.lanes,
+			GEMV_TUNE.xshared
+		].join('|');
+		let g = this.graphs.get(key);
+		if (!g) {
+			if (this.graphs.size >= MAX_GRAPHS) this.dropGraphs();
+			g = this.gpu.record(() => this.arPass(S, b, null, nchunks, row0, rows, false));
+			this.graphs.set(key, g);
+			this.graphStats.recorded++;
+		}
+		this.gpu.replay(g);
+		this.graphStats.replayed++;
+		if (!rows) {
+			this.gpu.submit();
+			return new Float32Array(0);
+		}
+		const out = await this.gpu.readF32(b.logits!, 0, M * rows);
+		if (this.replayCheck) {
+			// the same step again, dispatched immediately: it rewrites the same KV rows with the
+			// same values, so its logits must equal the replay's bit for bit
+			this.arPass(S, b, null, nchunks, row0, rows, false);
+			const ref = await this.gpu.readF32(b.logits!, 0, M * rows);
+			const x = new Uint32Array(out.buffer, out.byteOffset, out.length);
+			const y = new Uint32Array(ref.buffer, ref.byteOffset, ref.length);
+			let bad = 0;
+			for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) bad++;
+			this.replayChecks++;
+			if (bad) throw new Error(`replayCheck: ${bad} of ${x.length} replayed logits differ`);
+		}
+		return out;
+	}
+
+	/** The dispatches of one AR pass (embedding, layers, final norm and LM head unless rows = 0). */
+	private arPass(
+		S: number,
+		b: {
+			h: GPUBuffer;
+			n: GPUBuffer;
+			qkv: GPUBuffer;
+			q: GPUBuffer;
+			att: GPUBuffer;
+			ids: GPUBuffer;
+			inf: GPUBuffer;
+			rope: GPUBuffer;
+			part: GPUBuffer | null;
+			logits: GPUBuffer | null;
+		},
+		prefill: { set: number; p0: number } | null,
+		nchunks: number,
+		row0: number,
+		rows: number,
+		lastOnly: boolean
+	) {
+		const w = this.ar!;
+		const cfg = this.cfg!;
 		const kv = this.kv;
-		await kv.ensure(cfg.layers);
-		const h = this.buf('h', S * H * 4);
-		const n = this.buf('n', S * H * 4);
-		const qkv = this.buf('qkv', S * QKV * 4);
-		const q = this.buf('q', S * H * 4);
-		const att = this.buf('att', S * H * 4);
-		const ids = this.upload('ids', Uint32Array.from(tokens));
-		const inf = this.upload('info', info);
-		const pos = new Float64Array(S);
-		for (let i = 0; i < S; i++) pos[i] = info[2 * i + 1];
-		const rope = this.upload('rope', ropeTable(pos, cfg.ropeTheta));
+		const { h, n, qkv, q, att, ids, inf, rope, part } = b;
 		for (const part of w.embed.parts)
 			this.gpu.dispatch(
 				embedKernel(w.embed.fmt),
@@ -691,11 +793,6 @@ export class Backbone {
 				S,
 				'embed'
 			);
-		const maxLen = prefill
-			? prefill.p0 + S
-			: Math.max(...Array.from({ length: S }, (_, i) => info[2 * i + 1] + 1));
-		const nchunks = Math.ceil(maxLen / DECODE_CHUNK);
-		const part = prefill && S > 1 ? null : this.buf('part', S * 16 * nchunks * 130 * 4);
 		for (let l = 0; l < cfg.layers; l++) {
 			const ly = w.layers[l];
 			if (S <= GEMV_MAX && this.fuse.norm)
@@ -743,20 +840,46 @@ export class Backbone {
 			// a long prefill in one command buffer can trip a GPU watchdog (Windows TDR)
 			if (S > GEMV_MAX && (l & 3) === 3) this.gpu.submit();
 		}
-		if (rows === 0) {
-			this.gpu.submit();
-			return new Float32Array(0);
-		}
+		if (!rows) return;
 		const M = lastOnly ? 1 : S;
 		const first = lastOnly ? S - 1 : 0;
-		const logits = this.buf('logits', M * rows * 4);
+		const logits = b.logits!;
 		if (M <= GEMV_MAX && this.fuse.norm)
 			this.mm(w.head, h, first * H, H, M, logits, 0, rows, { r0: row0, rows, norm: w.norm });
 		else {
 			this.rmsnorm(h, first * H, M, w.norm, n, 0);
 			this.mm(w.head, n, 0, H, M, logits, 0, rows, { r0: row0, rows });
 		}
-		return this.gpu.readF32(logits, 0, M * rows);
+	}
+
+	/**
+	 * Decode steps replay a recording of their dispatches (Gpu.record: pipelines, bind groups and
+	 * one persistent uniform buffer at dynamic offsets) keyed by stream count, LM-head window,
+	 * decode-attention chunk count and the generations of every buffer they bind; ids, info and
+	 * rope are written each step. Off: every step dispatches anew.
+	 */
+	replay = true;
+	/** Debug: run each replayed decode step immediately too and require bit-equal logits. */
+	replayCheck = false;
+	/** Steps the replay check compared. */
+	replayChecks = 0;
+	/** Decode recordings made, and decode steps replayed (each recording at least once). */
+	graphStats = { recorded: 0, replayed: 0 };
+	private graphs = new Map<string, Graph>();
+	/** Bumped whenever a buffer a recording may bind is replaced or freed (scratch, weights). */
+	private gen = 0;
+	private weightIds = new WeakMap<object, number>();
+	private nextWeightId = 0;
+	private weightsId(w: object) {
+		let i = this.weightIds.get(w);
+		if (i === undefined) this.weightIds.set(w, (i = ++this.nextWeightId));
+		return i;
+	}
+
+	/** Free every recording (their buffers changed, or too many keys). */
+	dropGraphs() {
+		for (const g of this.graphs.values()) this.gpu.dropGraph(g);
+		this.graphs.clear();
 	}
 
 	/** Token ids must index the embedding (an id outside it would leave a stale row). */
