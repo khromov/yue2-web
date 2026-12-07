@@ -679,11 +679,15 @@ class OnnxBackend implements YuE2Backend {
 		const xl = new Float32Array(N * LATENT_DIM);
 		xl.set(x.subarray(0, T * LATENT_DIM), LATENT_DIM);
 		const c = this.narConstants(N, arLen);
-		const i64 = (v: number[], dims: number[]) => new Tn('int64', BigInt64Array.from(v, BigInt), dims);
+		const i64 = (v: number[], dims: number[]) =>
+			new Tn('int64', BigInt64Array.from(v, BigInt), dims);
 		const rope = { cos: c.tensors.cos, sin: c.tensors.sin };
 		const kvFeeds: Feeds = {
 			...rope,
-			position_ids: i64(Array.from({ length: N }, (_, i) => i), [1, N]),
+			position_ids: i64(
+				Array.from({ length: N }, (_, i) => i),
+				[1, N]
+			),
 			ar_len: i64([arLen], [1])
 		};
 		const velocity = new Float32Array(N * LATENT_DIM);
@@ -714,11 +718,14 @@ class OnnxBackend implements YuE2Backend {
 					const out = await nar.attn[l].run({
 						...rope,
 						hidden,
-						key: key!,
-						value: value!,
+						key,
+						value,
 						q_start: i64([s], [1]),
 						q_end: i64([s + C], [1]),
-						position_ids: i64(Array.from({ length: C }, (_, i) => s + i), [1, C])
+						position_ids: i64(
+							Array.from({ length: C }, (_, i) => s + i),
+							[1, C]
+						)
 					});
 					const o = last ? out.velocity : out.hidden_out;
 					try {

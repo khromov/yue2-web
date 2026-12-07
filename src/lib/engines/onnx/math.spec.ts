@@ -99,6 +99,9 @@ describe('onnx engine math', () => {
 		expect(narChunks(202, 550, 4 * GB)).toEqual({ size: 202, starts: [0] });
 		expect(narChunks(11_502, 24_502, 4 * GB).size).toBe(677); // 17 chunks
 		// forced small chunks (the browser case): 202 rows in chunks of at most 64 -> 4 of 51
-		expect(narChunks(202, 550, 4 * GB, undefined, 64)).toEqual({ size: 51, starts: [0, 51, 102, 151] });
+		expect(narChunks(202, 550, 4 * GB, undefined, 64)).toEqual({
+			size: 51,
+			starts: [0, 51, 102, 151]
+		});
 	});
 });

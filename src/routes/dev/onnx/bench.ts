@@ -87,8 +87,21 @@ export async function runCase(
 	models: string,
 	caseBase: string,
 	model: ModelFamily,
-	weights: string
+	weights: string,
+	/** query rows per NAR attention run, as validate_cpu.py --nar-chunk (0: the engine's choice) */
+	narChunk = 64
 ) {
+	const g = globalThis as { __onnxNarChunk?: number };
+	const prevChunk = g.__onnxNarChunk;
+	g.__onnxNarChunk = narChunk > 0 ? narChunk : undefined;
+	try {
+		return await runCaseInner(models, caseBase, model, weights);
+	} finally {
+		g.__onnxNarChunk = prevChunk;
+	}
+}
+
+async function runCaseInner(models: string, caseBase: string, model: ModelFamily, weights: string) {
 	const meta = (await (await fetch(`${caseBase}.json`)).json()) as {
 		scenario: Op[];
 		blobs: Record<string, BlobInfo>;
