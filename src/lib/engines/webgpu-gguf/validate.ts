@@ -1103,7 +1103,16 @@ export async function captureOutputs(
 			if (vaeCore) runner.core = vaeCore;
 			out[`vae-${d}`] = await b.vaeDecode(lat, rs.T);
 			out[`vae-long-${d}`] = await b.vaeDecode(lat2, T2);
-			log(`  ${d}: ${rs.T} and ${T2} frames in tiles of ${b.vaeCore}`);
+			// the two activation buffers after both decodes (the largest tile: core + 2 halos)
+			const r = runner as unknown as {
+				cap: number;
+				w: { halo: number };
+				maxActivation(T: number): number;
+			};
+			const full = r.maxActivation(Math.min(T2, b.vaeCore + 2 * r.w.halo));
+			log(
+				`  ${d}: ${rs.T} and ${T2} frames in tiles of ${b.vaeCore}; activations 2 x ${((r.cap * 4) / 2 ** 20).toFixed(1)} MiB (uncropped 2 x ${((full * 4) / 2 ** 20).toFixed(1)} MiB)`
+			);
 			await b.unloadVAE();
 		}
 	}

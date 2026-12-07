@@ -219,6 +219,9 @@ export const HOP = 1920;
 const MAX_CORE = 1024;
 const MIN_CORE = 16;
 
+/** Frames [a, b) of one level of a decoder window. */
+type Span = [number, number];
+
 export class VaeRunner {
 	gpu: Gpu;
 	w: VaeWeights;
@@ -252,7 +255,53 @@ export class VaeRunner {
 		this.dummy = gpu.buffer(256, 'vae.dummy');
 	}
 
-	/** Largest activation (floats) of a T-frame tile (linear in T). */
+	/**
+	 * The halo crop of a window of T latent frames that keeps output samples [o0, o1) of its last
+	 * level: a backward receptive-field pass through every conv gives, at each block's input, the
+	 * frames [a, b) its transposed conv must read (`blocks`, window coordinates of that level), and
+	 * the output conv's input (`out`). Spans are clipped to their level, whose ends read zeros as
+	 * in the full window. Only the needed outputs are computed at each block boundary: each of
+	 * them reads the same inputs as in the full window, so it keeps every bit. `floats`: the
+	 * largest activation of the cropped tile.
+	 */
+	private plan(T: number, o0: number, o1: number) {
+		const w = this.w;
+		const B = w.blocks.length;
+		const lens = [T];
+		for (const b of w.blocks) lens.push(lens[lens.length - 1] * b.convT.stride);
+		const conv = ([a, b]: Span, c: Conv, L: number): Span => {
+			const r = ((c.taps - 1) / 2) * c.dil;
+			return [Math.max(0, a - r), Math.min(L, b + r)];
+		};
+		let L = lens[B];
+		const out = conv([o0, o1], w.conv2, L);
+		let need = out;
+		const blocks = new Array<Span>(B);
+		for (let i = B - 1; i >= 0; i--) {
+			const blk = w.blocks[i];
+			// a residual unit x + c2(c1(x)) reads c1's span of c2's span
+			for (let u = blk.units.length - 1; u >= 0; u--)
+				need = conv(conv(need, blk.units[u].c2, L), blk.units[u].c1, L);
+			// transposed conv: output o reads inputs floor((o + pad) / s) - 1 and floor((o + pad) / s)
+			const s = blk.convT.stride;
+			const pad = Math.ceil(s / 2);
+			L /= s;
+			need = [
+				Math.max(0, Math.floor((need[0] + pad) / s) - 1),
+				Math.min(L, Math.floor((need[1] - 1 + pad) / s) + 1)
+			];
+			blocks[i] = need;
+		}
+		let floats = T * w.conv1.N;
+		for (let i = 0; i < B; i++) {
+			const c = w.blocks[i].convT;
+			floats = Math.max(floats, (blocks[i][1] - blocks[i][0]) * c.stride * c.OC);
+		}
+		floats = Math.max(floats, (o1 - o0) * 2);
+		return { blocks, out, floats };
+	}
+
+	/** Largest activation (floats) of a T-frame tile (linear in T), uncropped: sizes the core. */
 	private maxActivation(T: number) {
 		let t = T;
 		let m = T * this.w.conv1.N;
@@ -375,6 +424,17 @@ export class VaeRunner {
 	}
 
 	/**
+	 * The snake in place over rows [skip, skip + n) of x (C channels a row): those rows alone when
+	 * their offset meets the binding alignment, else rows [0, skip + n).
+	 */
+	private snakeRows(s: Snake, x: GPUBuffer, skip: number, n: number, C: number) {
+		const off = skip * C * 4;
+		if (off % this.gpu.device.limits.minStorageBufferOffsetAlignment === 0)
+			this.snake(s, { buffer: x, offset: off, size: n * C * 4 }, n * C, C);
+		else this.snake(s, x, (skip + n) * C, C);
+	}
+
+	/**
 	 * Residual unit x += c2(snake2(c1(snake1(x)))), tmp as scratch. snake1(x) goes to tmp's upper
 	 * half when tmp holds twice x (every level but the last), c1 writes the lower half (one buffer,
 	 * two ranges: the read_write kernel); snake2 runs in place on c1's output.
@@ -393,10 +453,14 @@ export class VaeRunner {
 
 	/**
 	 * ConvTranspose1d(k = 2s, stride s, padding ceil(s/2), output_padding s % 2) by phases, over
-	 * snake(x): x is dead afterwards, so the snake runs once, in place.
+	 * snake(x): x is dead afterwards, so the snake runs once, in place. x holds this level from
+	 * frame x0 on; only input frames [a, b) are read (the halo crop): the output is the frames
+	 * [a * s, b * s), from row 0 of y. Returns their count.
 	 */
-	private convT(c: ConvT, x: GPUBuffer, y: GPUBuffer, Tin: number, snake: Snake) {
-		this.snake(snake, x, Tin * c.IC, c.IC);
+	private convT(c: ConvT, x: GPUBuffer, y: GPUBuffer, x0: number, [a, b]: Span, snake: Snake) {
+		const Tin = b - a;
+		const skip = a - x0;
+		this.snakeRows(snake, x, skip, Tin, c.IC);
 		const s = c.stride;
 		const pad = Math.ceil(s / 2);
 		const Tout = Tin * s;
@@ -410,9 +474,9 @@ export class VaeRunner {
 				N: c.OC,
 				C: c.IC,
 				taps: 2,
-				Tin,
+				Tin: skip + Tin,
 				ia: 1,
-				ib: qmin,
+				ib: skip + qmin,
 				ic: -1,
 				oa: s,
 				ob: qmin * s + r - pad
@@ -424,26 +488,54 @@ export class VaeRunner {
 	/**
 	 * The last conv (64 -> 2 channels) over snake(x), x dead afterwards: the snake in place, then
 	 * one thread per output frame (CONV_OUT2) instead of a 64-column tile of 62 padding columns.
+	 * x holds this level from frame x0 on; the snake covers the input frames `inp`, the conv
+	 * writes output frames [o0, o1) from row 0 of y.
 	 */
-	private convOut(c: Conv, x: GPUBuffer, y: GPUBuffer, T: number, snake: Snake) {
-		if (c.N !== 2 || c.C % 4) return this.conv(c, x, y, T, snake);
-		this.snake(snake, x, T * c.C, c.C);
+	private convOut(
+		c: Conv,
+		x: GPUBuffer,
+		y: GPUBuffer,
+		x0: number,
+		inp: Span,
+		[o0, o1]: Span,
+		snake: Snake
+	) {
 		const half = (c.taps - 1) / 2;
+		const M = o1 - o0;
+		const Tin = inp[1] - x0;
+		const ib = o0 - x0 - half * c.dil;
+		if (c.N !== 2 || c.C % 4) {
+			this.convGemm(c.w, c.b, x, y, snake, {
+				M,
+				N: c.N,
+				C: c.C,
+				taps: c.taps,
+				Tin,
+				ia: 1,
+				ib,
+				ic: c.dil,
+				oa: 1,
+				ob: 0
+			});
+			return;
+		}
+		const n = inp[1] - inp[0];
+		this.snakeRows(snake, x, inp[0] - x0, n, c.C);
 		const params = p(
-			T,
+			M,
 			c.N,
 			c.C,
 			c.taps,
-			T,
+			Tin,
 			['i', 1],
-			['i', -half * c.dil],
+			['i', ib],
 			['i', c.dil],
 			1,
 			0,
 			c.N,
 			c.b ? 1 : 0
 		);
-		const wgs = Math.ceil(T / 256);
+		const wgs = Math.ceil(M / 256);
 		const gx = Math.min(wgs, 32768);
 		this.gpu.dispatch(
 			CONV_OUT2,
@@ -454,23 +546,31 @@ export class VaeRunner {
 		);
 	}
 
-	/** Decode one window of latents [T, 64] -> interleaved stereo [T*1920, 2] in a GPU buffer. */
-	private async window(lat: Float32Array, T: number): Promise<GPUBuffer> {
-		await this.ensure(Math.max(this.maxActivation(T), T * 64));
+	/**
+	 * Decode one window of latents [T, 64] to the interleaved stereo samples [o0, o1) of its
+	 * output, [o1 - o0, 2] from row 0 of the returned GPU buffer. Every block computes only the
+	 * frames the kept samples need (plan: the halo crop).
+	 */
+	private async window(lat: Float32Array, T: number, o0: number, o1: number): Promise<GPUBuffer> {
+		const plan = this.plan(T, o0, o1);
+		await this.ensure(Math.max(plan.floats, T * 64));
 		let [a, b] = this.bufs;
 		const inp = this.gpu.buffer(T * 64 * 4, 'vae.lat');
 		try {
 			this.gpu.write(inp, 0, lat);
 			this.conv(this.w.conv1, inp, a, T, null);
 			let t = T;
+			let x0 = 0; // the level's frame at row 0 of a
 			for (const u of this.w.pre) this.unit(u, a, b, t);
-			for (const blk of this.w.blocks) {
-				t = this.convT(blk.convT, a, b, t, blk.snake);
+			this.w.blocks.forEach((blk, i) => {
+				const span = plan.blocks[i];
+				t = this.convT(blk.convT, a, b, x0, span, blk.snake);
+				x0 = span[0] * blk.convT.stride;
 				[a, b] = [b, a];
 				for (const u of blk.units) this.unit(u, a, b, t);
 				this.gpu.submit();
-			}
-			this.convOut(this.w.conv2, a, b, t, this.w.snake);
+			});
+			this.convOut(this.w.conv2, a, b, x0, plan.out, [o0, o1], this.w.snake);
 			this.gpu.submit();
 		} catch (e) {
 			this.gpu.discard();
@@ -505,10 +605,10 @@ export class VaeRunner {
 			const right = Math.min(T, end + halo);
 			const n = right - left;
 			signal?.throwIfAborted();
-			const y = await this.window(latents.subarray(left * 64, right * 64), n);
 			const crop = (start - left) * HOP;
 			const len = (end - start) * HOP;
-			const inter = await this.gpu.readF32(y, crop * 2, len * 2);
+			const y = await this.window(latents.subarray(left * 64, right * 64), n, crop, crop + len);
+			const inter = await this.gpu.readF32(y, 0, len * 2);
 			const o = start * HOP;
 			for (let k = 0; k < len; k++) {
 				out[o + k] = inter[2 * k];
