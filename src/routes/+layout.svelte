@@ -6,10 +6,21 @@
 	import '@fontsource-variable/doto';
 	import '../app.css';
 	import favicon from '#lib/assets/favicon.svg';
+	import { afterNavigate } from '$app/navigation';
 	import { t } from '../lib/i18n/i18n.svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
+
+	// Look for a new service worker on every navigation, client-side ones included (browsers
+	// look on full page loads, not on those). A new one installs in the background and takes
+	// over once no tab of the old version is open (src/service-worker).
+	afterNavigate(() => {
+		void navigator.serviceWorker
+			?.getRegistration()
+			.then((registration) => registration?.update())
+			.catch(() => {}); // offline, or no worker
+	});
 </script>
 
 <svelte:head>

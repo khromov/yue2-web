@@ -35,6 +35,12 @@ npm run dev
 Deployment: every push to `main` builds the static site (`@sveltejs/adapter-static`) and
 publishes it to GitHub Pages.
 
+Offline: after one visit the app loads without a network. A service worker
+(`src/service-worker`) caches the app itself; the model weights stay in the browser's private
+file system (OPFS). Link the app with its trailing slash (`…/yue2-web/`): the address without it
+lies outside the service worker's scope, so it can't open offline (online, GitHub Pages
+redirects it).
+
 ## License
 
 The app's code is MIT. The model weights are not part of this repository and keep their own
