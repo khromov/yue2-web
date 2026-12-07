@@ -847,7 +847,8 @@ export function samplerDraws(logits: Float32Array[]): Int32Array {
  * The engine's outputs on fixed inputs, to compare with exact equality across changes that must
  * keep every bit (tools/webgpu-gguf/run-validate.mjs --run outputs --save-outputs DIR, then
  * --compare-outputs DIR): prefill logits (one prefill past the 2048-token chunk), a 3-stream and
- * single-stream decode step, NAR velocities at T spanning one to three row chunks (one with a
+ * single-stream decode step (sets of 15 to 2,303 rows: 1 to 19 decode-attention chunks), both
+ * LM-head windows, NAR velocities at T spanning one to three row chunks (one with a
  * tail of under 8 rows), both decoders on the RS latents (several tile seams), and sampler draws
  * on the logits. `vaeCore` forces the decoder's tile core (frames); decoders `none` skips them.
  */
@@ -887,16 +888,24 @@ export async function captureOutputs(
 	logits.push(
 		(out['decode-1stream'] = await b.arForwardBatch(last.subarray(s1), Int32Array.of(s1), 0, V))
 	);
+	// both LM-head windows: the music tokens' (semantic) and the score's (abc)
 	const { row0, rows } = PHASES.semantic;
 	const tok = Int32Array.of(160001);
-	out['decode-1stream-window'] = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
+	out['decode-1stream-window-music'] = await b.arForwardBatch(tok, Int32Array.of(0), row0, rows);
+	const abc = PHASES.abc;
+	out['decode-1stream-window-score'] = await b.arForwardBatch(
+		Int32Array.of(1000),
+		Int32Array.of(1),
+		abc.row0,
+		abc.rows
+	);
 	out['sampler-draws'] = samplerDraws(logits);
 	log(`  AR outputs: ${Object.keys(out).join(', ')}`);
 	// NAR: the reference prefix, then velocities at T over 1 (with a short tail), 2 and 3 row chunks
 	const ids = await i32(ref, `${nc.name}_ids.i32`);
 	await b.kvConfigure(1, Math.ceil(ids.length / 256) * 256);
 	b.kvTrim(0, 0);
-	await b.arForward(0, ids, row0, rows);
+	out[`prefill-window-music-${ids.length}tok`] = await b.arForward(0, ids, row0, rows);
 	await b.unloadAR();
 	await b.loadNAR(model, quant);
 	const xref = await f32(ref, `${nc.name}_x.f32`);

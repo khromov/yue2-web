@@ -9,9 +9,15 @@
 //   [--quiet-gpu [50]] [--out results.json]
 //   node tools/webgpu-gguf/run-validate.mjs --run song --model yue2-3b --quant Q6_K --decoders map-vae \
 //        --duration 10 --preset ruach --lmSeed 42 --seed 42 --wav song.wav
-//   Bit-identity: the raw outputs on fixed inputs, saved once, then compared with exact equality:
-//   node tools/webgpu-gguf/run-validate.mjs --run outputs --save-outputs baseline/
-//   node tools/webgpu-gguf/run-validate.mjs --run outputs --compare-outputs baseline/ [--vaeCore 1024]
+//
+// Bit-identity of a change that must not move a bit (validate.ts captureOutputs: prefill and
+// decode logits of both LM-head windows, NAR velocities, both decoders, sampler draws). Capture
+// on the old commit, compare on the new one; every value must be bit-equal (exit code 1 if not):
+//   git checkout <old> && node tools/webgpu-gguf/run-validate.mjs --run outputs --save-outputs base/
+//   git checkout <new> && node tools/webgpu-gguf/run-validate.mjs --run outputs --compare-outputs base/
+// The other kernel variants the same way, each against its own capture: --flash f32,
+// --flash f16x32, --wgmem 24576 (small tiles); --decoders none skips the decoders, --vaeCore N
+// forces the decoder's tile core. End to end through the main UI: tools/webgpu-gguf/ui-song.mjs.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
