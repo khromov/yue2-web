@@ -53,8 +53,8 @@ The exports are public model repos on Hugging Face, pinned in `src/lib/engines/o
 
 | repo                                                                                                  | commit                                     | files | bytes         |
 | ----------------------------------------------------------------------------------------------------- | ------------------------------------------ | ----- | ------------- |
-| [skhromov/YuE2-3B-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-3B-ONNX-WebGPU)                   | `98bc4c7f9ff58a7192d9afcb20136d148e1e2063` | 77    | 3,955,140,645 |
-| [skhromov/YuE2-RS-FTW-4.6B-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-RS-FTW-4.6B-ONNX-WebGPU) | `6bc91f559d2658e1f768b577fdf00913363cc501` | 102   | 5,056,668,542 |
+| [skhromov/YuE2-3B-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-3B-ONNX-WebGPU)                   | `200e89e27f275188ce4d51ec197bd56088677936` | 135   | 3,955,411,272 |
+| [skhromov/YuE2-RS-FTW-4.6B-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-RS-FTW-4.6B-ONNX-WebGPU) | `a1ded17d143f31d5ddf52e95a5322826d07fc8ca` | 180   | 5,057,034,626 |
 | [skhromov/YuE2-Decoders-ONNX-WebGPU](https://huggingface.co/skhromov/YuE2-Decoders-ONNX-WebGPU)       | `902cb5e1ddbf5675ce9d02b112b970d252868dca` | 61    | 1,068,434,527 |
 
 Each holds the mirror folder as it is: the model card (`cards/*.md` as `README.md`), the licence
