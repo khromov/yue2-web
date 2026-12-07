@@ -12,7 +12,8 @@ import { GGUF, GGUF_DECODERS, hfUrl, type HFFile } from '../../yue2/models';
 import { openSource } from '../../yue2/storage';
 import { parseGGUF, type ByteSource, type GGUFFile } from './gguf';
 import { Gpu } from './gpu';
-import { minWorkgroupBytes } from './kernels';
+import { SUBGROUP_PROBE, minWorkgroupBytes } from './kernels';
+import { checkFastKernels } from './fastcheck';
 import { Backbone, loadARWeights, loadNARWeights, readConfig, type LMConfig } from './model';
 import { VaeRunner, freeVae, loadVae } from './vae';
 import { WeightLoader } from './weights';
@@ -47,6 +48,14 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		return this.vae?.core ?? 0;
 	}
 
+	private fast = true;
+
+	/** Fast mode (backend.ts): faster kernels that change rounding only; off = the exact kernels. */
+	setFastMode(on: boolean) {
+		this.fast = on;
+		if (this.lm) this.lm.fast = on;
+	}
+
 	/** True once the device is lost: the session disposes this backend and makes a new one. */
 	get lost(): boolean {
 		return !!this.gpu.lost;
@@ -55,18 +64,61 @@ export class WebGpuGgufBackend implements YuE2Backend {
 	async init(): Promise<DeviceInfo> {
 		if (!this.gpu.device) {
 			await this.gpu.init();
-			const need = minWorkgroupBytes(this.gpu.info.f16);
-			if (this.gpu.wgMem < need) {
-				const have = this.gpu.wgMem;
-				this.gpu.destroy();
-				throw new Error(
-					`This GPU gives a compute kernel ${have} bytes of shared (workgroup) memory; the WebGPU engine needs at least ${need}. Try the ONNX engine or another browser or GPU.`
-				);
+			try {
+				const need = minWorkgroupBytes(this.gpu.info.f16);
+				if (this.gpu.wgMem < need)
+					throw new Error(
+						`This GPU gives a compute kernel ${this.gpu.wgMem} bytes of shared (workgroup) memory; the WebGPU engine needs at least ${need}. Try the ONNX engine or another browser or GPU.`
+					);
+				await this.probeSubgroups();
+				this.lm = new Backbone(this.gpu);
+				this.lm.fast = this.fast;
+				await checkFastKernels(this.lm);
+				if (this.gpu.lost)
+					throw new Error(`The GPU device was lost while the engine started (${this.gpu.lost}).`);
+			} catch (e) {
+				// a failed start leaves no device behind (the session drops this backend)
+				if (!this.gpu.destroyed) this.gpu.destroy();
+				throw e;
 			}
-			this.lm = new Backbone(this.gpu);
 		}
 		const i = this.gpu.info;
 		return { adapter: i.adapter, features: i.features, limits: i.limits };
+	}
+
+	/**
+	 * Fast mode's subgroup kernels hand values between the lanes of 16 (or 32) consecutive
+	 * invocations: measure that a 256-invocation kernel's lanes are in invocation order with one
+	 * size (gpu.info.subgroupLinear). Any failure leaves it 0: those kernels are not used.
+	 */
+	private async probeSubgroups() {
+		const g = this.gpu;
+		if (!g.info.subgroups) return;
+		let b: GPUBuffer | null = null;
+		let size = 0;
+		// errors in scopes: an asynchronous uncaptured error must not outlive the probe
+		g.device.pushErrorScope('internal');
+		g.device.pushErrorScope('validation');
+		try {
+			b = g.buffer(256 * 2 * 4, 'subgroup probe');
+			g.dispatch(SUBGROUP_PROBE, [b], null, 1, 'subgroup_probe');
+			const o = new Uint32Array(await g.read(b, 0, 256 * 2 * 4));
+			let ok = o[1] >= 4 && o[1] <= 128 && (o[1] & (o[1] - 1)) === 0;
+			for (let i = 0; ok && i < 256; i++) ok = o[2 * i] === i % o[1] && o[2 * i + 1] === o[1];
+			if (ok) size = o[1];
+		} catch (e) {
+			console.warn('Subgroup probe failed; fast mode keeps its subgroup-free kernels', e);
+			if (!g.destroyed) g.discard();
+		} finally {
+			const v = await g.device.popErrorScope();
+			const i = await g.device.popErrorScope();
+			if (v || i) {
+				console.warn('Subgroup probe failed; fast mode keeps its subgroup-free kernels', v ?? i);
+				size = 0;
+			}
+			g.info.subgroupLinear = size;
+			g.free(b ?? undefined);
+		}
 	}
 
 	/**
@@ -303,6 +355,7 @@ export class WebGpuGgufBackend implements YuE2Backend {
 	) {
 		if (!this.vae) throw new Error('vaeDecode: no decoder loaded');
 		const vae = this.vae;
+		vae.fast = this.lm.fastFor('gemm');
 		return this.guard(() => vae.decode(latents, T, onProgress, signal));
 	}
 

@@ -236,11 +236,19 @@ export class VaeRunner {
 	private cap = 0;
 	private dummy: GPUBuffer;
 	private shape: GemmShape;
-	private code: string;
+	/** Fast mode (backend.ts): the conv kernels accumulate with FMA (rounding only). */
+	fast = false;
+	private get code() {
+		return convKernel(this.shape, false, false, this.fast);
+	}
 	/** The conv kernel with a read_write input, for an input and output in one buffer. */
-	private codeRw: string;
+	private get codeRw() {
+		return convKernel(this.shape, true, false, this.fast);
+	}
 	/** The conv kernel of the stacked transposed-conv phases. */
-	private codeT: string;
+	private get codeT() {
+		return convKernel(this.shape, false, true, this.fast);
+	}
 	/** The latents of a tile (reused, grown when a tile needs more). */
 	private lat: GPUBuffer | null = null;
 	/**
@@ -271,9 +279,6 @@ export class VaeRunner {
 		}
 		this.core = lo;
 		this.shape = gpu.wgMem >= gemmBytes(CONV_SHAPE) ? CONV_SHAPE : CONV_SMALL;
-		this.code = convKernel(this.shape);
-		this.codeRw = convKernel(this.shape, true);
-		this.codeT = convKernel(this.shape, false, true);
 		this.dummy = gpu.buffer(256, 'vae.dummy');
 	}
 

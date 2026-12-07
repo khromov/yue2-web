@@ -8,10 +8,14 @@ import {
 	ADD_ROWS,
 	ATTN_COMBINE,
 	ATTN_DECODE,
+	ATTN_DECODE_SG,
 	DECODE_CHUNK,
 	ATTN_FLASH,
 	ATTN_FLASH_F16,
 	ATTN_FLASH_F16_64,
+	ATTN_FLASH_SG64,
+	ATTN_FLASH_SG64_COUNT,
+	GEMM_FAST,
 	GEMM_SHAPE,
 	WG_BYTES,
 	gemmBytes,
@@ -25,6 +29,9 @@ import {
 	SWIGLU,
 	embedKernel,
 	gemmKernel,
+	GEMV_FAST_MAX,
+	gemvFastKernel,
+	gemvFastRows,
 	gemvKernel
 } from './kernels';
 import { WeightLoader, freeWeight, type QWeight } from './weights';
@@ -434,6 +441,9 @@ export function narChunks(N: number): [number, number][] {
 	return out;
 }
 
+/** Fast mode's kernel families (fastcheck.ts turns off one that fails its self-test). */
+export type FastFamily = 'flash' | 'decode' | 'gemv' | 'gemm';
+
 export interface ForwardTimes {
 	gpuMs?: number;
 }
@@ -462,7 +472,66 @@ export class Backbone {
 					? 'f16x32'
 					: 'f32';
 		this.gemmShape = mem >= gemmBytes(GEMM_SHAPE) ? GEMM_SHAPE : GEMM_SMALL;
+		this.fastShape = mem >= gemmBytes(GEMM_FAST) ? GEMM_FAST : GEMM_SMALL;
 	}
+
+	/**
+	 * Fast mode (backend.ts setFastMode): kernels that change float rounding only (PERF O1-O4).
+	 * Off: every dispatch is the exact kernel, bit-identical to the engine before fast mode.
+	 */
+	fast = true;
+
+	/** Fast families that failed their self-test on this device (fastcheck.ts): exact instead. */
+	fastBroken = new Set<FastFamily>();
+
+	/** Fast mode is on and family `f` passed its self-test. */
+	fastFor(f: FastFamily) {
+		return this.fast && !this.fastBroken.has(f);
+	}
+
+	/**
+	 * Subgroups of at least `n` lanes in invocation order: the adapter's minimum size must be
+	 * known and >= n (a driver may pick the width per kernel), and the probe must have seen the
+	 * invocation order (gpu.info.subgroupLinear).
+	 */
+	private subgroupsOf(n: number) {
+		const i = this.gpu.info;
+		return i.subgroups && i.subgroupMin >= n && i.subgroupLinear >= n;
+	}
+
+	/** The kernels fast mode uses on this device (each falls back to the exact one without it). */
+	fastPaths() {
+		return {
+			flash: this.fastFor('flash') && this.flashSG64 ? 'sg64' : 'exact',
+			decodeAttention: this.fastFor('decode') && this.subgroupsOf(16) ? 'subgroups' : 'exact',
+			gemv: this.fastFor('gemv') ? `rows-${this.gemvReduce}` : 'exact',
+			gemm: this.fastFor('gemm') ? `${this.fastShape.BM}x${this.fastShape.BN} fma` : 'exact',
+			conv: this.fastFor('gemm') ? 'fma' : 'exact'
+		};
+	}
+
+	/** ATTN_FLASH_SG64 replaces the f16x64 variant where the device allows it. */
+	private get flashSG64() {
+		return (
+			this.flashVariant === 'f16x64' &&
+			this.gpu.info.f16 &&
+			this.gpu.wgMem >= WG_BYTES.flashSG64 &&
+			this.subgroupsOf(16)
+		);
+	}
+
+	/** How fast mode's GEMV reduces its 32 lanes (gemvFastKernel). */
+	private get gemvReduce(): 'add' | 'xor' | 'none' {
+		// the exact GEMV's own condition first, so fast mode never reduces slower than exact
+		if (this.useSubgroups) return 'add';
+		return this.subgroupsOf(32) ? 'xor' : 'none';
+	}
+
+	/** Grids with fewer workgroups than this take the small tile (fastcheck lowers it). */
+	smallGrid = SMALL_GRID;
+
+	/** Tile of fast mode's GEMM (overridable for tuning, like gemmShape). */
+	fastShape: GemmShape = GEMM_FAST;
 
 	buf(name: string, bytes: number): GPUBuffer {
 		const b = this.scratch.get(name);
@@ -529,15 +598,23 @@ export class Backbone {
 		const mode: GemvMode = o.norm ? 'norm' : o.swiglu ? 'swiglu' : 'plain';
 		const eps = new Uint32Array(new Float32Array([this.cfg?.eps ?? 1e-6]).buffer)[0];
 		// a grid too small to fill the GPU (short NAR blocks, short prefills) takes smaller tiles
-		const big = this.gemmShape;
+		const fastGemm = this.fastFor('gemm');
+		const big = fastGemm ? this.fastShape : this.gemmShape;
 		const sh =
-			big === GEMM_SMALL || Math.ceil(M / big.BM) * Math.ceil((o.rows ?? w.N) / big.BN) < SMALL_GRID
+			big === GEMM_SMALL ||
+			Math.ceil(M / big.BM) * Math.ceil((o.rows ?? w.N) / big.BN) < this.smallGrid
 				? GEMM_SMALL
 				: big;
 		const xsK = GEMV_TUNE.xshared && mode === 'plain' && M * w.K <= GEMV_XS_MAX ? w.K : 0;
-		const code = gemv
-			? gemvKernel(w.fmt, M, this.useSubgroups, GEMV_TUNE.unroll, GEMV_TUNE.lanes, mode, xsK)
-			: gemmKernel(w.fmt, sh);
+		// fast mode's GEMV: R output rows a lane group (the fused modes keep the exact kernel)
+		const fastGemv = gemv && M <= GEMV_FAST_MAX && this.fastFor('gemv') && mode === 'plain';
+		const R = fastGemv ? gemvFastRows(M, o.rows ?? w.N) : 0;
+		const rowsPerWg = fastGemv ? 8 * R : 256 / GEMV_TUNE.lanes;
+		const code = fastGemv
+			? gemvFastKernel(w.fmt, M, R, this.gemvReduce)
+			: gemv
+				? gemvKernel(w.fmt, M, this.useSubgroups, GEMV_TUNE.unroll, GEMV_TUNE.lanes, mode, xsK)
+				: gemmKernel(w.fmt, sh, fastGemm);
 		for (const part of w.parts) {
 			const a = Math.max(r0, part.row0);
 			const b = Math.min(r1, part.row0 + part.rows);
@@ -547,7 +624,7 @@ export class Backbone {
 			const bufs = [part.buf, x, y, o.bias ?? this.dummy];
 			if (o.norm) bufs.push(o.norm);
 			if (gemv) {
-				const wgs = Math.ceil(N / (256 / GEMV_TUNE.lanes));
+				const wgs = Math.ceil(N / rowsPerWg);
 				const gx = Math.min(wgs, 32768);
 				this.gpu.dispatch(code, bufs, params, [gx, Math.ceil(wgs / gx)], `gemv.${w.fmt}`);
 			} else {
@@ -606,20 +683,27 @@ export class Backbone {
 			0,
 			0
 		);
-		const [code, positions] =
-			v === 'f16x64'
+		const sg64 = this.fastFor('flash') && v === 'f16x64' && this.flashSG64;
+		const [code, positions] = sg64
+			? [ATTN_FLASH_SG64, 32]
+			: v === 'f16x64'
 				? [ATTN_FLASH_F16_64, 32]
 				: v === 'f16x32'
 					? [ATTN_FLASH_F16, 16]
 					: [ATTN_FLASH, 8];
+		// debug (attention sparsity): the counting variant, counters bound after Y
+		const count = sg64 && this.attnCount;
 		this.gpu.dispatch(
-			code,
-			[q, kc, vc, kb, vb, y],
+			count ? ATTN_FLASH_SG64_COUNT : code,
+			count ? [q, kc, vc, kb, vb, y, this.attnCount!] : [q, kc, vc, kb, vb, y],
 			params,
 			[Math.ceil(S / positions), 8],
-			`attn_${v}`
+			sg64 ? 'attn_sg64' : `attn_${v}`
 		);
 	}
+
+	/** Debug: when set, fast mode's flash attention counts its all-zero P V steps here (u32 x 3). */
+	attnCount: GPUBuffer | null = null;
 
 	/** Flash attention kernel: f16 tiles with 64 or 32 query rows a workgroup (needs shader-f16), or f32. */
 	flashVariant: 'f16x64' | 'f16x32' | 'f32' = 'f16x64';
@@ -725,6 +809,8 @@ export class Backbone {
 			this.gen,
 			this.kv.gen,
 			this.weightsId(w),
+			this.fast,
+			[...this.fastBroken].join('+'),
 			this.fuse.norm,
 			this.fuse.swiglu,
 			GEMV_TUNE.unroll,
@@ -810,7 +896,7 @@ export class Backbone {
 			);
 			if (part) {
 				this.gpu.dispatch(
-					ATTN_DECODE,
+					this.fastFor('decode') && this.subgroupsOf(16) ? ATTN_DECODE_SG : ATTN_DECODE,
 					[q, kv.k[l], kv.v[l], inf, part],
 					p(DECODE_CHUNK, nchunks, kv.rows, ['f', 1 / Math.sqrt(128)]),
 					[nchunks, 8, S],
