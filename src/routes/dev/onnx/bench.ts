@@ -279,11 +279,18 @@ export async function bench(
 		const nar: Record<string, unknown> = {};
 		for (const T of narT) {
 			const x = Float32Array.from({ length: T * 64 }, (_, i) => Math.sin(i * 0.37));
-			await b.narVelocity(x, T, narPrefix, 0, 0.5); // warm-up (and shape upload)
+			const v = await b.narVelocity(x, T, narPrefix, 0, 0.5); // warm-up (and shape upload)
+			const rms = Math.sqrt(v.reduce((a, y) => a + y * y, 0) / v.length);
 			const reps = opts.narReps ?? 2;
 			t0 = performance.now();
 			for (let r = 0; r < reps; r++) await b.narVelocity(x, T, narPrefix, 0, 0.5 - r * 0.01);
-			nar[T] = { msPerEval: (performance.now() - t0) / reps, prefix: narPrefix };
+			nar[T] = {
+				msPerEval: reps ? (performance.now() - t0) / reps : null,
+				prefix: narPrefix,
+				frames: v.length / 64,
+				finite: v.every(Number.isFinite),
+				rms
+			};
 		}
 		res.nar = nar;
 		await b.unloadNAR();
