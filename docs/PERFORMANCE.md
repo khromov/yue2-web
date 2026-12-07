@@ -1,5 +1,8 @@
 # WebGPU · GGUF engine: performance plan
 
+The full catalogue of opportunities, with mechanisms, estimates, risks and prototypes, is in
+[PERF_IMPROVEMENT_OPPORTUNITIES.md](../PERF_IMPROVEMENT_OPPORTUNITIES.md).
+
 A December 2026 review by four agents (two Claude Opus, two Gemini Neon High) of
 `src/lib/engines/webgpu-gguf/`. Every estimate below comes from byte, FLOP, bank and dispatch
 counts against an Apple M3 (~100 GB/s, 10-core GPU), not from measurements. Time each change on a
