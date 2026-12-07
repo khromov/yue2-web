@@ -3,6 +3,8 @@
 	//   /dev/webgpu-gguf?models=http://localhost:8090&run=lm,nar,vae,rs,bench&model=yue2-3b&quant=Q6_K
 	// `ref` defaults to <models>/_webgpu-gguf-ref (tools/webgpu-gguf/make-reference.mjs).
 	// Results land in window.__wg ({ done, error, results, log }) for tools/webgpu-gguf/run-validate.mjs.
+	// run=outputs returns raw outputs on fixed inputs (results.outputs, base64) for the bit-identity
+	// check: run-validate.mjs --save-outputs DIR / --compare-outputs DIR.
 	// The page ships with the static build but does nothing unless it is served from this machine:
 	// its query string would otherwise start downloads and GPU work on load.
 	import { onMount } from 'svelte';
@@ -155,6 +157,23 @@
 						await b.unloadVAE();
 						b.gpu.bindingLimit = null;
 					}
+				} else if (r === 'outputs') {
+					// bit-identity baseline: raw outputs on fixed inputs (run-validate.mjs saves / compares)
+					const o = await v.captureOutputs(
+						b,
+						ref,
+						model,
+						quant,
+						decoders,
+						log,
+						Number(q.get('vaeCore') ?? 0)
+					);
+					results.outputs = Object.fromEntries(
+						Object.entries(o).map(([k, a]) => [
+							k,
+							`${a instanceof Int32Array ? 'i32' : 'f32'}:${v.toBase64(a)}`
+						])
+					);
 				} else if (r === 'kernels') results.kernels = await v.debugKernels(b, model, quant, log);
 				else if (r === 'formats') results.formats = await v.validateFormats(b, log);
 				else if (r === 'robust') {

@@ -9,8 +9,12 @@
 //   [--quiet-gpu [50]] [--out results.json]
 //   node tools/webgpu-gguf/run-validate.mjs --run song --model yue2-3b --quant Q6_K --decoders map-vae \
 //        --duration 10 --preset ruach --lmSeed 42 --seed 42 --wav song.wav
+//   Bit-identity: the raw outputs on fixed inputs, saved once, then compared with exact equality:
+//   node tools/webgpu-gguf/run-validate.mjs --run outputs --save-outputs baseline/
+//   node tools/webgpu-gguf/run-validate.mjs --run outputs --compare-outputs baseline/ [--vaeCore 1024]
 
-import { writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { chromium } from '@playwright/test';
 
 const args = {};
@@ -42,7 +46,8 @@ for (const k of [
 	'cot',
 	'flash',
 	'subgroups',
-	'wgmem'
+	'wgmem',
+	'vaeCore'
 ])
 	if (args[k]) q.set(k, args[k]);
 const timeout = Number(args.timeout ?? 3600) * 1000;
@@ -68,6 +73,52 @@ if (args['quiet-gpu']) {
 	);
 }
 
+// --run outputs: --save-outputs DIR writes each output (<name>.f32 / .i32) as the baseline;
+// --compare-outputs DIR checks them against a saved baseline with exact equality.
+function compareOutputs(outputs) {
+	const summary = {};
+	for (const [k, s] of Object.entries(outputs)) {
+		const [type, b64] = [s.slice(0, 3), s.slice(4)];
+		const bytes = Buffer.from(b64, 'base64');
+		const a =
+			type === 'i32'
+				? new Int32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4)
+				: new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+		if (args['save-outputs']) {
+			mkdirSync(args['save-outputs'], { recursive: true });
+			writeFileSync(join(args['save-outputs'], `${k}.${type}`), bytes);
+			summary[k] = { n: a.length, saved: true };
+		} else if (args['compare-outputs']) {
+			const f = join(args['compare-outputs'], `${k}.${type}`);
+			if (!existsSync(f)) {
+				summary[k] = { n: a.length, missing: true };
+				continue;
+			}
+			const rb = readFileSync(f);
+			const r =
+				type === 'i32'
+					? new Int32Array(rb.buffer, rb.byteOffset, rb.byteLength / 4)
+					: new Float32Array(rb.buffer, rb.byteOffset, rb.byteLength / 4);
+			let diff = 0;
+			let maxAbs = 0;
+			let first = -1;
+			const n = Math.min(a.length, r.length);
+			for (let i = 0; i < n; i++) {
+				// bit equality (NaN == NaN with the same payload, -0 != +0)
+				if (bytes.readUInt32LE(4 * i) !== rb.readUInt32LE(4 * i)) {
+					diff++;
+					if (first < 0) first = i;
+					const d = Math.abs(a[i] - r[i]);
+					if (!(d <= maxAbs)) maxAbs = d;
+				}
+			}
+			summary[k] = { n: a.length, refN: r.length, differing: diff, maxAbs, first };
+			if (diff || a.length !== r.length) code = 1;
+		} else summary[k] = { n: a.length };
+	}
+	return summary;
+}
+
 const browser = await chromium.launch({
 	channel: 'chrome',
 	headless: !args.headed,
@@ -80,10 +131,16 @@ try {
 	page.on('pageerror', (e) => console.log(`[pageerror] ${e.message}`));
 	await page.goto(`${url}/dev/webgpu-gguf?${q}`);
 	await page.waitForFunction(() => window.__wg?.done, null, { timeout, polling: 1000 });
+	// raw outputs (run=outputs) come over one at a time: together they are tens of MB
+	const keys = await page.evaluate(() => Object.keys(window.__wg.results?.outputs ?? {}));
+	const outputs = {};
+	for (const k of keys)
+		outputs[k] = await page.evaluate((key) => window.__wg.results.outputs[key], k);
 	const res = await page.evaluate(() => ({
-		results: window.__wg.results,
+		results: { ...window.__wg.results, outputs: undefined },
 		error: window.__wg.error
 	}));
+	if (keys.length) res.results.outputs = compareOutputs(outputs);
 	if (res.results?.songWav) {
 		if (args.wav) writeFileSync(args.wav, Buffer.from(res.results.songWav, 'base64'));
 		delete res.results.songWav;
