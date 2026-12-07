@@ -1,6 +1,7 @@
 // App state and actions. One instance, shared by the page's components.
 
 import { DEFAULT_ENGINE, ENGINES } from '../engines';
+import { forgetMp3 } from '../mp3/downloads.svelte';
 import type { BackendDescriptor, BackendId, DecoderId, ModelFamily } from '../yue2/backend';
 import { CancelledError, EngineClient, checkWebGPU } from '../yue2/client';
 import { FRAME_RATE, SAMPLE_RATE } from '../yue2/constants';
@@ -560,6 +561,7 @@ class App {
 		if (url) URL.revokeObjectURL(url);
 		this.wavUrls.delete(id);
 		forgetPeaks(id);
+		forgetMp3(id);
 		// A save still in flight would otherwise bring the take back after a reload
 		await this.saving.get(id);
 		await deleteTake(id).catch((e) => console.warn('Deleting the take failed:', e));

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { ENGINES } from '../engines';
+	import { downloadMp3, mp3Job } from '../mp3/downloads.svelte';
 	import { MODELS, DECODERS } from '../yue2/models';
 	import { app } from './app.svelte';
 	import { coverStyle } from './cover';
@@ -14,6 +15,18 @@
 	const stats = $derived(statsOf(take));
 	const url = $derived(app.wavUrl(take));
 	const filename = $derived(`${slug(title)}-${take.lmSeed}-${take.seed}`);
+	const mp3 = $derived(mp3Job(take.id));
+	const mp3Busy = $derived(mp3?.state === 'queued' || mp3?.state === 'encoding');
+	/** For screen readers: the start, every quarter of the encoding, the end. */
+	const mp3Status = $derived.by(() => {
+		if (mp3?.state === 'queued') return 'MP3 queued';
+		if (mp3?.state === 'encoding') {
+			const q = Math.min(75, Math.floor(mp3.progress * 4) * 25);
+			return q ? `Encoding MP3 ${q}%` : 'Encoding MP3';
+		}
+		if (mp3?.state === 'ready') return mp3.saved ? 'MP3 saved' : 'MP3 ready';
+		return '';
+	});
 	const parent = $derived(take.parent ? app.takes.find((t) => t.id === take.parent) : undefined);
 	const cover = $derived(coverStyle(take.request.style, take.lmSeed, take.seed));
 	const made = $derived(
@@ -113,6 +126,41 @@
 			</svg>
 			Download WAV
 		</a>
+		<!-- MP3: encoded on the click, in a worker. Its UI strings: this button, mp3Status above and
+		     the error line below -->
+		<button
+			type="button"
+			class="button small mp3"
+			class:busy={mp3Busy}
+			class:encoding={mp3?.state === 'encoding'}
+			class:ready={mp3?.state === 'ready'}
+			class:unsaved={mp3?.state === 'ready' && !mp3.saved}
+			aria-disabled={mp3Busy}
+			aria-busy={mp3Busy}
+			style:--progress={mp3?.state === 'encoding' ? mp3.progress : 0}
+			onclick={() => downloadMp3(take, title, `${filename}.mp3`)}
+		>
+			{#if mp3?.state === 'encoding'}
+				<span class="led on pulse" aria-hidden="true"></span>
+				Encoding MP3 <span class="pct">{Math.round(mp3.progress * 100)}%</span>
+			{:else if mp3?.state === 'queued'}
+				<span class="led" aria-hidden="true"></span>
+				MP3 queued
+			{:else}
+				<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+					<path
+						d="M8 2v8.2m0 0L4.8 7M8 10.2 11.2 7M3 13.5h10"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.6"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+					/>
+				</svg>
+				{mp3?.state === 'ready' ? 'Save MP3' : 'Download MP3'}
+			{/if}
+		</button>
+		<span class="sr-only" role="status">{mp3Status}</span>
 		<button
 			type="button"
 			class="small"
@@ -145,6 +193,9 @@
 		<button type="button" class="ghost small danger delete" onclick={() => app.removeTake(take.id)}>
 			Delete
 		</button>
+		{#if mp3?.state === 'failed'}
+			<p class="mp3-error" role="alert">MP3 export failed{mp3.error ? `: ${mp3.error}` : '.'}</p>
+		{/if}
 	</div>
 
 	<details class="more">
@@ -340,6 +391,59 @@
 	}
 	.delete {
 		margin-left: auto;
+	}
+	.mp3 {
+		position: relative;
+		overflow: hidden;
+	}
+	.mp3.busy {
+		cursor: progress;
+		border-color: var(--signal-line);
+	}
+	/* made: the icon lights up; made but not saved yet (the click that asked for it had expired):
+	   the whole key lights up until it is pressed */
+	.mp3.ready .btn-icon {
+		color: var(--signal);
+	}
+	.mp3.unsaved,
+	.mp3.unsaved:hover {
+		color: var(--signal);
+		border-color: var(--signal-line);
+		background: var(--signal-soft);
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.06),
+			0 0 18px -6px rgba(214, 255, 60, 0.6);
+	}
+	.mp3.unsaved:hover {
+		border-color: var(--signal);
+	}
+	/* a thin meter along the key's lower edge, lit as far as the encoding has got */
+	.mp3.encoding::after {
+		content: '';
+		position: absolute;
+		left: 0;
+		bottom: 0;
+		height: 2px;
+		width: calc(var(--progress) * 100%);
+		background: var(--signal);
+		box-shadow: 0 0 8px rgba(214, 255, 60, 0.6);
+		transition: width 0.2s linear;
+	}
+	.mp3 .led {
+		width: 7px;
+		height: 7px;
+	}
+	.pct {
+		min-width: 4ch;
+		font-family: var(--mono);
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+	}
+	.mp3-error {
+		flex-basis: 100%;
+		margin: 2px 0 0;
+		font-size: 0.78rem;
+		color: var(--err);
 	}
 
 	.more {
