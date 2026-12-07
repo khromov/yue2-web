@@ -10,11 +10,14 @@ import { setModelBaseOverride } from '../../../lib/yue2/models';
 type BlobInfo = { dtype: string; shape: number[]; offset: number; length: number };
 type Op = Record<string, unknown> & { op: string };
 
+/** The device limits of the last backend made (bench reports them). */
+let lastLimits: Record<string, number> | undefined;
+
 async function backend(models: string): Promise<YuE2Backend> {
 	setModelBaseOverride(models);
 	const { createBackend } = await import('../../../lib/engines/onnx/engine');
 	const b = await createBackend();
-	await b.init();
+	lastLimits = (await b.init()).limits;
 	return b;
 }
 
@@ -212,6 +215,7 @@ export async function bench(
 ) {
 	const res: Record<string, unknown> = {};
 	const b = await backend(models);
+	res.limits = lastLimits;
 	const P = opts.prefill ?? 1500;
 	const steps = opts.decodeSteps ?? 32;
 	const rnd = (n: number, lo: number, span: number) =>
