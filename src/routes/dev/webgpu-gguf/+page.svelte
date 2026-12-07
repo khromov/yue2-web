@@ -163,6 +163,9 @@
 					}
 				} else if (r === 'outputs') {
 					// bit-identity baseline: raw outputs on fixed inputs (run-validate.mjs saves / compares)
+					// --bindingLimit BYTES: behave like a GPU with smaller buffers (e.g. 134217728)
+					const limit = Number(q.get('bindingLimit') ?? 0);
+					if (limit) b.gpu.bindingLimit = limit;
 					const o = await v.captureOutputs(
 						b,
 						ref,

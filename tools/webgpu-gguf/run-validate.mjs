@@ -17,7 +17,8 @@
 //   git checkout <new> && node tools/webgpu-gguf/run-validate.mjs --run outputs --compare-outputs base/
 // The other kernel variants the same way, each against its own capture: --flash f32,
 // --flash f16x32, --wgmem 24576 (small tiles); --decoders none skips the decoders, --vaeCore N
-// forces the decoder's tile core, --sections ar,nar,vae runs only some parts, --quant Q8_0 takes
+// forces the decoder's tile core, --bindingLimit BYTES behaves like a GPU whose buffers are that
+// small (e.g. 134217728, the WebGPU default), --sections ar,nar,vae runs only some parts, --quant Q8_0 takes
 // the Q8_0 weights (on the Q6_K reference's inputs), --replayCheck 1 checks every replayed decode
 // step against an immediate run of it (--replay 0: no recording). End to end through the main UI:
 // tools/webgpu-gguf/ui-song.mjs.
@@ -57,6 +58,7 @@ for (const k of [
 	'subgroups',
 	'wgmem',
 	'vaeCore',
+	'bindingLimit',
 	'sections',
 	'replay',
 	'replayCheck'

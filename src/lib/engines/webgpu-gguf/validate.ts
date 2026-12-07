@@ -975,7 +975,8 @@ async function arExtras(
  * one to three row chunks (one with a tail of under 8 rows), the end-token forward to all three
  * streams or to the conditional one only (its KV row and the NAR on it), both decoders on the RS
  * latents (several tile seams) and on 2,600 frames (an interior tile), and sampler draws on the
- * logits. `vaeCore` forces the decoder's tile core (frames); decoders `none` skips them.
+ * logits. `vaeCore` forces the decoder's tile core (frames); decoders `none` skips them. A
+ * binding limit set on the GPU beforehand (run-validate.mjs --bindingLimit) shrinks the tiles.
  * `quant` picks the weights; the inputs are the reference's of that quant, or of the model's
  * first quant when it has none (Q8_0). `sections` limits the run to some of ar, nar, vae.
  */
@@ -1103,6 +1104,8 @@ export async function captureOutputs(
 			if (vaeCore) runner.core = vaeCore;
 			out[`vae-${d}`] = await b.vaeDecode(lat, rs.T);
 			out[`vae-long-${d}`] = await b.vaeDecode(lat2, T2);
+			// a short song: one tile when its whole uncropped window fits the binding limit, else tiles
+			out[`vae-short-${d}`] = await b.vaeDecode(lat.subarray(0, 350 * 64), 350);
 			// the two activation buffers after both decodes (the largest tile: core + 2 halos)
 			const r = runner as unknown as {
 				cap: number;
