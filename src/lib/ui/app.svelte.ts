@@ -1,6 +1,8 @@
 // App state and actions. One instance, shared by the page's components.
 
 import { DEFAULT_ENGINE, ENGINES } from '../engines';
+import { t, translate, type UiText } from '../i18n/i18n.svelte';
+import type { MessageKey } from '../i18n/messages';
 import type { BackendDescriptor, BackendId, DecoderId, ModelFamily } from '../yue2/backend';
 import { CancelledError, EngineClient, checkWebGPU } from '../yue2/client';
 import { FRAME_RATE, SAMPLE_RATE } from '../yue2/constants';
@@ -18,11 +20,13 @@ export type StageStatus = 'pending' | 'active' | 'done';
 
 export interface StageState {
 	stage: Stage;
+	/** The stage's name in English (shown translated by its stage id). */
 	label: string;
 	status: StageStatus;
 	done: number;
 	total: number;
 	unit: 'bytes' | 'tokens' | 'evals' | 'frames' | '';
+	/** The pipeline's own line for the stage, in English (see external() for its translation). */
 	detail: string;
 	startedAt: number;
 	endedAt: number;
@@ -33,9 +37,19 @@ export interface RunState {
 	startedAt: number;
 	stages: StageState[];
 	scoreText: string;
+	/** Technical lines, in English. */
 	log: string[];
-	error: string | null;
+	/** Why the run stopped early: a failure, or the cancellation itself. */
+	error: UiText | null;
+	cancelled: boolean;
 	finished: boolean;
+}
+
+/** An error the UI raises itself: the message is a dictionary key, translated when shown. */
+class UiError extends Error {
+	constructor(readonly key: MessageKey) {
+		super(translate('en', key));
+	}
 }
 
 const STAGE_ORDER: Stage[] = [
@@ -50,17 +64,8 @@ const STAGE_ORDER: Stage[] = [
 	'decode'
 ];
 
-const STAGE_LABELS: Record<Stage, string> = {
-	engine: 'Start the engine',
-	tokenizer: 'Tokenizer',
-	'load-ar': 'Load the music tower',
-	score: 'Write the score',
-	music: 'Write the music tokens',
-	'load-nar': 'Load the sound tower',
-	sound: 'Paint the sound',
-	'load-vae': 'Load the decoder',
-	decode: 'Decode the audio'
-};
+/** A stage's name in English (the UI shows it in its own language by the stage id). */
+const stageLabel = (stage: Stage) => translate('en', `stage.${stage}`);
 
 const STAGE_UNITS: Record<Stage, StageState['unit']> = {
 	engine: '',
@@ -110,7 +115,7 @@ function titleOf(req: GenerateRequest): string {
 		.find((l) => l && !/^\[.*\]$/.test(l));
 	if (line) return line.length > 60 ? line.slice(0, 57) + '…' : line;
 	const style = req.style.split(',').slice(0, 3).join(',').trim();
-	return style || 'Untitled';
+	return style || t('take.untitled');
 }
 
 class App {
@@ -277,7 +282,7 @@ class App {
 			return true;
 		}).map((stage): StageState => ({
 			stage,
-			label: STAGE_LABELS[stage],
+			label: stageLabel(stage),
 			status: 'pending',
 			done: 0,
 			total: 0,
@@ -293,6 +298,7 @@ class App {
 			scoreText: '',
 			log: [],
 			error: null,
+			cancelled: false,
 			finished: false
 		};
 		return this.run;
@@ -307,7 +313,7 @@ class App {
 			if (!s) {
 				s = {
 					stage,
-					label: STAGE_LABELS[stage],
+					label: stageLabel(stage),
 					status: 'pending',
 					done: 0,
 					total: 0,
@@ -382,10 +388,14 @@ class App {
 			}
 		}
 		if (error) {
+			run.cancelled = error instanceof CancelledError;
+			const message = error instanceof Error ? error.message : JSON.stringify(error);
 			run.error =
-				error instanceof CancelledError
-					? 'Cancelled.'
-					: (error instanceof Error ? error.message : JSON.stringify(error)) || 'Unknown error.';
+				error instanceof UiError
+					? { key: error.key }
+					: message
+						? { text: message }
+						: { key: 'error.unknown' };
 		}
 		run.finished = true;
 	}
@@ -436,10 +446,7 @@ class App {
 			};
 			if (!Object.hasOwn(ENGINES, from.selection.engine)) {
 				const run = this.startRun('generate', req, true);
-				this.finish(
-					new Error('This take was made with an engine this version no longer has.'),
-					run
-				);
+				this.finish(new UiError('error.engineGone'), run);
 				return;
 			}
 			selection = { ...from.selection };
@@ -530,8 +537,7 @@ class App {
 	restartEngine() {
 		this.client?.terminate();
 		this.client = null;
-		if (this.run && !this.run.finished)
-			this.finish(new Error('The engine was restarted.'), this.run);
+		if (this.run && !this.run.finished) this.finish(new UiError('error.restarted'), this.run);
 	}
 
 	/** Ask the browser to keep the multi-GB model cache (a window-only API, so not in the worker). */

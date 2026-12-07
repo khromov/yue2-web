@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { rich, t } from '../i18n/i18n.svelte';
+	import Rich from '../i18n/Rich.svelte';
 	import type { Cot } from '../yue2/prompt';
 	import { chordsOf, headerField, replaceChord } from './abc-tools';
 	import { app } from './app.svelte';
@@ -21,11 +23,11 @@
 		!!app.planned && !!app.request.abc && app.request.abc !== app.planned.text
 	);
 
-	const modes: { id: Cot; label: string; note: string }[] = [
-		{ id: 'full', label: 'Full score', note: 'melody and chords' },
-		{ id: 'melody', label: 'Melody', note: 'free accompaniment' },
-		{ id: 'off', label: 'Off', note: 'no score' }
-	];
+	const modes = [
+		{ id: 'full', label: 'score.full', note: 'score.fullNote' },
+		{ id: 'melody', label: 'score.melody', note: 'score.melodyNote' },
+		{ id: 'off', label: 'score.off', note: 'score.offNote' }
+	] as const satisfies readonly { id: Cot; label: string; note: string }[];
 
 	$effect(() => {
 		void import('abcjs').then((m) => (abcjs = m.default ?? m));
@@ -96,40 +98,32 @@
 	}
 </script>
 
-<section class="panel score" aria-label="Score">
+<section class="panel score" aria-label={t('score.region')}>
 	<div class="mod-head">
 		<span class="idx">02</span>
-		<h2>Score &amp; chords</h2>
-		<div class="segmented" role="radiogroup" aria-label="Score mode">
+		<h2>{t('score.title')}</h2>
+		<div class="segmented" role="radiogroup" aria-label={t('score.mode')}>
 			{#each modes as m (m.id)}
 				<button
 					type="button"
 					role="radio"
 					aria-checked={app.request.cot === m.id}
 					class:on={app.request.cot === m.id}
-					title={m.note}
+					title={t(m.note)}
 					disabled={app.busy}
 					onclick={() => (app.request.cot = m.id)}
 				>
-					{m.label}
+					{t(m.label)}
 				</button>
 			{/each}
 		</div>
 	</div>
 
 	{#if app.request.cot === 'off'}
-		<p class="muted intro">
-			No score: the music tokens follow the style and the lyrics directly. Switch to <em>
-				Full score
-			</em> to plan melody and chords first.
-		</p>
+		<p class="muted intro"><Rich parts={rich('score.introOff')} /></p>
 	{:else}
 		<p class="muted intro">
-			The model first writes an ABC score of the song: key, meter, tempo, sections, a vocal line{app
-				.request.cot === 'full'
-				? ' and chords'
-				: ''}; the music then follows it. Write it now to edit chords and notes before the song is
-			made, paste your own, or leave it empty and the model writes it during generation.
+			{t(app.request.cot === 'full' ? 'score.introFull' : 'score.introMelody')}
 		</p>
 		<div class="row actions">
 			<button type="button" class="write" onclick={() => app.planScore()} disabled={app.busy}>
@@ -142,49 +136,45 @@
 						stroke-linejoin="round"
 					/>
 				</svg>
-				{app.request.abc ? 'Write a new score' : 'Write the score'}
+				{t(app.request.abc ? 'score.writeNew' : 'score.write')}
 			</button>
 			{#if planning}
-				<button type="button" class="ghost" onclick={() => app.cancel()}>Stop</button>
+				<button type="button" class="ghost" onclick={() => app.cancel()}>{t('score.stop')}</button>
 			{/if}
 			{#if app.request.abc && !app.busy}
-				<span class="transpose" role="group" aria-label="Transpose">
-					<button
-						type="button"
-						class="ghost"
-						onclick={() => transpose(-1)}
-						title="Transpose down a semitone"
-					>
+				<span class="transpose" role="group" aria-label={t('score.transpose')}>
+					<button type="button" class="ghost" onclick={() => transpose(-1)} title={t('score.down')}>
 						♭ −1
 					</button>
-					<button
-						type="button"
-						class="ghost"
-						onclick={() => transpose(1)}
-						title="Transpose up a semitone"
-					>
+					<button type="button" class="ghost" onclick={() => transpose(1)} title={t('score.up')}>
 						♯ +1
 					</button>
 				</span>
 				{#if edited}
-					<button type="button" class="ghost" onclick={restorePlanned}>Undo edits</button>
+					<button type="button" class="ghost" onclick={restorePlanned}>{t('score.undo')}</button>
 				{/if}
-				<button type="button" class="ghost danger" onclick={clearScore}>Clear</button>
+				<button type="button" class="ghost danger" onclick={clearScore}>{t('score.clear')}</button>
 			{/if}
 		</div>
 
 		{#if text}
 			<div class="facts">
-				{#if key}<span class="chip fact"><span class="k">Key</span> {key}</span>{/if}
-				{#if meter}<span class="chip fact"><span class="k">Meter</span> {meter}</span>{/if}
-				{#if tempo}<span class="chip fact"><span class="k">Tempo</span> {tempo}</span>{/if}
-				{#if edited}<span class="chip edited">edited</span>{/if}
+				{#if key}<span class="chip fact"><span class="k">{t('score.key')}</span> {key}</span>{/if}
+				{#if meter}<span class="chip fact">
+						<span class="k">{t('score.meter')}</span>
+						{meter}
+					</span>{/if}
+				{#if tempo}<span class="chip fact">
+						<span class="k">{t('score.tempo')}</span>
+						{tempo}
+					</span>{/if}
+				{#if edited}<span class="chip edited">{t('score.edited')}</span>{/if}
 			</div>
 		{/if}
 
 		{#if chords.length && app.request.cot === 'full'}
 			<div class="chords">
-				<h3>Chords <span class="faint">· click one to change every use</span></h3>
+				<h3>{t('score.chords')} <span class="faint">{t('score.chordsHint')}</span></h3>
 				<div class="chord-list">
 					{#each chords as c (c.chord)}
 						{#if editing === c.chord}
@@ -198,7 +188,7 @@
 									if (e.key === 'Enter') commitEdit();
 									if (e.key === 'Escape') editing = null;
 								}}
-								aria-label={`Replace chord ${c.chord}`}
+								aria-label={t('score.replaceChord', { chord: c.chord })}
 							/>
 						{:else}
 							<button
@@ -206,7 +196,7 @@
 								class="chord mono"
 								disabled={planning || app.busy}
 								onclick={() => startEdit(c.chord)}
-								title={`${c.count} use${c.count > 1 ? 's' : ''}`}
+								title={t('score.uses', { count: c.count })}
 							>
 								{c.chord}<span class="count">×{c.count}</span>
 							</button>
@@ -219,23 +209,25 @@
 		<div class="view">
 			<div class="tabs">
 				<button type="button" class:on={view === 'sheet'} onclick={() => (view = 'sheet')}>
-					Sheet
+					{t('score.sheet')}
 				</button>
 				<button type="button" class:on={view === 'text'} onclick={() => (view = 'text')}>
-					ABC text
+					{t('score.abcText')}
 				</button>
 			</div>
 			{#if planning}<span class="writing mono">
-					<span class="led on pulse"></span>writing…
+					<span class="led on pulse"></span>{t('score.writing')}
 				</span>{/if}
 		</div>
 		{#if view === 'sheet'}
 			<div class="sheet" class:empty={!text} class:planning>
 				{#if !text}
-					<p class="blank">No score yet.</p>
+					<p class="blank">{t('score.none')}</p>
 				{/if}
 				<div bind:this={paper} class="paper" class:hidden={!text}></div>
-				{#if renderError}<p class="render-error">Notation preview failed: {renderError}</p>{/if}
+				{#if renderError}<p class="render-error">
+						{t('score.renderFailed', { error: renderError })}
+					</p>{/if}
 			</div>
 		{:else}
 			<textarea

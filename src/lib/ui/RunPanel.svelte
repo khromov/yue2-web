@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { external, fixed, show, shownInEnglish, t } from '../i18n/i18n.svelte';
 	import { app, type StageState } from './app.svelte';
 	import Bars from './Bars.svelte';
 	import { formatBytes, formatDuration } from './format';
@@ -22,7 +23,7 @@
 
 	const active = $derived(run?.stages.find((s) => s.status === 'active'));
 	const activeIndex = $derived(run && active ? run.stages.indexOf(active) : -1);
-	const failed = $derived(!!run?.error && run.error !== 'Cancelled.');
+	const failed = $derived(!!run?.error && !run.cancelled);
 	const phase = $derived(
 		!run ? 'idle' : !run.finished ? 'live' : run.error ? (failed ? 'error' : 'stopped') : 'done'
 	);
@@ -59,31 +60,55 @@
 		if (s.status === 'pending') return '';
 		if (s.unit === 'bytes' && s.total > 0) {
 			const rate = s.done / Math.max(secs, 0.001);
-			const tail = s.status === 'active' && s.done < s.total ? ` · ${formatBytes(rate)}/s` : '';
+			const tail =
+				s.status === 'active' && s.done < s.total
+					? ` · ${t('unit.perSecond', { value: formatBytes(rate) })}`
+					: '';
 			return `${formatBytes(s.done)} / ${formatBytes(s.total)}${tail}`;
 		}
 		if ((s.unit === 'tokens' || s.unit === 'evals' || s.unit === 'frames') && s.done > 0) {
 			const rate = s.done / Math.max(secs, 0.001);
 			if (s.unit === 'tokens') {
-				const sec = s.stage === 'music' ? ` · ${(s.done / 25).toFixed(1)} s of music` : '';
-				return `${s.done} tokens · ${rate.toFixed(1)}/s${sec} · up to ${s.total}`;
+				const parts = [
+					t('run.tokens', { count: s.done }),
+					t('unit.perSecond', { value: fixed(rate, 1) })
+				];
+				if (s.stage === 'music')
+					parts.push(t('run.musicSeconds', { seconds: fixed(s.done / 25, 1) }));
+				parts.push(t('run.upTo', { total: s.total }));
+				return parts.join(' · ');
 			}
+			const count = `${num(s.done)} / ${num(s.total)}`;
 			if (s.unit === 'evals') {
+				const each = t('run.each', { seconds: fixed(secs / s.done, 2) });
 				const eta =
-					s.status === 'active' ? ` · ~${formatDuration((s.total - s.done) / rate)} left` : '';
-				return `${s.done} / ${s.total} · ${(secs / s.done).toFixed(2)} s each${eta}`;
+					s.status === 'active'
+						? ` · ${t('run.left', { time: formatDuration((s.total - s.done) / rate) })}`
+						: '';
+				return `${count} · ${each}${eta}`;
 			}
-			return `${s.done} / ${s.total}`;
+			return count;
 		}
 		return s.status === 'done' && secs > 0.05 ? formatDuration(secs) : '';
 	}
+
+	const num = (n: number) => fixed(n, 0);
+	const status = $derived(
+		phase === 'live'
+			? t(run?.kind === 'plan' ? 'run.composing' : 'run.rendering')
+			: phase === 'done'
+				? t('run.ready')
+				: phase === 'error'
+					? t('run.error')
+					: t('run.stopped')
+	);
 </script>
 
 {#if run}
 	<section
 		bind:this={panel}
 		class="runpanel {phase}"
-		aria-label="Progress"
+		aria-label={t('run.region')}
 		aria-busy={!run.finished}
 	>
 		<div class="top">
@@ -94,12 +119,12 @@
 					class:pulse={phase === 'live'}
 					class:bad={phase === 'error'}
 				></span>
-				{#if phase === 'live'}{run.kind === 'plan'
-						? 'Composing'
-						: 'Rendering'}{:else if phase === 'done'}Ready{:else if phase === 'error'}Error{:else}Stopped{/if}
+				{status}
 			</span>
 			{#if !run.finished}
-				<button type="button" class="small danger" onclick={() => app.cancel()}>Cancel</button>
+				<button type="button" class="small danger" onclick={() => app.cancel()}>
+					{t('run.cancel')}
+				</button>
 			{/if}
 		</div>
 
@@ -107,25 +132,25 @@
 			<div class="what" aria-live="polite">
 				<h2>
 					{#if !run.finished}
-						{run.kind === 'plan' ? 'Writing the score' : 'Making the song'}…
+						{t(run.kind === 'plan' ? 'run.writingScore' : 'run.makingSong')}
 					{:else if run.error}
-						{run.error === 'Cancelled.' ? 'Stopped' : 'Something went wrong'}
+						{run.cancelled ? t('run.stopped') : t('run.failed')}
 					{:else}
-						Done
+						{t('run.done')}
 					{/if}
 				</h2>
 				<p class="now-stage">
 					{#if active}
 						<span class="mono step">{activeIndex + 1}/{run.stages.length}</span>
-						{active.label}
+						{t(`stage.${active.stage}`)}
 					{:else if phase === 'done'}
-						{run.kind === 'plan' ? 'The score is ready to edit.' : 'Your take is below.'}
+						{t(run.kind === 'plan' ? 'run.scoreReady' : 'run.takeBelow')}
 					{:else}
 						&nbsp;
 					{/if}
 				</p>
 			</div>
-			<div class="clock" role="timer" aria-label="Elapsed">
+			<div class="clock" role="timer" aria-label={t('run.elapsed')}>
 				<span class="lcd">{formatDuration(elapsed)}</span>
 			</div>
 		</div>
@@ -140,8 +165,12 @@
 			/>
 		</div>
 
-		{#if failed}
-			<div class="notice error"><span class="led bad"></span><span>{run.error}</span></div>
+		{#if failed && run.error}
+			<div class="notice error">
+				<span class="led bad"></span><span lang={shownInEnglish(run.error) ? 'en' : undefined}>
+					{show(run.error)}
+				</span>
+			</div>
 		{/if}
 
 		{#snippet chain()}
@@ -151,11 +180,13 @@
 						<span class="node" aria-hidden="true"></span>
 						<div class="body">
 							<div class="line">
-								<span class="name">{s.label}</span>
+								<span class="name">{t(`stage.${s.stage}`)}</span>
 								<span class="detail mono">{detail(s)}</span>
 							</div>
 							{#if s.status === 'active'}
-								{#if s.detail && s.detail !== s.label}<div class="sub mono">{s.detail}</div>{/if}
+								{#if s.detail && s.detail !== s.label}<div class="sub mono">
+										{external(s.detail)}
+									</div>{/if}
 								<div class="bar" class:indeterminate={s.total === 0}>
 									<span style:width="{pct(s)}%"></span>
 								</div>
@@ -168,7 +199,7 @@
 
 		{#if phase === 'done'}
 			<details class="chain">
-				<summary class="disclose">All {run.stages.length} stages</summary>
+				<summary class="disclose">{t('run.allStages', { count: run.stages.length })}</summary>
 				{@render chain()}
 			</details>
 		{:else}
@@ -177,7 +208,7 @@
 
 		{#if run.scoreText && (app.mode === 'simple' || run.kind === 'generate')}
 			<details class="score-preview" open={!run.finished}>
-				<summary class="disclose">Score the model wrote</summary>
+				<summary class="disclose">{t('run.scorePreview')}</summary>
 				<pre class="mono">{run.scoreText}</pre>
 			</details>
 		{/if}
@@ -185,10 +216,10 @@
 		{#if run.log.length}
 			<div>
 				<button type="button" class="ghost small" onclick={() => (showLog = !showLog)}>
-					{showLog ? 'Hide' : 'Show'} log ({run.log.length})
+					{t(showLog ? 'run.hideLog' : 'run.showLog', { count: run.log.length })}
 				</button>
 				{#if showLog}
-					<pre class="log mono">{run.log.join('\n')}</pre>
+					<pre class="log mono" lang="en">{run.log.join('\n')}</pre>
 				{/if}
 			</div>
 		{/if}
