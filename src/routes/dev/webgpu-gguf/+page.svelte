@@ -166,6 +166,7 @@
 					// --bindingLimit BYTES: behave like a GPU with smaller buffers (e.g. 134217728)
 					const limit = Number(q.get('bindingLimit') ?? 0);
 					if (limit) b.gpu.bindingLimit = limit;
+					log(`binding limit: ${(b.gpu.maxBinding / 2 ** 20).toFixed(0)} MiB`);
 					const o = await v.captureOutputs(
 						b,
 						ref,
