@@ -182,9 +182,11 @@ export interface YuE2Backend {
 	 * Optional. Fast mode (on unless the request turns it off): kernels that change float rounding
 	 * but not the algorithm, within the yue2.cpp tolerances (docs/ENGINE_CONTRACT.md). Off: the
 	 * engine's exact kernels, bit-identical to its output before fast mode existed. Takes effect
-	 * from the next call; weights stay loaded. Engines without fast kernels omit it.
+	 * from the next call; weights stay loaded. The first time it is turned on the engine may test
+	 * its fast kernels (resolve before the next call; a rejection is a run error). Engines without
+	 * fast kernels omit it.
 	 */
-	setFastMode?(on: boolean): void;
+	setFastMode?(on: boolean): void | Promise<void>;
 
 	/** Release everything (device included). */
 	dispose(): Promise<void>;

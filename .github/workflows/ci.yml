@@ -1,0 +1,32 @@
+name: CI
+
+# The checks of deploy.yml's build job (plus lint) on pull requests, without deploying.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run lint
+      - run: npx vitest --run
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
+      - run: npm run build
+        env:
+          BASE_PATH: /${{ github.event.repository.name }}

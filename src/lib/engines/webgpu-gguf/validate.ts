@@ -725,12 +725,17 @@ export async function benchGemm(
 ) {
 	if (tiles) {
 		const out: Record<string, number> = {};
-		for (const t of tiles) {
-			// the exact GEMM's tile, and fast mode's (whichever mode runs)
-			b.lm.gemmShape = t;
-			b.lm.fastShape = t;
-			log(`tile ${JSON.stringify(t)}`);
-			Object.assign(out, await benchGemm(b, log, [[1024, 2048, 4096]]));
+		const saved = [b.lm.gemmShape, b.lm.fastShape] as const;
+		try {
+			for (const t of tiles) {
+				// the exact GEMM's tile, and fast mode's (whichever mode runs)
+				b.lm.gemmShape = t;
+				b.lm.fastShape = t;
+				log(`tile ${JSON.stringify(t)}`);
+				Object.assign(out, await benchGemm(b, log, [[1024, 2048, 4096]]));
+			}
+		} finally {
+			[b.lm.gemmShape, b.lm.fastShape] = saved;
 		}
 		return out;
 	}
@@ -1155,9 +1160,11 @@ export async function tileParity(
 			try {
 				b.gpu.write(x, 0, testValues(M * w.K, w.K));
 				const got: Uint32Array[] = [];
-				// fast mode: its own large tile against the small one (both FMA, k in order)
-				for (const sh of lm.fast ? [GEMM_FAST, GEMM_SMALL] : [GEMM_SHAPE, GEMM_SMALL]) {
-					if (lm.fast) lm.fastShape = sh;
+				// fast mode: its own large tile against the small one (both FMA, k in order), when its
+				// GEMM is in use (a self-test failure or no self-test leaves the exact tiles)
+				const fastGemm = lm.fastFor('gemm');
+				for (const sh of fastGemm ? [GEMM_FAST, GEMM_SMALL] : [GEMM_SHAPE, GEMM_SMALL]) {
+					if (fastGemm) lm.fastShape = sh;
 					else lm.gemmShape = sh;
 					lm.mm(w, x, 0, w.K, M, y, 0, w.N);
 					got.push(new Uint32Array((await b.gpu.readF32(y, 0, M * w.N)).buffer));
