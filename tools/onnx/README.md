@@ -173,14 +173,19 @@ vectors pick the same top token. The PyTorch reference runs the bf16 checkpoint 
 |      | decode (12)                 | cos ≥ 0.999963, max 0.150, 11/12¹     | cos ≥ 0.999963, max 0.147, 11/12¹ | cos 1.000000, max 0.023    |
 |      | continuation (3)            | cos ≥ 0.999949, max 0.088, 3/3        | cos ≥ 0.999950, max 0.088, 3/3    | cos 1.000000, max 0.0057   |
 |      | batched decode, 3 sets (15) | cos ≥ 0.999937, max 0.086, 15/15      | cos ≥ 0.999938, max 0.085, 15/15  | cos 1.000000, max 0.0056   |
-|      | NAR velocity (2)            | cos ≥ 0.999876, max 0.170             | cos ≥ 0.999877, max 0.180         | cos ≥ 0.999998, max 0.018  |
+|      | NAR velocity (2)²           | cos ≥ 0.999879, max 0.169             | cos ≥ 0.999880, max 0.171         | cos ≥ 0.999998, max 0.020  |
 | 4.6B | prefill (3)                 | cos ≥ 0.999989, max 0.067, 3/3        | cos ≥ 0.999989, max 0.068, 3/3    | cos 1.000000, max 0.0037   |
 |      | decode (12)                 | cos ≥ 0.999964, max 0.267, 12/12      | cos ≥ 0.999966, max 0.261, 12/12  | cos 1.000000, max 0.028    |
 |      | continuation (3)            | cos ≥ 0.999958, max 0.088, 3/3        | cos ≥ 0.999958, max 0.086, 3/3    | cos 1.000000, max 0.0061   |
 |      | batched decode, 3 sets (15) | cos ≥ 0.999974, max 0.062, 15/15      | cos ≥ 0.999974, max 0.061, 15/15  | cos 1.000000, max 0.0031   |
-|      | NAR velocity (2)            | cos ≥ 0.999806, max 0.043             | cos ≥ 0.999805, max 0.046         | cos ≥ 0.999997, max 0.0042 |
+|      | NAR velocity (2)²           | cos ≥ 0.999788, max 0.045             | cos ≥ 0.999789, max 0.045         | cos ≥ 0.999997, max 0.0055 |
 
 ¹ the one miss is a near-tie in the reference itself (top two logits 7.7444 and 7.7386).
+² the chunked sound tower (2026-12-07), run in 4 chunks of 51 query rows (`validate_cpu.py
+--nar-chunk 64`, `runCase`'s default) so the chunk seams are checked. The earlier one-run-per-layer
+graphs gave cos ≥ 0.999876 / 0.999806 against PyTorch (3B / 4.6B), and the two agree with each other
+at cos ≥ 0.999995 / 0.999982 on ORT CPU: the change is float16 rounding order (the residual add no
+longer fused into the next layer's norm), up in one case, down in the other.
 
 Decoders (seeded latents, tiles with the exact halo so the seams are checked; audio peak ≈ 0.9):
 
