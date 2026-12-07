@@ -94,8 +94,8 @@ Each card also takes a faint glow of its own cover colour.
 language switch is a pill in the top bar next to the mode toggle, a globe and the language's own
 name (`EN` / `SV` / `УКР` on narrow screens) over a native select, so the keyboard, screen
 readers and a phone's picker all work as usual. "Automatic" follows the browser. Below 1024 px the
-top bar takes two rows: the brand with the language and GitHub, then the mode toggle and the GPU
-status. Style tags, section tags, the examples and the scores stay in English in every language,
+top bar takes two rows: the brand with the mode toggle, then the GPU status with the language and
+GitHub, so Tab follows the order the eye reads in. Style tags, section tags, the examples and the scores stay in English in every language,
 because the model reads them; the composer's hints and placeholders ask for tags in English.
 
 **Motion.** Few things move, and each movement means something: the hero lines rise in once,

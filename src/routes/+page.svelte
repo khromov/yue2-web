@@ -53,40 +53,38 @@
 			<span class="wordmark">YuE2</span>
 			<span class="where mono">{t('top.where')}</span>
 		</div>
-		<div class="controls">
-			{#if app.gpu}
-				<span
-					class="gpu mono"
-					class:bad={!app.gpu.ok}
-					title={app.gpu.adapter ?? (app.gpu.reason ? external(app.gpu.reason) : undefined)}
-				>
-					<span class="led" class:on={app.gpu.ok} class:bad={!app.gpu.ok}></span>
-					<span class="gpu-text">
-						{app.gpu.ok ? `WebGPU · ${app.gpu.adapter || t('top.gpuReady')}` : t('top.noGpu')}
-					</span>
+		{#if app.gpu}
+			<span
+				class="gpu mono"
+				class:bad={!app.gpu.ok}
+				title={app.gpu.adapter ?? (app.gpu.reason ? external(app.gpu.reason) : undefined)}
+			>
+				<span class="led" class:on={app.gpu.ok} class:bad={!app.gpu.ok}></span>
+				<span class="gpu-text">
+					{app.gpu.ok ? `WebGPU · ${app.gpu.adapter || t('top.gpuReady')}` : t('top.noGpu')}
 				</span>
-			{/if}
-			<div class="modes" role="radiogroup" aria-label={t('top.mode')}>
-				<span class="thumb" class:right={pro} aria-hidden="true"></span>
-				<button
-					type="button"
-					role="radio"
-					aria-checked={app.mode === 'simple'}
-					class:on={app.mode === 'simple'}
-					onclick={() => (app.mode = 'simple')}
-				>
-					{t('top.simple')}
-				</button>
-				<button
-					type="button"
-					role="radio"
-					aria-checked={app.mode === 'pro'}
-					class:on={app.mode === 'pro'}
-					onclick={() => (app.mode = 'pro')}
-				>
-					{t('top.pro')}
-				</button>
-			</div>
+			</span>
+		{/if}
+		<div class="modes" role="radiogroup" aria-label={t('top.mode')}>
+			<span class="thumb" class:right={pro} aria-hidden="true"></span>
+			<button
+				type="button"
+				role="radio"
+				aria-checked={app.mode === 'simple'}
+				class:on={app.mode === 'simple'}
+				onclick={() => (app.mode = 'simple')}
+			>
+				{t('top.simple')}
+			</button>
+			<button
+				type="button"
+				role="radio"
+				aria-checked={app.mode === 'pro'}
+				class:on={app.mode === 'pro'}
+				onclick={() => (app.mode = 'pro')}
+			>
+				{t('top.pro')}
+			</button>
 		</div>
 		<div class="aux">
 			<LanguageSwitch />
@@ -249,21 +247,24 @@
 	}
 
 	/* ---------- top bar ---------- */
-	/* one row on wide screens; below that the brand shares its row with the language and GitHub,
-	   and the GPU status and the mode switch get a row of their own */
+	/* one row on wide screens; below that two: the brand and the mode switch, then the GPU status,
+	   the language and GitHub. Both follow the DOM order, so Tab moves as the eye reads. */
 	.top {
 		display: grid;
-		grid-template-columns: auto minmax(0, 1fr) auto;
+		grid-template-columns: auto minmax(0, 1fr) auto auto;
+		grid-template-areas: 'brand gpu modes aux';
 		align-items: center;
 		gap: 14px 12px;
 	}
 	.brand {
+		grid-area: brand;
 		display: flex;
 		align-items: center;
 		gap: 11px;
 		min-width: 0;
 	}
 	.aux {
+		grid-area: aux;
 		display: flex;
 		align-items: center;
 		gap: 12px;
@@ -308,14 +309,9 @@
 		letter-spacing: 0.06em;
 		padding-top: 3px;
 	}
-	.controls {
-		display: flex;
-		align-items: center;
-		justify-content: flex-end;
-		gap: 12px;
-		min-width: 0;
-	}
 	.gpu {
+		grid-area: gpu;
+		justify-self: end;
 		display: inline-flex;
 		align-items: center;
 		gap: 8px;
@@ -340,8 +336,8 @@
 
 	/* the mode switch: a two-way hardware toggle */
 	.modes {
+		grid-area: modes;
 		position: relative;
-		flex: none;
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		padding: 4px;
@@ -660,14 +656,16 @@
 		}
 		.top {
 			grid-template-columns: minmax(0, 1fr) auto;
+			grid-template-areas:
+				'brand modes'
+				'gpu aux';
 		}
-		.controls {
-			grid-row: 2;
-			grid-column: 1 / -1;
-			justify-content: flex-start;
+		.gpu {
+			justify-self: start;
 		}
-		.modes {
-			order: -1;
+		.modes,
+		.aux {
+			justify-self: end;
 		}
 	}
 	@media (max-width: 720px) {
