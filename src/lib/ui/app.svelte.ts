@@ -430,7 +430,9 @@ class App {
 				abc: from.score,
 				semanticTokens: [...from.tokens],
 				lmSeed: from.lmSeed,
-				seed: randomSeed()
+				seed: randomSeed(),
+				// the take's own kernels (takes from before fast mode were made with the exact ones)
+				fast: from.request.fast ?? false
 			};
 			if (!Object.hasOwn(ENGINES, from.selection.engine)) {
 				const run = this.startRun('generate', req, true);
@@ -491,7 +493,14 @@ class App {
 			id: crypto.randomUUID(),
 			createdAt: Date.now(),
 			selection,
-			request: { ...req, semanticTokens: undefined, lmSeed: r.lmSeed, seed: r.seed },
+			// fast mode resolved as the pipeline did (a missing flag means on)
+			request: {
+				...req,
+				semanticTokens: undefined,
+				lmSeed: r.lmSeed,
+				seed: r.seed,
+				fast: req.fast !== false
+			},
 			score: r.score,
 			abcIds: r.abcIds.length ? r.abcIds : undefined,
 			tokens: r.tokens,
@@ -563,6 +572,8 @@ class App {
 			abc: take.score,
 			lmSeed: take.lmSeed,
 			seed: take.seed,
+			// takes from before fast mode were made with the exact kernels: the same take again
+			fast: take.request.fast ?? false,
 			semanticTokens: undefined
 		};
 		this.selection = { ...take.selection };

@@ -32,6 +32,11 @@ export interface GenerateRequest {
 	planRetries: number;
 	/** Replay: music tokens (codec values 0..32767) to render again, skipping both AR stages. */
 	semanticTokens?: number[];
+	/**
+	 * Fast mode (default on): the engine's faster kernels, which change float rounding only.
+	 * false: the exact kernels, the same song as yue2.cpp / Ruach Studio for the same seeds.
+	 */
+	fast?: boolean;
 }
 
 export interface ModelSelection {
@@ -146,7 +151,8 @@ export function defaultRequest(): GenerateRequest {
 		lmSeed: -1,
 		seed: -1,
 		scoreGuard: true,
-		planRetries: 2
+		planRetries: 2,
+		fast: true
 	};
 }
 
@@ -169,6 +175,7 @@ export function validateRequest(r: GenerateRequest): string | null {
 		return 'Lyrics guidance must be in [0, 10].';
 	if (!isSeed(r.lmSeed) || !isSeed(r.seed))
 		return 'Seeds must be whole numbers (−1 draws a new one).';
+	if (r.fast !== undefined && typeof r.fast !== 'boolean') return 'Fast mode must be on or off.';
 	if (!(Number.isInteger(r.planRetries) && r.planRetries >= 0 && r.planRetries <= 8))
 		return 'Score retries must be a whole number from 0 to 8.';
 	if (r.semanticTokens?.some((c) => !Number.isInteger(c) || c < 0 || c > 32767))

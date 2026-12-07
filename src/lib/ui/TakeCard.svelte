@@ -55,7 +55,11 @@
 			plan_retries: r.planRetries,
 			semantic_tokens: take.tokens.join(','),
 			// not read by yue2.cpp: where this take came from
-			yue2_web: { ...take.selection, made: new Date(take.createdAt).toISOString() }
+			yue2_web: {
+				...take.selection,
+				fast: take.request.fast ?? false,
+				made: new Date(take.createdAt).toISOString()
+			}
 		};
 		const blob = new Blob([JSON.stringify(replay, null, 2)], { type: 'application/json' });
 		const a = document.createElement('a');
@@ -166,6 +170,12 @@
 				</dd>{/if}
 			{#if stats.decodeSecPerMin}<dt>Decoder</dt>
 				<dd>{stats.decodeSecPerMin.toFixed(1)} s per minute of audio</dd>{/if}
+			{#if take.selection.engine === 'webgpu-gguf'}<dt>Kernels</dt>
+				<dd>
+					{take.request.fast
+						? 'fast (rounding differs from yue2.cpp)'
+						: 'exact (same as yue2.cpp for the same seeds)'}
+				</dd>{/if}
 			<dt>Guidance</dt>
 			<dd>
 				{take.request.cfgScale}{take.request.cfgLyrics !== null
