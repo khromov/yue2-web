@@ -34,7 +34,8 @@ const browser = await chromium.launch({
 });
 let code = 0;
 try {
-	const page = await browser.newPage({ viewport: { width: 1280, height: 1600 } });
+	// The steps find controls by their English names: keep the UI in English whatever the OS language
+	const page = await browser.newPage({ viewport: { width: 1280, height: 1600 }, locale: 'en-US' });
 	const errors = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 	await page.goto(`${url}/?models=${encodeURIComponent(models)}`);
