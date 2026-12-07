@@ -15,6 +15,9 @@ import {
 	ATTN_FLASH_F16_64,
 	ATTN_FLASH_SG64,
 	ATTN_FLASH_SG64_COUNT,
+	CONV_SHAPE,
+	CONV_SMALL,
+	convKernel,
 	GEMM_FAST,
 	GEMM_SHAPE,
 	WG_BYTES,
@@ -32,7 +35,8 @@ import {
 	GEMV_FAST_MAX,
 	gemvFastKernel,
 	gemvFastRows,
-	gemvKernel
+	gemvKernel,
+	type WFormat
 } from './kernels';
 import { WeightLoader, freeWeight, type QWeight } from './weights';
 
@@ -484,9 +488,41 @@ export class Backbone {
 	/** Fast families that failed their self-test on this device (fastcheck.ts): exact instead. */
 	fastBroken = new Set<FastFamily>();
 
+	/** Set by fastcheck.ts once the self-test ran on this device: no fast kernel runs before. */
+	fastReady = false;
+
 	/** Fast mode is on and family `f` passed its self-test. */
 	fastFor(f: FastFamily) {
-		return this.fast && !this.fastBroken.has(f);
+		return this.fast && this.fastReady && !this.fastBroken.has(f);
+	}
+
+	/**
+	 * Every fast kernel source a run can dispatch on this device, by family (the self-test
+	 * compiles them all inside error scopes, so none compiles for the first time mid-run).
+	 */
+	fastVariants(): Record<FastFamily, string[]> {
+		const fmts: WFormat[] = ['q6k', 'q8', 'f32'];
+		const gemv: string[] = [];
+		for (const f of fmts)
+			for (let M = 1; M <= GEMV_FAST_MAX; M++)
+				for (const R of M <= 2 ? [4, 2, 1] : [2, 1])
+					gemv.push(gemvFastKernel(f, M, R, this.gemvReduce));
+		const gemm: string[] = [];
+		for (const f of fmts)
+			for (const sh of new Set([this.fastShape, GEMM_SMALL])) gemm.push(gemmKernel(f, sh, true));
+		// the decoder's conv kernels (VaeRunner: plain, read_write input, stacked transposed phases)
+		const conv = this.gpu.wgMem >= gemmBytes(CONV_SHAPE) ? CONV_SHAPE : CONV_SMALL;
+		gemm.push(
+			convKernel(conv, false, false, true),
+			convKernel(conv, true, false, true),
+			convKernel(conv, false, true, true)
+		);
+		return {
+			flash: this.flashSG64 ? [ATTN_FLASH_SG64] : [],
+			decode: this.subgroupsOf(16) ? [ATTN_DECODE_SG] : [],
+			gemv,
+			gemm
+		};
 	}
 
 	/**
@@ -522,7 +558,9 @@ export class Backbone {
 
 	/** How fast mode's GEMV reduces its 32 lanes (gemvFastKernel). */
 	private get gemvReduce(): 'add' | 'xor' | 'none' {
-		// the exact GEMV's own condition first, so fast mode never reduces slower than exact
+		// the exact GEMV's own condition first, so fast mode never reduces slower than exact: the
+		// same subgroupAdd over 32 consecutive lanes the exact GEMV has always relied on (the
+		// self-test checks the result against it either way)
 		if (this.useSubgroups) return 'add';
 		return this.subgroupsOf(32) ? 'xor' : 'none';
 	}
@@ -702,7 +740,7 @@ export class Backbone {
 		);
 	}
 
-	/** Debug: when set, fast mode's flash attention counts its all-zero P V steps here (u32 x 3). */
+	/** Debug: when set, fast mode's flash attention counts its all-zero P V steps here (u32 x 4). */
 	attnCount: GPUBuffer | null = null;
 
 	/** Flash attention kernel: f16 tiles with 64 or 32 query rows a workgroup (needs shader-f16), or f32. */
