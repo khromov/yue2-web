@@ -15,18 +15,23 @@ batch row b holding position r of that sequence. RoPE is applied by RotaryEmbedd
 rows the engine supplies (cos/sin [P,64] float32 + position_ids [B,S] indexing them), so the
 angles are exact (computed in float64) and no table is stored.
 
-NAR ("sound") tower:
-  nar_s0 .. nar_sK    (x [1,N,64], tfeat [1,256], pe [1,N,2048] in nar_s0) -> hidden,
-                      the last one -> velocity [1,N,64]
-Each layer reads rows [0, ar_len) of the AR cache of its layer (past_key.<l> [1,8,R,128]) joined to
-its own K/V of the latent block, unmasked (MultiHeadAttention, the two query heads of each KV head
-folded into the sequence).
+NAR ("sound") tower, one evaluation:
+  nar_in              x [1,N,64], tfeat [1,256], pe [1,N,2048] -> hidden [1,N,2048]
+  per layer l:
+    nar_kv<l>         hidden -> key, value [1,8,ar_len+N,128] f16: rows [0, ar_len) of the layer's AR
+                      cache (past_key.<l> [1,8,R,128]) joined to the latent block's own K/V
+    nar_attn<l>       hidden, rows [q_start, q_end) -> hidden_out [1,C,2048] (the last layer: velocity
+                      [1,C,64]), run once per chunk of query rows: unmasked MultiHeadAttention over
+                      key/value (the two query heads of each KV head folded into the sequence), the
+                      output projection and the MLP of those rows
+onnxruntime-web keeps every intermediate of a run alive, so the attention scores of one run
+([8, 2C, ar_len+N] f16) are bounded by the chunk the engine picks, not by the song length.
 
 Activations are float32; attention runs in float16 (the cache is float16, as in yue2.cpp).
 
 Usage:
   uv run python export_lm.py --src model.safetensors --config config.json --out DIR [--bits 8]
-      [--parts ar,nar] [--layers-per-segment 7] [--max-layers N (debug)]
+      [--parts ar,nar] [--layers-per-segment 7] [--nar-dtype f16] [--max-layers N (debug)]
 """
 from __future__ import annotations
 
@@ -214,64 +219,89 @@ def build_ar_head(lm: LM, out: Path, phase: str):
 
 # ---------------------------------------------------------------- NAR
 
-def build_nar_segment(lm: LM, out: Path, name: str, layers: range, first: bool, last: bool, f16: bool = False):
-    """f16: the matmuls and the attention in float16, the residual stream, norms and RoPE in float32."""
-    g = Graph(out, name)
-    if first:
-        g.inputs += [vi("x", TP.FLOAT, [1, "N", LATENT]), vi("tfeat", TP.FLOAT, [1, 256]),
-                     vi("pe", TP.FLOAT, [1, "N", H])]
-        h = lm.linear_f32(g, "x", "vae2llm.weight", "vae2llm.bias")
-        t = lm.linear_f32(g, "tfeat", "time_embedder.mlp.0.weight", "time_embedder.mlp.0.bias")
-        t = g.node("Mul", [t, g.node("Sigmoid", [t])])
-        t = lm.linear_f32(g, t, "time_embedder.mlp.2.weight", "time_embedder.mlp.2.bias")  # [1, H]
-        x = g.node("Add", [g.node("Add", [h, t]), "pe"])
-    else:
-        g.inputs.append(vi("hidden", TP.FLOAT, [1, "N", H]))
-        x = "hidden"
+def build_nar_in(lm: LM, out: Path):
+    """x [1,N,64], tfeat [1,256], pe [1,N,2048] -> hidden [1,N,2048] (the sound tower's input)."""
+    g = Graph(out, "nar_in")
+    g.inputs += [vi("x", TP.FLOAT, [1, "N", LATENT]), vi("tfeat", TP.FLOAT, [1, 256]),
+                 vi("pe", TP.FLOAT, [1, "N", H])]
+    h = lm.linear_f32(g, "x", "vae2llm.weight", "vae2llm.bias")
+    t = lm.linear_f32(g, "tfeat", "time_embedder.mlp.0.weight", "time_embedder.mlp.0.bias")
+    t = g.node("Mul", [t, g.node("Sigmoid", [t])])
+    t = lm.linear_f32(g, t, "time_embedder.mlp.2.weight", "time_embedder.mlp.2.bias")  # [1, H]
+    g.node("Add", [g.node("Add", [h, t]), "pe"], ["hidden"])
+    g.outputs.append(vi("hidden", TP.FLOAT, [1, "N", H]))
+    return g.save()
+
+
+def build_nar_kv(lm: LM, out: Path, l: int, f16: bool = True):
+    """The keys and values one NAR layer attends to: rows [0, ar_len) of the layer's AR cache, then
+    the latent block's own K/V (QK-norm, RoPE at positions ar_len + i), from the layer's whole input.
+    hidden [1,N,2048] -> key, value [1,8,ar_len+N,128] float16."""
+    g = Graph(out, f"nar_kv{l}")
+    g.inputs.append(vi("hidden", TP.FLOAT, [1, "N", H]))
     common_inputs(g, 1, "N")
     g.inputs.append(vi("ar_len", TP.INT64, [1]))
+    kv_io(g, l, 1, False)
+    p, a = f"model.layers.{l}.", "nar_self_attn"
+    ln = lm.rms(g, "hidden", p + "nar_input_layernorm.weight")
+    x = g.node("Cast", [ln], to=TP.FLOAT16) if f16 else ln
+    k = lm.linear_q(g, x, f"{p}{a}.k_proj.weight", f16=f16)
+    v = lm.linear_q(g, x, f"{p}{a}.v_proj.weight", f16=f16)
+    if f16:
+        k = g.node("Cast", [k], to=TP.FLOAT)
+    k = lm.rope(g, lm.head_norm(g, k, f"{p}{a}.k_norm.weight", NKV), NKV)
+    k16 = g.node("Cast", [k], to=TP.FLOAT16)
+    v16 = v if f16 else g.node("Cast", [v], to=TP.FLOAT16)
     zero, ax2 = g.const_i64([0]), g.const_i64([2])
-    delta = None
-    for l in layers:
-        p = f"model.layers.{l}."
-        kv_io(g, l, 1, False)
-        if delta is None:
-            ln = lm.rms(g, x, p + "nar_input_layernorm.weight")
-        else:
-            ln, x = lm.skip_rms(g, delta, x, p + "nar_input_layernorm.weight")
-        q, k, v = lm.qkv(g, ln, p, "nar", f16=f16)
-        q16, k16, v16 = (q, k, v) if f16 else (g.node("Cast", [t_], to=TP.FLOAT16) for t_ in (q, k, v))
-        # K/V of the block, BNSH, after the AR prefix rows of the cache
-        kb = g.node("Transpose", [g.node("Reshape", [k16, g.const_i64([1, -1, NKV, HD])])], perm=[0, 2, 1, 3])
-        vb = g.node("Transpose", [g.node("Reshape", [v16, g.const_i64([1, -1, NKV, HD])])], perm=[0, 2, 1, 3])
-        pk = g.node("Slice", [f"past_key.{l}", zero, "ar_len", ax2])
-        pv = g.node("Slice", [f"past_value.{l}", zero, "ar_len", ax2])
-        kc = g.node("Concat", [pk, kb], axis=2)
-        vc = g.node("Concat", [pv, vb], axis=2)
-        # query head h = 2g + r reads KV head g: fold r into the sequence -> [1, 2N, 8*128]
-        q5 = g.node("Reshape", [q16, g.const_i64([1, -1, NKV, NH // NKV, HD])])  # n,g,r,d
-        q5 = g.node("Transpose", [q5], perm=[0, 3, 1, 2, 4])  # r,n,g,d
-        qf = g.node("Reshape", [q5, g.const_i64([1, -1, NKV * HD])])
-        a = g.node("MultiHeadAttention", [qf, kc, vc], domain="com.microsoft", num_heads=NKV,
-                   scale=1.0 / math.sqrt(HD), unidirectional=0)
-        a = g.node("Reshape", [a, g.const_i64([1, NH // NKV, -1, NKV, HD])])  # r,n,g,d
-        a = g.node("Transpose", [a], perm=[0, 2, 3, 1, 4])  # n,g,r,d
-        a = g.node("Reshape", [a, g.const_i64([1, -1, H])])
-        if f16:
-            o = g.node("Cast", [lm.linear_q(g, a, p + "nar_self_attn.o_proj.weight", f16=True)], to=TP.FLOAT)
-        else:
-            o = lm.linear_q(g, g.node("Cast", [a], to=TP.FLOAT), p + "nar_self_attn.o_proj.weight")
-        ln2, x = lm.skip_rms(g, o, x, p + "nar_pre_mlp_layernorm.weight")
-        delta = lm.mlp(g, ln2, p, "nar", f16=f16)
-        print(f"  {name}: layer {l}", flush=True)
+    for name, t, past in (("key", k16, f"past_key.{l}"), ("value", v16, f"past_value.{l}")):
+        blk = g.node("Transpose", [g.node("Reshape", [t, g.const_i64([1, -1, NKV, HD])])], perm=[0, 2, 1, 3])
+        pre = g.node("Slice", [past, zero, "ar_len", ax2])
+        g.node("Concat", [pre, blk], [name], axis=2)
+        g.outputs.append(vi(name, TP.FLOAT16, [1, NKV, "K", HD]))
+    print(f"  nar_kv{l}", flush=True)
+    return g.save()
+
+
+def build_nar_attn(lm: LM, out: Path, l: int, last: bool, f16: bool = True):
+    """Layer l of the sound tower for the query rows [q_start, q_end) of its input: attention over
+    nar_kv's key/value (unmasked), output projection, MLP. hidden [1,N,2048] -> hidden_out [1,C,2048]
+    (the last layer: final norm + llm2vae -> velocity [1,C,64]). One run's attention scores are
+    [8, 2C, ar_len+N] float16: the engine picks C so they fit the device's buffers."""
+    g = Graph(out, f"nar_attn{l}")
+    g.inputs += [vi("hidden", TP.FLOAT, [1, "N", H]), vi("q_start", TP.INT64, [1]), vi("q_end", TP.INT64, [1])]
+    common_inputs(g, 1, "C")  # position_ids [1,C] index cos/sin [N,64] (rows of positions ar_len + i)
+    g.inputs += [vi("key", TP.FLOAT16, [1, NKV, "K", HD]), vi("value", TP.FLOAT16, [1, NKV, "K", HD])]
+    p, a = f"model.layers.{l}.", "nar_self_attn"
+    x = g.node("Slice", ["hidden", "q_start", "q_end", g.const_i64([1])])
+    ln = lm.rms(g, x, p + "nar_input_layernorm.weight")
+    q = lm.linear_q(g, g.node("Cast", [ln], to=TP.FLOAT16) if f16 else ln, f"{p}{a}.q_proj.weight", f16=f16)
+    if f16:
+        q = g.node("Cast", [q], to=TP.FLOAT)
+    q16 = g.node("Cast", [lm.rope(g, lm.head_norm(g, q, f"{p}{a}.q_norm.weight", NH), NH)], to=TP.FLOAT16)
+    # query head h = 2g + r reads KV head g: fold r into the sequence -> [1, 2C, 8*128]
+    q5 = g.node("Reshape", [q16, g.const_i64([1, -1, NKV, NH // NKV, HD])])  # n,g,r,d
+    q5 = g.node("Transpose", [q5], perm=[0, 3, 1, 2, 4])  # r,n,g,d
+    qf = g.node("Reshape", [q5, g.const_i64([1, -1, NKV * HD])])
+    att = g.node("MultiHeadAttention", [qf, "key", "value"], domain="com.microsoft", num_heads=NKV,
+                 scale=1.0 / math.sqrt(HD), unidirectional=0)
+    att = g.node("Reshape", [att, g.const_i64([1, NH // NKV, -1, NKV, HD])])  # r,n,g,d
+    att = g.node("Transpose", [att], perm=[0, 2, 3, 1, 4])  # n,g,r,d
+    att = g.node("Reshape", [att, g.const_i64([1, -1, H])])
+    if f16:
+        o = g.node("Cast", [lm.linear_q(g, att, p + "nar_self_attn.o_proj.weight", f16=True)], to=TP.FLOAT)
+    else:
+        o = lm.linear_q(g, g.node("Cast", [att], to=TP.FLOAT), p + "nar_self_attn.o_proj.weight")
+    ln2, x = lm.skip_rms(g, o, x, p + "nar_pre_mlp_layernorm.weight")
+    delta = lm.mlp(g, ln2, p, "nar", f16=f16)
     if last:
         n, _ = lm.skip_rms(g, delta, x, "model.norm.weight")
         y = g.node("MatMul", [n, g.init("llm2vae.weight.t", np.ascontiguousarray(lm.st.f32("llm2vae.weight").T))])
         g.node("Add", [y, g.init("llm2vae.bias", lm.st.f32("llm2vae.bias"))], ["velocity"])
-        g.outputs.append(vi("velocity", TP.FLOAT, [1, "N", LATENT]))
+        g.outputs.append(vi("velocity", TP.FLOAT, [1, "C", LATENT]))
     else:
         g.node("Add", [x, delta], ["hidden_out"])
-        g.outputs.append(vi("hidden_out", TP.FLOAT, [1, "N", H]))
+        g.outputs.append(vi("hidden_out", TP.FLOAT, [1, "C", H]))
+    print(f"  nar_attn{l}", flush=True)
     return g.save()
 
 
@@ -288,8 +318,6 @@ def main():
     ap.add_argument("--block", type=int, default=32)
     ap.add_argument("--parts", default="ar,nar")
     ap.add_argument("--layers-per-segment", type=int, default=7)
-    ap.add_argument("--nar-layers-per-segment", type=int, default=1,
-                    help="one run holds every intermediate (onnxruntime-web WebGPU): one layer per NAR run bounds memory")
     ap.add_argument("--nar-dtype", default="f16", choices=["f16", "f32"],
                     help="NAR matmuls/attention precision (residual stream and norms stay float32)")
     ap.add_argument("--max-layers", type=int, default=0, help="debug: export only the first N layers")
@@ -339,17 +367,18 @@ def main():
         man["ar"] = ar
         print(f"AR done in {time.time() - t0:.0f}s", flush=True)
     if "nar" in parts:
-        segs = segments(L, args.nar_layers_per_segment)
-        nar = {"segments": [], "dtype": args.nar_dtype}
-        for i, r in enumerate(segs):
-            p = build_nar_segment(lm, out, f"nar_s{i}", r, i == 0, i == len(segs) - 1, args.nar_dtype == "f16")
-            nar["segments"].append(graph_entry(p, {"layers": [r.start, r.stop]}))
+        f16 = args.nar_dtype == "f16"
+        nar = {"input": graph_entry(build_nar_in(lm, out), {}), "kv": [], "attn": [], "dtype": args.nar_dtype}
+        for l in range(L):
+            nar["kv"].append(graph_entry(build_nar_kv(lm, out, l, f16), {"layers": [l, l + 1]}))
+            nar["attn"].append(graph_entry(build_nar_attn(lm, out, l, l == L - 1, f16), {"layers": [l, l + 1]}))
         man["nar"] = nar
         print(f"NAR done in {time.time() - t0:.0f}s", flush=True)
     for tower in ("ar", "nar"):
         if tower in man:
-            gs = ([man[tower]["embed"]] if tower == "ar" else []) + man[tower]["segments"] + \
-                 (list(man[tower]["heads"].values()) if tower == "ar" else [])
+            t_ = man[tower]
+            gs = ([t_["embed"], *t_["segments"], *t_["heads"].values()] if tower == "ar"
+                  else [t_["input"], *t_["kv"], *t_["attn"]])
             man[tower]["bytes"] = sum(f["size"] for gg in gs for f in gg["files"])
     json.dump(man, open(man_path, "w"), indent=1)
     print("manifest", man_path, {k: man[k]["bytes"] for k in ("ar", "nar") if k in man})

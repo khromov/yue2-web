@@ -1,7 +1,7 @@
 // Reference values from tools/onnx/common.py (rope_tables, timestep_features, frame_pos_embed),
 // which the exported graphs were validated with.
 import { describe, expect, it } from 'vitest';
-import { framePosEmbed, ropeRows, timestepFeatures, vaeWindows } from './math';
+import { framePosEmbed, narChunks, ropeRows, timestepFeatures, vaeWindows } from './math';
 
 describe('onnx engine math', () => {
 	it('RoPE rows match the float64 tables (theta 1e6, rotate-half)', () => {
@@ -75,5 +75,30 @@ describe('onnx engine math', () => {
 		// the reported cases: T = 200 is one window; T = 300 (T % 128 = 44) two, not three
 		expect(vaeWindows(200, 128, 60)).toEqual([{ left: 0, n: 200, start: 0, end: 200 }]);
 		expect(vaeWindows(300, 128, 60).length).toBe(2);
+	});
+
+	it('NAR chunks: one size, cover every row, scores within the budget and the limit', () => {
+		const GB = 2 ** 30;
+		const cases: [number, number, number][] = [
+			[202, 550, 4 * GB], // the validation case: one chunk
+			[8002, 17_502, 4 * GB],
+			[11_502, 24_502, 4 * GB], // the whole sound window over a 1,500-token prompt
+			[11_502, 24_502, 128 * 2 ** 20] // WebGPU's default binding limit
+		];
+		for (const [N, keys, limit] of cases) {
+			const { size, starts } = narChunks(N, keys, limit);
+			const cap = Math.min(512 * 2 ** 20, limit / 2);
+			expect(32 * size * keys).toBeLessThanOrEqual(cap);
+			expect(starts[0]).toBe(0);
+			expect(starts[starts.length - 1] + size).toBe(N);
+			for (let i = 1; i < starts.length; i++) {
+				expect(starts[i]).toBeGreaterThan(starts[i - 1]);
+				expect(starts[i]).toBeLessThanOrEqual(starts[i - 1] + size); // no gap
+			}
+		}
+		expect(narChunks(202, 550, 4 * GB)).toEqual({ size: 202, starts: [0] });
+		expect(narChunks(11_502, 24_502, 4 * GB).size).toBe(677); // 17 chunks
+		// forced small chunks (the browser case): 202 rows in chunks of at most 64 -> 4 of 51
+		expect(narChunks(202, 550, 4 * GB, undefined, 64)).toEqual({ size: 51, starts: [0, 51, 102, 151] });
 	});
 });

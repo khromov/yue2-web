@@ -28,7 +28,7 @@ def cmp(got, want):
 
 
 class CpuEngine:
-    def __init__(self, d: Path, threads: int):
+    def __init__(self, d: Path, threads: int, nar_chunk: int = 0):
         self.man = json.load(open(d / "manifest.json"))
         so = ort.SessionOptions()
         so.intra_op_num_threads = threads
@@ -39,7 +39,10 @@ class CpuEngine:
         self.embed = mk(ar["embed"]["name"])
         self.ar = [(mk(s["name"]), range(*s["layers"])) for s in ar["segments"]]
         self.heads = {ph: mk(h["name"]) for ph, h in ar["heads"].items()}
-        self.nar_segs = [(mk(s["name"]), range(*s["layers"])) for s in nar["segments"]]
+        self.nar_in = mk(nar["input"]["name"])
+        self.nar_kv = [mk(g["name"]) for g in nar["kv"]]
+        self.nar_attn = [mk(g["name"]) for g in nar["attn"]]
+        self.nar_chunk = nar_chunk
         self.cos, self.sin = rope_tables(HD, self.man["rope_theta"], 24576)
         self.K = self.V = None
         self.sets, self.rows, self.len = 0, 0, []
@@ -116,19 +119,22 @@ class CpuEngine:
         xl = np.zeros((1, N, 64), np.float32)
         xl[0, 1:T + 1] = x
         pos = np.arange(ar_len, ar_len + N)
-        feeds = {"position_ids": np.arange(N, dtype=np.int64)[None], "cos": self.cos[pos], "sin": self.sin[pos],
-                 "ar_len": np.array([ar_len], np.int64)}
-        h = None
-        for i, (sess, layers) in enumerate(self.nar_segs):
-            f = dict(feeds)
-            if i == 0:
-                f.update(x=xl, tfeat=timestep_features(float(t))[None], pe=frame_pos_embed(N, 2048)[None])
-            else:
-                f["hidden"] = h
-            for l in layers:
-                f[f"past_key.{l}"] = self.K[s][l]
-                f[f"past_value.{l}"] = self.V[s][l]
-            h = sess.run(None, f)[0]
+        rope = {"cos": self.cos[pos], "sin": self.sin[pos]}
+        h = self.nar_in.run(None, {"x": xl, "tfeat": timestep_features(float(t))[None],
+                                   "pe": frame_pos_embed(N, 2048)[None]})[0]
+        # query chunks as the browser engine runs them: equal sizes, the last one ending at N
+        C = N if self.nar_chunk <= 0 else -(-N // -(-N // self.nar_chunk))
+        starts = sorted({min(a, N - C) for a in range(0, N, C)})
+        for l in range(self.L):
+            key, value = self.nar_kv[l].run(None, {"hidden": h, "position_ids": np.arange(N, dtype=np.int64)[None],
+                                                   **rope, "ar_len": np.array([ar_len], np.int64),
+                                                   f"past_key.{l}": self.K[s][l], f"past_value.{l}": self.V[s][l]})
+            out = np.zeros((1, N, 64 if l == self.L - 1 else 2048), np.float32)
+            for a in starts:
+                out[:, a:a + C] = self.nar_attn[l].run(None, {
+                    "hidden": h, "q_start": np.array([a], np.int64), "q_end": np.array([a + C], np.int64),
+                    "position_ids": np.arange(a, a + C, dtype=np.int64)[None], **rope, "key": key, "value": value})[0]
+            h = out
         return h[0, 1:T + 1]
 
 
@@ -229,6 +235,8 @@ def main():
     ap.add_argument("--ref", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--nar-chunk", type=int, default=64,
+                    help="query rows per NAR attention run (<= 0: one run); small, so the chunked path is checked")
     ap.add_argument("--browser-case", default="", help="also write <path>.json/.bin for the browser bench")
     args = ap.parse_args()
     case, ref = np.load(args.case), np.load(args.ref)
@@ -236,7 +244,7 @@ def main():
         sc = json.loads(bytes(case["scenario"]).decode())
         outs = dict(np.load(args.from_npz))
     else:
-        eng = CpuEngine(Path(args.onnx), args.threads)
+        eng = CpuEngine(Path(args.onnx), args.threads, args.nar_chunk)
         sc, outs = run_scenario(eng, case)
     np.savez(args.out, **outs)
     if args.browser_case:
