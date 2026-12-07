@@ -93,11 +93,22 @@ dummy token over a one-row dummy cache. The KV buffers are bound as GQA's past *
 tensors (shared buffer), so the new rows are written in place at each set's length. RoPE angles
 come from the engine (computed in float64) through `cos/sin` rows indexed by `position_ids`.
 
-**NAR (sound tower)**: `nar_s0 … nar_sK`; the first takes `x [1,N,64]` (START/END zero frames
-included), `tfeat [1,256]` (time features) and `pe [1,N,2048]` (frame embedding); the last
-outputs `velocity [1,N,64]`. Each layer reads rows `[0, ar_len)` of its layer's AR cache, joins its
-own K/V of the block and runs `MultiHeadAttention` without a mask (the two query heads of a KV head
-folded into the sequence axis).
+**NAR (sound tower)**, run in this order for one velocity evaluation:
+
+| graph         | inputs → outputs                                                                                                                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nar_in`      | `x [1,N,64]` (START/END zero frames included), `tfeat [1,256]` (time features), `pe [1,N,2048]` (frame embedding) → `hidden [1,N,2048]`                                                           |
+| `nar_kv<l>`   | `hidden`, `position_ids [1,N]`, `cos/sin [N,64]`, `ar_len [1]`, `past_key.l / past_value.l [1,8,R,128]` → `key / value [1,8,ar_len+N,128]` f16: the cache's prefix rows, then the block's own K/V |
+| `nar_attn<l>` | `hidden`, `q_start / q_end [1]`, `position_ids [1,C]`, `cos/sin`, `key / value` → `hidden_out [1,C,2048]` (the last layer: `velocity [1,C,64]`)                                                   |
+
+Per layer, `nar_kv<l>` runs once over the layer's whole input (input norm, K/V projections,
+QK-norm, RoPE at positions `ar_len + i`) and joins rows `[0, ar_len)` of its layer's AR cache;
+then `nar_attn<l>` runs once per chunk of C query rows: its own rows of `hidden`, the query
+projection, `MultiHeadAttention` without a mask over all the keys (the two query heads of a KV
+head folded into the sequence axis), the output projection and the MLP. The engine copies each
+chunk's rows into the next layer's input (two `[N, 2048]` buffers in turn); the last layer's chunks
+end with the final norm and `llm2vae`. One run's attention scores are `[8, 2C, ar_len + N]` float16,
+so the memory of a run is set by C, not by the song (see the design notes).
 
 **Decoder**: `vae_decoder`: `latent [1,64,T]` → `audio [1,2,L]`, weight norm folded, float32.
 The manifest's `receptive` is the exact halo (in latent frames) a tile needs: 12 for m-a-p's
@@ -204,6 +215,11 @@ best observed value and, in brackets, the range; re-run serially for a fair comp
 | GPU process peak (footprint)  | AR 3.7 GB (3 sets, 1792 rows); NAR 6.1 GB (T=4500)          | AR 4.5 GB; NAR 7.4 GB (T=4500)     |
 | Decoder peak                  | 6–7 GB (map-vae and RS x3, tiles of 128 frames)             |                                    |
 
+The NAR rows were measured with the earlier sound-tower graphs (one run per layer over the whole
+block, before 2026-12-07). The chunked graphs that replaced them do the same arithmetic in more,
+smaller runs and have not been re-timed; their GPU memory no longer grows with the attention
+scores (512 MiB at most per run instead of 1.5 GB at T = 4500).
+
 "GPU process peak" is the footprint of Chrome's GPU process (Metal allocations land there on
 macOS), sampled every 0.5 s by `run.mjs --gpumem`: weights + KV cache + onnxruntime's buffer cache.
 Downloads: 3B 3.96 GB (2.44 music tower + 1.52 sound tower), 4.6B 5.06 GB (3.00 + 2.05), decoders
@@ -214,18 +230,25 @@ Downloads: 3B 3.96 GB (2.44 music tower + 1.52 sound tower), 4.6B 5.06 GB (3.00 
 - **Flash attention only at batch 1.** onnxruntime's WebGPU GQA/MHA use flash attention (prefill
   and split-KV decode) only for batch 1; batched decode at B=3 fell back to a path 2–4× slower
   with length. Hence the slotted AR graphs (one batch-1 GQA per stream).
-- **NAR attention is the naive path, and it bounds the song length.** `MultiHeadAttention`
-  without a KV cache never takes the flash path in this build (tested with past/present inputs and
-  with 16 expanded heads too): its float16 score tensor [8, 2N, arLen + N] is materialised in one
-  buffer, about 1.5 GB at T = 4500 (3:00 with a 1500-token prompt) and 5.6 GB at T = 9000, past
-  the 4 GB `maxBufferSize` of Apple GPUs (≈ 5 minutes there). `narVelocity` checks it against the
-  device's limits before running and fails with the longest length that fits. Lifting the limit
-  needs new graphs (one run computing the block's K/V, then attention + MLP over query chunks in
-  separate runs, since chunks inside one run all stay alive): a re-export.
+- **NAR attention is the naive path, so it runs in query chunks.** `MultiHeadAttention` without
+  a KV cache never takes the flash path in this build (tested with past/present inputs and with 16
+  expanded heads too): its float16 scores are materialised in one buffer. Over the whole block
+  they were [8, 2N, arLen + N]: 1.5 GB at T = 4500 (3:00 with a 1500-token prompt), 5.6 GB at
+  T = 9000, past the 4 GB `maxBufferSize` of Apple GPUs, which limited songs to about 5 minutes
+  until 2026-12-07. Now each layer computes its keys/values once (`nar_kv<l>`) and the attention
+  and MLP run over chunks of C query rows in separate runs (`nar_attn<l>`; chunks inside one run
+  would all stay alive). `narChunks` (math.ts) picks C, the same for every chunk (one shape, so the
+  runs reuse their buffers; the last chunk ends at N and may overlap the one before), as large as
+  keeps the scores [8, 2C, arLen + N] under min(512 MiB, maxBuffer / 2): one chunk for short songs,
+  17 of 677 rows at the end of the sound window (T ≈ 11,500, 8:00, over a 1,500-token prompt). What
+  still grows with T is small: a layer's hidden state [N, 2048] float32 (94 MB at the window's end)
+  and its keys/values [8, arLen + N, 128] float16 (50 MB), under even WebGPU's default 128 MB
+  binding limit. `narVelocity` keeps a preflight on those as a safety net, which songs within the
+  window never reach.
 - **One run keeps all its intermediates.** onnxruntime-web's WebGPU buffer manager does not reuse
   a buffer within a run (and `storageBufferCacheMode: 'disabled'` crashes with "buffer used in
   submit while destroyed"), so a run's memory is the sum of its intermediates: the NAR runs one
-  layer per session, the decoders are split into stage graphs and decoded in uniform windows
+  layer's chunk per run, the decoders are split into stage graphs and decoded in uniform windows
   (128 frames + the halo each side, a short tail never decoded twice).
 - **The buffer cache never shrinks while onnxruntime's WebGPU context lives.** The engine reopens
   the context whenever nothing is resident (no tower, no KV cache), which in the pipeline happens
