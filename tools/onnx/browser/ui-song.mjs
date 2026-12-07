@@ -1,9 +1,15 @@
 // One short song through the main UI with the onnx-webgpu engine (Playwright, Chrome).
 //   node tools/onnx/browser/ui-song.mjs [--url http://localhost:5180/] [--models http://localhost:8091]
-//        [--model 'YuE2-3B (base)'] [--seconds 10]
+//        [--model 'YuE2-3B (base)'] [--seconds 10] [--persistent]
+// --models hf: no override, the files come from Hugging Face at the revisions pinned in the app.
+// --persistent: a real on-disk Chrome profile (OPFS on disk, as for a user) in a temp folder,
+// deleted at the end (Playwright's default context keeps OPFS in memory).
 // Prints the outcome, the page's errors and the footprint of Chrome's GPU process over time.
 import { chromium } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const argv = process.argv.slice(2);
 const opt = (k, d) => (argv.includes(k) ? argv[argv.indexOf(k) + 1] : d);
@@ -25,11 +31,13 @@ const before = new Set(
 		.filter(isMain)
 		.map((p) => p.pid)
 );
-const browser = await chromium.launch({
-	channel: 'chrome',
-	headless: true,
-	args: ['--enable-unsafe-webgpu']
-});
+const launch = { channel: 'chrome', headless: true, args: ['--enable-unsafe-webgpu'] };
+const profile = argv.includes('--persistent')
+	? mkdtempSync(join(tmpdir(), 'yue2-onnx-profile-'))
+	: null;
+const browser = profile
+	? await chromium.launchPersistentContext(profile, launch)
+	: await chromium.launch(launch);
 const main = procs().find((p) => isMain(p) && !before.has(p.pid))?.pid;
 const timeline = [];
 const t0 = Date.now();
@@ -56,12 +64,14 @@ const errors = [];
 const stages = [];
 let result = 'unknown';
 try {
-	const page = await browser.newPage();
+	const page = profile
+		? (browser.pages()[0] ?? (await browser.newPage()))
+		: await browser.newPage();
 	page.on('pageerror', (e) => errors.push(e.message));
 	page.on('console', (m) => {
 		if (m.type() === 'error') errors.push(m.text());
 	});
-	await page.goto(`${url}?models=${encodeURIComponent(models)}`);
+	await page.goto(models === 'hf' ? url : `${url}?models=${encodeURIComponent(models)}`);
 	await page.getByRole('radio', { name: /ONNX Runtime Web/ }).click();
 	await page.getByRole('radio', { name: new RegExp(model.replace(/[()]/g, '\\$&')) }).click();
 	await page.getByRole('radio', { name: 'Simple' }).click();
@@ -98,10 +108,11 @@ try {
 } finally {
 	clearInterval(sampler);
 	await browser.close();
+	if (profile) rmSync(profile, { recursive: true, force: true });
 }
 console.log(
 	JSON.stringify(
-		{ result, errors, gpuProcessPeakMB: peak, gpuProcessTimeline: timeline, stages },
+		{ result, errors, profile, gpuProcessPeakMB: peak, gpuProcessTimeline: timeline, stages },
 		null,
 		1
 	)

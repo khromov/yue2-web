@@ -147,6 +147,8 @@ npm run dev -- --port 5180 &
 node tools/onnx/browser/run.mjs runCase '"http://localhost:8091"' '"http://localhost:8091/onnx-dev/val/case-3b-q8"' '"yue2-3b"' '"q8"'
 node tools/onnx/browser/run.mjs runVae  '"http://localhost:8091"' '"http://localhost:8091/onnx-dev/val/vae-map"' '"map-vae"'
 node tools/onnx/browser/run.mjs bench   '"http://localhost:8091"' '"yue2-3b"' '"q8"' '{"decoder":"map-vae"}'
+# one sound-tower evaluation near the end of the window (T = 8000 over a 9500-row prefix)
+node tools/onnx/browser/run.mjs bench   '"http://localhost:8091"' '"yue2-3b"' '"q8"' '{"skipAR":true,"narT":[8000],"narPrefix":9500,"narReps":0}'
 node tools/onnx/browser/run.mjs song    '"http://localhost:8091"' '"yue2-3b"' '"q8"' '"map-vae"' '{"duration":10}'
 # the deployed path: production build under /yue2-web, files from Hugging Face cached in OPFS,
 # the pipeline in the app's engine worker; two songs, the second loading from the cache
