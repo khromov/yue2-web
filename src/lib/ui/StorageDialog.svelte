@@ -69,7 +69,6 @@
 
 <dialog bind:this={dialog} onclose={() => (open = false)} aria-labelledby="storage-title">
 	<div class="mod-head head">
-		<span class="idx">OPFS</span>
 		<h2 id="storage-title">{t('storage.title')}</h2>
 		<button
 			type="button"
@@ -133,7 +132,7 @@
 			</button>
 		</div>
 	{:else}
-		<p class="nothing faint mono">{t('storage.empty')}</p>
+		<p class="nothing faint">{t('storage.empty')}</p>
 	{/if}
 
 	<details class="advanced">

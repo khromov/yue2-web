@@ -90,11 +90,8 @@
 		background: rgba(255, 255, 255, 0.02);
 	}
 	th {
-		font-family: var(--mono);
-		font-size: 0.64rem;
-		font-weight: 500;
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
+		font-size: 0.74rem;
+		font-weight: 600;
 		color: var(--faint);
 		background: var(--panel);
 	}
@@ -108,6 +105,6 @@
 		color: var(--text);
 	}
 	.total {
-		color: var(--signal);
+		color: var(--text);
 	}
 </style>

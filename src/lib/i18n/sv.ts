@@ -11,16 +11,12 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'meta.description':
 		'Skapa hela låtar med sång utifrån en stilrad och en låttext, helt i webbläsaren med WebGPU: YuE2-RS-FTW-4.6B och YuE2-3B.',
 
-	'top.where': 'i din webbläsare',
-	'top.gpuReady': 'redo',
-	'top.noGpu': 'Ingen WebGPU',
 	'top.mode': 'Läge',
 	'top.simple': 'Enkel',
 	'top.pro': 'Pro',
 	'top.language': 'Språk',
 	'top.languageAuto': 'Automatiskt ({language})',
 
-	'hero.eyebrow': 'Från text till låt · WebGPU · i den här fliken',
 	'hero.line1': 'Text in.',
 	'hero.line2': 'En hel låt ut.',
 	'hero.lede':
@@ -45,11 +41,10 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'how.score':
 		'Musiktornet skriver noter till din låt i ABC-format: tonart, taktart, tempo, sektioner, melodi och ackord.',
 	'how.tokensTitle': 'Musiktokens.',
-	'how.tokens':
-		'Utifrån stilen, texten och noterna skriver det {rate} semantiska tokens per sekund.',
+	'how.tokens': 'Utifrån stilen, texten och noterna skriver det {rate} tokens per sekund musik.',
 	'how.soundTitle': 'Ljudet.',
 	'how.sound':
-		'Ljudtornet gör om dem till akustiska latenta vektorer med flow matching, och avkodaren renderar stereo i 48 kHz.',
+		'Ljudtornet målar ljudet utifrån dem, och avkodaren renderar det som stereo i 48 kHz.',
 	'how.note':
 		'Allt körs i den här fliken med WebGPU. Vikterna (3–5 GB) laddas ned från Hugging Face första gången och cachas sedan. Bäst går det med ett grafikkort på minst 8 GB och en ny version av Chrome, Edge eller Safari.',
 	footer:
@@ -165,7 +160,6 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'pro.applyPreset': 'Använd en förinställning',
 	'pro.presetPlaceholder': 'Förinställningar…',
 	'pro.guidance': 'Styrning',
-	'pro.streamsPerToken': { one: '{count} ström/token', other: '{count} strömmar/token' },
 	'pro.cfgMusic': 'Musik (stil)',
 	'pro.cfgMusicNote': '· 1 = av · −1 = enligt protokollet',
 	'pro.cfgLyrics': 'Låttext',
@@ -190,7 +184,6 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'pro.samplingHint':
 		'Upprepningsstraffet delar en logit med straff<sup>antal</sup> för varje gång dess id förekommer i fönstret. Det blir 25 musiktokens per sekund musik; längdreglaget begränsar dem också.',
 	'pro.sound': 'Ljud',
-	'pro.evals': { one: '{count} anrop', other: '{count} anrop' },
 	'pro.steps': 'Avbrusningssteg',
 	'pro.solver': 'Lösare',
 	'pro.evalsHint': {
@@ -217,11 +210,11 @@ export const sv: Dictionary<'one' | 'other'> = {
 		'Snabbläget avrundar en del flyttalsberäkningar annorlunda, inom yue2.cpp:s egna testtoleranser. Samma seeds ger då en annan tagning än yue2.cpp eller Ruach Studio skulle ge. Stäng av det för en exakt matchning.',
 
 	'rig.region': 'Modell',
-	'rig.title': 'Rigg',
 	'rig.storage': 'Lagring…',
 	'rig.model': 'Modell',
 	'rig.layers': { one: '{count} lager', other: '{count} lager' },
 	'rig.engine': 'Motor',
+	'rig.gpu': 'GPU: {adapter}',
 	'rig.notYet': '{description} (inte tillgänglig än)',
 	'rig.soon': 'snart',
 	'rig.weights': 'Vikter',
@@ -229,10 +222,6 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'rig.download': 'hämtas första gången och sparas sedan i webbläsaren',
 
 	'run.region': 'Förlopp',
-	'run.composing': 'Komponerar',
-	'run.rendering': 'Renderar',
-	'run.ready': 'Klar',
-	'run.error': 'Fel',
 	'run.stopped': 'Stoppad',
 	'run.cancel': 'Avbryt',
 	'run.writingScore': 'Skriver noterna…',
@@ -361,7 +350,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'storage.title': 'Lagring',
 	'storage.close': 'Stäng',
 	'storage.lead':
-		'Modellfilerna laddas ned en gång och sparas i webbläsarens privata lagring (OPFS) för den här webbplatsen.',
+		'Modellfilerna laddas ned en gång och sparas i webbläsarens privata lagring för den här webbplatsen.',
 	'storage.usage': 'Använder {usage} av {quota} tillgängligt.',
 	'storage.evict': 'Webbläsaren kan rensa bort dem om lagringsutrymmet tar slut.',
 	'storage.partial': 'ofullständig',

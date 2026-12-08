@@ -58,20 +58,7 @@
 		<div class="brand">
 			<span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
 			<span class="wordmark">YuE2</span>
-			<span class="where mono">{t('top.where')}</span>
 		</div>
-		{#if app.gpu}
-			<span
-				class="gpu mono"
-				class:bad={!app.gpu.ok}
-				title={app.gpu.adapter ?? (app.gpu.reason ? external(app.gpu.reason) : undefined)}
-			>
-				<span class="led" class:on={app.gpu.ok} class:bad={!app.gpu.ok}></span>
-				<span class="gpu-text">
-					{app.gpu.ok ? `WebGPU · ${app.gpu.adapter || t('top.gpuReady')}` : t('top.noGpu')}
-				</span>
-			</span>
-		{/if}
 		<div class="modes" role="radiogroup" aria-label={t('top.mode')}>
 			<span class="thumb" class:right={pro} aria-hidden="true"></span>
 			<button
@@ -109,10 +96,6 @@
 
 	<section class="hero" aria-labelledby="hero-title">
 		<div class="hero-copy">
-			<p class="eyebrow mono">
-				<span class="led on" class:pulse={app.busy}></span>
-				{t('hero.eyebrow')}
-			</p>
 			<h1 id="hero-title">
 				<span class="l1">{t('hero.line1')}</span>
 				<span class="l2">{t('hero.line2')}</span>
@@ -120,7 +103,7 @@
 			<p class="lede">{t('hero.lede')}</p>
 		</div>
 		<div class="skyline" aria-hidden="true">
-			<Bars count={88} tone="ghost" live={app.busy} seed={5} />
+			<Bars count={88} tone="ghost" seed={5} />
 		</div>
 	</section>
 
@@ -136,7 +119,6 @@
 
 	{#if app.modelBase}
 		<div class="notice" role="status">
-			<span class="led" aria-hidden="true"></span>
 			<span>
 				<Rich parts={rich('notice.mirror')} slots={{ url }} />
 				<button type="button" class="ghost small" onclick={() => app.setModelBase(null)}>
@@ -153,7 +135,7 @@
 				<ScoreEditor />
 				<ProSettings />
 			{/if}
-			<ModelBar index={pro ? '04' : '02'} onStorage={() => (storageOpen = true)} />
+			<ModelBar onStorage={() => (storageOpen = true)} />
 			<div class="dock" class:sticky={pro}>
 				<button
 					type="button"
@@ -199,9 +181,7 @@
 				<section class="takes" aria-label={t('takes.title')}>
 					<div class="takes-head">
 						<h2 class="section-title">{t('takes.title')}</h2>
-						<span class="count lcd" aria-hidden="true">
-							{String(app.takes.length).padStart(2, '0')}
-						</span>
+						<span class="count" aria-hidden="true">{app.takes.length}</span>
 					</div>
 					{#each app.takes as take (take.id)}
 						<TakeCard {take} />
@@ -211,7 +191,6 @@
 			{:else if !app.run}
 				<section class="panel empty">
 					<div class="mod-head">
-						<span class="idx">↳</span>
 						<h2>{t('how.title')}</h2>
 					</div>
 					<ol>
@@ -257,12 +236,13 @@
 	}
 
 	/* ---------- top bar ---------- */
-	/* one row on wide screens; below that two: the brand and the mode switch, then the GPU status,
-	   the language and GitHub. Both follow the DOM order, so Tab moves as the eye reads. */
+	/* one row on wide screens; below that two: the brand and the mode switch, then the language and
+	   GitHub. Both follow the DOM order, so Tab moves as the eye reads. A working GPU needs no badge:
+	   a missing one gets the notice under the hero, and Pro mode names the adapter (ModelBar). */
 	.top {
 		display: grid;
 		grid-template-columns: auto minmax(0, 1fr) auto auto;
-		grid-template-areas: 'brand gpu modes aux';
+		grid-template-areas: 'brand . modes aux';
 		align-items: center;
 		gap: 14px 12px;
 	}
@@ -313,36 +293,6 @@
 		font-size: 1.32rem;
 		letter-spacing: -0.03em;
 	}
-	.where {
-		font-size: 0.72rem;
-		color: var(--faint);
-		letter-spacing: 0.06em;
-		padding-top: 3px;
-	}
-	.gpu {
-		grid-area: gpu;
-		justify-self: end;
-		display: inline-flex;
-		align-items: center;
-		gap: 8px;
-		min-width: 0;
-		max-width: 280px;
-		padding: 5px 12px;
-		border-radius: 999px;
-		border: 1px solid var(--line-2);
-		background: var(--bg-2);
-		font-size: 0.72rem;
-		color: var(--muted);
-	}
-	.gpu-text {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.gpu.bad {
-		color: var(--err);
-		border-color: rgba(255, 111, 111, 0.35);
-	}
 
 	/* the mode switch: a two-way hardware toggle */
 	.modes {
@@ -363,10 +313,8 @@
 		left: 4px;
 		width: calc(50% - 4px);
 		border-radius: 999px;
-		background: linear-gradient(180deg, #e4ff6e, var(--signal) 50%, var(--signal-2));
-		box-shadow:
-			inset 0 1px 0 rgba(255, 255, 255, 0.5),
-			0 4px 14px -4px rgba(214, 255, 60, 0.6);
+		background: var(--signal);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
 		transition: transform 0.35s var(--ease-out);
 	}
 	.thumb.right {
@@ -424,17 +372,8 @@
 		z-index: 1;
 		max-width: 920px;
 	}
-	.eyebrow {
-		display: inline-flex;
-		align-items: center;
-		gap: 10px;
-		font-size: 0.72rem;
-		letter-spacing: 0.16em;
-		text-transform: uppercase;
-		color: var(--muted);
-	}
 	h1 {
-		margin: 18px 0 0;
+		margin: 0;
 		font-family: var(--display);
 		font-weight: 800;
 		font-size: clamp(2.3rem, 5.6vw, 4.6rem);
@@ -449,7 +388,6 @@
 	.l2 {
 		color: var(--signal);
 		animation-delay: 0.08s;
-		text-shadow: 0 0 60px rgba(214, 255, 60, 0.25);
 	}
 	@keyframes rise {
 		from {
@@ -498,16 +436,15 @@
 	.dock {
 		display: grid;
 		gap: 10px;
-		padding: 14px;
-		border-radius: calc(var(--radius) + 4px);
-		border: 1px solid var(--line);
-		background: linear-gradient(180deg, #131316, #0d0d10);
-		box-shadow: var(--shadow-lift);
 	}
+	/* in pro mode the dock sticks to the bottom over the long form: then it needs its own backdrop */
 	.dock.sticky {
 		position: sticky;
 		bottom: 14px;
 		z-index: 10;
+		padding: 14px;
+		border-radius: calc(var(--radius) + 4px);
+		border: 1px solid var(--line);
 		background: rgba(14, 14, 17, 0.88);
 		backdrop-filter: blur(14px);
 		box-shadow:
@@ -580,7 +517,7 @@
 	.takes-head {
 		display: flex;
 		align-items: baseline;
-		justify-content: space-between;
+		gap: 10px;
 		padding: 8px 4px 0;
 	}
 	.section-title {
@@ -589,7 +526,7 @@
 		letter-spacing: -0.02em;
 	}
 	.count {
-		font-size: 1.6rem;
+		font-size: 0.95rem;
 		color: var(--faint);
 	}
 
@@ -597,9 +534,6 @@
 	.empty {
 		display: grid;
 		gap: 18px;
-		background:
-			radial-gradient(90% 70% at 100% 0%, rgba(120, 90, 255, 0.1), transparent 60%),
-			linear-gradient(180deg, #15151a, var(--panel));
 	}
 	@media (min-width: 1024px) {
 		.empty {
@@ -616,25 +550,17 @@
 	}
 	.empty li {
 		display: grid;
-		grid-template-columns: 44px 1fr;
-		gap: 14px;
+		grid-template-columns: 20px 1fr;
+		gap: 12px;
 		align-items: start;
 		color: var(--muted);
 		font-size: 0.9rem;
 		line-height: 1.55;
 	}
 	.num {
-		display: grid;
-		place-items: center;
-		width: 44px;
-		height: 44px;
-		border-radius: 12px;
-		border: 1px solid var(--line-2);
-		background: var(--bg-2);
 		font-family: var(--display);
 		font-weight: 800;
-		font-size: 1.2rem;
-		color: var(--signal);
+		color: var(--faint);
 	}
 	.empty strong {
 		color: var(--text);
@@ -668,10 +594,7 @@
 			grid-template-columns: minmax(0, 1fr) auto;
 			grid-template-areas:
 				'brand modes'
-				'gpu aux';
-		}
-		.gpu {
-			justify-self: start;
+				'. aux';
 		}
 		.modes,
 		.aux {
@@ -694,18 +617,11 @@
 		.lede {
 			font-size: 0.94rem;
 		}
-		.gh-text,
-		.where {
+		.gh-text {
 			display: none;
-		}
-		.gpu {
-			max-width: 140px;
 		}
 	}
 	@media (max-width: 420px) {
-		.gpu {
-			display: none;
-		}
 		.modes button {
 			min-width: 0;
 			padding: 6px 14px;

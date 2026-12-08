@@ -65,9 +65,7 @@
 body {
 	margin: 0;
 	min-height: 100vh;
-	background:
-		radial-gradient(900px 520px at 8% -8%, rgba(214, 255, 60, 0.07), transparent 62%),
-		radial-gradient(1100px 600px at 100% 0%, rgba(120, 90, 255, 0.08), transparent 60%), var(--bg);
+	background: var(--bg);
 }
 
 ::selection {
@@ -102,12 +100,9 @@ h2 {
 }
 
 h3 {
-	font-family: var(--mono);
-	font-size: 0.72rem;
-	font-weight: 500;
-	text-transform: uppercase;
-	letter-spacing: 0.14em;
-	color: var(--muted);
+	font-size: 0.88rem;
+	font-weight: 650;
+	color: var(--text);
 }
 
 p {
@@ -127,7 +122,7 @@ p {
 		var(--shadow-lift);
 }
 
-/* the header of a module: an index plate, a title, controls on the right */
+/* the header of a module: a title, controls on the right */
 .mod-head {
 	display: flex;
 	align-items: center;
@@ -139,19 +134,6 @@ p {
 .mod-head > h2 {
 	flex: 1;
 	min-width: max-content;
-}
-
-.idx {
-	display: inline-grid;
-	place-items: center;
-	min-width: 30px;
-	height: 22px;
-	padding: 0 6px;
-	border-radius: 6px;
-	border: 1px solid var(--signal-line);
-	color: var(--signal);
-	font: 500 0.7rem/1 var(--mono);
-	letter-spacing: 0.04em;
 }
 
 /* ---------- form controls ---------- */
@@ -265,7 +247,7 @@ input[type='range']::-webkit-slider-runnable-track {
 	height: 6px;
 	border-radius: 999px;
 	background:
-		linear-gradient(90deg, var(--signal-2), var(--signal)) 0 / var(--fill) 100% no-repeat,
+		linear-gradient(var(--signal), var(--signal)) 0 / var(--fill) 100% no-repeat,
 		var(--line-2);
 }
 
@@ -278,7 +260,7 @@ input[type='range']::-moz-range-track {
 input[type='range']::-moz-range-progress {
 	height: 6px;
 	border-radius: 999px;
-	background: linear-gradient(90deg, var(--signal-2), var(--signal));
+	background: var(--signal);
 }
 
 input[type='range']::-webkit-slider-thumb {
@@ -375,22 +357,15 @@ button:disabled {
 
 button.primary,
 .button.primary {
-	background: linear-gradient(180deg, #e4ff6e, var(--signal) 45%, var(--signal-2));
+	background: var(--signal);
 	border-color: transparent;
 	color: var(--signal-ink);
-	box-shadow:
-		inset 0 1px 0 rgba(255, 255, 255, 0.55),
-		0 0 0 1px rgba(214, 255, 60, 0.4),
-		0 10px 30px -10px rgba(214, 255, 60, 0.45);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
 button.primary:hover:not(:disabled),
 .button.primary:hover {
-	background: linear-gradient(180deg, #ecff8f, #ddff55 45%, var(--signal));
-	box-shadow:
-		inset 0 1px 0 rgba(255, 255, 255, 0.6),
-		0 0 0 1px rgba(214, 255, 60, 0.6),
-		0 14px 40px -10px rgba(214, 255, 60, 0.6);
+	background: #e2ff6b;
 }
 
 button.primary:disabled {
@@ -630,9 +605,8 @@ button.chip:hover:not(:disabled) {
 .bar > span {
 	display: block;
 	height: 100%;
-	background: linear-gradient(90deg, var(--signal-2), var(--signal));
+	background: var(--signal);
 	border-radius: inherit;
-	box-shadow: 0 0 10px rgba(214, 255, 60, 0.6);
 	transition: width 0.25s linear;
 }
 

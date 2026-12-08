@@ -100,7 +100,6 @@
 
 <section class="panel score" aria-label={t('score.region')}>
 	<div class="mod-head">
-		<span class="idx">02</span>
 		<h2>{t('score.title')}</h2>
 		<div class="segmented" role="radiogroup" aria-label={t('score.mode')}>
 			{#each modes as m (m.id)}
@@ -215,7 +214,7 @@
 					{t('score.abcText')}
 				</button>
 			</div>
-			{#if planning}<span class="writing mono">
+			{#if planning}<span class="writing">
 					<span class="led on pulse"></span>{t('score.writing')}
 				</span>{/if}
 		</div>
@@ -280,11 +279,11 @@
 		color: var(--text);
 		font-size: 0.78rem;
 	}
+	/* the label in the text face; the value after it is ABC, in mono */
 	.k {
 		color: var(--faint);
-		text-transform: uppercase;
-		font-size: 0.64rem;
-		letter-spacing: 0.12em;
+		font-family: var(--sans);
+		font-size: 0.74rem;
 	}
 	.edited {
 		color: var(--warn);
@@ -294,10 +293,8 @@
 		margin-bottom: 10px;
 	}
 	.chords h3 .faint {
-		text-transform: none;
-		letter-spacing: 0;
-		font-family: var(--sans);
 		font-size: 0.78rem;
+		font-weight: 400;
 	}
 	.chord-list {
 		display: flex;
@@ -350,10 +347,8 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 8px;
-		font-size: 0.72rem;
+		font-size: 0.8rem;
 		color: var(--signal);
-		text-transform: uppercase;
-		letter-spacing: 0.12em;
 	}
 	/* the score is printed on paper, lying on the dark desk */
 	.sheet {
@@ -393,7 +388,6 @@
 		display: inline-block;
 		padding: 2px 10px;
 		background: var(--paper);
-		font-family: var(--mono);
 		font-size: 0.8rem;
 		color: #57534a;
 	}

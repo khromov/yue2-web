@@ -12,16 +12,12 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'meta.description':
 		'Створюйте цілі пісні з вокалом за рядком стилю й текстом — повністю у браузері на WebGPU: YuE2-RS-FTW-4.6B і YuE2-3B.',
 
-	'top.where': 'у вашому браузері',
-	'top.gpuReady': 'готово',
-	'top.noGpu': 'Немає WebGPU',
 	'top.mode': 'Режим',
 	'top.simple': 'Простий',
 	'top.pro': 'Pro',
 	'top.language': 'Мова',
 	'top.languageAuto': 'Автоматично ({language})',
 
-	'hero.eyebrow': 'Від тексту до пісні · WebGPU · у цій вкладці',
 	'hero.line1': 'Слова на вході.',
 	'hero.line2': 'Ціла пісня на виході.',
 	'hero.lede':
@@ -46,10 +42,9 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'how.score':
 		'Музична вежа пише ABC-партитуру вашої пісні: тональність, розмір, темп, частини, мелодію та акорди.',
 	'how.tokensTitle': 'Музичні токени.',
-	'how.tokens': 'За стилем, текстом і партитурою вона пише {rate} семантичних токенів на секунду.',
+	'how.tokens': 'За стилем, текстом і партитурою вона пише {rate} токенів на секунду музики.',
 	'how.soundTitle': 'Звук.',
-	'how.sound':
-		'Звукова вежа перетворює їх на акустичні латентні вектори методом flow matching, а декодер рендерить стерео 48 кГц.',
+	'how.sound': 'Звукова вежа малює з них звук, а декодер рендерить його в стерео 48 кГц.',
 	'how.note':
 		'Усе працює в цій вкладці на WebGPU. Ваги (3–5 ГБ) завантажуються з Hugging Face під час першого використання й залишаються в кеші. Найкраще працюють відеокарта з 8 ГБ памʼяті або більше та свіжий Chrome, Edge чи Safari.',
 	footer:
@@ -186,12 +181,6 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'pro.applyPreset': 'Застосувати пресет',
 	'pro.presetPlaceholder': 'Застосувати пресет…',
 	'pro.guidance': 'Наведення',
-	'pro.streamsPerToken': {
-		one: '{count} потік / токен',
-		few: '{count} потоки / токен',
-		many: '{count} потоків / токен',
-		other: '{count} потоку / токен'
-	},
 	'pro.cfgMusic': 'Музика (стиль)',
 	'pro.cfgMusicNote': '· 1 = вимк. · −1 = за протоколом',
 	'pro.cfgLyrics': 'Текст',
@@ -218,12 +207,6 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'pro.samplingHint':
 		'Штраф за повтори ділить логіт на штраф<sup>кількість</sup> за кожну появу його id у вікні. Музичні токени йдуть по 25 на секунду; повзунок тривалості теж їх обмежує.',
 	'pro.sound': 'Звук',
-	'pro.evals': {
-		one: '{count} прогін',
-		few: '{count} прогони',
-		many: '{count} прогонів',
-		other: '{count} прогону'
-	},
 	'pro.steps': 'Кроки знешумлення',
 	'pro.solver': 'Розвʼязувач',
 	'pro.evalsHint': {
@@ -253,7 +236,6 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 		'Швидкий режим інакше округлює частину обчислень із рухомою комою — у межах допусків власних тестів yue2.cpp. Тому ті самі сіди дають інший дубль, ніж дали б yue2.cpp чи Ruach Studio. Вимкніть його, щоб отримати точний збіг.',
 
 	'rig.region': 'Модель',
-	'rig.title': 'Оснащення',
 	'rig.storage': 'Сховище…',
 	'rig.model': 'Модель',
 	'rig.layers': {
@@ -263,6 +245,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 		other: '{count} шару'
 	},
 	'rig.engine': 'Рушій',
+	'rig.gpu': 'GPU: {adapter}',
 	'rig.notYet': '{description} (поки недоступно)',
 	'rig.soon': 'скоро',
 	'rig.weights': 'Ваги',
@@ -270,10 +253,6 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'rig.download': 'завантаження під час першого запуску, далі — з кешу браузера',
 
 	'run.region': 'Хід виконання',
-	'run.composing': 'Складання партитури',
-	'run.rendering': 'Рендеринг',
-	'run.ready': 'Готово',
-	'run.error': 'Помилка',
 	'run.stopped': 'Зупинено',
 	'run.cancel': 'Скасувати',
 	'run.writingScore': 'Пишемо партитуру…',
@@ -435,7 +414,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'storage.title': 'Сховище',
 	'storage.close': 'Закрити',
 	'storage.lead':
-		'Файли моделей завантажуються один раз і зберігаються в приватному сховищі браузера (OPFS) для цього сайту.',
+		'Файли моделей завантажуються один раз і зберігаються в приватному сховищі браузера для цього сайту.',
 	'storage.usage': 'Використано {usage} з {quota} доступних.',
 	'storage.evict': 'Браузер може видалити їх, якщо забракне місця.',
 	'storage.partial': 'неповний',

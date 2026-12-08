@@ -6,7 +6,7 @@
 	import { app, engineReady } from './app.svelte';
 	import { formatBytes } from './format';
 
-	let { onStorage, index = '02' }: { onStorage: () => void; index?: string } = $props();
+	let { onStorage }: { onStorage: () => void } = $props();
 
 	const engines = $derived(visibleEngines(app.showMock));
 	const engine = $derived(ENGINES[app.selection.engine]);
@@ -33,8 +33,7 @@
 
 <section class="panel models" aria-label={t('rig.region')}>
 	<div class="mod-head">
-		<span class="idx">{index}</span>
-		<h2>{t('rig.title')}</h2>
+		<h2>{t('rig.region')}</h2>
 		<button type="button" class="ghost small" onclick={onStorage}>
 			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
 				<path
@@ -65,7 +64,7 @@
 					<span class="led" class:on={app.selection.model === m.id} aria-hidden="true"></span>
 					<span class="params">{m.params}</span>
 				</span>
-				<span class="meta mono">{t('rig.layers', { count: m.layers })} · {m.license}</span>
+				<span class="meta">{t('rig.layers', { count: m.layers })} · {m.license}</span>
 				<span class="desc">{external(m.description)}</span>
 			</button>
 		{/each}
@@ -94,6 +93,9 @@
 					</button>
 				{/each}
 			</div>
+			{#if app.gpu?.ok && app.gpu.adapter}
+				<p class="hint">{t('rig.gpu', { adapter: app.gpu.adapter })}</p>
+			{/if}
 		</div>
 		<div>
 			<label for="weights">{t('rig.weights')}</label>
@@ -151,8 +153,7 @@
 	.card.selected,
 	.card.selected:hover:not(:disabled) {
 		border-color: var(--signal-line);
-		background:
-			radial-gradient(120% 90% at 100% 0%, rgba(214, 255, 60, 0.1), transparent 60%), #121216;
+		background: #121216;
 		box-shadow:
 			inset 0 1px 0 rgba(255, 255, 255, 0.04),
 			0 0 0 1px rgba(214, 255, 60, 0.12);
@@ -181,9 +182,8 @@
 		font-size: 0.95rem;
 	}
 	.meta {
-		font-size: 0.7rem;
+		font-size: 0.76rem;
 		color: var(--muted);
-		letter-spacing: 0.02em;
 	}
 	.desc {
 		margin-top: 4px;
@@ -205,11 +205,9 @@
 		height: 6px;
 	}
 	.soon {
-		font-family: var(--mono);
-		font-size: 0.62rem;
+		font-size: 0.72rem;
+		font-weight: 500;
 		color: var(--faint);
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
 	}
 	.notes {
 		margin-top: -8px;

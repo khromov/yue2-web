@@ -92,7 +92,6 @@
 
 <section class="panel compose" aria-label={t('compose.region')}>
 	<div class="mod-head">
-		<span class="idx">01</span>
 		<h2>{t('compose.title')}</h2>
 		<select
 			class="examples"
@@ -178,7 +177,7 @@
 	<div class="field">
 		<div class="field-head">
 			<label for="lyrics">{t('compose.lyrics')}</label>
-			<span class="counter mono">
+			<span class="counter">
 				{t('compose.sections', { count: sections })} · {t('compose.sungLines', { count: lines })}
 			</span>
 		</div>
@@ -241,11 +240,6 @@
 	}
 	.field-head label {
 		margin: 0;
-		font-family: var(--mono);
-		font-size: 0.72rem;
-		font-weight: 500;
-		text-transform: uppercase;
-		letter-spacing: 0.14em;
 	}
 	.browse {
 		display: inline-flex;
@@ -283,7 +277,7 @@
 		font-family: var(--mono);
 	}
 	.counter {
-		font-size: 0.72rem;
+		font-size: 0.76rem;
 		color: var(--faint);
 	}
 	/* section tags are drum-machine pads */
@@ -326,7 +320,6 @@
 		font-size: 1.9rem;
 		line-height: 1;
 		color: var(--signal);
-		text-shadow: 0 0 16px rgba(214, 255, 60, 0.35);
 	}
 	.ticks {
 		display: flex;

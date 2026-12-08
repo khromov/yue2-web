@@ -49,15 +49,10 @@
 		border-radius: 999px;
 		background: var(--line-2);
 		transform-origin: center;
-		transition:
-			background 0.4s,
-			box-shadow 0.4s;
+		transition: background 0.4s;
 	}
 	.signal span.lit {
-		background: linear-gradient(180deg, var(--signal), var(--signal-2));
-	}
-	.signal span.edge {
-		box-shadow: 0 0 14px rgba(214, 255, 60, 0.75);
+		background: var(--signal);
 	}
 	.error span.lit {
 		background: rgba(255, 111, 111, 0.55);

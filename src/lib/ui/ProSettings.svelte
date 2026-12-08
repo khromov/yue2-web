@@ -63,7 +63,6 @@
 
 <section class="panel pro" aria-label={t('pro.region')}>
 	<div class="mod-head">
-		<span class="idx">03</span>
 		<h2>{t('pro.title')}</h2>
 		<select
 			class="preset"
@@ -82,10 +81,7 @@
 	</div>
 
 	<div class="group">
-		<div class="group-head">
-			<h3>{t('pro.guidance')}</h3>
-			<span class="readout mono">{t('pro.streamsPerToken', { count: streams })}</span>
-		</div>
+		<h3>{t('pro.guidance')}</h3>
 		<div class="grid-2">
 			<div>
 				<label for="cfg">
@@ -175,10 +171,7 @@
 	</details>
 
 	<div class="group">
-		<div class="group-head">
-			<h3>{t('pro.sound')}</h3>
-			<span class="readout mono">{t('pro.evals', { count: evals })}</span>
-		</div>
+		<h3>{t('pro.sound')}</h3>
 		<div class="grid-2">
 			<div>
 				<label for="steps">{t('pro.steps')}</label>
@@ -319,18 +312,6 @@
 	.group:last-child {
 		padding-bottom: 0;
 	}
-	.group-head {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-	}
-	.readout {
-		font-size: 0.72rem;
-		color: var(--signal);
-		padding: 2px 8px;
-		border-radius: 6px;
-		background: var(--signal-soft);
-	}
 	.hint {
 		margin: 0;
 	}
@@ -393,11 +374,7 @@
 		white-space: nowrap;
 	}
 	.sampling thead th {
-		font-family: var(--mono);
-		font-weight: 500;
-		font-size: 0.68rem;
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
+		font-size: 0.78rem;
 		color: var(--faint);
 	}
 	.sampling td {

@@ -336,7 +336,7 @@
 		color: var(--signal-ink);
 		box-shadow:
 			0 0 0 1px rgba(214, 255, 60, 0.5),
-			0 0 28px -4px rgba(214, 255, 60, 0.7);
+			0 8px 22px -8px rgba(0, 0, 0, 0.9);
 	}
 	.play svg {
 		width: 22px;

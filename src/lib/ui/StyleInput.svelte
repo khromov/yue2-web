@@ -252,10 +252,7 @@
 	.list li.heading {
 		display: block;
 		cursor: default;
-		font-family: var(--mono);
-		font-size: 0.66rem;
-		text-transform: uppercase;
-		letter-spacing: 0.14em;
+		font-size: 0.76rem;
 		padding: 6px 10px 4px;
 	}
 	.list li.active {
@@ -268,10 +265,7 @@
 		font-weight: 700;
 	}
 	.cat {
-		font-family: var(--mono);
-		font-size: 0.66rem;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
+		font-size: 0.76rem;
 		color: var(--faint);
 	}
 	.count {

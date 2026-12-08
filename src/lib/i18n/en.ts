@@ -10,9 +10,6 @@ export const en = {
 		'Make full songs with vocals from a style line and lyrics, entirely in your browser on WebGPU: YuE2-RS-FTW-4.6B and YuE2-3B.',
 
 	// top bar
-	'top.where': 'in your browser',
-	'top.gpuReady': 'ready',
-	'top.noGpu': 'No WebGPU',
 	'top.mode': 'Mode',
 	'top.simple': 'Simple',
 	'top.pro': 'Pro',
@@ -20,7 +17,6 @@ export const en = {
 	'top.languageAuto': 'Automatic ({language})',
 
 	// hero
-	'hero.eyebrow': 'Lyrics to song · WebGPU · in this tab',
 	'hero.line1': 'Lyrics in.',
 	'hero.line2': 'A whole song out.',
 	'hero.lede':
@@ -49,10 +45,10 @@ export const en = {
 		'The music tower writes an ABC score of your song: key, meter, tempo, sections, melody and chords.',
 	'how.tokensTitle': 'The music tokens.',
 	'how.tokens':
-		'Following the style, the lyrics and its score, it writes {rate} semantic tokens per second.',
+		'Following the style, the lyrics and its score, it writes {rate} tokens per second of music.',
 	'how.soundTitle': 'The sound.',
 	'how.sound':
-		'The sound tower turns them into acoustic latents by flow matching, and the decoder renders 48 kHz stereo.',
+		'The sound tower paints the sound from them, and the decoder renders it as 48 kHz stereo.',
 	'how.note':
 		'Everything runs in this tab on WebGPU. The weights (3–5 GB) download from Hugging Face on first use and stay cached. A GPU with 8 GB or more and a recent Chrome, Edge or Safari work best.',
 	footer:
@@ -171,7 +167,6 @@ export const en = {
 	'pro.applyPreset': 'Apply a preset',
 	'pro.presetPlaceholder': 'Apply preset…',
 	'pro.guidance': 'Guidance',
-	'pro.streamsPerToken': { one: '{count} stream / token', other: '{count} streams / token' },
 	'pro.cfgMusic': 'Music (style)',
 	'pro.cfgMusicNote': '· 1 = off · −1 = protocol default',
 	'pro.cfgLyrics': 'Lyrics',
@@ -196,7 +191,6 @@ export const en = {
 	'pro.samplingHint':
 		'The repetition penalty divides a logit by penalty<sup>count</sup> for every time its id appears in the window. Music tokens run at 25 per second; the length slider caps them too.',
 	'pro.sound': 'Sound',
-	'pro.evals': { one: '{count} eval', other: '{count} evals' },
 	'pro.steps': 'Denoising steps',
 	'pro.solver': 'Solver',
 	'pro.evalsHint': {
@@ -224,11 +218,11 @@ export const en = {
 
 	// Rig
 	'rig.region': 'Model',
-	'rig.title': 'Rig',
 	'rig.storage': 'Storage…',
 	'rig.model': 'Model',
 	'rig.layers': { one: '{count} layer', other: '{count} layers' },
 	'rig.engine': 'Engine',
+	'rig.gpu': 'GPU: {adapter}',
 	'rig.notYet': '{description} (not available yet)',
 	'rig.soon': 'soon',
 	'rig.weights': 'Weights',
@@ -237,10 +231,6 @@ export const en = {
 
 	// the run
 	'run.region': 'Progress',
-	'run.composing': 'Composing',
-	'run.rendering': 'Rendering',
-	'run.ready': 'Ready',
-	'run.error': 'Error',
 	'run.stopped': 'Stopped',
 	'run.cancel': 'Cancel',
 	'run.writingScore': 'Writing the score…',
@@ -377,7 +367,7 @@ export const en = {
 	'storage.title': 'Storage',
 	'storage.close': 'Close',
 	'storage.lead':
-		'Model files are downloaded once and kept in this browser’s private storage (OPFS) for this site.',
+		'Model files are downloaded once and kept in this browser’s private storage for this site.',
 	'storage.usage': 'Using {usage} of {quota} available.',
 	'storage.evict': 'The browser may evict them under storage pressure.',
 	'storage.partial': 'partial',

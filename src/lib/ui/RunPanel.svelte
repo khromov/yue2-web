@@ -93,15 +93,6 @@
 	}
 
 	const num = (n: number) => fixed(n, 0);
-	const status = $derived(
-		phase === 'live'
-			? t(run?.kind === 'plan' ? 'run.composing' : 'run.rendering')
-			: phase === 'done'
-				? t('run.ready')
-				: phase === 'error'
-					? t('run.error')
-					: t('run.stopped')
-	);
 </script>
 
 {#if run}
@@ -111,22 +102,13 @@
 		aria-label={t('run.region')}
 		aria-busy={!run.finished}
 	>
-		<div class="top">
-			<span class="status mono">
-				<span
-					class="led"
-					class:on={phase === 'live' || phase === 'done'}
-					class:pulse={phase === 'live'}
-					class:bad={phase === 'error'}
-				></span>
-				{status}
-			</span>
-			{#if !run.finished}
+		{#if !run.finished}
+			<div class="top">
 				<button type="button" class="small danger" onclick={() => app.cancel()}>
 					{t('run.cancel')}
 				</button>
-			{/if}
-		</div>
+			</div>
+		{/if}
 
 		<div class="hero">
 			<div class="what" aria-live="polite">
@@ -238,9 +220,7 @@
 		padding: 22px;
 		border-radius: var(--radius);
 		border: 1px solid var(--line);
-		background:
-			radial-gradient(120% 80% at 100% 0%, rgba(214, 255, 60, 0.08), transparent 55%),
-			linear-gradient(180deg, #141418, #0f0f12);
+		background: linear-gradient(180deg, #141418, #0f0f12);
 		box-shadow:
 			inset 0 1px 0 rgba(255, 255, 255, 0.05),
 			var(--shadow-lift);
@@ -249,10 +229,6 @@
 	}
 	.runpanel.live {
 		border-color: var(--signal-line);
-		box-shadow:
-			inset 0 1px 0 rgba(255, 255, 255, 0.05),
-			0 0 0 1px rgba(214, 255, 60, 0.08),
-			0 30px 80px -30px rgba(214, 255, 60, 0.25);
 	}
 	.runpanel.error {
 		border-color: rgba(255, 111, 111, 0.35);
@@ -260,22 +236,8 @@
 	}
 	.top {
 		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 12px;
-		min-height: 30px;
-	}
-	.status {
-		display: inline-flex;
-		align-items: center;
-		gap: 9px;
-		font-size: 0.7rem;
-		letter-spacing: 0.16em;
-		text-transform: uppercase;
-		color: var(--muted);
-	}
-	.live .status {
-		color: var(--signal);
+		justify-content: flex-end;
+		margin-bottom: -8px;
 	}
 	.hero {
 		display: flex;
@@ -321,16 +283,13 @@
 		font-size: clamp(2.2rem, 4.4vw, 3rem);
 		line-height: 1;
 		color: var(--signal);
-		text-shadow: 0 0 18px rgba(214, 255, 60, 0.45);
 	}
 	.done .clock .lcd,
 	.stopped .clock .lcd {
 		color: var(--text);
-		text-shadow: none;
 	}
 	.error .clock .lcd {
 		color: var(--err);
-		text-shadow: none;
 	}
 	.viz {
 		height: 64px;
