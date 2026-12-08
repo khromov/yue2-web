@@ -29,7 +29,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'dock.working': 'Arbetar…',
 	'dock.makeFromScore': 'Skapa låten från noterna',
 	'dock.make': 'Skapa låten',
-	'dock.newTakes': 'Varje tagning blir unik.',
+	'dock.newTakes': 'Inga två tagningar blir likadana.',
 	'dock.seedsKept': 'Seeds från formuläret behålls.',
 	'dock.seedsNew': 'Nya seeds vid varje körning.',
 	'dock.time': 'En minut musik tar flera minuter med grafikkortet i en bärbar dator.',
@@ -40,12 +40,13 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'how.score':
 		'Musiktornet skriver noter till din låt i ABC-format: tonart, taktart, tempo, sektioner, melodi och ackord.',
 	'how.tokensTitle': 'Musiktokens.',
-	'how.tokens': 'Utifrån stilen, texten och noterna skriver det {rate} tokens per sekund musik.',
+	'how.tokens':
+		'Styrt av stilen, texten och sina egna noter skriver det {rate} tokens per sekund musik.',
 	'how.soundTitle': 'Ljudet.',
 	'how.sound':
 		'Ljudtornet målar ljudet utifrån dem, och avkodaren renderar det som stereo i 48 kHz.',
 	'how.scoreSimple':
-		'Först skriver modellen noter till din låt: tonart, tempo, sektioner, melodi och ackord.',
+		'Först komponerar modellen noter till din låt: tonart, tempo, sektioner, melodi och ackord.',
 	'how.musicTitle': 'Musiken.',
 	'how.musicSimple': 'Sedan skriver den själva musiken utifrån din stil, din text och noterna.',
 	'how.soundSimple':
@@ -95,7 +96,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 
 	'style.placeholder': 'Språk, genre, röst, instrument, stämning, tonart, tempo – på engelska',
 	'style.together': 'Förekommer ofta med dina taggar',
-	'style.startWithLanguage': 'En stilrad börjar med språket',
+	'style.startWithLanguage': 'Börja stilen med språket',
 	'style.suggestions': 'Taggar från träningsdatan',
 	'style.sung': '{count} av dem med sång',
 	'style.yourTags': 'Dina taggar i träningsdatan',
@@ -156,7 +157,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'score.tempo': 'Tempo',
 	'score.edited': 'ändrade',
 	'score.chords': 'Ackord',
-	'score.chordsHint': '· klicka på ett för att ändra det överallt',
+	'score.chordsHint': '· klicka för att ändra överallt',
 	'score.replaceChord': 'Ersätt ackordet {chord}',
 	'score.uses': { one: 'används {count} gång', other: 'används {count} gånger' },
 	'score.sheet': 'Notbild',
@@ -197,8 +198,8 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'pro.steps': 'Avbrusningssteg',
 	'pro.solver': 'Lösare',
 	'pro.evalsHint': {
-		one: '{count} anrop till ljudtornet · {note}.',
-		other: '{count} anrop till ljudtornet · {note}.'
+		one: '{count} körning genom ljudmodellen · {note}.',
+		other: '{count} körningar genom ljudmodellen · {note}.'
 	},
 	'pro.seeds': 'Seeds',
 	'pro.keepSeeds': 'Behåll dessa seeds (annars dras nya vid varje körning)',
@@ -210,7 +211,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'pro.newMusicSeed': 'Ny seed för musiken',
 	'pro.newSoundSeed': 'Ny seed för ljudet',
 	'pro.seedsHint':
-		'−1 drar en ny seed. Behåll musikens seed från en tagning du gillar och byt ljudets seed för att få andra tagningar av den.',
+		'−1 betyder en ny slumpad seed. Gillar du en tagning, behåll dess musikseed och ändra bara ljudets seed för att få fler versioner av den.',
 	'pro.scoreGuard': 'Notkontroll',
 	'pro.replan': 'Skriv om trasiga noter (utan tonart eller taktart) innan någon musik skapas',
 	'pro.retries': 'försök',
@@ -248,7 +249,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'run.takeBelow': 'Din tagning finns nedan.',
 	'run.elapsed': 'Förfluten tid',
 	'run.allStages': { one: '{count} steg', other: 'Alla {count} steg' },
-	'run.scorePreview': 'Noterna som modellen skrev',
+	'run.scorePreview': 'Modellens noter',
 	'run.showLog': 'Visa logg ({count})',
 	'run.hideLog': 'Dölj logg ({count})',
 	'run.tokens': { one: '{count} token', other: '{count} tokens' },
@@ -319,8 +320,8 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'take.mp3FailedDetail': 'MP3-exporten misslyckades: <detail/>',
 	'take.newTake': 'Ny tagning',
 	'take.newTakeNote': 'Samma musik, ny seed för ljudet',
-	'take.newTakeNoteSimple': 'Samma musik, nytt ljud',
-	'take.waitForRun': 'Vänta tills den pågående körningen är klar',
+	'take.newTakeNoteSimple': 'Behåller musiken och byter ljudet',
+	'take.waitForRun': 'Den pågående körningen måste bli klar först',
 	'take.reuse': 'Redigera och återanvänd',
 	'take.replayJson': 'Replay-JSON',
 	'take.delete': 'Ta bort',

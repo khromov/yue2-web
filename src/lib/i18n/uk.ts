@@ -30,7 +30,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'dock.working': 'Працюємо…',
 	'dock.makeFromScore': 'Створити пісню за цією партитурою',
 	'dock.make': 'Створити пісню',
-	'dock.newTakes': 'Кожен дубль виходить іншим.',
+	'dock.newTakes': 'Двох однакових дублів не буває.',
 	'dock.seedsKept': 'Сіди беруться з форми.',
 	'dock.seedsNew': 'Щоразу нові сіди.',
 	'dock.time': 'Хвилина музики займає кілька хвилин на відеокарті ноутбука.',
@@ -41,11 +41,12 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'how.score':
 		'Музична вежа пише ABC-партитуру вашої пісні: тональність, розмір, темп, частини, мелодію та акорди.',
 	'how.tokensTitle': 'Музичні токени.',
-	'how.tokens': 'За стилем, текстом і партитурою вона пише {rate} токенів на секунду музики.',
+	'how.tokens':
+		'Керуючись стилем, текстом і власною партитурою, вона пише {rate} токенів на секунду музики.',
 	'how.soundTitle': 'Звук.',
 	'how.sound': 'Звукова вежа малює з них звук, а декодер рендерить його в стерео 48 кГц.',
 	'how.scoreSimple':
-		'Спершу модель пише партитуру вашої пісні: тональність, темп, частини, мелодію та акорди.',
+		'Спершу модель складає партитуру вашої пісні: тональність, темп, частини, мелодію та акорди.',
 	'how.musicTitle': 'Музика.',
 	'how.musicSimple': 'Потім вона пише саму музику — за вашим стилем, текстом і партитурою.',
 	'how.soundSimple':
@@ -111,7 +112,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 
 	'style.placeholder': 'Мова, жанр, голос, інструменти, настрій, тональність, темп — англійською',
 	'style.together': 'Часто разом із вашими тегами',
-	'style.startWithLanguage': 'Рядок стилю починається з мови',
+	'style.startWithLanguage': 'Почніть стиль із мови',
 	'style.suggestions': 'Теги з навчальних даних',
 	'style.sung': 'з них {count} зі співом',
 	'style.yourTags': 'Ваші теги в навчальних даних',
@@ -174,7 +175,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'score.tempo': 'Темп',
 	'score.edited': 'змінено',
 	'score.chords': 'Акорди',
-	'score.chordsHint': '· натисніть на акорд, щоб замінити його всюди',
+	'score.chordsHint': '· натисніть, щоб змінити всюди',
 	'score.replaceChord': 'Замінити акорд {chord}',
 	'score.uses': {
 		one: 'трапляється {count} раз',
@@ -222,10 +223,10 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'pro.steps': 'Кроки знешумлення',
 	'pro.solver': 'Розвʼязувач',
 	'pro.evalsHint': {
-		one: '{count} прогін звукової вежі · {note}.',
-		few: '{count} прогони звукової вежі · {note}.',
-		many: '{count} прогонів звукової вежі · {note}.',
-		other: '{count} прогону звукової вежі · {note}.'
+		one: '{count} прохід звуковою моделлю · {note}.',
+		few: '{count} проходи звуковою моделлю · {note}.',
+		many: '{count} проходів звуковою моделлю · {note}.',
+		other: '{count} проходу звуковою моделлю · {note}.'
 	},
 	'pro.seeds': 'Сіди',
 	'pro.keepSeeds': 'Зберігати ці сіди (інакше кожен запуск бере нові)',
@@ -237,7 +238,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'pro.newMusicSeed': 'Новий сід музики',
 	'pro.newSoundSeed': 'Новий сід звуку',
 	'pro.seedsHint':
-		'−1 бере новий сід. Залиште сід музики дубля, який вам подобається, і змінюйте сід звуку, щоб отримати інші дублі.',
+		'−1 означає новий випадковий сід. Якщо дубль вам подобається, залиште його сід музики й змінюйте лише сід звуку, щоб отримати інші його версії.',
 	'pro.scoreGuard': 'Перевірка партитури',
 	'pro.replan':
 		'Переписувати зламану партитуру (без тональності чи розміру), перш ніж створювати музику',
@@ -286,7 +287,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 		many: 'Усі {count} етапів',
 		other: 'Усі {count} етапу'
 	},
-	'run.scorePreview': 'Партитура, яку написала модель',
+	'run.scorePreview': 'Партитура моделі',
 	'run.showLog': 'Показати журнал ({count})',
 	'run.hideLog': 'Сховати журнал ({count})',
 	'run.tokens': {
@@ -363,8 +364,8 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'take.mp3FailedDetail': 'Не вдалося експортувати MP3: <detail/>',
 	'take.newTake': 'Новий дубль',
 	'take.newTakeNote': 'Та сама музика, новий сід звуку',
-	'take.newTakeNoteSimple': 'Та сама музика, новий звук',
-	'take.waitForRun': 'Дочекайтеся завершення поточного запуску',
+	'take.newTakeNoteSimple': 'Залишає музику й змінює звук',
+	'take.waitForRun': 'Спершу має завершитися поточний запуск',
 	'take.reuse': 'Редагувати й використати знову',
 	'take.replayJson': 'JSON для повтору',
 	'take.delete': 'Видалити',

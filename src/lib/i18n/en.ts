@@ -31,7 +31,7 @@ export const en = {
 	'dock.working': 'Working…',
 	'dock.makeFromScore': 'Make the song from this score',
 	'dock.make': 'Make the song',
-	'dock.newTakes': 'Every take comes out different.',
+	'dock.newTakes': 'No two takes alike.',
 	'dock.seedsKept': 'Seeds kept from the form.',
 	'dock.seedsNew': 'New seeds every run.',
 	'dock.time': 'A minute of music takes several minutes on a laptop GPU.',
@@ -44,13 +44,13 @@ export const en = {
 		'The music tower writes an ABC score of your song: key, meter, tempo, sections, melody and chords.',
 	'how.tokensTitle': 'The music tokens.',
 	'how.tokens':
-		'Following the style, the lyrics and its score, it writes {rate} tokens per second of music.',
+		'Guided by the style, lyrics and its own score, it writes {rate} tokens per second of music.',
 	'how.soundTitle': 'The sound.',
 	'how.sound':
 		'The sound tower paints the sound from them, and the decoder renders it as 48 kHz stereo.',
 	// the same three steps in simple mode, without the machinery
 	'how.scoreSimple':
-		'First the model writes a score for your song: key, tempo, sections, melody and chords.',
+		'First the model composes a score for your song: key, tempo, sections, melody and chords.',
 	'how.musicTitle': 'The music.',
 	'how.musicSimple':
 		'Then it writes the music itself, following your style, your lyrics and the score.',
@@ -100,7 +100,7 @@ export const en = {
 	// the style box
 	'style.placeholder': 'Language, genre, voice, instruments, mood, key, tempo',
 	'style.together': 'Often together with your tags',
-	'style.startWithLanguage': 'A style line starts with the language',
+	'style.startWithLanguage': 'Start the style with the language',
 	'style.suggestions': 'Tags from the training data',
 	'style.sung': '{count} of them with sung lyrics',
 	'style.yourTags': 'Your tags in the training data',
@@ -164,7 +164,7 @@ export const en = {
 	'score.tempo': 'Tempo',
 	'score.edited': 'edited',
 	'score.chords': 'Chords',
-	'score.chordsHint': '· click one to change every use',
+	'score.chordsHint': '· click to change all uses',
 	'score.replaceChord': 'Replace chord {chord}',
 	'score.uses': { one: '{count} use', other: '{count} uses' },
 	'score.sheet': 'Sheet',
@@ -206,8 +206,8 @@ export const en = {
 	'pro.steps': 'Denoising steps',
 	'pro.solver': 'Solver',
 	'pro.evalsHint': {
-		one: '{count} network evaluation of the sound tower · {note}.',
-		other: '{count} network evaluations of the sound tower · {note}.'
+		one: '{count} pass through the sound model · {note}.',
+		other: '{count} passes through the sound model · {note}.'
 	},
 	'pro.seeds': 'Seeds',
 	'pro.keepSeeds': 'Keep these seeds (otherwise each run draws new ones)',
@@ -219,7 +219,7 @@ export const en = {
 	'pro.newMusicSeed': 'New music seed',
 	'pro.newSoundSeed': 'New sound seed',
 	'pro.seedsHint':
-		'−1 draws a new seed. Keep the music seed of a take you like and change the sound seed for other takes of it.',
+		'−1 means pick a new random seed. If you like a take, keep its music seed and vary only the sound seed to get more versions of it.',
 	'pro.scoreGuard': 'Score guard',
 	'pro.replan': 'Re-plan a broken score (no key or meter) before any music is made',
 	'pro.retries': 'retries',
@@ -260,7 +260,7 @@ export const en = {
 	'run.takeBelow': 'Your take is below.',
 	'run.elapsed': 'Elapsed',
 	'run.allStages': { one: '{count} stage', other: 'All {count} stages' },
-	'run.scorePreview': 'Score the model wrote',
+	'run.scorePreview': 'The model’s score',
 	'run.showLog': 'Show log ({count})',
 	'run.hideLog': 'Hide log ({count})',
 	'run.tokens': { one: '{count} token', other: '{count} tokens' },
@@ -337,8 +337,8 @@ export const en = {
 	'take.mp3FailedDetail': 'MP3 export failed: <detail/>',
 	'take.newTake': 'New take',
 	'take.newTakeNote': 'Same music, new sound seed',
-	'take.newTakeNoteSimple': 'Same music, a new sound',
-	'take.waitForRun': 'Wait for the current run to finish',
+	'take.newTakeNoteSimple': 'Keeps the music and changes the sound',
+	'take.waitForRun': 'The current run needs to finish first',
 	'take.reuse': 'Edit & reuse',
 	'take.replayJson': 'Replay JSON',
 	'take.delete': 'Delete',
