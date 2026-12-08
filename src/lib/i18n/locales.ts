@@ -1,6 +1,7 @@
 // The UI languages and how the one to show is chosen. Pure: no browser state, so it is unit-tested
-// as is. The inline script in src/app.html repeats detectLocale() to set <html lang> before the
-// app loads; locales.spec.ts runs that script against this code so the two cannot drift.
+// as is. The inline script in src/app.html repeats detectLocale() to tell, before the app loads,
+// whether the page will switch from English (and hold it until then); locales.spec.ts runs that
+// script against this code so the two cannot drift.
 
 export const LOCALES = ['en', 'sv', 'uk'] as const;
 export type Locale = (typeof LOCALES)[number];

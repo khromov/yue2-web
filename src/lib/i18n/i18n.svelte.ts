@@ -2,10 +2,10 @@
 // them re-render when it changes.
 //
 // The page is prerendered in English, and the browser hydrates it in English too: until
-// startLocale() runs (src/routes/+layout.svelte, once the page is mounted) the locale is English
-// and nothing here reads the browser. A Swedish or Ukrainian visitor still never sees English:
-// src/app.html sets <html lang> before the page shows and holds the page hidden until the app has
-// switched (src/lib/ui/hold.ts).
+// startLocale() runs (src/routes/+layout.svelte, once the page is mounted) the locale is English,
+// <html lang> stays "en" and nothing here reads the browser. A Swedish or Ukrainian visitor still
+// never sees English: src/app.html holds the page hidden until the app has switched
+// (src/lib/ui/hold.ts).
 
 import { en } from './en';
 import { EXTERNAL_TEXTS, type ExternalCatalog, type ExternalText } from './external';
@@ -70,7 +70,7 @@ function detectFromBrowser() {
 
 /**
  * Show the visitor's language: the one picked in the switch, else the browser's (as src/app.html
- * already chose it for <html lang>). In the browser only, after hydration: the page hydrates in
+ * already chose it, to hold the page). In the browser only, after hydration: the page hydrates in
  * English, as it was prerendered. Runs once.
  */
 export function startLocale() {

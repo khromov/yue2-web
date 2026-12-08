@@ -8,6 +8,11 @@ declare global {
 		// interface PageState {}
 		// interface Platform {}
 	}
+
+	interface Window {
+		/** Set by src/app.html while it holds the page: stops its fallbacks (src/lib/ui/hold.ts). */
+		__yue2Hold?: () => void;
+	}
 }
 
 export {};

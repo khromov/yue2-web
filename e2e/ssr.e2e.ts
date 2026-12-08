@@ -51,6 +51,7 @@ test.describe('without JavaScript', () => {
 
 		test('the English page shows: nothing holds it', async ({ page }) => {
 			await page.goto('/');
+			await expect(page.locator('html')).toHaveAttribute('lang', 'en');
 			await expect(page.getByRole('heading', { name: 'Your song' })).toBeVisible();
 			await expect(page.getByRole('button', { name: 'Make the song' })).toBeVisible();
 			await expect(page.locator('footer')).toBeVisible();
@@ -99,18 +100,23 @@ function watch() {
 	requestAnimationFrame(frame);
 }
 
-/** Once the app has started: what the visitor saw, and whether the prerendered page was kept. */
+/**
+ * Once the app has started: what the visitor saw, whether the prerendered page was kept, and
+ * the page's language and hold now.
+ */
 async function report(page: Page) {
 	await started(page);
 	return page.evaluate(() => {
 		const w = (window as unknown as { watch: Watch }).watch;
+		const root = document.documentElement;
 		return {
 			held: w.held,
 			seen: w.seen,
 			hydrated: Object.entries(w.first).every(
 				([selector, element]) => element !== null && document.querySelector(selector) === element
 			),
-			stillHeld: document.documentElement.hasAttribute('data-hold')
+			lang: root.lang,
+			stillHeld: root.hasAttribute('data-hold') || root.hasAttribute('aria-busy')
 		};
 	});
 }
@@ -136,14 +142,15 @@ test.describe('hydration', () => {
 			held: false,
 			seen: ['Your song · Simple'],
 			hydrated: true,
+			lang: 'en',
 			stillHeld: false
 		});
 		expect(problems).toEqual([]);
 	});
 
-	for (const [locale, seen] of [
-		['sv-SE', 'Din låt · Enkel'],
-		['uk-UA', 'Ваша пісня · Простий']
+	for (const [locale, seen, lang] of [
+		['sv-SE', 'Din låt · Enkel', 'sv'],
+		['uk-UA', 'Ваша пісня · Простий', 'uk']
 	]) {
 		test.describe(`a ${locale} browser`, () => {
 			test.use({ locale });
@@ -154,12 +161,37 @@ test.describe('hydration', () => {
 					held: true,
 					seen: [seen],
 					hydrated: true,
+					lang,
 					stillHeld: false
 				});
 				expect(problems).toEqual([]);
 			});
 		});
 	}
+
+	test.describe('a sv-SE browser', () => {
+		test.use({ locale: 'sv-SE' });
+
+		test('stays held through a rejection that is not the app failing to load', async ({ page }) => {
+			// what a refused service worker registration or an extension may cause, once held
+			await page.addInitScript(() => {
+				new MutationObserver((_, observer) => {
+					if (!document.documentElement.hasAttribute('data-hold')) return;
+					observer.disconnect();
+					void Promise.reject(new Error('a stray rejection'));
+				}).observe(document, { attributes: true, subtree: true, attributeFilter: ['data-hold'] });
+			});
+			await page.goto('/');
+			expect(await report(page)).toEqual({
+				held: true,
+				seen: ['Din låt · Enkel'],
+				hydrated: true,
+				lang: 'sv',
+				stillHeld: false
+			});
+			expect(problems).toEqual(['a stray rejection']);
+		});
+	});
 
 	test('a visitor with saved Pro-mode settings sees Pro mode only', async ({ page }) => {
 		const stored = () => page.evaluate(() => localStorage.getItem('yue2.settings.v1'));
@@ -173,6 +205,7 @@ test.describe('hydration', () => {
 			held: true,
 			seen: ['Your song · Pro'],
 			hydrated: true,
+			lang: 'en',
 			stillHeld: false
 		});
 		await expect(page.getByRole('heading', { name: 'Generation' })).toBeVisible();
@@ -200,21 +233,33 @@ test.describe('a Swedish visitor whose app never starts', () => {
 	test.use({ locale: 'sv-SE' });
 	const song = (page: Page) => page.getByRole('heading', { name: 'Your song' });
 
+	/** The English page as prerendered: shown, lang="en", nothing held or busy. */
+	async function expectEnglishPage(page: Page, timeout: number) {
+		await expect(song(page)).toBeVisible({ timeout });
+		const html = page.locator('html');
+		await expect(html).toHaveAttribute('lang', 'en');
+		await expect(html).not.toHaveAttribute('data-hold');
+		await expect(html).not.toHaveAttribute('aria-busy');
+	}
+
 	test('gets the English page at once when the app fails to load', async ({ page }) => {
 		await page.route('**/_app/immutable/entry/**', (route) => route.abort());
 		await page.goto('/', { waitUntil: 'domcontentloaded' });
-		// well before the timer of app.html
-		await expect(song(page)).toBeVisible({ timeout: 2_000 });
-		await expect(page.locator('html')).not.toHaveAttribute('data-hold');
+		// well before the timer of app.html (12 s)
+		await expectEnglishPage(page, 3_000);
 	});
 
-	test('gets the English page after a few seconds when the app hangs', async ({ page }) => {
+	test('gets the English page when the timer of app.html runs out, if the app hangs', async ({
+		page
+	}) => {
 		await page.route('**/_app/immutable/entry/**', () => {}); // never answered
+		const t0 = Date.now();
 		await page.goto('/', { waitUntil: 'domcontentloaded' });
 		await expect(page.locator('html')).toHaveAttribute('data-hold');
 		await expect(song(page)).toBeHidden();
-		await page.waitForTimeout(3_000);
-		await expect(song(page)).toBeHidden();
-		await expect(song(page)).toBeVisible({ timeout: 5_000 });
+		// the timer is 12 s from the start of the page: shown by then, with some slack, and not
+		// much before (nothing else let go of it)
+		await expectEnglishPage(page, 18_000);
+		expect(Date.now() - t0).toBeGreaterThan(10_000);
 	});
 });
