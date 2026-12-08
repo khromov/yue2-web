@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import type { Selection } from '../yue2/pipeline';
 import { defaultRequest, type GenerateRequest } from '../yue2/request';
-import { defaultSettings, mergeSettings, settingsDiff, validRequest } from './settings';
+import {
+	defaultSelection,
+	defaultSettings,
+	mergeSettings,
+	settingsDiff,
+	validRequest,
+	validSelection
+} from './settings';
 
 /** Stored and read back, as localStorage does. */
 const roundTrip = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
@@ -162,5 +170,30 @@ describe('validRequest', () => {
 			abcSampling: { ...d.abcSampling, minTokens: 6000, maxTokens: 5000 }
 		});
 		expect(validRequest(crossed, d)).toEqual(with_({ lyrics: 'La la' }));
+	});
+});
+
+describe('validSelection', () => {
+	const d = defaultSelection();
+
+	it('keeps a known selection as it is', () => {
+		const mine = { engine: 'onnx-webgpu', model: 'yue2-3b', weights: 'q4', decoder: 'map-vae' };
+		expect(validSelection(mine as Selection, d)).toEqual(mine);
+	});
+
+	it('keeps the model and decoder of an engine this version no longer has', () => {
+		const stale = { ...d, engine: 'gone', model: 'yue2-3b', decoder: 'map-vae' };
+		expect(validSelection(stale as unknown as Selection, d)).toEqual({
+			...d,
+			model: 'yue2-3b',
+			decoder: 'map-vae'
+		});
+	});
+
+	it('gives each unknown or corrupt field its default, alone', () => {
+		const odd = { engine: 'mock', model: 'gone', weights: 3, decoder: null };
+		expect(validSelection(odd as unknown as Selection, d)).toEqual({ ...d, engine: 'mock' });
+		const proto = { ...d, model: 'toString' };
+		expect(validSelection(proto as unknown as Selection, d)).toEqual(d);
 	});
 });

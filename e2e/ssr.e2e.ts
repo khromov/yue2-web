@@ -282,6 +282,32 @@ test.describe('hydration', () => {
 		});
 		expect(problems).toEqual([]);
 	});
+
+	test('a saved model and decoder outlive an engine this version no longer has', async ({
+		page
+	}) => {
+		const stored = () => page.evaluate(() => localStorage.getItem('yue2.settings.v1'));
+		await page.goto('/robots.txt');
+		await page.evaluate(() =>
+			localStorage.setItem(
+				'yue2.settings.v1',
+				JSON.stringify({ selection: { engine: 'gone', model: 'yue2-3b', decoder: 'map-vae' } })
+			)
+		);
+		await page.goto('/');
+		expect(await report(page)).toMatchObject({ held: true, hydrated: true, stillHeld: false });
+		const model = page.getByRole('region', { name: 'Model' });
+		await expect(model.getByRole('radio', { name: /^Faster/ })).toHaveAttribute(
+			'aria-checked',
+			'true'
+		);
+		// written back without the stale engine
+		await expect.poll(stored).not.toContain('gone');
+		const selection = (JSON.parse((await stored()) ?? '{}') as { selection?: object }).selection;
+		expect(selection).toMatchObject({ model: 'yue2-3b', decoder: 'map-vae' });
+		expect(selection).not.toHaveProperty('engine');
+		expect(problems).toEqual([]);
+	});
 });
 
 test.describe('a Swedish visitor whose app fails to start', () => {

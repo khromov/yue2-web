@@ -7,7 +7,7 @@ import { forgetMp3 } from '../mp3/downloads.svelte';
 import type { BackendDescriptor, BackendId, DecoderId, ModelFamily } from '../yue2/backend';
 import { CancelledError, EngineClient, checkWebGPU } from '../yue2/client';
 import { FRAME_RATE, SAMPLE_RATE } from '../yue2/constants';
-import { MODELS, getModelBaseOverride, setModelBaseOverride } from '../yue2/models';
+import { getModelBaseOverride, setModelBaseOverride } from '../yue2/models';
 import type { GenerateResult, PipelineEvent, Selection, Stage } from '../yue2/pipeline';
 import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '../yue2/request';
 import { randomSeed } from '../yue2/rng';
@@ -20,6 +20,7 @@ import {
 	mergeSettings,
 	settingsDiff,
 	validRequest,
+	validSelection,
 	type Mode,
 	type Settings
 } from './settings';
@@ -194,15 +195,7 @@ class App {
 		const d = defaultSettings();
 		const p = mergeSettings(d, stored);
 		if (p.mode === 'simple' || p.mode === 'pro') this.mode = p.mode;
-		const sel = p.selection;
-		if (Object.hasOwn(ENGINES, sel.engine)) {
-			this.selection = {
-				engine: sel.engine,
-				model: Object.hasOwn(MODELS, sel.model) ? sel.model : 'ftw-4.6b',
-				weights: typeof sel.weights === 'string' ? sel.weights : '',
-				decoder: sel.decoder === 'map-vae' ? 'map-vae' : 'rs-x3-v1'
-			};
-		}
+		this.selection = validSelection(p.selection, d.selection);
 		this.request = validRequest(p.request, d.request);
 		if (typeof p.keepSeeds === 'boolean') this.keepSeeds = p.keepSeeds;
 	}

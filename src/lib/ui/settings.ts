@@ -4,7 +4,8 @@
 // when something differs: src/app.html reads that alone, before the app loads, to hold the page
 // until the app has restored them (src/lib/ui/hold.ts).
 
-import { DEFAULT_ENGINE } from '../engines';
+import { DEFAULT_ENGINE, ENGINES } from '../engines';
+import { DECODERS, MODELS } from '../yue2/models';
 import type { Selection } from '../yue2/pipeline';
 import { defaultRequest, validateRequest, type GenerateRequest } from '../yue2/request';
 
@@ -79,6 +80,21 @@ export function mergeSettings<T>(defaults: T, stored: unknown): T {
 		if (Object.hasOwn(stored, key)) merged[key] = mergeSettings(defaults[key], stored[key]);
 	}
 	return merged as T;
+}
+
+/**
+ * A restored selection, field by field: an engine, model or decoder this version doesn't have
+ * keeps its default, the others stay (a model and decoder outlive a stale engine). The app's
+ * fixSelection() then fits the weights and decoder to the engine.
+ */
+export function validSelection(merged: Selection, defaults: Selection): Selection {
+	const known = (table: object, id: unknown) => typeof id === 'string' && Object.hasOwn(table, id);
+	return {
+		engine: known(ENGINES, merged.engine) ? merged.engine : defaults.engine,
+		model: known(MODELS, merged.model) ? merged.model : defaults.model,
+		weights: typeof merged.weights === 'string' ? merged.weights : defaults.weights,
+		decoder: known(DECODERS, merged.decoder) ? merged.decoder : defaults.decoder
+	};
 }
 
 /**
