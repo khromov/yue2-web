@@ -23,6 +23,13 @@ export default defineConfig({
 			name: 'base-path',
 			use: { baseURL: 'http://localhost:4174/yue2-web/' },
 			testMatch: '**/e2e/offline.e2e.ts'
+		},
+		{
+			// Firefox restores form values on a reload, and hydration keeps a restored value: the
+			// reset, the prerendered page and the languages there too
+			name: 'firefox',
+			use: { browserName: 'firefox' },
+			testMatch: ['**/e2e/reset-settings.e2e.ts', '**/e2e/ssr.e2e.ts', '**/e2e/i18n.e2e.ts']
 		}
 	]
 });

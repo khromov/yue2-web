@@ -114,23 +114,44 @@ export const TOKENIZER: HFFile = {
 	size: 2561218
 };
 
-const OVERRIDE_KEY = 'yue2.modelBase';
+/** localStorage key of a model mirror set in the Storage dialog (src/app.html reads it too). */
+export const MODEL_BASE_KEY = 'yue2.modelBase';
 let override: string | null = null;
 let overrideRead = false;
+
+/**
+ * The model mirror in effect: a link's ?models= (in `search`), else the one saved in the Storage
+ * dialog (`readSaved`). A link's only counts for a mirror on this machine: a crafted link must
+ * not send the app to someone else's weights; a saved one is the user's own. Each is read on its
+ * own, so blocked storage keeps the link's (src/app.html holds the page for either, alike).
+ */
+export function modelMirror(
+	search: string,
+	readSaved: () => string | null | undefined
+): string | null {
+	let mirror: string | null = null;
+	try {
+		const q = new URLSearchParams(search).get('models');
+		if (q && isLoopback(q)) mirror = q;
+	} catch {
+		/* not a query string */
+	}
+	if (!mirror) {
+		try {
+			mirror = readSaved() || null;
+		} catch {
+			/* storage blocked */
+		}
+	}
+	return mirror?.replace(/\/+$/, '') || null;
+}
 
 function readOverride(): string | null {
 	if (overrideRead) return override;
 	overrideRead = true;
-	try {
-		// A link's ?models= only counts for a mirror on this machine: a crafted link must not send
-		// the app to someone else's weights. A mirror set in the Storage dialog is the user's own.
-		const q = new URL(globalThis.location?.href ?? 'http://x/').searchParams.get('models');
-		const local = q && isLoopback(q) ? q : null;
-		const saved = globalThis.localStorage?.getItem(OVERRIDE_KEY) || null;
-		override = (local ?? saved)?.replace(/\/+$/, '') || null;
-	} catch {
-		override = null;
-	}
+	override = modelMirror(globalThis.location?.search ?? '', () =>
+		globalThis.localStorage?.getItem(MODEL_BASE_KEY)
+	);
 	return override;
 }
 
@@ -149,8 +170,8 @@ export function setModelBaseOverride(base: string | null) {
 	override = base ? base.replace(/\/+$/, '') : null;
 	overrideRead = true;
 	try {
-		if (override) globalThis.localStorage?.setItem(OVERRIDE_KEY, override);
-		else globalThis.localStorage?.removeItem(OVERRIDE_KEY);
+		if (override) globalThis.localStorage?.setItem(MODEL_BASE_KEY, override);
+		else globalThis.localStorage?.removeItem(MODEL_BASE_KEY);
 	} catch {
 		/* workers have no localStorage */
 	}

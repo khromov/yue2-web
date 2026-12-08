@@ -39,6 +39,9 @@ try {
 	const errors = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 	await page.goto(`${url}/?models=${encodeURIComponent(models)}`);
+	// The page is prerendered: its controls show before the app has started, and a click then
+	// does nothing. Wait for the app, as e2e/started.ts does.
+	await page.locator('html[data-ready]').waitFor({ state: 'attached' });
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await page.getByRole('radio', { name: /YuE2-3B/ }).click();
 	await page.getByRole('radio', { name: /WebGPU/ }).click();

@@ -3,6 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { FRAME_SAMPLES, readFrameHeader, scanFrames } from '../src/lib/mp3/mpeg';
+import { started } from './started';
 
 /** Samples per channel the encoder takes at a time (encode.ts): its seams are checked. */
 const CHUNK = FRAME_SAMPLES * 64;
@@ -13,6 +14,7 @@ test('Download MP3 encodes the take on demand and saves a 48 kHz stereo MP3', as
 	page.on('pageerror', (e) => errors.push(e.message));
 
 	await page.goto('/?mock');
+	await started(page);
 	// the engine picker is Pro mode's
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await expect(page.getByRole('radio', { name: 'Mock' })).toBeChecked();

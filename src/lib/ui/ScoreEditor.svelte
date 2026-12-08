@@ -178,6 +178,7 @@
 					{#each chords as c (c.chord)}
 						{#if editing === c.chord}
 							<input
+								autocomplete="off"
 								class="chord-input mono"
 								type="text"
 								bind:value={editValue}
@@ -230,6 +231,7 @@
 			</div>
 		{:else}
 			<textarea
+				autocomplete="off"
 				class="abc mono"
 				rows="14"
 				spellcheck="false"

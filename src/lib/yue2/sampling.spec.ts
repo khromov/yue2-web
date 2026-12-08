@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ABC_END, CODEC_OFFSET, MUSIC_END, PHASES } from './constants';
-import { distribution, draw, mixGuidance, type SamplingParams } from './sampling';
+import { defaultRequest, RUACH_ABC, RUACH_SEMANTIC, validateRequest } from './request';
+import { distribution, draw, mixGuidance, validateSampling, type SamplingParams } from './sampling';
 
 const base: SamplingParams = {
 	temperature: 1,
@@ -90,5 +91,31 @@ describe('mixGuidance', () => {
 		mixGuidance(a, C, U, null, 2.4, 2.4);
 		mixGuidance(b, C, U, S, 2.4, 2.4);
 		for (let i = 0; i < 3; i++) expect(a[i]).toBeCloseTo(b[i], 5);
+	});
+});
+
+describe('validateSampling', () => {
+	it('takes the presets', () => {
+		expect(validateSampling(RUACH_ABC, 'Score')).toBeNull();
+		expect(validateSampling(RUACH_SEMANTIC, 'Music token')).toBeNull();
+	});
+
+	it('wants a finite number in every field: a cleared field (null) is not 0', () => {
+		for (const key of Object.keys(RUACH_ABC) as (keyof SamplingParams)[]) {
+			for (const value of [null, undefined, NaN, Infinity, '1', true]) {
+				const s: SamplingParams = { ...RUACH_ABC, [key]: value };
+				expect([key, value, validateSampling(s, 'Score')]).toEqual([
+					key,
+					value,
+					'Score sampling is outside the protocol bounds'
+				]);
+			}
+		}
+	});
+
+	it('stops a run whose sampling field was cleared, with the message the UI translates', () => {
+		const cleared = defaultRequest();
+		(cleared.semanticSampling as unknown as Record<string, unknown>).temperature = null;
+		expect(validateRequest(cleared)).toBe('Music token sampling is outside the protocol bounds');
 	});
 });

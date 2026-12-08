@@ -144,7 +144,12 @@
 				<Rich parts={rich('storage.mirrorHint', { layout: '<repo>/<path>' })} />
 			</p>
 			<div class="mirror">
-				<input type="url" placeholder="http://localhost:8090" bind:value={base} />
+				<input
+					autocomplete="off"
+					type="url"
+					placeholder="http://localhost:8090"
+					bind:value={base}
+				/>
 				<button type="button" class="small" onclick={() => app.setModelBase(base.trim() || null)}>
 					{t('storage.use')}
 				</button>

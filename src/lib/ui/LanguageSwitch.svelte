@@ -22,6 +22,7 @@
 	<span class="name" aria-hidden="true">{LOCALE_NAMES[locale()]}</span>
 	<span class="short" aria-hidden="true">{LOCALE_SHORT[locale()]}</span>
 	<select
+		autocomplete="off"
 		aria-label={label}
 		value={localeChoice()}
 		onchange={(e) => {

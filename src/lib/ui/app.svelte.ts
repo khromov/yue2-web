@@ -7,16 +7,27 @@ import { forgetMp3 } from '../mp3/downloads.svelte';
 import type { BackendDescriptor, BackendId, DecoderId, ModelFamily } from '../yue2/backend';
 import { CancelledError, EngineClient, checkWebGPU } from '../yue2/client';
 import { FRAME_RATE, SAMPLE_RATE } from '../yue2/constants';
-import { MODELS, getModelBaseOverride, setModelBaseOverride } from '../yue2/models';
+import { getModelBaseOverride, setModelBaseOverride } from '../yue2/models';
 import type { GenerateResult, PipelineEvent, Selection, Stage } from '../yue2/pipeline';
 import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '../yue2/request';
 import { randomSeed } from '../yue2/rng';
 import { encodeWav, normalizeAudio, softStart } from '../yue2/wav';
 import { forgetPeaks } from './peaks';
+import {
+	SETTINGS_KEY,
+	defaultSelection,
+	defaultSettings,
+	mergeSettings,
+	settingsDiff,
+	validRequest,
+	validSelection,
+	type Mode,
+	type Settings
+} from './settings';
 import { deleteTake, loadTakes, saveTake, type Take } from './takes-db';
 import { loadVocabulary, type Vocabulary } from './vocabulary';
 
-export type Mode = 'simple' | 'pro';
+export type { Mode };
 export type StageStatus = 'pending' | 'active' | 'done';
 
 export interface StageState {
@@ -80,19 +91,6 @@ const STAGE_UNITS: Record<Stage, StageState['unit']> = {
 	decode: 'frames'
 };
 
-const SETTINGS_KEY = 'yue2.settings.v1';
-
-interface Persisted {
-	mode: Mode;
-	selection: Selection;
-	request: GenerateRequest;
-	keepSeeds: boolean;
-}
-
-export function defaultSelection(): Selection {
-	return { engine: DEFAULT_ENGINE, model: 'ftw-4.6b', weights: 'Q6_K', decoder: 'rs-x3-v1' };
-}
-
 export function defaultWeights(engine: BackendId, model: ModelFamily): string | null {
 	const opts = ENGINES[engine].models[model];
 	if (!opts?.length) return null;
@@ -143,23 +141,41 @@ class App {
 
 	private client: EngineClient | null = null;
 	private initialized = false;
+	/**
+	 * With ?mock, the selection as saved: the stand-in engine is this visit's only, and is never
+	 * saved over it (nor are selection changes made during the visit).
+	 */
+	private savedSelection: Selection | null = null;
 
+	/**
+	 * Start the app in the browser, once the page is mounted. The saved settings are restored at
+	 * once, before the first await: the layout shows a held page as soon as they are in
+	 * (src/lib/ui/hold.ts). Then the GPU check and the takes.
+	 */
 	async init() {
 		if (this.initialized) return;
 		this.initialized = true;
 		this.showMock = new URLSearchParams(location.search).has('mock');
+		let raw: string | null = null;
 		try {
-			const raw = localStorage.getItem(SETTINGS_KEY);
-			if (raw) this.restore(JSON.parse(raw) as Partial<Persisted>);
+			raw = localStorage.getItem(SETTINGS_KEY);
+			if (raw) this.restore(JSON.parse(raw));
 		} catch {
 			/* corrupt settings: keep the defaults */
 		}
-		if (this.showMock) this.selection.engine = 'mock';
+		if (this.showMock) {
+			this.savedSelection = $state.snapshot(this.selection);
+			this.selection.engine = 'mock';
+		}
 		try {
 			this.fixSelection();
 		} catch {
 			this.selection = defaultSelection();
 		}
+		// Written back only when not stored as it should be: a whole copy saved before diffs,
+		// fields this version no longer has or values it doesn't take (no key at all when the
+		// defaults are back). An override of the URL alone (?mock) writes nothing.
+		if (this.storedSettings() !== raw) this.persist();
 		this.modelBase = getModelBaseOverride();
 		void loadVocabulary()
 			.then((v) => (this.vocab = v))
@@ -171,44 +187,44 @@ class App {
 		this.takes = await loadTakes();
 	}
 
-	/** Settings saved by an earlier visit, checked field by field (they may be stale or corrupt). */
-	private restore(p: Partial<Persisted>) {
+	/**
+	 * Settings saved by an earlier visit, over the current defaults and checked field by field
+	 * (they may be stale or corrupt): a field that isn't valid keeps its default.
+	 */
+	private restore(stored: unknown) {
+		const d = defaultSettings();
+		const p = mergeSettings(d, stored);
 		if (p.mode === 'simple' || p.mode === 'pro') this.mode = p.mode;
-		const sel = p.selection;
-		if (sel && typeof sel === 'object' && Object.hasOwn(ENGINES, sel.engine)) {
-			this.selection = {
-				engine: sel.engine,
-				model: Object.hasOwn(MODELS, sel.model) ? sel.model : 'ftw-4.6b',
-				weights: typeof sel.weights === 'string' ? sel.weights : '',
-				decoder: sel.decoder === 'map-vae' ? 'map-vae' : 'rs-x3-v1'
-			};
-		}
-		if (p.request && typeof p.request === 'object') {
-			const d = defaultRequest();
-			const merged: GenerateRequest = { ...d, ...p.request, semanticTokens: undefined };
-			for (const k of ['abcSampling', 'semanticSampling'] as const) {
-				const v = merged[k] as unknown;
-				merged[k] = { ...d[k], ...(v && typeof v === 'object' ? v : {}) };
-			}
-			if (validateRequest({ ...merged, style: merged.style || 'x' }) === null)
-				this.request = merged;
-		}
+		this.selection = validSelection(p.selection, d.selection);
+		this.request = validRequest(p.request, d.request);
 		if (typeof p.keepSeeds === 'boolean') this.keepSeeds = p.keepSeeds;
 	}
 
 	/** Set by resetSettings: no save may write the old settings back before the reload. */
 	private resetting = false;
 
-	persist() {
-		if (this.resetting) return;
-		const p: Persisted = {
+	/**
+	 * The settings as they are stored: only what differs from the defaults (src/lib/ui/settings.ts),
+	 * as JSON; null when nothing does (no key: a page as prerendered, which src/app.html shows at
+	 * once). With ?mock, the selection as saved.
+	 */
+	private storedSettings(): string | null {
+		const settings: Settings = {
 			mode: this.mode,
-			selection: $state.snapshot(this.selection),
-			request: { ...$state.snapshot(this.request), semanticTokens: undefined },
+			selection: this.savedSelection ?? $state.snapshot(this.selection),
+			request: $state.snapshot(this.request),
 			keepSeeds: this.keepSeeds
 		};
+		const diff = settingsDiff(settings, defaultSettings());
+		return diff === undefined ? null : JSON.stringify(diff);
+	}
+
+	persist() {
+		if (this.resetting) return;
+		const stored = this.storedSettings();
 		try {
-			localStorage.setItem(SETTINGS_KEY, JSON.stringify(p));
+			if (stored === null) localStorage.removeItem(SETTINGS_KEY);
+			else localStorage.setItem(SETTINGS_KEY, stored);
 		} catch {
 			/* private mode */
 		}

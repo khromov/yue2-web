@@ -1,5 +1,6 @@
 // The whole UI flow against the mock engine (no GPU, no model download beyond the tokenizer).
 import { expect, test } from '@playwright/test';
+import { started } from './started';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -9,6 +10,7 @@ test('simple mode makes a song, pro mode edits the chords and makes another', as
 	page.on('pageerror', (e) => errors.push(e.message));
 
 	await page.goto('/?mock');
+	await started(page);
 	// The engine picker is Pro mode's: ?mock picks the stand-in engine there
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await expect(page.getByRole('radio', { name: 'Mock' })).toBeChecked();
@@ -74,4 +76,19 @@ test('simple mode makes a song, pro mode edits the chords and makes another', as
 	await page.reload();
 	await expect(page.locator('article.take')).toHaveCount(3);
 	expect(errors).toEqual([]);
+});
+
+test('a cleared sampling field stops the run with a message, before anything runs', async ({
+	page
+}) => {
+	await page.goto('/?mock');
+	await started(page);
+	await page.getByRole('radio', { name: 'Pro' }).click();
+	await page.locator('summary', { hasText: 'Sampling' }).click();
+	// an emptied number field binds null, which the bounds once took for 0
+	await page.getByLabel('Music tokens Temperature').fill('');
+	await page.getByRole('button', { name: 'Make the song' }).click();
+	await expect(page.getByRole('heading', { name: 'Something went wrong' })).toBeVisible();
+	await expect(page.getByText('Music token sampling is outside the protocol bounds')).toBeVisible();
+	await expect(page.locator('article.take')).toHaveCount(0);
 });

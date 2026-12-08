@@ -13,6 +13,8 @@ export default defineConfig({
 				runes: ({ filename }) =>
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
+			// GitHub Pages serves 404.html for any URL without a file: SvelteKit renders a fallback
+			// without SSR (an empty shell), and the client router shows that URL's page or the 404
 			adapter: adapter({ fallback: '404.html' }),
 			paths: { base }
 		})
