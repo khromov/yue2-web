@@ -5,9 +5,9 @@
 
 export const en = {
 	// <head>
-	'meta.title': 'YuE2 in the browser · lyrics to song on WebGPU',
+	'meta.title': 'YuE2 · a free Suno alternative that runs on your own computer',
 	'meta.description':
-		'Make full songs with vocals from a style line and lyrics, entirely in your browser on WebGPU: YuE2-RS-FTW-4.6B and YuE2-3B.',
+		'Make full songs with vocals from your lyrics and a style, for free, on your own computer. No account and nothing uploaded: the YuE2 model runs right in your browser.',
 
 	// top bar
 	'top.mode': 'Mode',
@@ -20,7 +20,7 @@ export const en = {
 	'hero.line1': 'Lyrics in.',
 	'hero.line2': 'A whole song out.',
 	'hero.lede':
-		'Full songs with vocals from a style line and your words, made by YuE2 on your own GPU. The weights download once; nothing you write leaves this machine.',
+		'A free alternative to Suno that runs on your own computer. Write lyrics and a style, and get a full song with vocals. The model downloads once; nothing you write leaves your computer.',
 
 	// notices
 	'notice.noGpu': 'This browser can’t run the model.',
@@ -50,9 +50,9 @@ export const en = {
 	'how.sound':
 		'The sound tower paints the sound from them, and the decoder renders it as 48 kHz stereo.',
 	'how.note':
-		'Everything runs in this tab on WebGPU. The weights (3–5 GB) download from Hugging Face on first use and stay cached. A GPU with 8 GB or more and a recent Chrome, Edge or Safari work best.',
+		'Everything runs on your computer, and nothing is uploaded. The model (3–5 GB) downloads the first time and stays saved. A GPU with 8 GB or more and a recent Chrome, Edge or Safari work best.',
 	footer:
-		'Models: <ftw/> by Ruach Studio (CC BY-NC-SA 4.0) and <map/> by m-a-p (CC BY-NC 4.0); decoders by m-a-p and Ruach Studio (CC BY-NC 4.0). Non-commercial use only. Pipeline ported from <cpp/> (MIT). Weights are fetched from Hugging Face and never leave your machine; nothing you write is sent anywhere.',
+		'Models: <ftw/> by Ruach Studio (CC BY-NC-SA 4.0) and <map/> by m-a-p (CC BY-NC 4.0); decoders by m-a-p and Ruach Studio (CC BY-NC 4.0). Non-commercial use only. Pipeline ported from <cpp/> (MIT). The models download from Hugging Face; nothing you write is sent anywhere.',
 	// the MP3 export's encoder: <lame>, <lgpl> and <source> link its notice, license and source
 	'footer.mp3': 'MP3 export uses <lame>LAME</lame> (<lgpl>LGPL</lgpl>, <source>source</source>).',
 
