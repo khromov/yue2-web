@@ -298,13 +298,7 @@
 		padding: 18px;
 		border-radius: var(--radius);
 		border: 1px solid var(--line);
-		background:
-			radial-gradient(
-				420px 180px at 0% 0%,
-				color-mix(in srgb, var(--c1) 16%, transparent),
-				transparent 70%
-			),
-			linear-gradient(180deg, #15151a, var(--panel));
+		background: linear-gradient(180deg, #15151a, var(--panel));
 		box-shadow:
 			inset 0 1px 0 rgba(255, 255, 255, 0.045),
 			var(--shadow-lift);
@@ -333,9 +327,7 @@
 				transparent 62%
 			),
 			conic-gradient(from var(--a), var(--c3), var(--c2), var(--c1), var(--c3));
-		box-shadow:
-			inset 0 0 0 1px rgba(255, 255, 255, 0.14),
-			0 14px 30px -14px color-mix(in srgb, var(--c2) 70%, transparent);
+		box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
 	}
 	.art::before {
 		/* film grain */
@@ -449,9 +441,6 @@
 		color: var(--signal);
 		border-color: var(--signal-line);
 		background: var(--signal-soft);
-		box-shadow:
-			inset 0 1px 0 rgba(255, 255, 255, 0.06),
-			0 0 18px -6px rgba(214, 255, 60, 0.6);
 	}
 	.mp3.unsaved:hover {
 		border-color: var(--signal);
@@ -465,7 +454,6 @@
 		height: 2px;
 		width: calc(var(--progress) * 100%);
 		background: var(--signal);
-		box-shadow: 0 0 8px rgba(214, 255, 60, 0.6);
 		transition: width 0.2s linear;
 	}
 	.mp3 .led {

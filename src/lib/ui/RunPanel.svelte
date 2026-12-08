@@ -220,9 +220,7 @@
 		padding: 22px;
 		border-radius: var(--radius);
 		border: 1px solid var(--line);
-		background:
-			radial-gradient(120% 80% at 100% 0%, rgba(214, 255, 60, 0.08), transparent 55%),
-			linear-gradient(180deg, #141418, #0f0f12);
+		background: linear-gradient(180deg, #141418, #0f0f12);
 		box-shadow:
 			inset 0 1px 0 rgba(255, 255, 255, 0.05),
 			var(--shadow-lift);
@@ -231,10 +229,6 @@
 	}
 	.runpanel.live {
 		border-color: var(--signal-line);
-		box-shadow:
-			inset 0 1px 0 rgba(255, 255, 255, 0.05),
-			0 0 0 1px rgba(214, 255, 60, 0.08),
-			0 30px 80px -30px rgba(214, 255, 60, 0.25);
 	}
 	.runpanel.error {
 		border-color: rgba(255, 111, 111, 0.35);
@@ -289,16 +283,13 @@
 		font-size: clamp(2.2rem, 4.4vw, 3rem);
 		line-height: 1;
 		color: var(--signal);
-		text-shadow: 0 0 18px rgba(214, 255, 60, 0.45);
 	}
 	.done .clock .lcd,
 	.stopped .clock .lcd {
 		color: var(--text);
-		text-shadow: none;
 	}
 	.error .clock .lcd {
 		color: var(--err);
-		text-shadow: none;
 	}
 	.viz {
 		height: 64px;

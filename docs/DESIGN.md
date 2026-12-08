@@ -9,9 +9,10 @@ so the interface should feel like an instrument doing real work, not a form wait
 
 **Colour.** Near-black surfaces (`#09090b` → `#222228`) with hairline borders and a faint inner
 highlight, like anodised faceplates. One signal colour, lime `#d6ff3c` (17:1 on the background),
-used sparingly so it always means "live" or "go". Colour beyond that comes from the takes
-themselves: each one gets generative cover art. Status colours (amber, coral) are reserved for
-warnings and errors. Every text colour is at least 4.5:1 on every surface
+used sparingly and flat (no glow, no gradient) so it always means "live" or "go". No second
+accent: the page background is plain `--bg`, without colour washes. Colour beyond that comes from
+the takes themselves: each one gets generative cover art. Status colours (amber, coral) are
+reserved for warnings and errors. Every text colour is at least 4.5:1 on every surface
 (`--faint #8a8994` is the darkest, 5.0:1 on `--panel-2`).
 Inspired by the lime GENERATE key and black stage of
 [Higgsfield Audio](https://mobbin.com/screens/87ab0bf5-731d-474b-8084-c7943c407b8e?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
@@ -90,7 +91,7 @@ gradient-orb covers of
 [ElevenLabs](https://mobbin.com/sites/sections/cd4ee36b-fbef-4a93-a2f9-e860f77039bb?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
 and the duration-on-artwork thumbnails of
 [Suno](https://mobbin.com/screens/2a5abfaf-8e98-4110-8796-b034b13f1983?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).
-Each card also takes a faint glow of its own cover colour.
+The colour stays on the cover: the card itself is the same dark panel as the rest.
 
 **Languages.** The interface speaks English, Swedish and Ukrainian (`src/lib/i18n/`). The
 language switch is a pill in the top bar next to the mode toggle, a globe and the language's own

@@ -150,8 +150,7 @@
 	.card.selected,
 	.card.selected:hover:not(:disabled) {
 		border-color: var(--signal-line);
-		background:
-			radial-gradient(120% 90% at 100% 0%, rgba(214, 255, 60, 0.1), transparent 60%), #121216;
+		background: #121216;
 		box-shadow:
 			inset 0 1px 0 rgba(255, 255, 255, 0.04),
 			0 0 0 1px rgba(214, 255, 60, 0.12);

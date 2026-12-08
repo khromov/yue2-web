@@ -325,7 +325,6 @@
 		font-size: 1.9rem;
 		line-height: 1;
 		color: var(--signal);
-		text-shadow: 0 0 16px rgba(214, 255, 60, 0.35);
 	}
 	.ticks {
 		display: flex;

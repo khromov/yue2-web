@@ -348,10 +348,8 @@
 		left: 4px;
 		width: calc(50% - 4px);
 		border-radius: 999px;
-		background: linear-gradient(180deg, #e4ff6e, var(--signal) 50%, var(--signal-2));
-		box-shadow:
-			inset 0 1px 0 rgba(255, 255, 255, 0.5),
-			0 4px 14px -4px rgba(214, 255, 60, 0.6);
+		background: var(--signal);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
 		transition: transform 0.35s var(--ease-out);
 	}
 	.thumb.right {
@@ -425,7 +423,6 @@
 	.l2 {
 		color: var(--signal);
 		animation-delay: 0.08s;
-		text-shadow: 0 0 60px rgba(214, 255, 60, 0.25);
 	}
 	@keyframes rise {
 		from {
@@ -573,9 +570,6 @@
 	.empty {
 		display: grid;
 		gap: 18px;
-		background:
-			radial-gradient(90% 70% at 100% 0%, rgba(120, 90, 255, 0.1), transparent 60%),
-			linear-gradient(180deg, #15151a, var(--panel));
 	}
 	@media (min-width: 1024px) {
 		.empty {
