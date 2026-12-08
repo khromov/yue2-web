@@ -18,6 +18,10 @@
 		app.request.steps * (SOLVERS.find((s) => s.id === app.request.solver)?.evalsPerStep ?? 1)
 	);
 	const sameLyrics = $derived(app.request.cfgLyrics === null);
+
+	function resetAll() {
+		if (confirm(t('pro.resetConfirm'))) app.resetSettings();
+	}
 	const solver = $derived(SOLVERS.find((s) => s.id === app.request.solver));
 
 	const stages = [
@@ -285,6 +289,16 @@
 			</label>
 		</div>
 		<p class="hint">{t('pro.fastHint')}</p>
+	</div>
+
+	<div class="group">
+		<h3>{t('pro.reset')}</h3>
+		<div class="row">
+			<button type="button" class="small danger" disabled={app.busy} onclick={resetAll}>
+				{t('pro.resetButton')}
+			</button>
+		</div>
+		<p class="hint">{t('pro.resetHint')}</p>
 	</div>
 </section>
 

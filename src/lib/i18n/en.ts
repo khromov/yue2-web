@@ -227,6 +227,12 @@ export const en = {
 	'pro.fastKernels': 'Faster GPU kernels (WebGPU · GGUF engine)',
 	'pro.fastHint':
 		'Fast mode rounds some float math differently, within yue2.cpp’s own test tolerances. The same seeds then make a different take than yue2.cpp or Ruach Studio would. Turn it off for an exact match.',
+	'pro.reset': 'Reset',
+	'pro.resetButton': 'Reset all settings',
+	'pro.resetHint':
+		'Puts every setting back to its default, the language and the model choice included. Your takes and downloaded models stay.',
+	'pro.resetConfirm':
+		'Reset all settings to their defaults? Your takes and downloaded models stay.',
 
 	// Rig. Simple mode names the models by what the choice means and says what their licences
 	// mean; Pro mode shows their names, sizes, layers and licences, the engine and the files.

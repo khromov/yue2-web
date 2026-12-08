@@ -196,7 +196,11 @@ class App {
 		if (typeof p.keepSeeds === 'boolean') this.keepSeeds = p.keepSeeds;
 	}
 
+	/** Set by resetSettings: no save may write the old settings back before the reload. */
+	private resetting = false;
+
 	persist() {
+		if (this.resetting) return;
 		const p: Persisted = {
 			mode: this.mode,
 			selection: $state.snapshot(this.selection),
@@ -208,6 +212,22 @@ class App {
 		} catch {
 			/* private mode */
 		}
+	}
+
+	/**
+	 * Forget every setting of this page in this browser (each `yue2.` key in localStorage: the form,
+	 * the mode, the model choice, the language and the model mirror) and reload with the defaults.
+	 * Takes (IndexedDB) and downloaded models (OPFS) are not settings and stay.
+	 */
+	resetSettings() {
+		this.resetting = true;
+		try {
+			for (const k of Object.keys(localStorage))
+				if (k.startsWith('yue2.')) localStorage.removeItem(k);
+		} catch {
+			/* private mode: nothing was stored */
+		}
+		location.reload();
 	}
 
 	/** Keep weights/decoder valid for the chosen engine and model. */
