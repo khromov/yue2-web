@@ -90,7 +90,7 @@ interface Persisted {
 }
 
 export function defaultSelection(): Selection {
-	return { engine: DEFAULT_ENGINE, model: 'ftw-4.6b', weights: 'Q6_K', decoder: 'map-vae' };
+	return { engine: DEFAULT_ENGINE, model: 'ftw-4.6b', weights: 'Q6_K', decoder: 'rs-x3-v1' };
 }
 
 export function defaultWeights(engine: BackendId, model: ModelFamily): string | null {
@@ -180,7 +180,7 @@ class App {
 				engine: sel.engine,
 				model: Object.hasOwn(MODELS, sel.model) ? sel.model : 'ftw-4.6b',
 				weights: typeof sel.weights === 'string' ? sel.weights : '',
-				decoder: sel.decoder === 'rs-x3-v1' ? 'rs-x3-v1' : 'map-vae'
+				decoder: sel.decoder === 'map-vae' ? 'map-vae' : 'rs-x3-v1'
 			};
 		}
 		if (p.request && typeof p.request === 'object') {

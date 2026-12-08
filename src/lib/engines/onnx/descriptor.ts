@@ -53,8 +53,8 @@ function weightOptions(model: ModelFamily): WeightOption[] {
 }
 
 const DECODER_INFO = {
-	'map-vae': { label: 'YuE2-Vae (m-a-p)', default: true, note: undefined },
-	'rs-x3-v1': { label: 'VAE RS x3 v1', default: false, note: 'Ruach Studio default' }
+	'map-vae': { label: 'YuE2-Vae (m-a-p)', default: false, note: undefined },
+	'rs-x3-v1': { label: 'VAE RS x3 v1', default: true, note: 'Ruach Studio default' }
 } as const;
 
 function decoderOptions(): DecoderOption[] {

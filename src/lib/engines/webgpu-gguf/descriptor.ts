@@ -46,14 +46,14 @@ export const descriptor: BackendDescriptor = {
 			id: 'map-vae',
 			label: 'YuE2-Vae (m-a-p)',
 			bytes: GGUF_DECODERS['map-vae'].size,
-			note: 'float32, ~0.25 GB of weights + ~0.55 GB of tile buffers',
-			default: true
+			note: 'float32, ~0.25 GB of weights + ~0.55 GB of tile buffers'
 		},
 		{
 			id: 'rs-x3-v1',
 			label: 'VAE RS x3 v1',
 			bytes: GGUF_DECODERS['rs-x3-v1'].size,
-			note: 'Ruach Studio default; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers'
+			note: 'Ruach Studio default; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers',
+			default: true
 		}
 	],
 	create: async () => {
