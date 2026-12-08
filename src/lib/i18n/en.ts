@@ -31,8 +31,7 @@ export const en = {
 	'dock.working': 'Working…',
 	'dock.makeFromScore': 'Make the song from this score',
 	'dock.make': 'Make the song',
-	'dock.simplePreset':
-		'Ruach Studio’s preset: dual guidance {cfg} / {lyrics}, {steps}, new seeds every time.',
+	'dock.newTakes': 'Every take comes out different.',
 	'dock.seedsKept': 'Seeds kept from the form.',
 	'dock.seedsNew': 'New seeds every run.',
 	'dock.time': 'A minute of music takes several minutes on a laptop GPU.',

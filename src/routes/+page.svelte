@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { asset } from '$app/paths';
-	import { external, fixed, rich, t } from '../lib/i18n/i18n.svelte';
+	import { external, rich, t } from '../lib/i18n/i18n.svelte';
 	import Rich from '../lib/i18n/Rich.svelte';
 	import { app } from '../lib/ui/app.svelte';
 	import Bars from '../lib/ui/Bars.svelte';
@@ -14,7 +14,6 @@
 	import ScoreEditor from '../lib/ui/ScoreEditor.svelte';
 	import StorageDialog from '../lib/ui/StorageDialog.svelte';
 	import TakeCard from '../lib/ui/TakeCard.svelte';
-	import { PRESETS } from '../lib/yue2/request';
 	import { FRAME_RATE } from '../lib/yue2/constants';
 
 	let storageOpen = $state(false);
@@ -37,7 +36,6 @@
 		app.mode === 'pro' && app.request.cot !== 'off' && !!app.request.abc.trim()
 	);
 	const pro = $derived(app.mode === 'pro');
-	const preset = PRESETS[0].values;
 </script>
 
 {#snippet url()}<span class="mono">{app.modelBase}</span>{/snippet}
@@ -161,12 +159,9 @@
 					</span>
 				</button>
 				<p class="caption">
+					<!-- simple mode runs Ruach Studio's preset with new seeds: Pro mode shows its values -->
 					{#if app.mode === 'simple'}
-						{t('dock.simplePreset', {
-							cfg: fixed(preset.cfgScale, 1),
-							lyrics: fixed(preset.cfgLyrics ?? preset.cfgScale, 1),
-							steps: t('take.steps', { count: preset.steps })
-						})}
+						{t('dock.newTakes')}
 					{:else}
 						{t(app.keepSeeds ? 'dock.seedsKept' : 'dock.seedsNew')}
 					{/if}

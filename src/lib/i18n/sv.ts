@@ -29,8 +29,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'dock.working': 'Arbetar…',
 	'dock.makeFromScore': 'Skapa låten från noterna',
 	'dock.make': 'Skapa låten',
-	'dock.simplePreset':
-		'Ruach Studios förinställning: dubbel styrning {cfg} / {lyrics}, {steps}, nya seeds varje gång.',
+	'dock.newTakes': 'Varje tagning blir unik.',
 	'dock.seedsKept': 'Seeds från formuläret behålls.',
 	'dock.seedsNew': 'Nya seeds vid varje körning.',
 	'dock.time': 'En minut musik tar flera minuter med grafikkortet i en bärbar dator.',

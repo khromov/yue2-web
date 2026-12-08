@@ -30,8 +30,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'dock.working': 'Працюємо…',
 	'dock.makeFromScore': 'Створити пісню за цією партитурою',
 	'dock.make': 'Створити пісню',
-	'dock.simplePreset':
-		'Пресет Ruach Studio: подвійне наведення {cfg} / {lyrics}, {steps}, щоразу нові сіди.',
+	'dock.newTakes': 'Кожен дубль виходить іншим.',
 	'dock.seedsKept': 'Сіди беруться з форми.',
 	'dock.seedsNew': 'Щоразу нові сіди.',
 	'dock.time': 'Хвилина музики займає кілька хвилин на відеокарті ноутбука.',
