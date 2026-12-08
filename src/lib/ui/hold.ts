@@ -13,11 +13,15 @@ export const HOLD_ATTRIBUTE = 'data-hold';
 /** Set once the app has started: hydrated, in the visitor's language, with their settings. */
 export const READY_ATTRIBUTE = 'data-ready';
 
-/** The app has started: show the page as it is now. */
-export function release() {
+/**
+ * The app has started: show the page as it is now, in `lang`, the language it shows (a fallback
+ * of app.html may have set English after the app had switched).
+ */
+export function release(lang: string) {
 	const root = document.documentElement;
 	// app.html's fallbacks are no longer needed
 	window.__yue2Hold?.();
+	root.lang = lang;
 	if (root.hasAttribute(HOLD_ATTRIBUTE)) {
 		// Transitions are off while held: settle the styles of what the app just changed (the mode
 		// switch's thumb, say) before they are on again, so the page appears as it is instead of

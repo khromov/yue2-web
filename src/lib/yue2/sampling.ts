@@ -25,8 +25,20 @@ export interface Candidates {
 	length: number;
 }
 
+/** A finite number. A cleared number field binds null, which a comparison takes for 0. */
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
 export function validateSampling(s: SamplingParams, stage: string): string | null {
 	const ok =
+		[
+			s.temperature,
+			s.topP,
+			s.topK,
+			s.repetitionPenalty,
+			s.penaltyWindow,
+			s.minTokens,
+			s.maxTokens
+		].every(isFiniteNumber) &&
 		s.temperature >= 0 &&
 		s.temperature <= 5 &&
 		s.topP > 0 &&

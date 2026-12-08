@@ -7,7 +7,7 @@ import { forgetMp3 } from '../mp3/downloads.svelte';
 import type { BackendDescriptor, BackendId, DecoderId, ModelFamily } from '../yue2/backend';
 import { CancelledError, EngineClient, checkWebGPU } from '../yue2/client';
 import { FRAME_RATE, SAMPLE_RATE } from '../yue2/constants';
-import { MODELS, getModelBaseOverride, setModelBaseOverride } from '../yue2/models';
+import { getModelBaseOverride, setModelBaseOverride } from '../yue2/models';
 import type { GenerateResult, PipelineEvent, Selection, Stage } from '../yue2/pipeline';
 import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '../yue2/request';
 import { randomSeed } from '../yue2/rng';
@@ -20,6 +20,7 @@ import {
 	mergeSettings,
 	settingsDiff,
 	validRequest,
+	validSelection,
 	type Mode,
 	type Settings
 } from './settings';
@@ -140,6 +141,11 @@ class App {
 
 	private client: EngineClient | null = null;
 	private initialized = false;
+	/**
+	 * With ?mock, the selection as saved: the stand-in engine is this visit's only, and is never
+	 * saved over it (nor are selection changes made during the visit).
+	 */
+	private savedSelection: Selection | null = null;
 
 	/**
 	 * Start the app in the browser, once the page is mounted. The saved settings are restored at
@@ -150,21 +156,26 @@ class App {
 		if (this.initialized) return;
 		this.initialized = true;
 		this.showMock = new URLSearchParams(location.search).has('mock');
+		let raw: string | null = null;
 		try {
-			const raw = localStorage.getItem(SETTINGS_KEY);
+			raw = localStorage.getItem(SETTINGS_KEY);
 			if (raw) this.restore(JSON.parse(raw));
 		} catch {
 			/* corrupt settings: keep the defaults */
 		}
-		if (this.showMock) this.selection.engine = 'mock';
+		if (this.showMock) {
+			this.savedSelection = $state.snapshot(this.selection);
+			this.selection.engine = 'mock';
+		}
 		try {
 			this.fixSelection();
 		} catch {
 			this.selection = defaultSelection();
 		}
-		// Stored as a diff from now on: a whole copy saved before diffs, fields this version no
-		// longer has or values it doesn't take go (no key at all when the defaults are back)
-		this.persist();
+		// Written back only when not stored as it should be: a whole copy saved before diffs,
+		// fields this version no longer has or values it doesn't take (no key at all when the
+		// defaults are back). An override of the URL alone (?mock) writes nothing.
+		if (this.storedSettings() !== raw) this.persist();
 		this.modelBase = getModelBaseOverride();
 		void loadVocabulary()
 			.then((v) => (this.vocab = v))
@@ -184,15 +195,7 @@ class App {
 		const d = defaultSettings();
 		const p = mergeSettings(d, stored);
 		if (p.mode === 'simple' || p.mode === 'pro') this.mode = p.mode;
-		const sel = p.selection;
-		if (Object.hasOwn(ENGINES, sel.engine)) {
-			this.selection = {
-				engine: sel.engine,
-				model: Object.hasOwn(MODELS, sel.model) ? sel.model : 'ftw-4.6b',
-				weights: typeof sel.weights === 'string' ? sel.weights : '',
-				decoder: sel.decoder === 'map-vae' ? 'map-vae' : 'rs-x3-v1'
-			};
-		}
+		this.selection = validSelection(p.selection, d.selection);
 		this.request = validRequest(p.request, d.request);
 		if (typeof p.keepSeeds === 'boolean') this.keepSeeds = p.keepSeeds;
 	}
@@ -200,20 +203,28 @@ class App {
 	/** Set by resetSettings: no save may write the old settings back before the reload. */
 	private resetting = false;
 
-	persist() {
-		if (this.resetting) return;
+	/**
+	 * The settings as they are stored: only what differs from the defaults (src/lib/ui/settings.ts),
+	 * as JSON; null when nothing does (no key: a page as prerendered, which src/app.html shows at
+	 * once). With ?mock, the selection as saved.
+	 */
+	private storedSettings(): string | null {
 		const settings: Settings = {
 			mode: this.mode,
-			selection: $state.snapshot(this.selection),
+			selection: this.savedSelection ?? $state.snapshot(this.selection),
 			request: $state.snapshot(this.request),
 			keepSeeds: this.keepSeeds
 		};
-		// Only what differs from the defaults (src/lib/ui/settings.ts): no key means a page as
-		// prerendered, which src/app.html shows at once
 		const diff = settingsDiff(settings, defaultSettings());
+		return diff === undefined ? null : JSON.stringify(diff);
+	}
+
+	persist() {
+		if (this.resetting) return;
+		const stored = this.storedSettings();
 		try {
-			if (diff === undefined) localStorage.removeItem(SETTINGS_KEY);
-			else localStorage.setItem(SETTINGS_KEY, JSON.stringify(diff));
+			if (stored === null) localStorage.removeItem(SETTINGS_KEY);
+			else localStorage.setItem(SETTINGS_KEY, stored);
 		} catch {
 			/* private mode */
 		}

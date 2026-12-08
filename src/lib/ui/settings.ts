@@ -4,7 +4,8 @@
 // when something differs: src/app.html reads that alone, before the app loads, to hold the page
 // until the app has restored them (src/lib/ui/hold.ts).
 
-import { DEFAULT_ENGINE } from '../engines';
+import { DEFAULT_ENGINE, ENGINES } from '../engines';
+import { DECODERS, MODELS } from '../yue2/models';
 import type { Selection } from '../yue2/pipeline';
 import { defaultRequest, validateRequest, type GenerateRequest } from '../yue2/request';
 
@@ -82,21 +83,56 @@ export function mergeSettings<T>(defaults: T, stored: unknown): T {
 }
 
 /**
- * A restored request, field by field: a field that is not valid (with the defaults around it)
- * keeps its default, the rest stay; the defaults if the fields together still aren't valid. A
- * blank style and lyrics are fine here: the form may be left empty.
+ * A restored selection, field by field: an engine, model or decoder this version doesn't have
+ * keeps its default, the others stay (a model and decoder outlive a stale engine). The app's
+ * fixSelection() then fits the weights and decoder to the engine.
+ */
+export function validSelection(merged: Selection, defaults: Selection): Selection {
+	const known = (table: object, id: unknown) => typeof id === 'string' && Object.hasOwn(table, id);
+	return {
+		engine: known(ENGINES, merged.engine) ? merged.engine : defaults.engine,
+		model: known(MODELS, merged.model) ? merged.model : defaults.model,
+		weights: typeof merged.weights === 'string' ? merged.weights : defaults.weights,
+		decoder: known(DECODERS, merged.decoder) ? merged.decoder : defaults.decoder
+	};
+}
+
+/**
+ * A restored request, as valid as it can stay. Valid as a whole: as it is. Otherwise field by
+ * field, each checked alone over the defaults: one that isn't valid keeps its default, the rest
+ * stay, and the sampling parameters go field by field too (a cleared top-p, stored as null,
+ * keeps its default and leaves its siblings). Fields valid alone but not together (more minimum
+ * than maximum tokens): the first whose default makes the request valid; failing that, the
+ * defaults. A blank style and lyrics are fine here: the form may be left empty.
  */
 export function validRequest(merged: GenerateRequest, defaults: GenerateRequest): GenerateRequest {
-	const valid = (r: GenerateRequest) =>
+	const valid = (r: Record<string, unknown>) =>
 		validateRequest({
 			...r,
 			style: typeof r.style === 'string' && !r.style.trim() ? 'x' : r.style
-		}) === null;
-	const request: Record<string, unknown> = { ...merged };
-	for (const key of Object.keys(defaults) as (keyof GenerateRequest)[]) {
-		if (!valid({ ...defaults, [key]: merged[key] })) request[key] = defaults[key];
+		} as GenerateRequest) === null;
+	const given = merged as unknown as Record<string, unknown>;
+	if (valid(given)) return merged;
+	const base = defaults as unknown as Record<string, unknown>;
+	const validAlone = (key: string, value: unknown) => valid({ ...base, [key]: value });
+	const request: Record<string, unknown> = { ...given };
+	for (const key of Object.keys(base)) {
+		const d = base[key];
+		const m = given[key];
+		if (isObject(d) && isObject(m)) {
+			const nested: Record<string, unknown> = { ...m };
+			for (const field of Object.keys(d)) {
+				if (!validAlone(key, { ...d, [field]: m[field] })) nested[field] = d[field];
+			}
+			request[key] = nested;
+		} else if (!validAlone(key, m)) {
+			request[key] = d;
+		}
 	}
-	return valid(request as unknown as GenerateRequest)
-		? (request as unknown as GenerateRequest)
-		: defaults;
+	if (valid(request)) return request as unknown as GenerateRequest;
+	for (const key of Object.keys(base)) {
+		const fixed = { ...request, [key]: base[key] };
+		if (valid(fixed)) return fixed as unknown as GenerateRequest;
+	}
+	return defaults;
 }

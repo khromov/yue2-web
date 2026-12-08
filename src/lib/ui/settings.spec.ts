@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import type { Selection } from '../yue2/pipeline';
 import { defaultRequest, type GenerateRequest } from '../yue2/request';
-import { defaultSettings, mergeSettings, settingsDiff, validRequest } from './settings';
+import {
+	defaultSelection,
+	defaultSettings,
+	mergeSettings,
+	settingsDiff,
+	validRequest,
+	validSelection
+} from './settings';
 
 /** Stored and read back, as localStorage does. */
 const roundTrip = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
@@ -129,5 +137,63 @@ describe('validRequest', () => {
 		expect(validRequest(with_({ style: null, steps: 1000, solver: 'nope' }), d)).toEqual(d);
 		const sampling = with_({ abcSampling: { ...d.abcSampling, topP: 7 }, duration: 60 });
 		expect(validRequest(sampling, d)).toEqual(with_({ duration: 60 }));
+		// a number field cleared (null) or stored as text
+		expect(validRequest(with_({ lyrics: 'La la', duration: '60', cfgScale: null }), d)).toEqual(
+			with_({ lyrics: 'La la' })
+		);
+	});
+
+	it('gives a sampling parameter that isn’t valid its default, and keeps its siblings', () => {
+		// cleared fields bind null: comparisons took null for 0, so null passed as a temperature
+		// or a minimum of tokens and the run divided by zero
+		const mine = with_({
+			lyrics: 'La la',
+			abcSampling: { ...d.abcSampling, topP: null, temperature: 0.5, topK: 20 },
+			semanticSampling: { ...d.semanticSampling, temperature: null, minTokens: null, topK: 80 }
+		});
+		expect(validRequest(mine, d)).toEqual(
+			with_({
+				lyrics: 'La la',
+				abcSampling: { ...d.abcSampling, temperature: 0.5, topK: 20 },
+				semanticSampling: { ...d.semanticSampling, topK: 80 }
+			})
+		);
+	});
+
+	it('keeps parameters valid together, and settles those that are valid alone only', () => {
+		// fewer tokens than the defaults' minimum, but a valid pair
+		const pair = with_({ abcSampling: { ...d.abcSampling, minTokens: 50, maxTokens: 100 } });
+		expect(validRequest(pair, d)).toEqual(pair);
+		// each fits the other's default, not each other: that sampling falls back, the lyrics stay
+		const crossed = with_({
+			lyrics: 'La la',
+			abcSampling: { ...d.abcSampling, minTokens: 6000, maxTokens: 5000 }
+		});
+		expect(validRequest(crossed, d)).toEqual(with_({ lyrics: 'La la' }));
+	});
+});
+
+describe('validSelection', () => {
+	const d = defaultSelection();
+
+	it('keeps a known selection as it is', () => {
+		const mine = { engine: 'onnx-webgpu', model: 'yue2-3b', weights: 'q4', decoder: 'map-vae' };
+		expect(validSelection(mine as Selection, d)).toEqual(mine);
+	});
+
+	it('keeps the model and decoder of an engine this version no longer has', () => {
+		const stale = { ...d, engine: 'gone', model: 'yue2-3b', decoder: 'map-vae' };
+		expect(validSelection(stale as unknown as Selection, d)).toEqual({
+			...d,
+			model: 'yue2-3b',
+			decoder: 'map-vae'
+		});
+	});
+
+	it('gives each unknown or corrupt field its default, alone', () => {
+		const odd = { engine: 'mock', model: 'gone', weights: 3, decoder: null };
+		expect(validSelection(odd as unknown as Selection, d)).toEqual({ ...d, engine: 'mock' });
+		const proto = { ...d, model: 'toString' };
+		expect(validSelection(proto as unknown as Selection, d)).toEqual(d);
 	});
 });
