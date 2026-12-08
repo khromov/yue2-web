@@ -9,10 +9,20 @@ test('simple mode makes a song, pro mode edits the chords and makes another', as
 	page.on('pageerror', (e) => errors.push(e.message));
 
 	await page.goto('/?mock');
+	// The engine picker is Pro mode's: ?mock picks the stand-in engine there
+	await page.getByRole('radio', { name: 'Pro' }).click();
 	await expect(page.getByRole('radio', { name: 'Mock' })).toBeChecked();
 
 	// Simple mode: style + lyrics → a take
 	await page.getByRole('radio', { name: 'Simple' }).click();
+	// The model section in plain words: no engine, files or sizes, the licence in what it means
+	const model = page.getByRole('region', { name: 'Model' });
+	await expect(model.getByRole('radio', { name: /^Better/ })).toBeChecked();
+	await expect(model.getByRole('radio', { name: /^Faster/ })).not.toBeChecked();
+	await expect(model.getByText('Non-commercial use only')).toHaveCount(2);
+	await expect(model.getByRole('radio', { name: 'Mock' })).toHaveCount(0);
+	await expect(model.getByLabel('Weights')).toHaveCount(0);
+	await expect(model).not.toContainText(/4\.6B|3\.6B|layers|CC BY/);
 	// Style autocomplete from the training vocabulary
 	const style = page.getByRole('combobox', { name: 'Style' });
 	await style.fill('');

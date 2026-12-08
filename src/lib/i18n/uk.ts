@@ -30,8 +30,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'dock.working': 'Працюємо…',
 	'dock.makeFromScore': 'Створити пісню за цією партитурою',
 	'dock.make': 'Створити пісню',
-	'dock.simplePreset':
-		'Пресет Ruach Studio: подвійне наведення {cfg} / {lyrics}, {steps}, щоразу нові сіди.',
+	'dock.newTakes': 'Кожен дубль виходить іншим.',
 	'dock.seedsKept': 'Сіди беруться з форми.',
 	'dock.seedsNew': 'Щоразу нові сіди.',
 	'dock.time': 'Хвилина музики займає кілька хвилин на відеокарті ноутбука.',
@@ -45,6 +44,12 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'how.tokens': 'За стилем, текстом і партитурою вона пише {rate} токенів на секунду музики.',
 	'how.soundTitle': 'Звук.',
 	'how.sound': 'Звукова вежа малює з них звук, а декодер рендерить його в стерео 48 кГц.',
+	'how.scoreSimple':
+		'Спершу модель пише партитуру вашої пісні: тональність, темп, частини, мелодію та акорди.',
+	'how.musicTitle': 'Музика.',
+	'how.musicSimple': 'Потім вона пише саму музику — за вашим стилем, текстом і партитурою.',
+	'how.soundSimple':
+		'Наостанок вона перетворює музику на звук: вашу готову пісню, яку можна слухати й завантажити.',
 	'how.note':
 		'Усе працює на вашому компʼютері, нічого не надсилається. Модель (3–5 ГБ) завантажується під час першого запуску й зберігається. Найкраще працюють відеокарта з 8 ГБ памʼяті або більше та свіжий Chrome, Edge чи Safari.',
 	footer:
@@ -67,6 +72,13 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 		many: 'Підказки й числа взято з <link>{count} навчальних треків</link> YuE2-RS-FTW-4.6B: слово, яке модель часто зустрічала, вона розуміє.',
 		other:
 			'Підказки й числа взято з <link>{count} навчального треку</link> YuE2-RS-FTW-4.6B: слово, яке модель часто зустрічала, вона розуміє.'
+	},
+	'compose.vocabHintSimple': {
+		one: 'Підказки й числа взято з <link>{count} треку</link>, на якому навчалася модель: що частіше вона чула слово, то краще його розуміє.',
+		few: 'Підказки й числа взято з <link>{count} треків</link>, на яких навчалася модель: що частіше вона чула слово, то краще його розуміє.',
+		many: 'Підказки й числа взято з <link>{count} треків</link>, на яких навчалася модель: що частіше вона чула слово, то краще його розуміє.',
+		other:
+			'Підказки й числа взято з <link>{count} треку</link>, на якому навчалася модель: що частіше вона чула слово, то краще його розуміє.'
 	},
 	'compose.wordGroups': 'Групи слів стилю',
 	'compose.trainingTracks': {
@@ -238,6 +250,11 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'rig.region': 'Модель',
 	'rig.storage': 'Сховище…',
 	'rig.model': 'Модель',
+	'rig.better': 'Краща',
+	'rig.betterNote': 'Вища якість, але генерація довша',
+	'rig.faster': 'Швидша',
+	'rig.fasterNote': 'Швидкі чернетки, менший обсяг завантаження',
+	'rig.nonCommercial': 'Лише для некомерційного використання',
 	'rig.layers': {
 		one: '{count} шар',
 		few: '{count} шари',
@@ -251,6 +268,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'rig.weights': 'Ваги',
 	'rig.decoder': 'Декодер',
 	'rig.download': 'завантаження під час першого запуску, далі — з кешу браузера',
+	'rig.downloadOnce': 'завантажується лише першого разу, далі зберігається в цьому браузері',
 
 	'run.region': 'Хід виконання',
 	'run.stopped': 'Зупинено',
@@ -292,6 +310,16 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'stage.load-vae': 'Завантаження декодера',
 	'stage.decode': 'Декодування аудіо',
 
+	'simpleStage.engine': 'Підготовка',
+	'simpleStage.tokenizer': 'Читання тексту',
+	'simpleStage.load-ar': 'Завантаження музичної моделі',
+	'simpleStage.score': 'Написання партитури',
+	'simpleStage.music': 'Написання музики',
+	'simpleStage.load-nar': 'Завантаження звукової моделі',
+	'simpleStage.sound': 'Створення звуку',
+	'simpleStage.load-vae': 'Завантаження аудіомоделі',
+	'simpleStage.decode': 'Завершення аудіо',
+
 	'pipeline.scoreAgain': 'Пишемо партитуру знову (спроба {n})',
 	'pipeline.musicStreams': {
 		one: 'Пишемо музичні токени ({count} потік)',
@@ -320,6 +348,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'take.noStyle': 'Без рядка стилю',
 	'take.seeds': 'Сід музики · сід звуку',
 	'take.truncatedNote': 'Один з етапів вичерпав ліміт токенів',
+	'take.truncatedNoteSimple': 'Модель досягла ліміту тривалості, перш ніж пісня закінчилася',
 	'take.truncated': 'обрізано на ліміті',
 	'take.newTakeOf': 'новий дубль «{title}»',
 	'take.downloadWav': 'Завантажити WAV',
@@ -334,6 +363,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'take.mp3FailedDetail': 'Не вдалося експортувати MP3: <detail/>',
 	'take.newTake': 'Новий дубль',
 	'take.newTakeNote': 'Та сама музика, новий сід звуку',
+	'take.newTakeNoteSimple': 'Та сама музика, новий звук',
 	'take.waitForRun': 'Дочекайтеся завершення поточного запуску',
 	'take.reuse': 'Редагувати й використати знову',
 	'take.replayJson': 'JSON для повтору',

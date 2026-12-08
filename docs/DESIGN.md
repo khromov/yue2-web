@@ -23,7 +23,7 @@ and the dark, single-accent create page of
 all, no font CDN), each with one job:
 
 - **Unbounded** (wide, heavy geometric) for the display voice: the hero, module titles, the go
-  button, the model sizes (`4.6B`). Poster-like, the way
+  button, the model readouts (`4.6B` in pro mode, `Better` in simple mode). Poster-like, the way
   [Suno's landing](https://mobbin.com/screens/062d091b-e4d3-4120-ab23-1e71401317f5?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
   sets one huge line over the prompt.
 - **Geist** for everything you read, labels and headings included, in sentence case.
@@ -47,7 +47,10 @@ what is in them in plain words: `Model`, not a studio nickname like "Rig".
 [Leonardo's settings column](https://mobbin.com/screens/93080b42-e2bc-4673-9141-502174ef84cc?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
 and [Krea's model cards](https://mobbin.com/screens/44f570d6-8df3-47a8-9808-08507687d42d?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
 shaped the model section: two model cartridges with a big parameter readout and an LED, a keyed
-engine selector, then the two file pickers and the download size.
+engine selector, then the two file pickers and the download size. In simple mode the cartridges
+read `Better` and `Faster` instead of `4.6B` and `3.6B`, each with one plain line and
+`Non-commercial use only`, and the section ends with the download size: the engine, the files,
+the GPU and their notes are pro mode's, and their defaults apply.
 
 **The hero and the composer.** "Lyrics in. / A whole song out." in Unbounded, the second line
 lit, over a skyline of level bars, the equalizer backdrop of
@@ -65,7 +68,8 @@ black on white, and it makes the score a physical object you are editing.
 
 **A running generation.** A cinematic panel, not a list: the task in display type, which is the
 status (`Making the song…`, then `Done`, `Stopped` or `Something went wrong`; no status badge
-repeats it), the current stage (`5/9 Write the music tokens`), a large LCD clock, and a
+repeats it), the current stage (`5/9 Write the music tokens`; `5/9 Write the music` in simple
+mode), a large LCD clock, and a
 row of 72 level bars that light up left to right with the run's progress, the bars at the
 front edge jumping like a meter. Below it the stages form a **signal chain**: nodes joined by
 a wire that lights up as each stage finishes, the active one with its own thin meter and live
@@ -134,8 +138,15 @@ against these:
 - **The person's words, not the build's.** Copy covers what a person sees and decides: why a
   multi-GB download, that a WebGPU GPU is needed, which model and engine and their licences, why
   a run takes minutes, what each pro setting does. It does not describe the machinery (latents,
-  flow matching, OPFS) unless a control needs it. Help text uses the words the run panel shows:
-  score, music tokens, music tower, sound tower, decoder. Module titles are plain nouns.
+  flow matching, OPFS) unless a control needs it. Pro mode's help text uses the words its run
+  panel shows: score, music tokens, music tower, sound tower, decoder. Module titles are plain
+  nouns.
+- **Simple mode names nothing it can't act on.** No engines, quants, decoders, tokens, towers,
+  kernels, seeds, layer counts, licence codes or repo names: the models are `Better` and
+  `Faster`, a licence is what it means (`Non-commercial use only`), a stage is what happens to
+  the song (`Load the music model`, `Make the sound`). What a person lives with stays: the
+  download size, the time a song takes, errors and warnings, the licences in the footer. Pro
+  mode shows all of it.
 - **Mono is for data** (see Type). A label in mono capitals is a costume.
 - **Spacing before boxes.** A module is a panel; inside it, structure comes from spacing,
   hairline rules and type. A box needs a job: something you click (the model cards, the keys), a

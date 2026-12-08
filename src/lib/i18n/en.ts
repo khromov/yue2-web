@@ -31,8 +31,7 @@ export const en = {
 	'dock.working': 'Working…',
 	'dock.makeFromScore': 'Make the song from this score',
 	'dock.make': 'Make the song',
-	'dock.simplePreset':
-		'Ruach Studio’s preset: dual guidance {cfg} / {lyrics}, {steps}, new seeds every time.',
+	'dock.newTakes': 'Every take comes out different.',
 	'dock.seedsKept': 'Seeds kept from the form.',
 	'dock.seedsNew': 'New seeds every run.',
 	'dock.time': 'A minute of music takes several minutes on a laptop GPU.',
@@ -49,6 +48,14 @@ export const en = {
 	'how.soundTitle': 'The sound.',
 	'how.sound':
 		'The sound tower paints the sound from them, and the decoder renders it as 48 kHz stereo.',
+	// the same three steps in simple mode, without the machinery
+	'how.scoreSimple':
+		'First the model writes a score for your song: key, tempo, sections, melody and chords.',
+	'how.musicTitle': 'The music.',
+	'how.musicSimple':
+		'Then it writes the music itself, following your style, your lyrics and the score.',
+	'how.soundSimple':
+		'Last, it turns the music into sound: your finished song, ready to play and download.',
 	'how.note':
 		'Everything runs on your computer, and nothing is uploaded. The model (3–5 GB) downloads the first time and stays saved. A GPU with 8 GB or more and a recent Chrome, Edge or Safari work best.',
 	footer:
@@ -70,6 +77,11 @@ export const en = {
 		one: 'Suggestions and counts come from the <link>{count} training track</link> of YuE2-RS-FTW-4.6B: a word the model met often is a word it understands.',
 		other:
 			'Suggestions and counts come from the <link>{count} training tracks</link> of YuE2-RS-FTW-4.6B: a word the model met often is a word it understands.'
+	},
+	'compose.vocabHintSimple': {
+		one: 'Suggestions and counts come from the <link>{count} track</link> the model learned from: a word it heard often is a word it understands.',
+		other:
+			'Suggestions and counts come from the <link>{count} tracks</link> the model learned from: a word it heard often is a word it understands.'
 	},
 	'compose.wordGroups': 'Style word groups',
 	'compose.trainingTracks': { one: '{count} training track', other: '{count} training tracks' },
@@ -216,10 +228,16 @@ export const en = {
 	'pro.fastHint':
 		'Fast mode rounds some float math differently, within yue2.cpp’s own test tolerances. The same seeds then make a different take than yue2.cpp or Ruach Studio would. Turn it off for an exact match.',
 
-	// Rig
+	// Rig. Simple mode names the models by what the choice means and says what their licences
+	// mean; Pro mode shows their names, sizes, layers and licences, the engine and the files.
 	'rig.region': 'Model',
 	'rig.storage': 'Storage…',
 	'rig.model': 'Model',
+	'rig.better': 'Better',
+	'rig.betterNote': 'Higher quality, takes longer',
+	'rig.faster': 'Faster',
+	'rig.fasterNote': 'Quicker drafts, smaller download',
+	'rig.nonCommercial': 'Non-commercial use only',
 	'rig.layers': { one: '{count} layer', other: '{count} layers' },
 	'rig.engine': 'Engine',
 	'rig.gpu': 'GPU: {adapter}',
@@ -228,6 +246,7 @@ export const en = {
 	'rig.weights': 'Weights',
 	'rig.decoder': 'Decoder',
 	'rig.download': 'first-run download, cached in your browser afterwards',
+	'rig.downloadOnce': 'download the first time, then saved in this browser',
 
 	// the run
 	'run.region': 'Progress',
@@ -261,6 +280,17 @@ export const en = {
 	'stage.load-vae': 'Load the decoder',
 	'stage.decode': 'Decode the audio',
 
+	// the same stages in simple mode: what happens to the song, not the parts that do it
+	'simpleStage.engine': 'Get ready',
+	'simpleStage.tokenizer': 'Read the lyrics',
+	'simpleStage.load-ar': 'Load the music model',
+	'simpleStage.score': 'Write the score',
+	'simpleStage.music': 'Write the music',
+	'simpleStage.load-nar': 'Load the sound model',
+	'simpleStage.sound': 'Make the sound',
+	'simpleStage.load-vae': 'Load the audio model',
+	'simpleStage.decode': 'Finish the audio',
+
 	// the pipeline's own stage lines that carry a number (the fixed ones are in external.ts)
 	'pipeline.scoreAgain': 'Writing the score again (try {n})',
 	'pipeline.musicStreams': {
@@ -290,6 +320,7 @@ export const en = {
 	'take.noStyle': 'No style line',
 	'take.seeds': 'Music seed · sound seed',
 	'take.truncatedNote': 'A stage hit its token budget',
+	'take.truncatedNoteSimple': 'The model hit a length limit before the song’s end',
 	'take.truncated': 'cut at the limit',
 	'take.newTakeOf': 'new take of “{title}”',
 	'take.downloadWav': 'Download WAV',
@@ -306,6 +337,7 @@ export const en = {
 	'take.mp3FailedDetail': 'MP3 export failed: <detail/>',
 	'take.newTake': 'New take',
 	'take.newTakeNote': 'Same music, new sound seed',
+	'take.newTakeNoteSimple': 'Same music, a new sound',
 	'take.waitForRun': 'Wait for the current run to finish',
 	'take.reuse': 'Edit & reuse',
 	'take.replayJson': 'Replay JSON',
@@ -369,7 +401,7 @@ export const en = {
 	'storage.lead':
 		'Model files are downloaded once and kept in this browser’s private storage for this site.',
 	'storage.usage': 'Using {usage} of {quota} available.',
-	'storage.evict': 'The browser may evict them under storage pressure.',
+	'storage.evict': 'The browser may delete them if it runs low on space.',
 	'storage.partial': 'partial',
 	'storage.delete': 'Delete',
 	'storage.total': { one: '<size/> in {count} file', other: '<size/> in {count} files' },

@@ -135,33 +135,37 @@
 		<p class="nothing faint">{t('storage.empty')}</p>
 	{/if}
 
-	<details class="advanced">
-		<summary class="disclose">{t('storage.mirror')}</summary>
-		<p class="hint">
-			<Rich parts={rich('storage.mirrorHint', { layout: '<repo>/<path>' })} />
-		</p>
-		<div class="mirror">
-			<input type="url" placeholder="http://localhost:8090" bind:value={base} />
-			<button type="button" class="small" onclick={() => app.setModelBase(base.trim() || null)}>
-				{t('storage.use')}
-			</button>
-			{#if app.modelBase}
-				<button
-					type="button"
-					class="small ghost"
-					onclick={() => {
-						base = '';
-						app.setModelBase(null);
-					}}
-				>
-					{t('storage.reset')}
+	<!-- a developer's local copy of the model files: Pro mode's (a mirror in use shows a notice on
+	     the page in both modes, with the way back to Hugging Face) -->
+	{#if app.mode === 'pro'}
+		<details class="advanced">
+			<summary class="disclose">{t('storage.mirror')}</summary>
+			<p class="hint">
+				<Rich parts={rich('storage.mirrorHint', { layout: '<repo>/<path>' })} />
+			</p>
+			<div class="mirror">
+				<input type="url" placeholder="http://localhost:8090" bind:value={base} />
+				<button type="button" class="small" onclick={() => app.setModelBase(base.trim() || null)}>
+					{t('storage.use')}
 				</button>
-			{/if}
-		</div>
-		{#if app.modelBase}<p class="hint">
-				<Rich parts={rich('storage.using', { url: app.modelBase })} />
-			</p>{/if}
-	</details>
+				{#if app.modelBase}
+					<button
+						type="button"
+						class="small ghost"
+						onclick={() => {
+							base = '';
+							app.setModelBase(null);
+						}}
+					>
+						{t('storage.reset')}
+					</button>
+				{/if}
+			</div>
+			{#if app.modelBase}<p class="hint">
+					<Rich parts={rich('storage.using', { url: app.modelBase })} />
+				</p>{/if}
+		</details>
+	{/if}
 </dialog>
 
 <style>

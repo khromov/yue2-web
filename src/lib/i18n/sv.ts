@@ -29,8 +29,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'dock.working': 'Arbetar…',
 	'dock.makeFromScore': 'Skapa låten från noterna',
 	'dock.make': 'Skapa låten',
-	'dock.simplePreset':
-		'Ruach Studios förinställning: dubbel styrning {cfg} / {lyrics}, {steps}, nya seeds varje gång.',
+	'dock.newTakes': 'Varje tagning blir unik.',
 	'dock.seedsKept': 'Seeds från formuläret behålls.',
 	'dock.seedsNew': 'Nya seeds vid varje körning.',
 	'dock.time': 'En minut musik tar flera minuter med grafikkortet i en bärbar dator.',
@@ -45,6 +44,12 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'how.soundTitle': 'Ljudet.',
 	'how.sound':
 		'Ljudtornet målar ljudet utifrån dem, och avkodaren renderar det som stereo i 48 kHz.',
+	'how.scoreSimple':
+		'Först skriver modellen noter till din låt: tonart, tempo, sektioner, melodi och ackord.',
+	'how.musicTitle': 'Musiken.',
+	'how.musicSimple': 'Sedan skriver den själva musiken utifrån din stil, din text och noterna.',
+	'how.soundSimple':
+		'Sist gör den om musiken till ljud: din färdiga låt, klar att spela och ladda ned.',
 	'how.note':
 		'Allt körs på din dator, och inget laddas upp. Modellen (3–5 GB) laddas ned första gången och sparas sedan. Bäst går det med ett grafikkort på minst 8 GB och en ny version av Chrome, Edge eller Safari.',
 	footer:
@@ -65,6 +70,11 @@ export const sv: Dictionary<'one' | 'other'> = {
 		one: 'Förslagen och antalen kommer från den <link>{count} låt</link> som YuE2-RS-FTW-4.6B tränades på: ett ord som modellen har stött på ofta är ett ord den förstår.',
 		other:
 			'Förslagen och antalen kommer från de <link>{count} låtar</link> som YuE2-RS-FTW-4.6B tränades på: ett ord som modellen har stött på ofta är ett ord den förstår.'
+	},
+	'compose.vocabHintSimple': {
+		one: 'Förslagen och antalen kommer från den <link>{count} låt</link> som modellen har lärt sig av: ett ord som den har hört ofta är ett ord den förstår.',
+		other:
+			'Förslagen och antalen kommer från de <link>{count} låtar</link> som modellen har lärt sig av: ett ord som den har hört ofta är ett ord den förstår.'
 	},
 	'compose.wordGroups': 'Grupper av stilord',
 	'compose.trainingTracks': {
@@ -212,6 +222,11 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'rig.region': 'Modell',
 	'rig.storage': 'Lagring…',
 	'rig.model': 'Modell',
+	'rig.better': 'Bättre',
+	'rig.betterNote': 'Högre kvalitet, tar längre tid',
+	'rig.faster': 'Snabbare',
+	'rig.fasterNote': 'Snabba utkast, mindre nedladdning',
+	'rig.nonCommercial': 'Endast för icke-kommersiellt bruk',
 	'rig.layers': { one: '{count} lager', other: '{count} lager' },
 	'rig.engine': 'Motor',
 	'rig.gpu': 'GPU: {adapter}',
@@ -220,6 +235,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'rig.weights': 'Vikter',
 	'rig.decoder': 'Avkodare',
 	'rig.download': 'hämtas första gången och sparas sedan i webbläsaren',
+	'rig.downloadOnce': 'hämtas första gången och sparas sedan i den här webbläsaren',
 
 	'run.region': 'Förlopp',
 	'run.stopped': 'Stoppad',
@@ -251,6 +267,16 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'stage.load-vae': 'Ladda avkodaren',
 	'stage.decode': 'Avkoda ljudet',
 
+	'simpleStage.engine': 'Förbered',
+	'simpleStage.tokenizer': 'Läs texten',
+	'simpleStage.load-ar': 'Ladda musikmodellen',
+	'simpleStage.score': 'Skriv noterna',
+	'simpleStage.music': 'Skriv musiken',
+	'simpleStage.load-nar': 'Ladda ljudmodellen',
+	'simpleStage.sound': 'Skapa ljudet',
+	'simpleStage.load-vae': 'Ladda modellen för ljudfilen',
+	'simpleStage.decode': 'Gör klart ljudfilen',
+
 	'pipeline.scoreAgain': 'Skriver noterna igen (försök {n})',
 	'pipeline.musicStreams': {
 		one: 'Skriver musiktokens ({count} ström)',
@@ -278,6 +304,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'take.noStyle': 'Ingen stilrad',
 	'take.seeds': 'Seed för musik · seed för ljud',
 	'take.truncatedNote': 'Ett steg nådde sin tokenbudget',
+	'take.truncatedNoteSimple': 'Modellen nådde en längdgräns innan låten tog slut',
 	'take.truncated': 'kapad vid gränsen',
 	'take.newTakeOf': 'ny tagning av ”{title}”',
 	'take.downloadWav': 'Ladda ned WAV',
@@ -292,6 +319,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'take.mp3FailedDetail': 'MP3-exporten misslyckades: <detail/>',
 	'take.newTake': 'Ny tagning',
 	'take.newTakeNote': 'Samma musik, ny seed för ljudet',
+	'take.newTakeNoteSimple': 'Samma musik, nytt ljud',
 	'take.waitForRun': 'Vänta tills den pågående körningen är klar',
 	'take.reuse': 'Redigera och återanvänd',
 	'take.replayJson': 'Replay-JSON',

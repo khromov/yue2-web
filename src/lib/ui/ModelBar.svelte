@@ -5,9 +5,13 @@
 	import { MODELS, DECODERS } from '../yue2/models';
 	import { app, engineReady } from './app.svelte';
 	import { formatBytes } from './format';
+	import { plainModelName, plainModelNote } from './labels';
 
 	let { onStorage }: { onStorage: () => void } = $props();
 
+	// Simple mode shows the choice in plain words: the engine, the files, the GPU and their notes
+	// are Pro mode's. The selection itself is the same in both modes.
+	const pro = $derived(app.mode === 'pro');
 	const engines = $derived(visibleEngines(app.showMock));
 	const engine = $derived(ENGINES[app.selection.engine]);
 	const weightOptions = $derived(engine.models[app.selection.model] ?? []);
@@ -59,66 +63,77 @@
 				disabled={!available || app.busy}
 				onclick={() => pickModel(m.id)}
 			>
-				<span class="name">{m.label}</span>
+				{#if pro}<span class="name">{m.label}</span>{/if}
 				<span class="card-top">
 					<span class="led" class:on={app.selection.model === m.id} aria-hidden="true"></span>
-					<span class="params">{m.params}</span>
+					{#if pro}
+						<span class="params">{m.params}</span>
+					{:else}
+						<span class="params word">{plainModelName(m.id)}</span>
+					{/if}
 				</span>
-				<span class="meta">{t('rig.layers', { count: m.layers })} · {m.license}</span>
-				<span class="desc">{external(m.description)}</span>
+				{#if pro}
+					<span class="meta">{t('rig.layers', { count: m.layers })} · {m.license}</span>
+					<span class="desc">{external(m.description)}</span>
+				{:else}
+					<span class="plain">{plainModelNote(m.id)}</span>
+					<span class="meta">{t('rig.nonCommercial')}</span>
+				{/if}
 			</button>
 		{/each}
 	</div>
 
-	<div class="settings">
-		<div class="engine">
-			<span class="label" id="engine-label">{t('rig.engine')}</span>
-			<div class="segmented" role="radiogroup" aria-labelledby="engine-label">
-				{#each engines as e (e.id)}
-					{@const ready = engineReady(e)}
-					<button
-						type="button"
-						role="radio"
-						aria-checked={app.selection.engine === e.id}
-						class:on={app.selection.engine === e.id}
-						disabled={!ready || app.busy}
-						title={ready
-							? external(e.description)
-							: t('rig.notYet', { description: external(e.description) })}
-						onclick={() => pickEngine(e.id)}
-					>
-						<span class="led" class:on={app.selection.engine === e.id} aria-hidden="true"></span>
-						{e.label}
-						{#if !ready}<span class="soon">{t('rig.soon')}</span>{/if}
-					</button>
-				{/each}
+	{#if pro}
+		<div class="settings">
+			<div class="engine">
+				<span class="label" id="engine-label">{t('rig.engine')}</span>
+				<div class="segmented" role="radiogroup" aria-labelledby="engine-label">
+					{#each engines as e (e.id)}
+						{@const ready = engineReady(e)}
+						<button
+							type="button"
+							role="radio"
+							aria-checked={app.selection.engine === e.id}
+							class:on={app.selection.engine === e.id}
+							disabled={!ready || app.busy}
+							title={ready
+								? external(e.description)
+								: t('rig.notYet', { description: external(e.description) })}
+							onclick={() => pickEngine(e.id)}
+						>
+							<span class="led" class:on={app.selection.engine === e.id} aria-hidden="true"></span>
+							{e.label}
+							{#if !ready}<span class="soon">{t('rig.soon')}</span>{/if}
+						</button>
+					{/each}
+				</div>
+				{#if app.gpu?.ok && app.gpu.adapter}
+					<p class="hint">{t('rig.gpu', { adapter: app.gpu.adapter })}</p>
+				{/if}
 			</div>
-			{#if app.gpu?.ok && app.gpu.adapter}
-				<p class="hint">{t('rig.gpu', { adapter: app.gpu.adapter })}</p>
-			{/if}
+			<div>
+				<label for="weights">{t('rig.weights')}</label>
+				<select id="weights" bind:value={app.selection.weights} disabled={app.busy}>
+					{#each weightOptions as w (w.id)}
+						<option value={w.id}>{w.label} · {formatBytes(w.bytes)}</option>
+					{/each}
+				</select>
+			</div>
+			<div>
+				<label for="decoder">{t('rig.decoder')}</label>
+				<select id="decoder" bind:value={app.selection.decoder} disabled={app.busy}>
+					{#each engine.decoders as d (d.id)}
+						<option value={d.id}>{DECODERS[d.id].label} · {formatBytes(d.bytes)}</option>
+					{/each}
+				</select>
+			</div>
 		</div>
-		<div>
-			<label for="weights">{t('rig.weights')}</label>
-			<select id="weights" bind:value={app.selection.weights} disabled={app.busy}>
-				{#each weightOptions as w (w.id)}
-					<option value={w.id}>{w.label} · {formatBytes(w.bytes)}</option>
-				{/each}
-			</select>
-		</div>
-		<div>
-			<label for="decoder">{t('rig.decoder')}</label>
-			<select id="decoder" bind:value={app.selection.decoder} disabled={app.busy}>
-				{#each engine.decoders as d (d.id)}
-					<option value={d.id}>{DECODERS[d.id].label} · {formatBytes(d.bytes)}</option>
-				{/each}
-			</select>
-		</div>
-	</div>
-	{#if notes}<p class="hint notes">{notes}</p>{/if}
+		{#if notes}<p class="hint notes">{notes}</p>{/if}
+	{/if}
 	<div class="foot">
 		<span class="dl">
 			<span class="size">{formatBytes(download)}</span>
-			<span class="faint">{t('rig.download')}</span>
+			<span class="faint">{t(pro ? 'rig.download' : 'rig.downloadOnce')}</span>
 		</span>
 	</div>
 </section>
@@ -177,6 +192,11 @@
 	.selected .params {
 		color: var(--signal);
 	}
+	/* simple mode: a word in the readout's place */
+	.params.word {
+		font-size: 1.45rem;
+		letter-spacing: -0.03em;
+	}
 	.name {
 		font-weight: 650;
 		font-size: 0.95rem;
@@ -184,6 +204,10 @@
 	.meta {
 		font-size: 0.76rem;
 		color: var(--muted);
+	}
+	.plain {
+		font-size: 0.85rem;
+		line-height: 1.45;
 	}
 	.desc {
 		margin-top: 4px;

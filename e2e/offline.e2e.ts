@@ -58,6 +58,8 @@ test('after one online visit, the app reloads, opens, makes and exports a song o
 
 	// Online: the first visit installs the service worker, which then takes control of the page
 	await page.goto('./?mock');
+	// the engine picker is Pro mode's (makeSong() goes back to simple mode)
+	await page.getByRole('radio', { name: 'Pro' }).click();
 	await expect(page.getByRole('radio', { name: 'Mock' })).toBeChecked();
 	await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, {
 		timeout: 60_000
@@ -114,6 +116,7 @@ test('after one online visit, the app reloads, opens, makes and exports a song o
 	const reloaded = await page.reload();
 	expect(reloaded?.fromServiceWorker()).toBe(true);
 	expect(lost).toContain(page.url());
+	await page.getByRole('radio', { name: 'Pro' }).click();
 	await expect(page.getByRole('radio', { name: 'Mock' })).toBeChecked();
 	await expect(takes).toHaveCount(1);
 
