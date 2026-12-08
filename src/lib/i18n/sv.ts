@@ -219,6 +219,12 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'pro.fastKernels': 'Snabbare GPU-beräkningar (motorn WebGPU · GGUF)',
 	'pro.fastHint':
 		'Snabbläget avrundar en del flyttalsberäkningar annorlunda, inom yue2.cpp:s egna testtoleranser. Samma seeds ger då en annan tagning än yue2.cpp eller Ruach Studio skulle ge. Stäng av det för en exakt matchning.',
+	'pro.reset': 'Återställ',
+	'pro.resetButton': 'Återställ alla inställningar',
+	'pro.resetHint':
+		'Återställer alla inställningar till standard, även språket och modellvalet. Dina tagningar och nedladdade modeller finns kvar.',
+	'pro.resetConfirm':
+		'Återställa alla inställningar till standard? Dina tagningar och nedladdade modeller finns kvar.',
 
 	'rig.region': 'Modell',
 	'rig.storage': 'Lagring…',
