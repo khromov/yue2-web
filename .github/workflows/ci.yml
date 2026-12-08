@@ -25,7 +25,7 @@ jobs:
       - run: npm run check
       - run: npm run lint
       - run: npx vitest --run
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium firefox
       - run: npx playwright test
       - run: npm run build
         env:
