@@ -7,9 +7,9 @@ import type { ExternalCatalog } from './external';
 import type { Dictionary } from './messages';
 
 export const sv: Dictionary<'one' | 'other'> = {
-	'meta.title': 'YuE2 i webbläsaren · från text till låt med WebGPU',
+	'meta.title': 'YuE2 · ett gratis alternativ till Suno på din egen dator',
 	'meta.description':
-		'Skapa hela låtar med sång utifrån en stilrad och en låttext, helt i webbläsaren med WebGPU: YuE2-RS-FTW-4.6B och YuE2-3B.',
+		'Gör hela låtar med sång utifrån din text och en stil, gratis och på din egen dator. Inget konto och ingen uppladdning: YuE2-modellen körs direkt i webbläsaren.',
 
 	'top.mode': 'Läge',
 	'top.simple': 'Enkel',
@@ -20,7 +20,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'hero.line1': 'Text in.',
 	'hero.line2': 'En hel låt ut.',
 	'hero.lede':
-		'Hela låtar med sång utifrån en stilrad och dina egna ord, gjorda av YuE2 på ditt eget grafikkort. Vikterna laddas ned en gång, och inget du skriver lämnar den här datorn.',
+		'Ett gratis alternativ till Suno som körs på din egen dator. Skriv en text och en stil, så får du en hel låt med sång. Modellen laddas ned en gång, och inget du skriver lämnar din dator.',
 
 	'notice.noGpu': 'Den här webbläsaren kan inte köra modellen.',
 	'notice.mirror': '<b>Modellfilerna hämtas från en spegel:</b> <url/>, inte från Hugging Face.',
@@ -46,9 +46,9 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'how.sound':
 		'Ljudtornet målar ljudet utifrån dem, och avkodaren renderar det som stereo i 48 kHz.',
 	'how.note':
-		'Allt körs i den här fliken med WebGPU. Vikterna (3–5 GB) laddas ned från Hugging Face första gången och cachas sedan. Bäst går det med ett grafikkort på minst 8 GB och en ny version av Chrome, Edge eller Safari.',
+		'Allt körs på din dator, och inget laddas upp. Modellen (3–5 GB) laddas ned första gången och sparas sedan. Bäst går det med ett grafikkort på minst 8 GB och en ny version av Chrome, Edge eller Safari.',
 	footer:
-		'Modeller: <ftw/> av Ruach Studio (CC BY-NC-SA 4.0) och <map/> av m-a-p (CC BY-NC 4.0); avkodare av m-a-p och Ruach Studio (CC BY-NC 4.0). Endast för icke-kommersiellt bruk. Pipelinen är portad från <cpp/> (MIT). Vikterna hämtas från Hugging Face och lämnar aldrig din dator; inget du skriver skickas någonstans.',
+		'Modeller: <ftw/> av Ruach Studio (CC BY-NC-SA 4.0) och <map/> av m-a-p (CC BY-NC 4.0); avkodare av m-a-p och Ruach Studio (CC BY-NC 4.0). Endast för icke-kommersiellt bruk. Pipelinen är portad från <cpp/> (MIT). Modellerna laddas ned från Hugging Face; inget du skriver skickas någonstans.',
 	'footer.mp3':
 		'MP3-exporten använder <lame>LAME</lame> (<lgpl>LGPL</lgpl>, <source>källkod</source>).',
 
