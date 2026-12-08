@@ -471,16 +471,15 @@
 	.dock {
 		display: grid;
 		gap: 10px;
-		padding: 14px;
-		border-radius: calc(var(--radius) + 4px);
-		border: 1px solid var(--line);
-		background: linear-gradient(180deg, #131316, #0d0d10);
-		box-shadow: var(--shadow-lift);
 	}
+	/* in pro mode the dock sticks to the bottom over the long form: then it needs its own backdrop */
 	.dock.sticky {
 		position: sticky;
 		bottom: 14px;
 		z-index: 10;
+		padding: 14px;
+		border-radius: calc(var(--radius) + 4px);
+		border: 1px solid var(--line);
 		background: rgba(14, 14, 17, 0.88);
 		backdrop-filter: blur(14px);
 		box-shadow:
@@ -553,7 +552,7 @@
 	.takes-head {
 		display: flex;
 		align-items: baseline;
-		justify-content: space-between;
+		gap: 10px;
 		padding: 8px 4px 0;
 	}
 	.section-title {
@@ -586,25 +585,17 @@
 	}
 	.empty li {
 		display: grid;
-		grid-template-columns: 44px 1fr;
-		gap: 14px;
+		grid-template-columns: 20px 1fr;
+		gap: 12px;
 		align-items: start;
 		color: var(--muted);
 		font-size: 0.9rem;
 		line-height: 1.55;
 	}
 	.num {
-		display: grid;
-		place-items: center;
-		width: 44px;
-		height: 44px;
-		border-radius: 12px;
-		border: 1px solid var(--line-2);
-		background: var(--bg-2);
 		font-family: var(--display);
 		font-weight: 800;
-		font-size: 1.2rem;
-		color: var(--signal);
+		color: var(--faint);
 	}
 	.empty strong {
 		color: var(--text);

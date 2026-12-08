@@ -35,11 +35,12 @@ all, no font CDN), each with one job:
   [Higgsfield's voice picker](https://mobbin.com/screens/4a2d7c88-37f0-4bf7-b53c-6df66b836311?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).
 
 **Layout.** A hero band, then two columns: the composer on the left (the modules `Your song`,
-`Score & chords`, `Generation`, `Rig`, then the go dock; they are not numbered, the page's order
-is the order) and the **stage**
-on the right (the run, then the takes). On wide screens the run panel sticks to the top while a
-song is being made, so progress stays in view from anywhere in the form; on one column it
-scrolls itself into view when a song starts. The song comes first and the rig (model, engine,
+`Score & chords`, `Generation`, `Rig`, then the go button and its caption; the modules are not
+numbered, the page's order is the order) and the **stage** on the right (the run, then the
+takes). On wide screens the run panel sticks to the top while a song is being made, so progress
+stays in view from anywhere in the form; on one column it scrolls itself into view when a song
+starts. In pro mode the form is long, so the go button docks to the bottom of the window on a
+blurred backdrop; in simple mode it sits in the column without a box of its own. The song comes first and the rig (model, engine,
 weights) sits right above the button, the "what, then how, then go" order of Suno's stacked
 Lyrics / Styles / Create column.
 [Leonardo's settings column](https://mobbin.com/screens/93080b42-e2bc-4673-9141-502174ef84cc?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
