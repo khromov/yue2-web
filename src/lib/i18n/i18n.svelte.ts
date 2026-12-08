@@ -1,7 +1,11 @@
 // The UI language at run time. One reactive locale: t(), the formatters and everything that reads
-// them re-render when it changes. In the browser the locale is settled when this module loads,
-// before the first component renders, so a Swedish or Ukrainian visitor never sees an English
-// frame (the prerendered page is an empty shell; src/app.html sets <html lang> even earlier).
+// them re-render when it changes.
+//
+// The page is prerendered in English, and the browser hydrates it in English too: until
+// startLocale() runs (src/routes/+layout.svelte, once the page is mounted) the locale is English
+// and nothing here reads the browser. A Swedish or Ukrainian visitor still never sees English:
+// src/app.html sets <html lang> before the page shows and holds the page hidden until the app has
+// switched (src/lib/ui/hold.ts).
 
 import { en } from './en';
 import { EXTERNAL_TEXTS, type ExternalCatalog, type ExternalText } from './external';
@@ -41,12 +45,15 @@ const state = $state<{
 	locale: Locale;
 }>({ choice: 'auto', detected: 'en', locale: 'en' });
 
+/** Set by startLocale(): only then does this module touch the page, storage or the browser. */
+let started = false;
+/** The browser's languages, as read by startLocale() (none on the server). */
+let languages: string[] = [];
+
 function apply() {
 	state.locale = state.choice === 'auto' ? state.detected : state.choice;
-	if (typeof document !== 'undefined') document.documentElement.lang = state.locale;
+	if (started) document.documentElement.lang = state.locale;
 }
-
-const inBrowser = typeof window !== 'undefined';
 
 function readStored(): string | null {
 	try {
@@ -57,10 +64,18 @@ function readStored(): string | null {
 }
 
 function detectFromBrowser() {
-	state.detected = detectLocale(null, browserLanguages(navigator));
+	languages = browserLanguages(navigator);
+	state.detected = detectLocale(null, languages);
 }
 
-if (inBrowser) {
+/**
+ * Show the visitor's language: the one picked in the switch, else the browser's (as src/app.html
+ * already chose it for <html lang>). In the browser only, after hydration: the page hydrates in
+ * English, as it was prerendered. Runs once.
+ */
+export function startLocale() {
+	if (started) return;
+	started = true;
 	const stored = readStored();
 	state.choice = isLocale(stored) ? stored : 'auto';
 	detectFromBrowser();
@@ -90,7 +105,7 @@ export function detectedLocale(): Locale {
 /** Show this language from now on and remember it; 'auto' forgets the choice. */
 export function setLocale(choice: LocaleChoice) {
 	state.choice = choice;
-	if (inBrowser) {
+	if (started) {
 		try {
 			if (choice === 'auto') localStorage.removeItem(LOCALE_KEY);
 			else localStorage.setItem(LOCALE_KEY, choice);
@@ -211,7 +226,6 @@ export function fixed(n: number, digits: number, loc: Locale = state.locale): st
  * browser's own locale for English (en-GB, en-US…), sv-FI or uk-UA when the browser lists one.
  */
 export function formatDate(time: number, options: Intl.DateTimeFormatOptions): string {
-	const languages = typeof navigator === 'undefined' ? [] : browserLanguages(navigator);
 	try {
 		return new Intl.DateTimeFormat(dateLocale(state.locale, languages), options).format(time);
 	} catch {

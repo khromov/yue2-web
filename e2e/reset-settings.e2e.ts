@@ -1,9 +1,11 @@
 import { expect, test } from '@playwright/test';
+import { started } from './started';
 
 // Pro settings → Reset all settings: every yue2.* key in localStorage goes (the form, the mode,
 // the language, a model mirror), the page reloads with the defaults, and takes stay.
 test('Reset all settings restores the defaults', async ({ page }) => {
 	await page.goto('/?mock');
+	await started(page);
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await page.getByLabel(/Faster GPU kernels/).uncheck();
 	await page.evaluate(() => {
@@ -20,6 +22,7 @@ test('Reset all settings restores the defaults', async ({ page }) => {
 		page.waitForEvent('load'),
 		page.getByRole('button', { name: 'Reset all settings' }).click()
 	]);
+	await started(page);
 
 	// defaults again: simple mode, fast mode on, no language override or model mirror
 	await expect(page.getByRole('radio', { name: 'Simple' })).toBeChecked();
@@ -31,6 +34,7 @@ test('Reset all settings restores the defaults', async ({ page }) => {
 
 test('Reset all settings asks first, and does nothing when declined', async ({ page }) => {
 	await page.goto('/?mock');
+	await started(page);
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await page.getByLabel(/Faster GPU kernels/).uncheck();
 	await expect

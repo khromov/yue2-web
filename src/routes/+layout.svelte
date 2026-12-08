@@ -8,15 +8,17 @@
 	import favicon from '#lib/assets/favicon.svg';
 	import { onMount, tick } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
-	import { t } from '../lib/i18n/i18n.svelte';
+	import { startLocale, t } from '../lib/i18n/i18n.svelte';
 	import { release } from '../lib/ui/hold';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 
-	// Once the page shows the visitor's language and saved settings (the page's own onMount
-	// restores them), it is shown if src/app.html held it (src/lib/ui/hold.ts).
+	// The page hydrated as it was prerendered: in English, with the default settings. Now the
+	// visitor's language (and, in the page's own onMount, their saved settings); once the page
+	// shows them, it is shown if src/app.html held it (src/lib/ui/hold.ts).
 	onMount(() => {
+		startLocale();
 		void tick().then(release);
 	});
 

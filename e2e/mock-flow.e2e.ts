@@ -1,5 +1,6 @@
 // The whole UI flow against the mock engine (no GPU, no model download beyond the tokenizer).
 import { expect, test } from '@playwright/test';
+import { started } from './started';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -9,6 +10,7 @@ test('simple mode makes a song, pro mode edits the chords and makes another', as
 	page.on('pageerror', (e) => errors.push(e.message));
 
 	await page.goto('/?mock');
+	await started(page);
 	// The engine picker is Pro mode's: ?mock picks the stand-in engine there
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await expect(page.getByRole('radio', { name: 'Mock' })).toBeChecked();
