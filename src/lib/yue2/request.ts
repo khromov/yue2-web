@@ -166,12 +166,19 @@ export function validateRequest(r: GenerateRequest): string | null {
 		return 'Write a style line, lyrics, or both.';
 	if (!['full', 'melody', 'off'].includes(r.cot)) return 'Unknown score mode.';
 	if (!SOLVERS.some((s) => s.id === r.solver)) return 'Unknown solver.';
-	if (!(r.duration >= 1 && r.duration <= 3600)) return 'The length must be at least one second.';
+	if (!(typeof r.duration === 'number' && r.duration >= 1 && r.duration <= 3600))
+		return 'The length must be at least one second.';
 	if (!(r.steps >= 1 && r.steps <= 200 && Number.isInteger(r.steps)))
 		return 'Steps must be an integer from 1 to 200.';
-	if (!((r.cfgScale > 0 && r.cfgScale <= 10) || r.cfgScale === -1))
+	if (!(
+		typeof r.cfgScale === 'number' &&
+		((r.cfgScale > 0 && r.cfgScale <= 10) || r.cfgScale === -1)
+	))
 		return 'Guidance must be in (0, 10], or −1 for the protocol default.';
-	if (r.cfgLyrics !== null && !(r.cfgLyrics >= 0 && r.cfgLyrics <= 10))
+	if (
+		r.cfgLyrics !== null &&
+		!(typeof r.cfgLyrics === 'number' && r.cfgLyrics >= 0 && r.cfgLyrics <= 10)
+	)
 		return 'Lyrics guidance must be in [0, 10].';
 	if (!isSeed(r.lmSeed) || !isSeed(r.seed))
 		return 'Seeds must be whole numbers (−1 draws a new one).';

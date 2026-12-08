@@ -77,3 +77,18 @@ test('simple mode makes a song, pro mode edits the chords and makes another', as
 	await expect(page.locator('article.take')).toHaveCount(3);
 	expect(errors).toEqual([]);
 });
+
+test('a cleared sampling field stops the run with a message, before anything runs', async ({
+	page
+}) => {
+	await page.goto('/?mock');
+	await started(page);
+	await page.getByRole('radio', { name: 'Pro' }).click();
+	await page.locator('summary', { hasText: 'Sampling' }).click();
+	// an emptied number field binds null, which the bounds once took for 0
+	await page.getByLabel('Music tokens Temperature').fill('');
+	await page.getByRole('button', { name: 'Make the song' }).click();
+	await expect(page.getByRole('heading', { name: 'Something went wrong' })).toBeVisible();
+	await expect(page.getByText('Music token sampling is outside the protocol bounds')).toBeVisible();
+	await expect(page.locator('article.take')).toHaveCount(0);
+});

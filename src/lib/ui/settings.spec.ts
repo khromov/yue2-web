@@ -129,5 +129,38 @@ describe('validRequest', () => {
 		expect(validRequest(with_({ style: null, steps: 1000, solver: 'nope' }), d)).toEqual(d);
 		const sampling = with_({ abcSampling: { ...d.abcSampling, topP: 7 }, duration: 60 });
 		expect(validRequest(sampling, d)).toEqual(with_({ duration: 60 }));
+		// a number field cleared (null) or stored as text
+		expect(validRequest(with_({ lyrics: 'La la', duration: '60', cfgScale: null }), d)).toEqual(
+			with_({ lyrics: 'La la' })
+		);
+	});
+
+	it('gives a sampling parameter that isn’t valid its default, and keeps its siblings', () => {
+		// cleared fields bind null: comparisons took null for 0, so null passed as a temperature
+		// or a minimum of tokens and the run divided by zero
+		const mine = with_({
+			lyrics: 'La la',
+			abcSampling: { ...d.abcSampling, topP: null, temperature: 0.5, topK: 20 },
+			semanticSampling: { ...d.semanticSampling, temperature: null, minTokens: null, topK: 80 }
+		});
+		expect(validRequest(mine, d)).toEqual(
+			with_({
+				lyrics: 'La la',
+				abcSampling: { ...d.abcSampling, temperature: 0.5, topK: 20 },
+				semanticSampling: { ...d.semanticSampling, topK: 80 }
+			})
+		);
+	});
+
+	it('keeps parameters valid together, and settles those that are valid alone only', () => {
+		// fewer tokens than the defaults' minimum, but a valid pair
+		const pair = with_({ abcSampling: { ...d.abcSampling, minTokens: 50, maxTokens: 100 } });
+		expect(validRequest(pair, d)).toEqual(pair);
+		// each fits the other's default, not each other: that sampling falls back, the lyrics stay
+		const crossed = with_({
+			lyrics: 'La la',
+			abcSampling: { ...d.abcSampling, minTokens: 6000, maxTokens: 5000 }
+		});
+		expect(validRequest(crossed, d)).toEqual(with_({ lyrics: 'La la' }));
 	});
 });
