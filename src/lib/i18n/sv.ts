@@ -11,8 +11,6 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'meta.description':
 		'Skapa hela låtar med sång utifrån en stilrad och en låttext, helt i webbläsaren med WebGPU: YuE2-RS-FTW-4.6B och YuE2-3B.',
 
-	'top.gpuReady': 'redo',
-	'top.noGpu': 'Ingen WebGPU',
 	'top.mode': 'Läge',
 	'top.simple': 'Enkel',
 	'top.pro': 'Pro',
@@ -216,6 +214,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'rig.model': 'Modell',
 	'rig.layers': { one: '{count} lager', other: '{count} lager' },
 	'rig.engine': 'Motor',
+	'rig.gpu': 'GPU: {adapter}',
 	'rig.notYet': '{description} (inte tillgänglig än)',
 	'rig.soon': 'snart',
 	'rig.weights': 'Vikter',

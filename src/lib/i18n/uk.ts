@@ -12,8 +12,6 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'meta.description':
 		'Створюйте цілі пісні з вокалом за рядком стилю й текстом — повністю у браузері на WebGPU: YuE2-RS-FTW-4.6B і YuE2-3B.',
 
-	'top.gpuReady': 'готово',
-	'top.noGpu': 'Немає WebGPU',
 	'top.mode': 'Режим',
 	'top.simple': 'Простий',
 	'top.pro': 'Pro',
@@ -247,6 +245,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 		other: '{count} шару'
 	},
 	'rig.engine': 'Рушій',
+	'rig.gpu': 'GPU: {adapter}',
 	'rig.notYet': '{description} (поки недоступно)',
 	'rig.soon': 'скоро',
 	'rig.weights': 'Ваги',

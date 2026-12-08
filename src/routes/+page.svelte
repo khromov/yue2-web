@@ -59,18 +59,6 @@
 			<span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
 			<span class="wordmark">YuE2</span>
 		</div>
-		{#if app.gpu}
-			<span
-				class="gpu mono"
-				class:bad={!app.gpu.ok}
-				title={app.gpu.adapter ?? (app.gpu.reason ? external(app.gpu.reason) : undefined)}
-			>
-				<span class="led" class:on={app.gpu.ok} class:bad={!app.gpu.ok}></span>
-				<span class="gpu-text">
-					{app.gpu.ok ? `WebGPU · ${app.gpu.adapter || t('top.gpuReady')}` : t('top.noGpu')}
-				</span>
-			</span>
-		{/if}
 		<div class="modes" role="radiogroup" aria-label={t('top.mode')}>
 			<span class="thumb" class:right={pro} aria-hidden="true"></span>
 			<button
@@ -248,12 +236,13 @@
 	}
 
 	/* ---------- top bar ---------- */
-	/* one row on wide screens; below that two: the brand and the mode switch, then the GPU status,
-	   the language and GitHub. Both follow the DOM order, so Tab moves as the eye reads. */
+	/* one row on wide screens; below that two: the brand and the mode switch, then the language and
+	   GitHub. Both follow the DOM order, so Tab moves as the eye reads. A working GPU needs no badge:
+	   a missing one gets the notice under the hero, and Pro mode names the adapter (ModelBar). */
 	.top {
 		display: grid;
 		grid-template-columns: auto minmax(0, 1fr) auto auto;
-		grid-template-areas: 'brand gpu modes aux';
+		grid-template-areas: 'brand . modes aux';
 		align-items: center;
 		gap: 14px 12px;
 	}
@@ -303,30 +292,6 @@
 		font-weight: 800;
 		font-size: 1.32rem;
 		letter-spacing: -0.03em;
-	}
-	.gpu {
-		grid-area: gpu;
-		justify-self: end;
-		display: inline-flex;
-		align-items: center;
-		gap: 8px;
-		min-width: 0;
-		max-width: 280px;
-		padding: 5px 12px;
-		border-radius: 999px;
-		border: 1px solid var(--line-2);
-		background: var(--bg-2);
-		font-size: 0.72rem;
-		color: var(--muted);
-	}
-	.gpu-text {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.gpu.bad {
-		color: var(--err);
-		border-color: rgba(255, 111, 111, 0.35);
 	}
 
 	/* the mode switch: a two-way hardware toggle */
@@ -629,10 +594,7 @@
 			grid-template-columns: minmax(0, 1fr) auto;
 			grid-template-areas:
 				'brand modes'
-				'gpu aux';
-		}
-		.gpu {
-			justify-self: start;
+				'. aux';
 		}
 		.modes,
 		.aux {
@@ -658,14 +620,8 @@
 		.gh-text {
 			display: none;
 		}
-		.gpu {
-			max-width: 140px;
-		}
 	}
 	@media (max-width: 420px) {
-		.gpu {
-			display: none;
-		}
 		.modes button {
 			min-width: 0;
 			padding: 6px 14px;

@@ -99,8 +99,8 @@ The colour stays on the cover: the card itself is the same dark panel as the res
 language switch is a pill in the top bar next to the mode toggle, a globe and the language's own
 name (`EN` / `SV` / `УКР` on narrow screens) over a native select, so the keyboard, screen
 readers and a phone's picker all work as usual. "Automatic" follows the browser. Below 1024 px the
-top bar takes two rows: the brand with the mode toggle, then the GPU status with the language and
-GitHub, so Tab follows the order the eye reads in. Style tags, section tags, the examples and the scores stay in English in every language,
+top bar takes two rows: the brand with the mode toggle, then the language and GitHub, so Tab
+follows the order the eye reads in. Style tags, section tags, the examples and the scores stay in English in every language,
 because the model reads them; the composer's hints and placeholders ask for tags in English.
 
 **Motion.** Few things move, and each movement means something: the hero lines rise in once,
@@ -121,7 +121,9 @@ against these:
   an ordinary value, not emphasis in a table, not a decoration. Always flat: no lime glow,
   gradient or wash, and no second accent colour.
 - **Status is news.** An LED, a badge or an animation is for a state that changes and matters:
-  the GPU check, a run, the stage in flight, a score being written, an MP3 encoding, an error, a
+  a missing GPU (the notice under the hero; a working one gets no badge, and Pro mode names its
+  adapter in the Model section), a run, the stage in flight, a score being written, an MP3
+  encoding, an error, a
   non-default state such as `edited` or `cut at the limit`. A run's headline is its status, and
   nothing repeats it. Nothing pulses at rest, a lamp that never changes is not a lamp, and
   decoration (the hero's bars) never pretends to follow the work.

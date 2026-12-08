@@ -93,6 +93,9 @@
 					</button>
 				{/each}
 			</div>
+			{#if app.gpu?.ok && app.gpu.adapter}
+				<p class="hint">{t('rig.gpu', { adapter: app.gpu.adapter })}</p>
+			{/if}
 		</div>
 		<div>
 			<label for="weights">{t('rig.weights')}</label>

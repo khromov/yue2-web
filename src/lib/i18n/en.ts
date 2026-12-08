@@ -10,8 +10,6 @@ export const en = {
 		'Make full songs with vocals from a style line and lyrics, entirely in your browser on WebGPU: YuE2-RS-FTW-4.6B and YuE2-3B.',
 
 	// top bar
-	'top.gpuReady': 'ready',
-	'top.noGpu': 'No WebGPU',
 	'top.mode': 'Mode',
 	'top.simple': 'Simple',
 	'top.pro': 'Pro',
@@ -224,6 +222,7 @@ export const en = {
 	'rig.model': 'Model',
 	'rig.layers': { one: '{count} layer', other: '{count} layers' },
 	'rig.engine': 'Engine',
+	'rig.gpu': 'GPU: {adapter}',
 	'rig.notYet': '{description} (not available yet)',
 	'rig.soon': 'soon',
 	'rig.weights': 'Weights',
