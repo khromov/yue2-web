@@ -105,6 +105,6 @@
 		color: var(--text);
 	}
 	.total {
-		color: var(--signal);
+		color: var(--text);
 	}
 </style>
