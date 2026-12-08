@@ -216,6 +216,8 @@ describe('the hold of app.html', () => {
 			'?models=https://x.org',
 			false
 		],
+		['?mock, the stand-in engine (other model sizes): held', {}, ['en-US'], '?mock', true],
+		['?mock among other parameters: held', {}, ['en-US'], '?x=1&mock=', true],
 		['blocked storage, English: shown at once', 'blocked', ['en-US'], '', false],
 		['blocked storage, Swedish: held', 'blocked', ['sv-SE'], '', true]
 	];

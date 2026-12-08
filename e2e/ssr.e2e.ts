@@ -262,6 +262,26 @@ test.describe('hydration', () => {
 		expect(JSON.parse((await stored()) ?? '')).toEqual({ mode: 'pro' });
 		expect(problems).toEqual([]);
 	});
+
+	test('a ?mock visit runs the stand-in engine without saving it over the saved selection', async ({
+		page
+	}) => {
+		const stored = () => page.evaluate(() => localStorage.getItem('yue2.settings.v1'));
+		await page.goto('/robots.txt');
+		await page.evaluate(() =>
+			localStorage.setItem('yue2.settings.v1', JSON.stringify({ selection: { model: 'yue2-3b' } }))
+		);
+		await page.goto('/?mock');
+		expect(await report(page)).toMatchObject({ held: true, hydrated: true, stillHeld: false });
+		await page.getByRole('radio', { name: 'Pro' }).click();
+		await expect(page.getByRole('radio', { name: 'Mock' })).toBeChecked();
+		await expect.poll(stored).toContain('"mode":"pro"');
+		expect(JSON.parse((await stored()) ?? '')).toEqual({
+			mode: 'pro',
+			selection: { model: 'yue2-3b' }
+		});
+		expect(problems).toEqual([]);
+	});
 });
 
 test.describe('a Swedish visitor whose app fails to start', () => {
