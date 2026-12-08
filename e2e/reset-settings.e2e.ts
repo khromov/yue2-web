@@ -41,10 +41,10 @@ test('Reset all settings restores the defaults', async ({ page }) => {
 	expect(await page.evaluate(() => localStorage.getItem('yue2.modelBase'))).toBeNull();
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await expect(page.getByLabel(/Faster GPU kernels/)).toBeChecked();
-	// and the old values are not saved again (?mock keeps the stand-in engine in the settings)
+	// and the old values are not saved again: only what differs from the defaults is (the
+	// stand-in engine of ?mock, Pro mode), nothing of the song form
 	await expect.poll(stored).toContain('"mock"');
-	expect(await stored()).not.toContain('Words of my own');
-	expect(await stored()).not.toContain('"duration":10');
+	expect(JSON.parse(await stored())).not.toHaveProperty('request');
 });
 
 test('Reset all settings asks first, and does nothing when declined', async ({ page }) => {

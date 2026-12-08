@@ -1,55 +1,133 @@
 import { describe, expect, it } from 'vitest';
-import { defaultRequest } from '../yue2/request';
-import { sameSettings } from './settings';
+import { defaultRequest, type GenerateRequest } from '../yue2/request';
+import { defaultSettings, mergeSettings, settingsDiff, validRequest } from './settings';
 
-describe('sameSettings', () => {
-	const defaults = () => ({
-		mode: 'simple',
-		selection: { engine: 'webgpu-gguf', model: 'ftw-4.6b', weights: 'Q6_K', decoder: 'rs-x3-v1' },
-		request: { ...defaultRequest(), semanticTokens: undefined },
-		keepSeeds: false
+/** Stored and read back, as localStorage does. */
+const roundTrip = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
+
+describe('settingsDiff', () => {
+	it('is nothing for the defaults, as built again or read back from storage', () => {
+		expect(settingsDiff(defaultSettings(), defaultSettings())).toBeUndefined();
+		expect(settingsDiff(roundTrip(defaultSettings()), defaultSettings())).toBeUndefined();
 	});
 
-	it('finds the defaults the same, as built again or read back from storage', () => {
-		expect(sameSettings(defaults(), defaults())).toBe(true);
-		expect(sameSettings(JSON.parse(JSON.stringify(defaults())), defaults())).toBe(true);
-	});
-
-	it('ignores key order, at every depth, and fields that are not stored', () => {
-		const d = defaults();
+	it('ignores key order, and fields that are undefined or the defaults lack', () => {
+		const d = defaultSettings();
 		const reordered = {
 			keepSeeds: d.keepSeeds,
 			request: Object.fromEntries(Object.entries(d.request).reverse()),
 			selection: { decoder: 'rs-x3-v1', weights: 'Q6_K', model: 'ftw-4.6b', engine: 'webgpu-gguf' },
 			mode: d.mode
 		};
-		expect(sameSettings(reordered, defaults())).toBe(true);
-		expect(sameSettings({ ...defaults(), extra: undefined }, defaults())).toBe(true);
+		expect(settingsDiff(reordered, defaultSettings())).toBeUndefined();
+		const extra = { ...d, request: { ...d.request, semanticTokens: [1, 2], fast: undefined } };
+		expect(settingsDiff({ ...extra, old: 1 }, defaultSettings())).toBeUndefined();
 	});
 
-	it('tells any change apart', () => {
-		const d = defaults();
-		expect(sameSettings({ ...d, mode: 'pro' }, defaults())).toBe(false);
-		expect(sameSettings({ ...d, keepSeeds: true }, defaults())).toBe(false);
-		expect(sameSettings({ ...d, request: { ...d.request, lyrics: 'La la' } }, defaults())).toBe(
-			false
+	it('keeps only what differs, nested sampling parameters field by field', () => {
+		const d = defaultSettings();
+		const changed = {
+			...d,
+			mode: 'pro',
+			selection: { ...d.selection, model: 'yue2-3b' },
+			request: {
+				...d.request,
+				lyrics: 'La la',
+				duration: 60,
+				fast: false,
+				abcSampling: { ...d.request.abcSampling, topK: 1 }
+			}
+		};
+		expect(settingsDiff(changed, defaultSettings())).toEqual({
+			mode: 'pro',
+			selection: { model: 'yue2-3b' },
+			request: { lyrics: 'La la', duration: 60, fast: false, abcSampling: { topK: 1 } }
+		});
+		expect(settingsDiff({ ...d, keepSeeds: true }, defaultSettings())).toEqual({
+			keepSeeds: true
+		});
+	});
+
+	it('compares values as stored: NaN and null alike, decimals exactly', () => {
+		const d = defaultSettings();
+		const cleared = { ...d, request: { ...d.request, cfgLyrics: NaN } };
+		const diff = settingsDiff(cleared, defaultSettings());
+		expect(roundTrip(diff)).toEqual({ request: { cfgLyrics: null } });
+		const read = mergeSettings(defaultSettings(), roundTrip(diff));
+		expect(settingsDiff(read, defaultSettings())).toEqual({ request: { cfgLyrics: null } });
+		const nudged = { ...d, request: { ...d.request, cfgScale: 2.4000001 } };
+		expect(settingsDiff(nudged, defaultSettings())).toEqual({ request: { cfgScale: 2.4000001 } });
+	});
+});
+
+describe('mergeSettings', () => {
+	it('puts a diff over the current defaults, and gives back what was diffed', () => {
+		const d = defaultSettings();
+		const mine = {
+			...d,
+			mode: 'pro' as const,
+			request: {
+				...d.request,
+				lyrics: 'La la',
+				semanticSampling: { ...d.request.semanticSampling, temperature: 0.5 }
+			}
+		};
+		const stored = roundTrip(settingsDiff(mine, defaultSettings()));
+		expect(mergeSettings(defaultSettings(), stored)).toEqual(mine);
+	});
+
+	it('lets fields left at their defaults follow new defaults', () => {
+		const stored = { request: { lyrics: 'La la' } };
+		const newer = defaultSettings();
+		newer.request.style = 'a new default style';
+		newer.request.abcSampling.topK = 7;
+		const merged = mergeSettings(newer, stored);
+		expect(merged.request.style).toBe('a new default style');
+		expect(merged.request.abcSampling.topK).toBe(7);
+		expect(merged.request.lyrics).toBe('La la');
+	});
+
+	it('drops fields the defaults lack, and ignores what isn’t an object where one is due', () => {
+		const merged = mergeSettings(defaultSettings(), {
+			old: 1,
+			request: { renamed: 2, semanticTokens: [1, 2, 3], abcSampling: 'corrupt' },
+			selection: null
+		});
+		expect(merged).toEqual(defaultSettings());
+		expect(mergeSettings(defaultSettings(), 'corrupt')).toEqual(defaultSettings());
+		expect(mergeSettings(defaultSettings(), null)).toEqual(defaultSettings());
+	});
+
+	it('reads a whole copy saved before diffs, which diffs down to what differs', () => {
+		const old = { ...roundTrip(defaultSettings())!, mode: 'pro', gone: true } as Record<
+			string,
+			unknown
+		>;
+		const merged = mergeSettings(defaultSettings(), old);
+		expect(settingsDiff(merged, defaultSettings())).toEqual({ mode: 'pro' });
+	});
+});
+
+describe('validRequest', () => {
+	const d = defaultRequest();
+	const with_ = (fields: Partial<Record<keyof GenerateRequest, unknown>>) =>
+		({ ...defaultRequest(), ...fields }) as GenerateRequest;
+
+	it('keeps a valid request as it is, a blank form included', () => {
+		const mine = with_({ lyrics: 'La la', steps: 12 });
+		expect(validRequest(mine, d)).toEqual(mine);
+		expect(validRequest(with_({ style: '', lyrics: '' }), d)).toEqual(
+			with_({ style: '', lyrics: '' })
 		);
-		expect(sameSettings({ ...d, request: { ...d.request, fast: false } }, defaults())).toBe(false);
-		expect(
-			sameSettings(
-				{
-					...d,
-					request: { ...d.request, abcSampling: { ...d.request.abcSampling, topK: 1 } }
-				},
-				defaults()
-			)
-		).toBe(false);
-		expect(
-			sameSettings({ ...d, selection: { ...d.selection, model: 'yue2-3b' } }, defaults())
-		).toBe(false);
-		// a stored field the defaults lack (an older version's) is a difference
-		expect(sameSettings({ ...d, old: 1 }, defaults())).toBe(false);
-		// arrays keep their order
-		expect(sameSettings({ a: [1, 2] }, { a: [2, 1] })).toBe(false);
+	});
+
+	it('gives a field that isn’t valid its default, and keeps the others', () => {
+		// an emptied seed field binds null: the lyrics stay
+		expect(validRequest(with_({ lyrics: 'La la', lmSeed: null }), d)).toEqual(
+			with_({ lyrics: 'La la' })
+		);
+		expect(validRequest(with_({ style: null, steps: 1000, solver: 'nope' }), d)).toEqual(d);
+		const sampling = with_({ abcSampling: { ...d.abcSampling, topP: 7 }, duration: 60 });
+		expect(validRequest(sampling, d)).toEqual(with_({ duration: 60 }));
 	});
 });

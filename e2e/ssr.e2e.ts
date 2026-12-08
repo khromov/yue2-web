@@ -227,6 +227,35 @@ test.describe('hydration', () => {
 		expect((await report(page)).held).toBe(false);
 		expect(problems).toEqual([]);
 	});
+
+	test('settings saved whole by an older version are written back as what differs', async ({
+		page
+	}) => {
+		const stored = () => page.evaluate(() => localStorage.getItem('yue2.settings.v1'));
+		// a file of the site, so that the app doesn't run (and save) before the next visit
+		await page.goto('/robots.txt');
+		await page.evaluate(() =>
+			localStorage.setItem(
+				'yue2.settings.v1',
+				JSON.stringify({
+					mode: 'pro',
+					keepSeeds: false,
+					selection: {
+						engine: 'webgpu-gguf',
+						model: 'ftw-4.6b',
+						weights: 'Q6_K',
+						decoder: 'rs-x3-v1'
+					},
+					request: { duration: 210, fast: true, renamed: 1 },
+					gone: true
+				})
+			)
+		);
+		await page.goto('/');
+		expect(await report(page)).toMatchObject({ held: true, seen: ['Your song · Pro'] });
+		expect(JSON.parse((await stored()) ?? '')).toEqual({ mode: 'pro' });
+		expect(problems).toEqual([]);
+	});
 });
 
 test.describe('a Swedish visitor whose app never starts', () => {

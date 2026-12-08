@@ -13,11 +13,20 @@ import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '
 import { randomSeed } from '../yue2/rng';
 import { encodeWav, normalizeAudio, softStart } from '../yue2/wav';
 import { forgetPeaks } from './peaks';
-import { SETTINGS_KEY, sameSettings } from './settings';
+import {
+	SETTINGS_KEY,
+	defaultSelection,
+	defaultSettings,
+	mergeSettings,
+	settingsDiff,
+	validRequest,
+	type Mode,
+	type Settings
+} from './settings';
 import { deleteTake, loadTakes, saveTake, type Take } from './takes-db';
 import { loadVocabulary, type Vocabulary } from './vocabulary';
 
-export type Mode = 'simple' | 'pro';
+export type { Mode };
 export type StageStatus = 'pending' | 'active' | 'done';
 
 export interface StageState {
@@ -81,27 +90,6 @@ const STAGE_UNITS: Record<Stage, StageState['unit']> = {
 	decode: 'frames'
 };
 
-interface Persisted {
-	mode: Mode;
-	selection: Selection;
-	request: GenerateRequest;
-	keepSeeds: boolean;
-}
-
-export function defaultSelection(): Selection {
-	return { engine: DEFAULT_ENGINE, model: 'ftw-4.6b', weights: 'Q6_K', decoder: 'rs-x3-v1' };
-}
-
-/** A first visit's settings: the ones the page is prerendered with. */
-function defaultSettings(): Persisted {
-	return {
-		mode: 'simple',
-		selection: defaultSelection(),
-		request: { ...defaultRequest(), semanticTokens: undefined },
-		keepSeeds: false
-	};
-}
-
 export function defaultWeights(engine: BackendId, model: ModelFamily): string | null {
 	const opts = ENGINES[engine].models[model];
 	if (!opts?.length) return null;
@@ -164,7 +152,7 @@ class App {
 		this.showMock = new URLSearchParams(location.search).has('mock');
 		try {
 			const raw = localStorage.getItem(SETTINGS_KEY);
-			if (raw) this.restore(JSON.parse(raw) as Partial<Persisted>);
+			if (raw) this.restore(JSON.parse(raw));
 		} catch {
 			/* corrupt settings: keep the defaults */
 		}
@@ -174,6 +162,9 @@ class App {
 		} catch {
 			this.selection = defaultSelection();
 		}
+		// Stored as a diff from now on: a whole copy saved before diffs, fields this version no
+		// longer has or values it doesn't take go (no key at all when the defaults are back)
+		this.persist();
 		this.modelBase = getModelBaseOverride();
 		void loadVocabulary()
 			.then((v) => (this.vocab = v))
@@ -185,11 +176,16 @@ class App {
 		this.takes = await loadTakes();
 	}
 
-	/** Settings saved by an earlier visit, checked field by field (they may be stale or corrupt). */
-	private restore(p: Partial<Persisted>) {
+	/**
+	 * Settings saved by an earlier visit, over the current defaults and checked field by field
+	 * (they may be stale or corrupt): a field that isn't valid keeps its default.
+	 */
+	private restore(stored: unknown) {
+		const d = defaultSettings();
+		const p = mergeSettings(d, stored);
 		if (p.mode === 'simple' || p.mode === 'pro') this.mode = p.mode;
 		const sel = p.selection;
-		if (sel && typeof sel === 'object' && Object.hasOwn(ENGINES, sel.engine)) {
+		if (Object.hasOwn(ENGINES, sel.engine)) {
 			this.selection = {
 				engine: sel.engine,
 				model: Object.hasOwn(MODELS, sel.model) ? sel.model : 'ftw-4.6b',
@@ -197,16 +193,7 @@ class App {
 				decoder: sel.decoder === 'map-vae' ? 'map-vae' : 'rs-x3-v1'
 			};
 		}
-		if (p.request && typeof p.request === 'object') {
-			const d = defaultRequest();
-			const merged: GenerateRequest = { ...d, ...p.request, semanticTokens: undefined };
-			for (const k of ['abcSampling', 'semanticSampling'] as const) {
-				const v = merged[k] as unknown;
-				merged[k] = { ...d[k], ...(v && typeof v === 'object' ? v : {}) };
-			}
-			if (validateRequest({ ...merged, style: merged.style || 'x' }) === null)
-				this.request = merged;
-		}
+		this.request = validRequest(p.request, d.request);
 		if (typeof p.keepSeeds === 'boolean') this.keepSeeds = p.keepSeeds;
 	}
 
@@ -215,17 +202,18 @@ class App {
 
 	persist() {
 		if (this.resetting) return;
-		const p: Persisted = {
+		const settings: Settings = {
 			mode: this.mode,
 			selection: $state.snapshot(this.selection),
-			request: { ...$state.snapshot(this.request), semanticTokens: undefined },
+			request: $state.snapshot(this.request),
 			keepSeeds: this.keepSeeds
 		};
+		// Only what differs from the defaults (src/lib/ui/settings.ts): no key means a page as
+		// prerendered, which src/app.html shows at once
+		const diff = settingsDiff(settings, defaultSettings());
 		try {
-			// The defaults are not stored: a stored key means a page that differs from the
-			// prerendered one (src/lib/ui/settings.ts)
-			if (sameSettings(p, defaultSettings())) localStorage.removeItem(SETTINGS_KEY);
-			else localStorage.setItem(SETTINGS_KEY, JSON.stringify(p));
+			if (diff === undefined) localStorage.removeItem(SETTINGS_KEY);
+			else localStorage.setItem(SETTINGS_KEY, JSON.stringify(diff));
 		} catch {
 			/* private mode */
 		}
