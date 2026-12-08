@@ -17,8 +17,8 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'top.language': 'Språk',
 	'top.languageAuto': 'Automatiskt ({language})',
 
-	'hero.line1': 'Text in.',
-	'hero.line2': 'En hel låt ut.',
+	'hero.line1': 'Musikgenerering med sång,',
+	'hero.line2': 'gratis och lokalt.',
 	'hero.lede':
 		'Ett gratis alternativ till Suno som körs på din egen dator. Skriv en text och en stil, så får du en hel låt med sång. Modellen laddas ned en gång, och inget du skriver lämnar din dator.',
 

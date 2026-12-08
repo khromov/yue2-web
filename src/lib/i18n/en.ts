@@ -17,8 +17,8 @@ export const en = {
 	'top.languageAuto': 'Automatic ({language})',
 
 	// hero
-	'hero.line1': 'Lyrics in.',
-	'hero.line2': 'A whole song out.',
+	'hero.line1': 'Music generation with vocals,',
+	'hero.line2': 'free and local.',
 	'hero.lede':
 		'A free alternative to Suno that runs on your own computer. Write lyrics and a style, and get a full song with vocals. The model downloads once; nothing you write leaves your computer.',
 
