@@ -153,6 +153,11 @@ class App {
 	private client: EngineClient | null = null;
 	private initialized = false;
 
+	/**
+	 * Start the app in the browser, once the page is mounted. The saved settings are restored at
+	 * once, before the first await: the layout shows a held page as soon as they are in
+	 * (src/lib/ui/hold.ts). Then the GPU check and the takes.
+	 */
 	async init() {
 		if (this.initialized) return;
 		this.initialized = true;

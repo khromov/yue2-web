@@ -1,6 +1,7 @@
 // Where the form's settings are kept between visits (src/lib/ui/app.svelte.ts saves and restores
-// them). Only settings that differ from the defaults are stored: the key's presence alone tells,
-// before the app loads, that the page will not look as it does on a first visit.
+// them). Only settings that differ from the defaults are stored: the key's presence alone tells
+// src/app.html, before the app loads, that the page will not look as prerendered, and to hold it
+// until the app has restored them (src/lib/ui/hold.ts).
 
 /** localStorage key of the saved settings; absent means the defaults. */
 export const SETTINGS_KEY = 'yue2.settings.v1';

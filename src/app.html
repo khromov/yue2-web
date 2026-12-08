@@ -5,14 +5,22 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="text-scale" content="scale" />
 		<script>
-			// <html lang> before the app loads, as src/lib/i18n/locales.ts detectLocale() chooses it:
-			// the language picked in the switch, else the first browser language the UI has, else
-			// English. locales.spec.ts runs this script to keep the two in step.
+			// Before the page shows. <html lang>, as src/lib/i18n/locales.ts detectLocale() chooses
+			// it: the language picked in the switch, else the first browser language the UI has, else
+			// English. Then the hold (src/lib/ui/hold.ts): the page is prerendered in English with the
+			// default settings, so it stays hidden until the app has started when it will show another
+			// language, saved settings (stored only when they differ from the defaults) or a model
+			// mirror. locales.spec.ts runs this script to keep it in step with the app.
 			(function () {
+				var root = document.documentElement;
 				var known = /^(en|sv|uk)$/;
 				var lang = null;
+				var saved = false;
 				try {
 					lang = localStorage.getItem('yue2.locale');
+					saved =
+						localStorage.getItem('yue2.settings.v1') !== null ||
+						localStorage.getItem('yue2.modelBase') !== null;
 				} catch (e) {
 					/* storage blocked */
 				}
@@ -33,9 +41,34 @@
 						}
 					}
 				}
-				document.documentElement.lang = lang;
+				root.lang = lang;
+				if (lang !== 'en' || saved) {
+					root.setAttribute('data-hold', '');
+					// The app failed to start (a script that didn't load): the page as prerendered
+					addEventListener('unhandledrejection', function () {
+						root.removeAttribute('data-hold');
+					});
+				}
 			})();
 		</script>
+		<style>
+			/* Held (see above): hidden and without transitions until the app has started, and for at
+			   most 5 s should it never start. Without JavaScript nothing is held. */
+			html[data-hold] body {
+				visibility: hidden;
+				animation: hold-timeout 0s 5s forwards;
+			}
+			html[data-hold] body *,
+			html[data-hold] body *::before,
+			html[data-hold] body *::after {
+				transition: none !important;
+			}
+			@keyframes hold-timeout {
+				to {
+					visibility: visible;
+				}
+			}
+		</style>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">

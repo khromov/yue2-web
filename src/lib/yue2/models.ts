@@ -114,7 +114,8 @@ export const TOKENIZER: HFFile = {
 	size: 2561218
 };
 
-const OVERRIDE_KEY = 'yue2.modelBase';
+/** localStorage key of a model mirror set in the Storage dialog (src/app.html reads it too). */
+export const MODEL_BASE_KEY = 'yue2.modelBase';
 let override: string | null = null;
 let overrideRead = false;
 
@@ -126,7 +127,7 @@ function readOverride(): string | null {
 		// the app to someone else's weights. A mirror set in the Storage dialog is the user's own.
 		const q = new URL(globalThis.location?.href ?? 'http://x/').searchParams.get('models');
 		const local = q && isLoopback(q) ? q : null;
-		const saved = globalThis.localStorage?.getItem(OVERRIDE_KEY) || null;
+		const saved = globalThis.localStorage?.getItem(MODEL_BASE_KEY) || null;
 		override = (local ?? saved)?.replace(/\/+$/, '') || null;
 	} catch {
 		override = null;
@@ -149,8 +150,8 @@ export function setModelBaseOverride(base: string | null) {
 	override = base ? base.replace(/\/+$/, '') : null;
 	overrideRead = true;
 	try {
-		if (override) globalThis.localStorage?.setItem(OVERRIDE_KEY, override);
-		else globalThis.localStorage?.removeItem(OVERRIDE_KEY);
+		if (override) globalThis.localStorage?.setItem(MODEL_BASE_KEY, override);
+		else globalThis.localStorage?.removeItem(MODEL_BASE_KEY);
 	} catch {
 		/* workers have no localStorage */
 	}
