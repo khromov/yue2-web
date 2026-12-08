@@ -13,6 +13,7 @@ import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '
 import { randomSeed } from '../yue2/rng';
 import { encodeWav, normalizeAudio, softStart } from '../yue2/wav';
 import { forgetPeaks } from './peaks';
+import { SETTINGS_KEY, sameSettings } from './settings';
 import { deleteTake, loadTakes, saveTake, type Take } from './takes-db';
 import { loadVocabulary, type Vocabulary } from './vocabulary';
 
@@ -80,8 +81,6 @@ const STAGE_UNITS: Record<Stage, StageState['unit']> = {
 	decode: 'frames'
 };
 
-const SETTINGS_KEY = 'yue2.settings.v1';
-
 interface Persisted {
 	mode: Mode;
 	selection: Selection;
@@ -91,6 +90,16 @@ interface Persisted {
 
 export function defaultSelection(): Selection {
 	return { engine: DEFAULT_ENGINE, model: 'ftw-4.6b', weights: 'Q6_K', decoder: 'rs-x3-v1' };
+}
+
+/** A first visit's settings: the ones the page is prerendered with. */
+function defaultSettings(): Persisted {
+	return {
+		mode: 'simple',
+		selection: defaultSelection(),
+		request: { ...defaultRequest(), semanticTokens: undefined },
+		keepSeeds: false
+	};
 }
 
 export function defaultWeights(engine: BackendId, model: ModelFamily): string | null {
@@ -208,7 +217,10 @@ class App {
 			keepSeeds: this.keepSeeds
 		};
 		try {
-			localStorage.setItem(SETTINGS_KEY, JSON.stringify(p));
+			// The defaults are not stored: a stored key means a page that differs from the
+			// prerendered one (src/lib/ui/settings.ts)
+			if (sameSettings(p, defaultSettings())) localStorage.removeItem(SETTINGS_KEY);
+			else localStorage.setItem(SETTINGS_KEY, JSON.stringify(p));
 		} catch {
 			/* private mode */
 		}
