@@ -1,0 +1,220 @@
+// The prerendered page: whole and in English without JavaScript (visitors without it, crawlers).
+// In the browser it hydrates as it was rendered, then shows the visitor's language and saved
+// settings without showing the English or default page first (src/lib/ui/hold.ts).
+import { expect, test, type Page } from '@playwright/test';
+import { started } from './started';
+
+test.describe('without JavaScript', () => {
+	test.use({ javaScriptEnabled: false });
+
+	test('the main page is all there, in English', async ({ page }) => {
+		await page.goto('/');
+		await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+		await expect(page).toHaveTitle('YuE2 · a free Suno alternative that runs on your own computer');
+		await expect(page.locator('meta[name="description"]')).toHaveAttribute(
+			'content',
+			/^Make full songs with vocals from your lyrics and a style/
+		);
+		// the header, in simple mode
+		await expect(page.getByRole('radio', { name: 'Simple' })).toHaveAttribute(
+			'aria-checked',
+			'true'
+		);
+		await expect(page.getByRole('link', { name: 'GitHub' })).toBeVisible();
+		// the hero
+		await expect(page.getByRole('heading', { level: 1 })).toHaveText(
+			/Lyrics in\.\s*A whole song out\./
+		);
+		// the song, with the default style and lyrics
+		await expect(page.getByRole('heading', { name: 'Your song' })).toBeVisible();
+		await expect(page.getByRole('combobox', { name: 'Style' })).toHaveValue(/^English, indie folk/);
+		await expect(page.getByRole('textbox', { name: 'Lyrics' })).toHaveValue(/^\[Verse\]\nI left/);
+		// the model, in plain words
+		const model = page.getByRole('region', { name: 'Model' });
+		await expect(model.getByRole('radio', { name: /^Better/ })).toHaveAttribute(
+			'aria-checked',
+			'true'
+		);
+		await expect(page.getByRole('button', { name: 'Make the song' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'How it works' })).toBeVisible();
+		const footer = page.locator('footer');
+		await expect(footer).toContainText('Pipeline ported from yue2.cpp (MIT).');
+		await expect(footer.getByRole('link', { name: 'yue2.cpp' })).toHaveAttribute(
+			'href',
+			'https://github.com/ServeurpersoCom/yue2.cpp'
+		);
+		await expect(footer.getByRole('link', { name: 'LAME' })).toBeVisible();
+	});
+
+	test.describe('in a Swedish browser', () => {
+		test.use({ locale: 'sv-SE' });
+
+		test('the English page shows: nothing holds it', async ({ page }) => {
+			await page.goto('/');
+			await expect(page.getByRole('heading', { name: 'Your song' })).toBeVisible();
+			await expect(page.getByRole('button', { name: 'Make the song' })).toBeVisible();
+			await expect(page.locator('footer')).toBeVisible();
+		});
+	});
+});
+
+interface Watch {
+	/** The page was held at some point. */
+	held: boolean;
+	/** What the visitor saw: the song panel's heading and the mode, while the page was shown. */
+	seen: string[];
+	/** The first element each selector found: the prerendered one. */
+	first: Record<string, Element | null>;
+}
+
+/**
+ * Installed before the page loads: what the page shows on every change and before every frame,
+ * and its prerendered elements, to tell a hydrated page from one rendered again.
+ */
+function watch() {
+	const w = { held: false, seen: [], first: {} } as Watch;
+	(window as unknown as { watch: Watch }).watch = w;
+	const check = () => {
+		if (document.documentElement.hasAttribute('data-hold')) w.held = true;
+		if (!document.body) return;
+		for (const selector of ['#hero-title', '.compose h2', '.dock .go', 'footer']) {
+			w.first[selector] ??= document.querySelector(selector);
+		}
+		if (getComputedStyle(document.body).visibility !== 'visible') return;
+		const heading = document.querySelector('.compose h2')?.textContent;
+		const mode = document.querySelector('.modes [aria-checked="true"]')?.textContent?.trim();
+		const state = `${heading} · ${mode}`;
+		if (heading && !w.seen.includes(state)) w.seen.push(state);
+	};
+	new MutationObserver(check).observe(document, {
+		childList: true,
+		subtree: true,
+		characterData: true,
+		attributes: true
+	});
+	const frame = () => {
+		check();
+		requestAnimationFrame(frame);
+	};
+	requestAnimationFrame(frame);
+}
+
+/** Once the app has started: what the visitor saw, and whether the prerendered page was kept. */
+async function report(page: Page) {
+	await started(page);
+	return page.evaluate(() => {
+		const w = (window as unknown as { watch: Watch }).watch;
+		return {
+			held: w.held,
+			seen: w.seen,
+			hydrated: Object.entries(w.first).every(
+				([selector, element]) => element !== null && document.querySelector(selector) === element
+			),
+			stillHeld: document.documentElement.hasAttribute('data-hold')
+		};
+	});
+}
+
+test.describe('hydration', () => {
+	/** Svelte's hydration warnings (in production: links to svelte.dev/e/…) and page errors. */
+	let problems: string[];
+
+	test.beforeEach(async ({ page }) => {
+		problems = [];
+		page.on('console', (m) => {
+			if (/hydrat|svelte\.dev\/e\//i.test(m.text())) problems.push(m.text());
+		});
+		page.on('pageerror', (e) => problems.push(e.message));
+		await page.addInitScript(watch);
+	});
+
+	test('an English visitor gets the page at once, never held, hydrated as rendered', async ({
+		page
+	}) => {
+		await page.goto('/');
+		expect(await report(page)).toEqual({
+			held: false,
+			seen: ['Your song · Simple'],
+			hydrated: true,
+			stillHeld: false
+		});
+		expect(problems).toEqual([]);
+	});
+
+	for (const [locale, seen] of [
+		['sv-SE', 'Din låt · Enkel'],
+		['uk-UA', 'Ваша пісня · Простий']
+	]) {
+		test.describe(`a ${locale} browser`, () => {
+			test.use({ locale });
+
+			test('sees its language only, after hydrating the English page', async ({ page }) => {
+				await page.goto('/');
+				expect(await report(page)).toEqual({
+					held: true,
+					seen: [seen],
+					hydrated: true,
+					stillHeld: false
+				});
+				expect(problems).toEqual([]);
+			});
+		});
+	}
+
+	test('a visitor with saved Pro-mode settings sees Pro mode only', async ({ page }) => {
+		const stored = () => page.evaluate(() => localStorage.getItem('yue2.settings.v1'));
+		await page.goto('/');
+		await started(page);
+		await page.getByRole('radio', { name: 'Pro' }).click();
+		await expect.poll(stored).toContain('"mode":"pro"');
+
+		await page.reload();
+		expect(await report(page)).toEqual({
+			held: true,
+			seen: ['Your song · Pro'],
+			hydrated: true,
+			stillHeld: false
+		});
+		await expect(page.getByRole('heading', { name: 'Generation' })).toBeVisible();
+		expect(problems).toEqual([]);
+	});
+
+	test('settings back at their defaults are not stored: the next visit is not held', async ({
+		page
+	}) => {
+		const stored = () => page.evaluate(() => localStorage.getItem('yue2.settings.v1'));
+		await page.goto('/');
+		await started(page);
+		await page.getByRole('radio', { name: 'Pro' }).click();
+		await expect.poll(stored).toContain('"mode":"pro"');
+		await page.getByRole('radio', { name: 'Simple' }).click();
+		await expect.poll(stored).toBeNull();
+
+		await page.reload();
+		expect((await report(page)).held).toBe(false);
+		expect(problems).toEqual([]);
+	});
+});
+
+test.describe('a Swedish visitor whose app never starts', () => {
+	test.use({ locale: 'sv-SE' });
+	const song = (page: Page) => page.getByRole('heading', { name: 'Your song' });
+
+	test('gets the English page at once when the app fails to load', async ({ page }) => {
+		await page.route('**/_app/immutable/entry/**', (route) => route.abort());
+		await page.goto('/', { waitUntil: 'domcontentloaded' });
+		// well before the timer of app.html
+		await expect(song(page)).toBeVisible({ timeout: 2_000 });
+		await expect(page.locator('html')).not.toHaveAttribute('data-hold');
+	});
+
+	test('gets the English page after a few seconds when the app hangs', async ({ page }) => {
+		await page.route('**/_app/immutable/entry/**', () => {}); // never answered
+		await page.goto('/', { waitUntil: 'domcontentloaded' });
+		await expect(page.locator('html')).toHaveAttribute('data-hold');
+		await expect(song(page)).toBeHidden();
+		await page.waitForTimeout(3_000);
+		await expect(song(page)).toBeHidden();
+		await expect(song(page)).toBeVisible({ timeout: 5_000 });
+	});
+});
