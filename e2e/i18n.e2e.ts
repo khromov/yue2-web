@@ -73,12 +73,12 @@ test('Svenska persists over a reload, then Українська, then back to au
 	expect(await stored()).toBe('uk');
 	// reachable and translated in pro mode too
 	await page.getByRole('radio', { name: 'Pro' }).click();
-	await expect(page.getByRole('heading', { name: 'Генерація' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Генерація', exact: true })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Написати партитуру' })).toBeVisible();
 
 	await language.selectOption('auto');
 	await expect(page.getByRole('heading', { name: 'Your song' })).toBeVisible();
-	await expect(page.getByRole('heading', { name: 'Generation' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Generation', exact: true })).toBeVisible();
 	await expect(html).toHaveAttribute('lang', 'en');
 	expect(await stored()).toBeNull();
 	// the form is saved 300 ms after a change
@@ -90,7 +90,7 @@ test('Svenska persists over a reload, then Українська, then back to au
 	// Pro mode it restored
 	await page.reload();
 	await started(page);
-	await expect(page.getByRole('heading', { name: 'Generation' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Generation', exact: true })).toBeVisible();
 	await expect(page.getByRole('heading', { name: 'Your song' })).toBeVisible();
 	await expect(html).toHaveAttribute('lang', 'en');
 	await expect(language).toHaveValue('auto');

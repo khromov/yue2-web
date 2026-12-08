@@ -23,7 +23,7 @@ test.describe('without JavaScript', () => {
 		await expect(page.getByRole('link', { name: 'GitHub' })).toBeVisible();
 		// the hero
 		await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-			/Lyrics in\.\s*A whole song out\./
+			/Music generation with vocals,\s*free and local\./
 		);
 		// the song, with the default style and lyrics
 		await expect(page.getByRole('heading', { name: 'Your song' })).toBeVisible();
@@ -208,7 +208,7 @@ test.describe('hydration', () => {
 			lang: 'en',
 			stillHeld: false
 		});
-		await expect(page.getByRole('heading', { name: 'Generation' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Generation', exact: true })).toBeVisible();
 		expect(problems).toEqual([]);
 	});
 
