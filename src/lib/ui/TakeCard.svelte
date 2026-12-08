@@ -368,8 +368,6 @@
 		align-self: end;
 	}
 	.title {
-		font-family: var(--sans);
-		text-transform: none;
 		letter-spacing: -0.01em;
 		font-size: 1.12rem;
 		font-weight: 650;
@@ -493,11 +491,6 @@
 	}
 	dt {
 		color: var(--faint);
-		font-family: var(--mono);
-		font-size: 0.72rem;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		padding-top: 2px;
 	}
 	dd {
 		margin: 0;

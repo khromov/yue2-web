@@ -64,7 +64,7 @@
 					<span class="led" class:on={app.selection.model === m.id} aria-hidden="true"></span>
 					<span class="params">{m.params}</span>
 				</span>
-				<span class="meta mono">{t('rig.layers', { count: m.layers })} · {m.license}</span>
+				<span class="meta">{t('rig.layers', { count: m.layers })} · {m.license}</span>
 				<span class="desc">{external(m.description)}</span>
 			</button>
 		{/each}
@@ -179,9 +179,8 @@
 		font-size: 0.95rem;
 	}
 	.meta {
-		font-size: 0.7rem;
+		font-size: 0.76rem;
 		color: var(--muted);
-		letter-spacing: 0.02em;
 	}
 	.desc {
 		margin-top: 4px;
@@ -203,11 +202,9 @@
 		height: 6px;
 	}
 	.soon {
-		font-family: var(--mono);
-		font-size: 0.62rem;
+		font-size: 0.72rem;
+		font-weight: 500;
 		color: var(--faint);
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
 	}
 	.notes {
 		margin-top: -8px;

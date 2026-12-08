@@ -26,10 +26,10 @@ all, no font CDN), each with one job:
   button, the model sizes (`4.6B`). Poster-like, the way
   [Suno's landing](https://mobbin.com/screens/062d091b-e4d3-4120-ab23-1e71401317f5?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
   sets one huge line over the prompt.
-- **Geist** for everything you read.
-- **Geist Mono** for labels, data and section tags, uppercase and tracked for the console's
-  engraved labels, as in the `MODEL` plate of
-  [FLORA](https://mobbin.com/screens/08e9ad36-3602-45f8-b61c-fc7126ef1bac?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).
+- **Geist** for everything you read, labels and headings included, in sentence case.
+- **Geist Mono** for data only: seeds, counts and rates, times, the ABC score, the section tags
+  and lyrics the model reads, file names, the GPU adapter. Never for a label or a heading, and
+  never uppercase and tracked: an engraved-looking label adds a costume, not information.
 - **Doto** (dot matrix) only for big LCD readouts: the run clock, the length fader, a take's
   duration. Taken from the dot-matrix voice names of
   [Higgsfield's voice picker](https://mobbin.com/screens/4a2d7c88-37f0-4bf7-b53c-6df66b836311?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).

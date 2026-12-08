@@ -132,7 +132,7 @@
 			</button>
 		</div>
 	{:else}
-		<p class="nothing faint mono">{t('storage.empty')}</p>
+		<p class="nothing faint">{t('storage.empty')}</p>
 	{/if}
 
 	<details class="advanced">

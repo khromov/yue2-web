@@ -374,11 +374,7 @@
 		white-space: nowrap;
 	}
 	.sampling thead th {
-		font-family: var(--mono);
-		font-weight: 500;
-		font-size: 0.68rem;
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
+		font-size: 0.78rem;
 		color: var(--faint);
 	}
 	.sampling td {

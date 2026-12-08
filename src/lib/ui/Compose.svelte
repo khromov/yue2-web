@@ -177,7 +177,7 @@
 	<div class="field">
 		<div class="field-head">
 			<label for="lyrics">{t('compose.lyrics')}</label>
-			<span class="counter mono">
+			<span class="counter">
 				{t('compose.sections', { count: sections })} · {t('compose.sungLines', { count: lines })}
 			</span>
 		</div>
@@ -240,11 +240,6 @@
 	}
 	.field-head label {
 		margin: 0;
-		font-family: var(--mono);
-		font-size: 0.72rem;
-		font-weight: 500;
-		text-transform: uppercase;
-		letter-spacing: 0.14em;
 	}
 	.browse {
 		display: inline-flex;
@@ -282,7 +277,7 @@
 		font-family: var(--mono);
 	}
 	.counter {
-		font-size: 0.72rem;
+		font-size: 0.76rem;
 		color: var(--faint);
 	}
 	/* section tags are drum-machine pads */
