@@ -15,12 +15,16 @@
 	import { app } from './app.svelte';
 	import { coverStyle } from './cover';
 	import { formatDuration, formatMs, slug } from './format';
+	import { plainModelName } from './labels';
 	import { statsOf } from './stats';
 	import type { Take } from './takes-db';
 	import WavePlayer from './WavePlayer.svelte';
 
 	let { take }: { take: Take } = $props();
 
+	// Simple mode shows the take, its plain model name and how long it took; the engine, the files,
+	// the seeds, the speeds and the replay request are Pro mode's
+	const pro = $derived(app.mode === 'pro');
 	const title = $derived(app.titleOf(take.request));
 	const stats = $derived(statsOf(take));
 	const url = $derived(app.wavUrl(take));
@@ -117,13 +121,24 @@
 	</div>
 
 	<div class="meta">
-		<span class="chip">{MODELS[take.selection.model]?.label ?? take.selection.model}</span>
-		<span class="chip">
-			{ENGINES[take.selection.engine]?.label ?? take.selection.engine} · {take.selection.weights}
-		</span>
-		<span class="chip">{DECODERS[take.selection.decoder]?.label ?? take.selection.decoder}</span>
-		<span class="chip mono" title={t('take.seeds')}>{take.lmSeed} · {take.seed}</span>
-		{#if take.truncated}<span class="chip warn" title={t('take.truncatedNote')}>
+		{#if pro}
+			<span class="chip">{MODELS[take.selection.model]?.label ?? take.selection.model}</span>
+			<span class="chip">
+				{ENGINES[take.selection.engine]?.label ?? take.selection.engine} · {take.selection.weights}
+			</span>
+			<span class="chip">{DECODERS[take.selection.decoder]?.label ?? take.selection.decoder}</span>
+			<span class="chip mono" title={t('take.seeds')}>{take.lmSeed} · {take.seed}</span>
+		{:else}
+			<span class="chip">
+				{plainModelName(take.selection.model) ??
+					MODELS[take.selection.model]?.label ??
+					take.selection.model}
+			</span>
+		{/if}
+		{#if take.truncated}<span
+				class="chip warn"
+				title={t(pro ? 'take.truncatedNote' : 'take.truncatedNoteSimple')}
+			>
 				{t('take.truncated')}
 			</span>{/if}
 		{#if parent}<span class="chip parent">
@@ -185,7 +200,7 @@
 			class="small"
 			disabled={app.busy}
 			onclick={() => app.generate(take)}
-			title={t('take.newTakeNote')}
+			title={t(pro ? 'take.newTakeNote' : 'take.newTakeNoteSimple')}
 		>
 			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
 				<path
@@ -208,7 +223,11 @@
 		>
 			{t('take.reuse')}
 		</button>
-		<button type="button" class="ghost small" onclick={downloadJson}>{t('take.replayJson')}</button>
+		{#if pro}
+			<button type="button" class="ghost small" onclick={downloadJson}>
+				{t('take.replayJson')}
+			</button>
+		{/if}
 		<button type="button" class="ghost small danger delete" onclick={() => app.removeTake(take.id)}>
 			{t('take.delete')}
 		</button>
@@ -233,45 +252,48 @@
 					factor: fixed(stats.realtime, 1)
 				})}
 			</dd>
-			{#if stats.scoreTokS}<dt>{t('take.score')}</dt>
+			<!-- the speeds and settings of the run: Pro mode's -->
+			{#if pro}
+				{#if stats.scoreTokS}<dt>{t('take.score')}</dt>
+					<dd>
+						{t('take.scoreValue', {
+							count: take.timings.score?.units ?? 0,
+							rate: fixed(stats.scoreTokS, 1)
+						})}
+					</dd>{/if}
+				{#if stats.musicMsPerStep}<dt>{t('take.music')}</dt>
+					<dd>
+						{t('take.musicValue', {
+							tokens: t('take.tokens', { count: take.timings.music?.units ?? 0 }),
+							ms: fixed(stats.musicMsPerStep, 1),
+							streams: t('take.streams', { count: stats.musicStreams })
+						})}
+					</dd>{/if}
+				{#if stats.prefillTokS}<dt>{t('take.prefill')}</dt>
+					<dd>{t('take.rate', { rate: fixed(stats.prefillTokS, 0) })}</dd>{/if}
+				{#if stats.soundSecPerEval}<dt>{t('take.sound')}</dt>
+					<dd>
+						{t('take.soundValue', {
+							evaluations: t('take.evaluations', { count: take.timings.sound?.units ?? 0 }),
+							each: formatMs(stats.soundSecPerEval * 1000),
+							solver: take.request.solver,
+							steps: t('take.steps', { count: take.request.steps })
+						})}
+					</dd>{/if}
+				{#if stats.decodeSecPerMin}<dt>{t('take.decoder')}</dt>
+					<dd>{t('take.decoderValue', { seconds: fixed(stats.decodeSecPerMin, 1) })}</dd>{/if}
+				{#if take.selection.engine === 'webgpu-gguf'}<dt>{t('take.kernels')}</dt>
+					<dd>{t(take.request.fast ? 'take.kernelsFast' : 'take.kernelsExact')}</dd>{/if}
+				<dt>{t('take.guidance')}</dt>
 				<dd>
-					{t('take.scoreValue', {
-						count: take.timings.score?.units ?? 0,
-						rate: fixed(stats.scoreTokS, 1)
-					})}
-				</dd>{/if}
-			{#if stats.musicMsPerStep}<dt>{t('take.music')}</dt>
-				<dd>
-					{t('take.musicValue', {
-						tokens: t('take.tokens', { count: take.timings.music?.units ?? 0 }),
-						ms: fixed(stats.musicMsPerStep, 1),
-						streams: t('take.streams', { count: stats.musicStreams })
-					})}
-				</dd>{/if}
-			{#if stats.prefillTokS}<dt>{t('take.prefill')}</dt>
-				<dd>{t('take.rate', { rate: fixed(stats.prefillTokS, 0) })}</dd>{/if}
-			{#if stats.soundSecPerEval}<dt>{t('take.sound')}</dt>
-				<dd>
-					{t('take.soundValue', {
-						evaluations: t('take.evaluations', { count: take.timings.sound?.units ?? 0 }),
-						each: formatMs(stats.soundSecPerEval * 1000),
-						solver: take.request.solver,
-						steps: t('take.steps', { count: take.request.steps })
-					})}
-				</dd>{/if}
-			{#if stats.decodeSecPerMin}<dt>{t('take.decoder')}</dt>
-				<dd>{t('take.decoderValue', { seconds: fixed(stats.decodeSecPerMin, 1) })}</dd>{/if}
-			{#if take.selection.engine === 'webgpu-gguf'}<dt>{t('take.kernels')}</dt>
-				<dd>{t(take.request.fast ? 'take.kernelsFast' : 'take.kernelsExact')}</dd>{/if}
-			<dt>{t('take.guidance')}</dt>
-			<dd>
-				{take.request.cfgLyrics !== null
-					? t('take.guidanceLyrics', {
-							cfg: take.request.cfgScale,
-							lyrics: take.request.cfgLyrics
-						})
-					: formatNumber(take.request.cfgScale)}
-			</dd>
+					{take.request.cfgLyrics !== null
+						? t('take.guidanceLyrics', {
+								cfg: take.request.cfgScale,
+								lyrics: take.request.cfgLyrics
+							})
+						: formatNumber(take.request.cfgScale)}
+				</dd>
+			{/if}
 		</dl>
 		{#if take.score}
 			<pre class="mono score">{take.score}</pre>

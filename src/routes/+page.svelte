@@ -182,7 +182,8 @@
 						<TakeCard {take} />
 					{/each}
 				</section>
-				<CompareTable />
+				<!-- a benchmark of engines and files: Pro mode's -->
+				{#if pro}<CompareTable />{/if}
 			{:else if !app.run}
 				<section class="panel empty">
 					<div class="mod-head">
