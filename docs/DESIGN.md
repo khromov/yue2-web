@@ -46,8 +46,8 @@ then how, then go" order of Suno's stacked Lyrics / Styles / Create column. Modu
 what is in them in plain words: `Model`, not a studio nickname like "Rig".
 [Leonardo's settings column](https://mobbin.com/screens/93080b42-e2bc-4673-9141-502174ef84cc?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
 and [Krea's model cards](https://mobbin.com/screens/44f570d6-8df3-47a8-9808-08507687d42d?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
-shaped the model section: two model cartridges with a big parameter readout and an LED, a keyed engine
-selector, then the two file pickers and the download size.
+shaped the model section: two model cartridges with a big parameter readout and an LED, a keyed
+engine selector, then the two file pickers and the download size.
 
 **The hero and the composer.** "Lyrics in. / A whole song out." in Unbounded, the second line
 lit, over a skyline of level bars, the equalizer backdrop of
@@ -108,6 +108,39 @@ the mode toggle's lime thumb slides, the active stage's LED pulses and the run's
 work is happening (so do the LEDs of a score being written and of an MP3 being encoded), a new
 take arrives with a short rise. All of it stops under
 `prefers-reduced-motion`.
+
+## Restraint
+
+Every element and every string has to orient the person, show a state that changes, or save
+them a step. The console is the identity, not a licence for console props. Check additions
+against these:
+
+- **Lime means live, go or chosen.** The go button, a run in progress, the part of a take that
+  has played, the mode, model and engine in use, the filled part of a fader or meter, a tag the
+  model knows, and focus, links and keys under the pointer. Not a section number, not a badge on
+  an ordinary value, not emphasis in a table, not a decoration. Always flat: no lime glow,
+  gradient or wash, and no second accent colour.
+- **Status is news.** An LED, a badge or an animation is for a state that changes and matters:
+  the GPU check, a run, the stage in flight, a score being written, an MP3 encoding, an error, a
+  non-default state such as `edited` or `cut at the limit`. A run's headline is its status, and
+  nothing repeats it. Nothing pulses at rest, a lamp that never changes is not a lamp, and
+  decoration (the hero's bars) never pretends to follow the work.
+- **Say it once.** A heading that says what a section is needs no eyebrow or number above it. A
+  hint that states a value needs no pill beside the heading repeating it. "Runs on your GPU,
+  nothing you write leaves this machine" lives in the lede (and in the footer, beside the
+  licences), not in a tag next to the logo.
+- **The person's words, not the build's.** Copy covers what a person sees and decides: why a
+  multi-GB download, that a WebGPU GPU is needed, which model and engine and their licences, why
+  a run takes minutes, what each pro setting does. It does not describe the machinery (latents,
+  flow matching, OPFS) unless a control needs it. Help text uses the words the run panel shows:
+  score, music tokens, music tower, sound tower, decoder. Module titles are plain nouns.
+- **Mono is for data** (see Type). A label in mono capitals is a costume.
+- **Spacing before boxes.** A module is a panel; inside it, structure comes from spacing,
+  hairline rules and type. A box needs a job: something you click (the model cards, the keys), a
+  readout (the clock), a backdrop that keeps the docked go button legible over the form. Not a
+  box per digit or around a single button.
+- **No emoji.** Icons are single-weight line drawings, only where they name an action
+  (download, new take, storage, new seed, browse tags).
 
 ## Accessibility
 
