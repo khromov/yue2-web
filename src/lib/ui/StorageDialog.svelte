@@ -69,7 +69,6 @@
 
 <dialog bind:this={dialog} onclose={() => (open = false)} aria-labelledby="storage-title">
 	<div class="mod-head head">
-		<span class="idx">OPFS</span>
 		<h2 id="storage-title">{t('storage.title')}</h2>
 		<button
 			type="button"

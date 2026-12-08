@@ -58,7 +58,6 @@
 		<div class="brand">
 			<span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
 			<span class="wordmark">YuE2</span>
-			<span class="where mono">{t('top.where')}</span>
 		</div>
 		{#if app.gpu}
 			<span
@@ -109,10 +108,6 @@
 
 	<section class="hero" aria-labelledby="hero-title">
 		<div class="hero-copy">
-			<p class="eyebrow mono">
-				<span class="led on" class:pulse={app.busy}></span>
-				{t('hero.eyebrow')}
-			</p>
 			<h1 id="hero-title">
 				<span class="l1">{t('hero.line1')}</span>
 				<span class="l2">{t('hero.line2')}</span>
@@ -153,7 +148,7 @@
 				<ScoreEditor />
 				<ProSettings />
 			{/if}
-			<ModelBar index={pro ? '04' : '02'} onStorage={() => (storageOpen = true)} />
+			<ModelBar onStorage={() => (storageOpen = true)} />
 			<div class="dock" class:sticky={pro}>
 				<button
 					type="button"
@@ -199,9 +194,7 @@
 				<section class="takes" aria-label={t('takes.title')}>
 					<div class="takes-head">
 						<h2 class="section-title">{t('takes.title')}</h2>
-						<span class="count lcd" aria-hidden="true">
-							{String(app.takes.length).padStart(2, '0')}
-						</span>
+						<span class="count" aria-hidden="true">{app.takes.length}</span>
 					</div>
 					{#each app.takes as take (take.id)}
 						<TakeCard {take} />
@@ -211,7 +204,6 @@
 			{:else if !app.run}
 				<section class="panel empty">
 					<div class="mod-head">
-						<span class="idx">↳</span>
 						<h2>{t('how.title')}</h2>
 					</div>
 					<ol>
@@ -312,12 +304,6 @@
 		font-weight: 800;
 		font-size: 1.32rem;
 		letter-spacing: -0.03em;
-	}
-	.where {
-		font-size: 0.72rem;
-		color: var(--faint);
-		letter-spacing: 0.06em;
-		padding-top: 3px;
 	}
 	.gpu {
 		grid-area: gpu;
@@ -424,17 +410,8 @@
 		z-index: 1;
 		max-width: 920px;
 	}
-	.eyebrow {
-		display: inline-flex;
-		align-items: center;
-		gap: 10px;
-		font-size: 0.72rem;
-		letter-spacing: 0.16em;
-		text-transform: uppercase;
-		color: var(--muted);
-	}
 	h1 {
-		margin: 18px 0 0;
+		margin: 0;
 		font-family: var(--display);
 		font-weight: 800;
 		font-size: clamp(2.3rem, 5.6vw, 4.6rem);
@@ -589,7 +566,7 @@
 		letter-spacing: -0.02em;
 	}
 	.count {
-		font-size: 1.6rem;
+		font-size: 0.95rem;
 		color: var(--faint);
 	}
 
@@ -694,8 +671,7 @@
 		.lede {
 			font-size: 0.94rem;
 		}
-		.gh-text,
-		.where {
+		.gh-text {
 			display: none;
 		}
 		.gpu {

@@ -92,7 +92,6 @@
 
 <section class="panel compose" aria-label={t('compose.region')}>
 	<div class="mod-head">
-		<span class="idx">01</span>
 		<h2>{t('compose.title')}</h2>
 		<select
 			class="examples"

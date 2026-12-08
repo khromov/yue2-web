@@ -10,7 +10,6 @@ export const en = {
 		'Make full songs with vocals from a style line and lyrics, entirely in your browser on WebGPU: YuE2-RS-FTW-4.6B and YuE2-3B.',
 
 	// top bar
-	'top.where': 'in your browser',
 	'top.gpuReady': 'ready',
 	'top.noGpu': 'No WebGPU',
 	'top.mode': 'Mode',
@@ -20,7 +19,6 @@ export const en = {
 	'top.languageAuto': 'Automatic ({language})',
 
 	// hero
-	'hero.eyebrow': 'Lyrics to song · WebGPU · in this tab',
 	'hero.line1': 'Lyrics in.',
 	'hero.line2': 'A whole song out.',
 	'hero.lede':

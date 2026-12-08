@@ -63,7 +63,6 @@
 
 <section class="panel pro" aria-label={t('pro.region')}>
 	<div class="mod-head">
-		<span class="idx">03</span>
 		<h2>{t('pro.title')}</h2>
 		<select
 			class="preset"

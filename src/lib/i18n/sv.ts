@@ -11,7 +11,6 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'meta.description':
 		'Skapa hela låtar med sång utifrån en stilrad och en låttext, helt i webbläsaren med WebGPU: YuE2-RS-FTW-4.6B och YuE2-3B.',
 
-	'top.where': 'i din webbläsare',
 	'top.gpuReady': 'redo',
 	'top.noGpu': 'Ingen WebGPU',
 	'top.mode': 'Läge',
@@ -20,7 +19,6 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'top.language': 'Språk',
 	'top.languageAuto': 'Automatiskt ({language})',
 
-	'hero.eyebrow': 'Från text till låt · WebGPU · i den här fliken',
 	'hero.line1': 'Text in.',
 	'hero.line2': 'En hel låt ut.',
 	'hero.lede':

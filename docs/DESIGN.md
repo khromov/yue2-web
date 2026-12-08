@@ -33,8 +33,9 @@ all, no font CDN), each with one job:
   duration. Taken from the dot-matrix voice names of
   [Higgsfield's voice picker](https://mobbin.com/screens/4a2d7c88-37f0-4bf7-b53c-6df66b836311?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).
 
-**Layout.** A hero band, then two columns: the composer on the left (numbered modules
-`01 Your song`, `02 Score & chords`, `03 Generation`, `Rig`, then the go dock) and the **stage**
+**Layout.** A hero band, then two columns: the composer on the left (the modules `Your song`,
+`Score & chords`, `Generation`, `Rig`, then the go dock; they are not numbered, the page's order
+is the order) and the **stage**
 on the right (the run, then the takes). On wide screens the run panel sticks to the top while a
 song is being made, so progress stays in view from anywhere in the form; on one column it
 scrolls itself into view when a song starts. The song comes first and the rig (model, engine,

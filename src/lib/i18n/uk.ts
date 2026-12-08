@@ -12,7 +12,6 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'meta.description':
 		'Створюйте цілі пісні з вокалом за рядком стилю й текстом — повністю у браузері на WebGPU: YuE2-RS-FTW-4.6B і YuE2-3B.',
 
-	'top.where': 'у вашому браузері',
 	'top.gpuReady': 'готово',
 	'top.noGpu': 'Немає WebGPU',
 	'top.mode': 'Режим',
@@ -21,7 +20,6 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'top.language': 'Мова',
 	'top.languageAuto': 'Автоматично ({language})',
 
-	'hero.eyebrow': 'Від тексту до пісні · WebGPU · у цій вкладці',
 	'hero.line1': 'Слова на вході.',
 	'hero.line2': 'Ціла пісня на виході.',
 	'hero.lede':

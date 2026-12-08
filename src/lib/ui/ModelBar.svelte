@@ -6,7 +6,7 @@
 	import { app, engineReady } from './app.svelte';
 	import { formatBytes } from './format';
 
-	let { onStorage, index = '02' }: { onStorage: () => void; index?: string } = $props();
+	let { onStorage }: { onStorage: () => void } = $props();
 
 	const engines = $derived(visibleEngines(app.showMock));
 	const engine = $derived(ENGINES[app.selection.engine]);
@@ -33,7 +33,6 @@
 
 <section class="panel models" aria-label={t('rig.region')}>
 	<div class="mod-head">
-		<span class="idx">{index}</span>
 		<h2>{t('rig.title')}</h2>
 		<button type="button" class="ghost small" onclick={onStorage}>
 			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">

@@ -100,7 +100,6 @@
 
 <section class="panel score" aria-label={t('score.region')}>
 	<div class="mod-head">
-		<span class="idx">02</span>
 		<h2>{t('score.title')}</h2>
 		<div class="segmented" role="radiogroup" aria-label={t('score.mode')}>
 			{#each modes as m (m.id)}
