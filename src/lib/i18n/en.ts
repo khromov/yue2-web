@@ -48,6 +48,14 @@ export const en = {
 	'how.soundTitle': 'The sound.',
 	'how.sound':
 		'The sound tower paints the sound from them, and the decoder renders it as 48 kHz stereo.',
+	// the same three steps in simple mode, without the machinery
+	'how.scoreSimple':
+		'First the model writes a score for your song: key, tempo, sections, melody and chords.',
+	'how.musicTitle': 'The music.',
+	'how.musicSimple':
+		'Then it writes the music itself, following your style, your lyrics and the score.',
+	'how.soundSimple':
+		'Last, it turns the music into sound: your finished song, ready to play and download.',
 	'how.note':
 		'Everything runs on your computer, and nothing is uploaded. The model (3–5 GB) downloads the first time and stays saved. A GPU with 8 GB or more and a recent Chrome, Edge or Safari work best.',
 	footer:

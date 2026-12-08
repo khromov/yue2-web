@@ -44,6 +44,12 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'how.soundTitle': 'Ljudet.',
 	'how.sound':
 		'Ljudtornet målar ljudet utifrån dem, och avkodaren renderar det som stereo i 48 kHz.',
+	'how.scoreSimple':
+		'Först skriver modellen noter till din låt: tonart, tempo, sektioner, melodi och ackord.',
+	'how.musicTitle': 'Musiken.',
+	'how.musicSimple': 'Sedan skriver den själva musiken utifrån din stil, din text och noterna.',
+	'how.soundSimple':
+		'Sist gör den om musiken till ljud: din färdiga låt, klar att spela och ladda ned.',
 	'how.note':
 		'Allt körs på din dator, och inget laddas upp. Modellen (3–5 GB) laddas ned första gången och sparas sedan. Bäst går det med ett grafikkort på minst 8 GB och en ny version av Chrome, Edge eller Safari.',
 	footer:

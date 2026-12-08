@@ -188,21 +188,33 @@
 					<div class="mod-head">
 						<h2>{t('how.title')}</h2>
 					</div>
+					<!-- Pro mode in the words of its run panel and settings, simple mode in plain ones -->
 					<ol>
 						<li>
 							<span class="num" aria-hidden="true">1</span>
-							<div><strong>{t('how.scoreTitle')}</strong> {t('how.score')}</div>
+							<div>
+								<strong>{t('how.scoreTitle')}</strong>
+								{t(pro ? 'how.score' : 'how.scoreSimple')}
+							</div>
 						</li>
 						<li>
 							<span class="num" aria-hidden="true">2</span>
 							<div>
-								<strong>{t('how.tokensTitle')}</strong>
-								{t('how.tokens', { rate: FRAME_RATE })}
+								{#if pro}
+									<strong>{t('how.tokensTitle')}</strong>
+									{t('how.tokens', { rate: FRAME_RATE })}
+								{:else}
+									<strong>{t('how.musicTitle')}</strong>
+									{t('how.musicSimple')}
+								{/if}
 							</div>
 						</li>
 						<li>
 							<span class="num" aria-hidden="true">3</span>
-							<div><strong>{t('how.soundTitle')}</strong> {t('how.sound')}</div>
+							<div>
+								<strong>{t('how.soundTitle')}</strong>
+								{t(pro ? 'how.sound' : 'how.soundSimple')}
+							</div>
 						</li>
 					</ol>
 					<p class="faint note">{t('how.note')}</p>
