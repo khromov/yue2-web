@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HOLD_ATTRIBUTE, READY_ATTRIBUTE, release } from '../ui/hold';
 import { SETTINGS_KEY } from '../ui/settings';
-import { isLoopback, MODEL_BASE_KEY } from '../yue2/models';
+import { isLoopback, MODEL_BASE_KEY, modelMirror } from '../yue2/models';
 import { browserLanguages, dateLocale, detectLocale, localeOfTag, LOCALE_KEY } from './locales';
 
 describe('detectLocale', () => {
@@ -253,6 +253,48 @@ describe('the hold of app.html', () => {
 			const boot = runBoot({}, ['en-US'], { search: `?models=${encodeURIComponent(url)}` });
 			expect([url, boot.held()]).toEqual([url, isLoopback(url)]);
 		}
+	});
+
+	it('holds for a mirror exactly when modelMirror() of models.ts finds one, storage blocked or not', () => {
+		const searches = [
+			'',
+			'?models=http://localhost:8090',
+			'?models=http%3A%2F%2F127.0.0.1%3A8090%2F',
+			'?models=https://huggingface.co',
+			'?x=1&models=http://[::1]:8090'
+		];
+		const storages: [Record<string, string> | 'blocked', () => string | null][] = [
+			[{}, () => null],
+			[{ [MODEL_BASE_KEY]: 'http://localhost:9000/' }, () => 'http://localhost:9000/'],
+			[
+				'blocked',
+				() => {
+					throw new Error('blocked');
+				}
+			]
+		];
+		for (const search of searches) {
+			for (const [storage, readSaved] of storages) {
+				const held = runBoot(storage, ['en-US'], { search }).held();
+				expect([search, storage, held]).toEqual([
+					search,
+					storage,
+					modelMirror(search, readSaved) !== null
+				]);
+			}
+		}
+		// the link's mirror on this machine wins, and blocked storage doesn't lose it
+		const blocked = () => {
+			throw new Error('blocked');
+		};
+		expect(modelMirror('?models=http://localhost:8090/', blocked)).toBe('http://localhost:8090');
+		expect(modelMirror('?models=http://localhost:8090', () => 'http://localhost:9000')).toBe(
+			'http://localhost:8090'
+		);
+		expect(modelMirror('?models=https://x.org', () => 'http://localhost:9000/')).toBe(
+			'http://localhost:9000'
+		);
+		expect(modelMirror('?models=https://x.org', blocked)).toBeNull();
 	});
 
 	/** A held page whose language the app had already switched, to see it set back to English. */
