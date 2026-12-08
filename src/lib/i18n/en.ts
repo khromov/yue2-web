@@ -216,10 +216,16 @@ export const en = {
 	'pro.fastHint':
 		'Fast mode rounds some float math differently, within yue2.cpp’s own test tolerances. The same seeds then make a different take than yue2.cpp or Ruach Studio would. Turn it off for an exact match.',
 
-	// Rig
+	// Rig. Simple mode names the models by what the choice means and says what their licences
+	// mean; Pro mode shows their names, sizes, layers and licences, the engine and the files.
 	'rig.region': 'Model',
 	'rig.storage': 'Storage…',
 	'rig.model': 'Model',
+	'rig.better': 'Better',
+	'rig.betterNote': 'Higher quality, takes longer',
+	'rig.faster': 'Faster',
+	'rig.fasterNote': 'Quicker drafts, smaller download',
+	'rig.nonCommercial': 'Non-commercial use only',
 	'rig.layers': { one: '{count} layer', other: '{count} layers' },
 	'rig.engine': 'Engine',
 	'rig.gpu': 'GPU: {adapter}',
@@ -228,6 +234,7 @@ export const en = {
 	'rig.weights': 'Weights',
 	'rig.decoder': 'Decoder',
 	'rig.download': 'first-run download, cached in your browser afterwards',
+	'rig.downloadOnce': 'download the first time, then saved in this browser',
 
 	// the run
 	'run.region': 'Progress',

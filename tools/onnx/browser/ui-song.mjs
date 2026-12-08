@@ -74,6 +74,8 @@ try {
 		if (m.type() === 'error') errors.push(m.text());
 	});
 	await page.goto(models === 'hf' ? url : `${url}?models=${encodeURIComponent(models)}`);
+	// the engine picker and the models' names are Pro mode's
+	await page.getByRole('radio', { name: 'Pro' }).click();
 	await page.getByRole('radio', { name: /ONNX Runtime Web/ }).click();
 	await page.getByRole('radio', { name: new RegExp(model.replace(/[()]/g, '\\$&')) }).click();
 	await page.getByRole('radio', { name: 'Simple' }).click();

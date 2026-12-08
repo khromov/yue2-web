@@ -238,6 +238,11 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'rig.region': 'Модель',
 	'rig.storage': 'Сховище…',
 	'rig.model': 'Модель',
+	'rig.better': 'Краща',
+	'rig.betterNote': 'Вища якість, але генерація довша',
+	'rig.faster': 'Швидша',
+	'rig.fasterNote': 'Швидкі чернетки, менший обсяг завантаження',
+	'rig.nonCommercial': 'Лише для некомерційного використання',
 	'rig.layers': {
 		one: '{count} шар',
 		few: '{count} шари',
@@ -251,6 +256,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'rig.weights': 'Ваги',
 	'rig.decoder': 'Декодер',
 	'rig.download': 'завантаження під час першого запуску, далі — з кешу браузера',
+	'rig.downloadOnce': 'завантажується лише першого разу, далі зберігається в цьому браузері',
 
 	'run.region': 'Хід виконання',
 	'run.stopped': 'Зупинено',
