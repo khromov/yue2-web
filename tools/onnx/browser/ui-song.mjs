@@ -74,6 +74,9 @@ try {
 		if (m.type() === 'error') errors.push(m.text());
 	});
 	await page.goto(models === 'hf' ? url : `${url}?models=${encodeURIComponent(models)}`);
+	// The page is prerendered: its controls show before the app has started, and a click then
+	// does nothing. Wait for the app, as e2e/started.ts does.
+	await page.locator('html[data-ready]').waitFor({ state: 'attached' });
 	// the engine picker and the models' names are Pro mode's
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await page.getByRole('radio', { name: /ONNX Runtime Web/ }).click();
