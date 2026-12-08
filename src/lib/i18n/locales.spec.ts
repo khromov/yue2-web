@@ -273,7 +273,7 @@ describe('the hold of app.html', () => {
 
 	it('shows the English page at once on a script error, or a script or module preload that failed', () => {
 		let boot = held();
-		boot.fire('error', { target: boot.win }, true);
+		boot.fire('error', { target: boot.win, error: new TypeError('x is not a function') }, true);
 		expectShownInEnglish(boot);
 		for (const target of [{ tagName: 'SCRIPT' }, { tagName: 'LINK', rel: 'modulepreload' }]) {
 			boot = held();
@@ -282,25 +282,43 @@ describe('the hold of app.html', () => {
 		}
 	});
 
-	it('shows the English page at once when the app’s import() fails', () => {
-		for (const message of [
-			'Failed to fetch dynamically imported module: https://x.org/_app/immutable/entry/app.js',
-			'error loading dynamically imported module: https://x.org/_app/immutable/entry/app.js',
-			'Importing a module script failed.'
+	// SvelteKit's boot runs in a promise: whatever fails while the app starts is a rejection
+	it('shows the English page at once on any rejection while the app starts', () => {
+		for (const reason of [
+			new TypeError(
+				'Failed to fetch dynamically imported module: https://x.org/_app/immutable/entry/app.js'
+			),
+			new TypeError(
+				'error loading dynamically imported module: https://x.org/_app/immutable/entry/app.js'
+			),
+			new TypeError('Importing a module script failed.'),
+			new Error('thrown while a module ran, the app started or hydrated'),
+			new TypeError("Cannot read properties of undefined (reading 'x')"),
+			undefined,
+			'a string'
 		]) {
 			const boot = held();
-			boot.fire('unhandledrejection', { reason: new TypeError(message) });
+			boot.fire('unhandledrejection', { reason });
 			expectShownInEnglish(boot);
 		}
 	});
 
-	it('stays held on anything else: an image or a stylesheet that failed, another rejection', () => {
+	it('stays held when the service worker is refused, or an image or a stylesheet fails', () => {
 		const boot = held();
+		// Chromium, Safari: the registration rejects, naming the service worker
+		boot.fire('unhandledrejection', {
+			reason: new TypeError(
+				"Failed to register a ServiceWorker for scope ('https://x.org/') with script ('https://x.org/service-worker.js'): The user denied permission to use Service Worker."
+			)
+		});
+		// Firefox with cookies blocked: a SecurityError, rejected or thrown as the page loads
+		const refused = Object.assign(new Error('The operation is insecure.'), {
+			name: 'SecurityError'
+		});
+		boot.fire('unhandledrejection', { reason: refused });
+		boot.fire('error', { target: boot.win, error: refused }, true);
 		boot.fire('error', { target: { tagName: 'IMG' } }, true);
 		boot.fire('error', { target: { tagName: 'LINK', rel: 'stylesheet' } }, true);
-		boot.fire('unhandledrejection', { reason: new Error('Failed to register a ServiceWorker') });
-		boot.fire('unhandledrejection', { reason: undefined });
-		boot.fire('unhandledrejection', { reason: 'from an extension' });
 		expect(boot.held()).toBe(true);
 		expect(boot.root.lang).toBe('sv');
 	});
@@ -317,16 +335,28 @@ describe('the hold of app.html', () => {
 		expect(started.held()).toBe(true);
 	});
 
-	it('is stopped by release(), which shows the page as the app left it', () => {
+	it('is stopped by release(), which shows the page in the language the app shows', () => {
 		const boot = held();
 		vi.stubGlobal('document', { documentElement: boot.root });
 		vi.stubGlobal('window', boot.win);
-		release();
+		release('sv');
 		expect(boot.held()).toBe(false);
 		expect(boot.has('aria-busy')).toBe(false);
 		expect(boot.has(READY_ATTRIBUTE)).toBe(true);
 		expect(boot.root.lang).toBe('sv');
 		expect([boot.listeners.size, boot.timer(), boot.win.__yue2Hold]).toEqual([0, null, undefined]);
+	});
+
+	it('gets its language back from release() after a fallback set English', () => {
+		// the timer ran out between startLocale() and release(): the app is Swedish by now
+		const boot = held();
+		boot.timer()?.run();
+		expectShownInEnglish(boot);
+		vi.stubGlobal('document', { documentElement: boot.root });
+		vi.stubGlobal('window', boot.win);
+		release('sv');
+		expect(boot.root.lang).toBe('sv');
+		expect(boot.has(READY_ATTRIBUTE)).toBe(true);
 	});
 
 	it('is the attribute app.html styles: hidden, with a CSS timer as long as the script’s', () => {

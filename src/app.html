@@ -73,24 +73,31 @@
 					root.removeAttribute('data-hold');
 					root.removeAttribute('aria-busy');
 				}
+				// A refused service worker registration (storage or cookies blocked; SvelteKit registers
+				// one as the page loads) leaves the app running: not a failure to start. Chromium and
+				// Safari name the service worker in the message, Firefox throws a SecurityError.
+				function refusedServiceWorker(error) {
+					return (
+						!!error &&
+						(error.name === 'SecurityError' || /service ?worker/i.test(String(error.message || '')))
+					);
+				}
 				// A script error (synchronous ones included), or a script or module preload that
 				// failed to load
 				function onError(e) {
 					var t = e.target;
 					if (
-						t === window ||
-						(t && (t.tagName === 'SCRIPT' || (t.tagName === 'LINK' && t.rel === 'modulepreload')))
+						t === window
+							? !refusedServiceWorker(e.error)
+							: t && (t.tagName === 'SCRIPT' || (t.tagName === 'LINK' && t.rel === 'modulepreload'))
 					) {
 						show();
 					}
 				}
-				// A failed import(), as SvelteKit loads the app (Chromium, Firefox, Safari): not any
-				// rejection, such as a refused service worker registration or an extension's
+				// SvelteKit's boot runs in a promise: a failed import(), or a throw while a module runs,
+				// the app starts or hydrates, all end up as a rejection, whatever its reason
 				function onRejection(e) {
-					var message = String((e.reason && e.reason.message) || '');
-					if (/dynamically imported module|importing a module script failed/i.test(message)) {
-						show();
-					}
+					if (!refusedServiceWorker(e.reason)) show();
 				}
 				addEventListener('error', onError, true);
 				addEventListener('unhandledrejection', onRejection);

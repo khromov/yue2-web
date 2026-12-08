@@ -172,13 +172,19 @@ test.describe('hydration', () => {
 	test.describe('a sv-SE browser', () => {
 		test.use({ locale: 'sv-SE' });
 
-		test('stays held through a rejection that is not the app failing to load', async ({ page }) => {
-			// what a refused service worker registration or an extension may cause, once held
+		test('stays held through a refused service worker registration', async ({ page }) => {
+			// storage or cookies blocked: the registration SvelteKit makes as the page loads is
+			// refused, Chromium's way and Firefox's, while the page is still held
 			await page.addInitScript(() => {
 				new MutationObserver((_, observer) => {
 					if (!document.documentElement.hasAttribute('data-hold')) return;
 					observer.disconnect();
-					void Promise.reject(new Error('a stray rejection'));
+					void Promise.reject(
+						new TypeError(
+							"Failed to register a ServiceWorker for scope ('/') with script ('/service-worker.js'): The user denied permission to use Service Worker."
+						)
+					);
+					void Promise.reject(new DOMException('The operation is insecure.', 'SecurityError'));
 				}).observe(document, { attributes: true, subtree: true, attributeFilter: ['data-hold'] });
 			});
 			await page.goto('/');
@@ -189,7 +195,7 @@ test.describe('hydration', () => {
 				lang: 'sv',
 				stillHeld: false
 			});
-			expect(problems).toEqual(['a stray rejection']);
+			expect(problems).toHaveLength(2);
 		});
 	});
 
@@ -258,7 +264,7 @@ test.describe('hydration', () => {
 	});
 });
 
-test.describe('a Swedish visitor whose app never starts', () => {
+test.describe('a Swedish visitor whose app fails to start', () => {
 	test.use({ locale: 'sv-SE' });
 	const song = (page: Page) => page.getByRole('heading', { name: 'Your song' });
 
@@ -276,6 +282,40 @@ test.describe('a Swedish visitor whose app never starts', () => {
 		await page.goto('/', { waitUntil: 'domcontentloaded' });
 		// well before the timer of app.html (12 s)
 		await expectEnglishPage(page, 3_000);
+	});
+
+	test('gets the English page at once when the app throws as it loads', async ({ page }) => {
+		// the app's entry module throws as it runs: SvelteKit's boot rejects with that error
+		await page.route('**/_app/immutable/entry/app.*.js', async (route) => {
+			const response = await route.fetch();
+			const body = `${await response.text()}\nthrow new Error('a startup error');\n`;
+			await route.fulfill({ response, body });
+		});
+		await page.goto('/', { waitUntil: 'domcontentloaded' });
+		await expectEnglishPage(page, 3_000);
+	});
+
+	test('gets the page at once when the app’s start throws in the browser', async ({ page }) => {
+		// once the page is held, reading the browser's languages (startLocale(), in the layout's
+		// onMount) throws
+		await page.addInitScript(() => {
+			new MutationObserver((_, observer) => {
+				if (!document.documentElement.hasAttribute('data-hold')) return;
+				observer.disconnect();
+				Object.defineProperty(navigator, 'languages', {
+					get() {
+						throw new Error('a startup error');
+					}
+				});
+			}).observe(document, { attributes: true, subtree: true, attributeFilter: ['data-hold'] });
+		});
+		await page.goto('/', { waitUntil: 'domcontentloaded' });
+		const html = page.locator('html');
+		await expect(html).toHaveAttribute('data-ready', '', { timeout: 3_000 });
+		await expect(html).not.toHaveAttribute('data-hold');
+		await expect(html).not.toHaveAttribute('aria-busy');
+		await expect(html).toHaveAttribute('lang', 'en');
+		await expect(page.locator('body')).toBeVisible();
 	});
 
 	test('gets the English page when the timer of app.html runs out, if the app hangs', async ({
