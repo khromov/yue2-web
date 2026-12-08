@@ -94,6 +94,7 @@
 	<div class="mod-head">
 		<h2>{t('compose.title')}</h2>
 		<select
+			autocomplete="off"
 			class="examples"
 			aria-label={t('compose.examples')}
 			value=""
@@ -190,6 +191,7 @@
 			{/each}
 		</div>
 		<textarea
+			autocomplete="off"
 			id="lyrics"
 			bind:this={lyricsEl}
 			onblur={(e) => (lyricsCaret = e.currentTarget.selectionStart)}
@@ -206,6 +208,7 @@
 			<output class="lcd readout" for="duration">{formatDuration(app.request.duration)}</output>
 		</div>
 		<input
+			autocomplete="off"
 			id="duration"
 			type="range"
 			min={MIN_LEN}

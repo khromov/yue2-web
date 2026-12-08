@@ -69,6 +69,7 @@
 	<div class="mod-head">
 		<h2>{t('pro.title')}</h2>
 		<select
+			autocomplete="off"
 			class="preset"
 			aria-label={t('pro.applyPreset')}
 			value=""
@@ -92,6 +93,7 @@
 					{t('pro.cfgMusic')} <span class="faint">{t('pro.cfgMusicNote')}</span>
 				</label>
 				<input
+					autocomplete="off"
 					id="cfg"
 					type="number"
 					min="-1"
@@ -108,6 +110,7 @@
 				<label for="cfgl">{t('pro.cfgLyrics')}</label>
 				<div class="row nowrap">
 					<input
+						autocomplete="off"
 						id="cfgl"
 						type="number"
 						min="0"
@@ -123,6 +126,7 @@
 					/>
 					<label class="check">
 						<input
+							autocomplete="off"
 							type="checkbox"
 							checked={sameLyrics}
 							onchange={(e) =>
@@ -156,6 +160,7 @@
 							{#each stages as s (s.key)}
 								<td>
 									<input
+										autocomplete="off"
 										type="number"
 										class="mono"
 										aria-label={t('pro.samplingCell', { stage: t(s.label), field: t(f.label) })}
@@ -179,11 +184,19 @@
 		<div class="grid-2">
 			<div>
 				<label for="steps">{t('pro.steps')}</label>
-				<input id="steps" type="number" min="1" max="200" step="1" bind:value={app.request.steps} />
+				<input
+					autocomplete="off"
+					id="steps"
+					type="number"
+					min="1"
+					max="200"
+					step="1"
+					bind:value={app.request.steps}
+				/>
 			</div>
 			<div>
 				<label for="solver">{t('pro.solver')}</label>
-				<select id="solver" bind:value={app.request.solver}>
+				<select autocomplete="off" id="solver" bind:value={app.request.solver}>
 					{#each SOLVERS as s (s.id)}
 						<option value={s.id}>{external(s.label)}</option>
 					{/each}
@@ -198,7 +211,7 @@
 	<div class="group">
 		<h3>{t('pro.seeds')}</h3>
 		<label class="check">
-			<input type="checkbox" bind:checked={app.keepSeeds} />
+			<input autocomplete="off" type="checkbox" bind:checked={app.keepSeeds} />
 			{t('pro.keepSeeds')}
 		</label>
 		<div class="grid-2">
@@ -208,6 +221,7 @@
 				</label>
 				<div class="seed">
 					<input
+						autocomplete="off"
 						id="lmseed"
 						class="mono"
 						type="number"
@@ -232,6 +246,7 @@
 				</label>
 				<div class="seed">
 					<input
+						autocomplete="off"
 						id="seed"
 						class="mono"
 						type="number"
@@ -258,12 +273,13 @@
 		<h3>{t('pro.scoreGuard')}</h3>
 		<div class="row guard">
 			<label class="check">
-				<input type="checkbox" bind:checked={app.request.scoreGuard} />
+				<input autocomplete="off" type="checkbox" bind:checked={app.request.scoreGuard} />
 				{t('pro.replan')}
 			</label>
 			<label class="check retries">
 				{t('pro.retries')}
 				<input
+					autocomplete="off"
 					type="number"
 					class="mono"
 					min="0"
@@ -281,6 +297,7 @@
 		<div class="row guard">
 			<label class="check">
 				<input
+					autocomplete="off"
 					type="checkbox"
 					checked={app.request.fast !== false}
 					onchange={(e) => (app.request.fast = e.currentTarget.checked)}

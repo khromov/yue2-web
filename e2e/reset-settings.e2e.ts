@@ -4,8 +4,15 @@ import { started } from './started';
 // Pro settings → Reset all settings: every yue2.* key in localStorage goes (the form, the mode,
 // the language, a model mirror), the page reloads with the defaults, and takes stay.
 test('Reset all settings restores the defaults', async ({ page }) => {
+	const stored = () => page.evaluate(() => localStorage.getItem('yue2.settings.v1') ?? '');
+	const lyrics = page.getByRole('textbox', { name: 'Lyrics' });
+	const length = page.getByRole('slider', { name: 'Length, at most' });
 	await page.goto('/?mock');
 	await started(page);
+	await lyrics.fill('[Verse]\nWords of my own');
+	await length.focus();
+	await length.press('Home');
+	await expect(length).toHaveValue('10');
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await page.getByLabel(/Faster GPU kernels/).uncheck();
 	await page.evaluate(() => {
@@ -13,9 +20,8 @@ test('Reset all settings restores the defaults', async ({ page }) => {
 		localStorage.setItem('yue2.modelBase', 'http://localhost:9');
 	});
 	// the form is saved 300 ms after a change
-	await expect
-		.poll(() => page.evaluate(() => localStorage.getItem('yue2.settings.v1') ?? ''))
-		.toContain('"fast":false');
+	await expect.poll(stored).toContain('"fast":false');
+	expect(await stored()).toContain('Words of my own');
 
 	page.once('dialog', (d) => d.accept());
 	await Promise.all([
@@ -24,12 +30,21 @@ test('Reset all settings restores the defaults', async ({ page }) => {
 	]);
 	await started(page);
 
-	// defaults again: simple mode, fast mode on, no language override or model mirror
+	// defaults again: simple mode, the example lyrics and length (a browser that restores form
+	// values on a reload, as Firefox does, must not bring the old ones back), fast mode on, no
+	// language override or model mirror
 	await expect(page.getByRole('radio', { name: 'Simple' })).toBeChecked();
+	await expect(lyrics).toHaveValue(/^\[Verse\]\nI left the lamp burning/);
+	await expect(length).toHaveValue('210');
+	await expect(page.locator('output[for="duration"]')).toHaveText('3:30');
 	expect(await page.evaluate(() => localStorage.getItem('yue2.locale'))).toBeNull();
 	expect(await page.evaluate(() => localStorage.getItem('yue2.modelBase'))).toBeNull();
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await expect(page.getByLabel(/Faster GPU kernels/)).toBeChecked();
+	// and the old values are not saved again (?mock keeps the stand-in engine in the settings)
+	await expect.poll(stored).toContain('"mock"');
+	expect(await stored()).not.toContain('Words of my own');
+	expect(await stored()).not.toContain('"duration":10');
 });
 
 test('Reset all settings asks first, and does nothing when declined', async ({ page }) => {

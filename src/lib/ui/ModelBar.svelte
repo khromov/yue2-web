@@ -113,7 +113,12 @@
 			</div>
 			<div>
 				<label for="weights">{t('rig.weights')}</label>
-				<select id="weights" bind:value={app.selection.weights} disabled={app.busy}>
+				<select
+					autocomplete="off"
+					id="weights"
+					bind:value={app.selection.weights}
+					disabled={app.busy}
+				>
 					{#each weightOptions as w (w.id)}
 						<option value={w.id}>{w.label} · {formatBytes(w.bytes)}</option>
 					{/each}
@@ -121,7 +126,12 @@
 			</div>
 			<div>
 				<label for="decoder">{t('rig.decoder')}</label>
-				<select id="decoder" bind:value={app.selection.decoder} disabled={app.busy}>
+				<select
+					autocomplete="off"
+					id="decoder"
+					bind:value={app.selection.decoder}
+					disabled={app.busy}
+				>
 					{#each engine.decoders as d (d.id)}
 						<option value={d.id}>{DECODERS[d.id].label} · {formatBytes(d.bytes)}</option>
 					{/each}
