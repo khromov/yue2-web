@@ -184,12 +184,6 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'pro.applyPreset': 'Застосувати пресет',
 	'pro.presetPlaceholder': 'Застосувати пресет…',
 	'pro.guidance': 'Наведення',
-	'pro.streamsPerToken': {
-		one: '{count} потік / токен',
-		few: '{count} потоки / токен',
-		many: '{count} потоків / токен',
-		other: '{count} потоку / токен'
-	},
 	'pro.cfgMusic': 'Музика (стиль)',
 	'pro.cfgMusicNote': '· 1 = вимк. · −1 = за протоколом',
 	'pro.cfgLyrics': 'Текст',
@@ -216,12 +210,6 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'pro.samplingHint':
 		'Штраф за повтори ділить логіт на штраф<sup>кількість</sup> за кожну появу його id у вікні. Музичні токени йдуть по 25 на секунду; повзунок тривалості теж їх обмежує.',
 	'pro.sound': 'Звук',
-	'pro.evals': {
-		one: '{count} прогін',
-		few: '{count} прогони',
-		many: '{count} прогонів',
-		other: '{count} прогону'
-	},
 	'pro.steps': 'Кроки знешумлення',
 	'pro.solver': 'Розвʼязувач',
 	'pro.evalsHint': {
@@ -268,10 +256,6 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'rig.download': 'завантаження під час першого запуску, далі — з кешу браузера',
 
 	'run.region': 'Хід виконання',
-	'run.composing': 'Складання партитури',
-	'run.rendering': 'Рендеринг',
-	'run.ready': 'Готово',
-	'run.error': 'Помилка',
 	'run.stopped': 'Зупинено',
 	'run.cancel': 'Скасувати',
 	'run.writingScore': 'Пишемо партитуру…',

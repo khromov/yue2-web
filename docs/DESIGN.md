@@ -49,10 +49,10 @@ selector, then the two file pickers and the download size.
 **The hero and the composer.** "Lyrics in. / A whole song out." in Unbounded, the second line
 lit, over a skyline of level bars, the equalizer backdrop of
 [Higgsfield](https://mobbin.com/screens/e0a255e4-3c79-4f44-b31d-acaf0d082a8d?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp).
-The bars are still at rest and start to breathe while a run is live. In the composer, section
-tags are drum-machine **pads**, chords are keys you press (each shows its use count), the
-length is a lit **fader** with an LCD readout, and the style box keeps its training-data
-autocomplete with counts as lime badges, the way
+The bars stay still, even while a run is live: the run panel is where a run shows. In the
+composer, section tags are drum-machine **pads**, chords are keys you press (each shows its use
+count), the length is a lit **fader** with an LCD readout, and the style box keeps its
+training-data autocomplete with counts as lime badges, the way
 [Craft](https://mobbin.com/screens/8290c826-4173-4376-8172-a42f229d9824?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
 counts tags and
 [Contra](https://mobbin.com/screens/2cacff9c-4861-4e75-aaed-22f6c327336f?utm_source=claude-code&utm_medium=ai-assistant&utm_source_platform=mcp)
@@ -60,8 +60,9 @@ drops suggestions under the field.
 The score is printed on cream **paper** lying on the dark desk: real notation reads best
 black on white, and it makes the score a physical object you are editing.
 
-**A running generation.** A cinematic panel, not a list: a status LED (`RENDERING`), the task
-in display type with the current stage (`5/9 Write the music tokens`), a large LCD clock, and a
+**A running generation.** A cinematic panel, not a list: the task in display type, which is the
+status (`Making the song…`, then `Done`, `Stopped` or `Something went wrong`; no status badge
+repeats it), the current stage (`5/9 Write the music tokens`), a large LCD clock, and a
 row of 72 level bars that light up left to right with the run's progress, the bars at the
 front edge jumping like a meter. Below it the stages form a **signal chain**: nodes joined by
 a wire that lights up as each stage finishes, the active one with its own thin meter and live
@@ -100,8 +101,9 @@ GitHub, so Tab follows the order the eye reads in. Style tags, section tags, the
 because the model reads them; the composer's hints and placeholders ask for tags in English.
 
 **Motion.** Few things move, and each movement means something: the hero lines rise in once,
-the mode toggle's lime thumb slides, the run's LEDs pulse and its bars play while work is
-happening, a new take arrives with a short rise. All of it stops under
+the mode toggle's lime thumb slides, the active stage's LED pulses and the run's bars play while
+work is happening (so do the LEDs of a score being written and of an MP3 being encoded), a new
+take arrives with a short rise. All of it stops under
 `prefers-reduced-motion`.
 
 ## Accessibility

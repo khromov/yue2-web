@@ -115,7 +115,7 @@
 			<p class="lede">{t('hero.lede')}</p>
 		</div>
 		<div class="skyline" aria-hidden="true">
-			<Bars count={88} tone="ghost" live={app.busy} seed={5} />
+			<Bars count={88} tone="ghost" seed={5} />
 		</div>
 	</section>
 
@@ -131,7 +131,6 @@
 
 	{#if app.modelBase}
 		<div class="notice" role="status">
-			<span class="led" aria-hidden="true"></span>
 			<span>
 				<Rich parts={rich('notice.mirror')} slots={{ url }} />
 				<button type="button" class="ghost small" onclick={() => app.setModelBase(null)}>

@@ -93,15 +93,6 @@
 	}
 
 	const num = (n: number) => fixed(n, 0);
-	const status = $derived(
-		phase === 'live'
-			? t(run?.kind === 'plan' ? 'run.composing' : 'run.rendering')
-			: phase === 'done'
-				? t('run.ready')
-				: phase === 'error'
-					? t('run.error')
-					: t('run.stopped')
-	);
 </script>
 
 {#if run}
@@ -111,22 +102,13 @@
 		aria-label={t('run.region')}
 		aria-busy={!run.finished}
 	>
-		<div class="top">
-			<span class="status mono">
-				<span
-					class="led"
-					class:on={phase === 'live' || phase === 'done'}
-					class:pulse={phase === 'live'}
-					class:bad={phase === 'error'}
-				></span>
-				{status}
-			</span>
-			{#if !run.finished}
+		{#if !run.finished}
+			<div class="top">
 				<button type="button" class="small danger" onclick={() => app.cancel()}>
 					{t('run.cancel')}
 				</button>
-			{/if}
-		</div>
+			</div>
+		{/if}
 
 		<div class="hero">
 			<div class="what" aria-live="polite">
@@ -260,22 +242,8 @@
 	}
 	.top {
 		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 12px;
-		min-height: 30px;
-	}
-	.status {
-		display: inline-flex;
-		align-items: center;
-		gap: 9px;
-		font-size: 0.7rem;
-		letter-spacing: 0.16em;
-		text-transform: uppercase;
-		color: var(--muted);
-	}
-	.live .status {
-		color: var(--signal);
+		justify-content: flex-end;
+		margin-bottom: -8px;
 	}
 	.hero {
 		display: flex;

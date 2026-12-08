@@ -169,7 +169,6 @@ export const en = {
 	'pro.applyPreset': 'Apply a preset',
 	'pro.presetPlaceholder': 'Apply preset…',
 	'pro.guidance': 'Guidance',
-	'pro.streamsPerToken': { one: '{count} stream / token', other: '{count} streams / token' },
 	'pro.cfgMusic': 'Music (style)',
 	'pro.cfgMusicNote': '· 1 = off · −1 = protocol default',
 	'pro.cfgLyrics': 'Lyrics',
@@ -194,7 +193,6 @@ export const en = {
 	'pro.samplingHint':
 		'The repetition penalty divides a logit by penalty<sup>count</sup> for every time its id appears in the window. Music tokens run at 25 per second; the length slider caps them too.',
 	'pro.sound': 'Sound',
-	'pro.evals': { one: '{count} eval', other: '{count} evals' },
 	'pro.steps': 'Denoising steps',
 	'pro.solver': 'Solver',
 	'pro.evalsHint': {
@@ -235,10 +233,6 @@ export const en = {
 
 	// the run
 	'run.region': 'Progress',
-	'run.composing': 'Composing',
-	'run.rendering': 'Rendering',
-	'run.ready': 'Ready',
-	'run.error': 'Error',
 	'run.stopped': 'Stopped',
 	'run.cancel': 'Cancel',
 	'run.writingScore': 'Writing the score…',

@@ -163,7 +163,6 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'pro.applyPreset': 'Använd en förinställning',
 	'pro.presetPlaceholder': 'Förinställningar…',
 	'pro.guidance': 'Styrning',
-	'pro.streamsPerToken': { one: '{count} ström/token', other: '{count} strömmar/token' },
 	'pro.cfgMusic': 'Musik (stil)',
 	'pro.cfgMusicNote': '· 1 = av · −1 = enligt protokollet',
 	'pro.cfgLyrics': 'Låttext',
@@ -188,7 +187,6 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'pro.samplingHint':
 		'Upprepningsstraffet delar en logit med straff<sup>antal</sup> för varje gång dess id förekommer i fönstret. Det blir 25 musiktokens per sekund musik; längdreglaget begränsar dem också.',
 	'pro.sound': 'Ljud',
-	'pro.evals': { one: '{count} anrop', other: '{count} anrop' },
 	'pro.steps': 'Avbrusningssteg',
 	'pro.solver': 'Lösare',
 	'pro.evalsHint': {
@@ -227,10 +225,6 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'rig.download': 'hämtas första gången och sparas sedan i webbläsaren',
 
 	'run.region': 'Förlopp',
-	'run.composing': 'Komponerar',
-	'run.rendering': 'Renderar',
-	'run.ready': 'Klar',
-	'run.error': 'Fel',
 	'run.stopped': 'Stoppad',
 	'run.cancel': 'Avbryt',
 	'run.writingScore': 'Skriver noterna…',
