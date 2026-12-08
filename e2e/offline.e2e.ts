@@ -149,6 +149,8 @@ test('after one online visit, the app reloads, opens, makes and exports a song o
 	const opened = await tab.goto('./');
 	expect(opened?.fromServiceWorker()).toBe(true);
 	expect(lost).toContain(tab.url());
+	// the app itself started offline, not only its prerendered page
+	await started(tab);
 	await expect(tab.locator('#hero-title')).toBeVisible();
 	await expect(tab.getByRole('radio', { name: 'Simple' })).toBeVisible();
 	await expect(tab.locator('article.take')).toHaveCount(2);
