@@ -47,10 +47,10 @@ export const en = {
 		'The music tower writes an ABC score of your song: key, meter, tempo, sections, melody and chords.',
 	'how.tokensTitle': 'The music tokens.',
 	'how.tokens':
-		'Following the style, the lyrics and its score, it writes {rate} semantic tokens per second.',
+		'Following the style, the lyrics and its score, it writes {rate} tokens per second of music.',
 	'how.soundTitle': 'The sound.',
 	'how.sound':
-		'The sound tower turns them into acoustic latents by flow matching, and the decoder renders 48 kHz stereo.',
+		'The sound tower paints the sound from them, and the decoder renders it as 48 kHz stereo.',
 	'how.note':
 		'Everything runs in this tab on WebGPU. The weights (3–5 GB) download from Hugging Face on first use and stay cached. A GPU with 8 GB or more and a recent Chrome, Edge or Safari work best.',
 	footer:
@@ -220,7 +220,6 @@ export const en = {
 
 	// Rig
 	'rig.region': 'Model',
-	'rig.title': 'Rig',
 	'rig.storage': 'Storage…',
 	'rig.model': 'Model',
 	'rig.layers': { one: '{count} layer', other: '{count} layers' },
@@ -369,7 +368,7 @@ export const en = {
 	'storage.title': 'Storage',
 	'storage.close': 'Close',
 	'storage.lead':
-		'Model files are downloaded once and kept in this browser’s private storage (OPFS) for this site.',
+		'Model files are downloaded once and kept in this browser’s private storage for this site.',
 	'storage.usage': 'Using {usage} of {quota} available.',
 	'storage.evict': 'The browser may evict them under storage pressure.',
 	'storage.partial': 'partial',

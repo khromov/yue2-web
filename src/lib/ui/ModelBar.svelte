@@ -33,7 +33,7 @@
 
 <section class="panel models" aria-label={t('rig.region')}>
 	<div class="mod-head">
-		<h2>{t('rig.title')}</h2>
+		<h2>{t('rig.region')}</h2>
 		<button type="button" class="ghost small" onclick={onStorage}>
 			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
 				<path

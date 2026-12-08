@@ -43,11 +43,10 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'how.score':
 		'Musiktornet skriver noter till din låt i ABC-format: tonart, taktart, tempo, sektioner, melodi och ackord.',
 	'how.tokensTitle': 'Musiktokens.',
-	'how.tokens':
-		'Utifrån stilen, texten och noterna skriver det {rate} semantiska tokens per sekund.',
+	'how.tokens': 'Utifrån stilen, texten och noterna skriver det {rate} tokens per sekund musik.',
 	'how.soundTitle': 'Ljudet.',
 	'how.sound':
-		'Ljudtornet gör om dem till akustiska latenta vektorer med flow matching, och avkodaren renderar stereo i 48 kHz.',
+		'Ljudtornet målar ljudet utifrån dem, och avkodaren renderar det som stereo i 48 kHz.',
 	'how.note':
 		'Allt körs i den här fliken med WebGPU. Vikterna (3–5 GB) laddas ned från Hugging Face första gången och cachas sedan. Bäst går det med ett grafikkort på minst 8 GB och en ny version av Chrome, Edge eller Safari.',
 	footer:
@@ -213,7 +212,6 @@ export const sv: Dictionary<'one' | 'other'> = {
 		'Snabbläget avrundar en del flyttalsberäkningar annorlunda, inom yue2.cpp:s egna testtoleranser. Samma seeds ger då en annan tagning än yue2.cpp eller Ruach Studio skulle ge. Stäng av det för en exakt matchning.',
 
 	'rig.region': 'Modell',
-	'rig.title': 'Rigg',
 	'rig.storage': 'Lagring…',
 	'rig.model': 'Modell',
 	'rig.layers': { one: '{count} lager', other: '{count} lager' },
@@ -353,7 +351,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'storage.title': 'Lagring',
 	'storage.close': 'Stäng',
 	'storage.lead':
-		'Modellfilerna laddas ned en gång och sparas i webbläsarens privata lagring (OPFS) för den här webbplatsen.',
+		'Modellfilerna laddas ned en gång och sparas i webbläsarens privata lagring för den här webbplatsen.',
 	'storage.usage': 'Använder {usage} av {quota} tillgängligt.',
 	'storage.evict': 'Webbläsaren kan rensa bort dem om lagringsutrymmet tar slut.',
 	'storage.partial': 'ofullständig',
