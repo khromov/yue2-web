@@ -70,6 +70,11 @@ export const en = {
 		other:
 			'Suggestions and counts come from the <link>{count} training tracks</link> of YuE2-RS-FTW-4.6B: a word the model met often is a word it understands.'
 	},
+	'compose.vocabHintSimple': {
+		one: 'Suggestions and counts come from the <link>{count} track</link> the model learned from: a word it heard often is a word it understands.',
+		other:
+			'Suggestions and counts come from the <link>{count} tracks</link> the model learned from: a word it heard often is a word it understands.'
+	},
 	'compose.wordGroups': 'Style word groups',
 	'compose.trainingTracks': { one: '{count} training track', other: '{count} training tracks' },
 	'compose.lyrics': 'Lyrics',

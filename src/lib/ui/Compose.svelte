@@ -134,8 +134,11 @@
 		<p class="hint">
 			<Rich parts={rich('compose.styleHint')} />
 			{#if app.vocab}
+				<!-- Pro mode names the model whose training data it is -->
 				<Rich
-					parts={rich('compose.vocabHint', { count: app.vocab.tracks })}
+					parts={rich(app.mode === 'pro' ? 'compose.vocabHint' : 'compose.vocabHintSimple', {
+						count: app.vocab.tracks
+					})}
 					slots={{ link: vocabLink }}
 				/>
 			{/if}

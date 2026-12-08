@@ -65,6 +65,11 @@ export const sv: Dictionary<'one' | 'other'> = {
 		other:
 			'Förslagen och antalen kommer från de <link>{count} låtar</link> som YuE2-RS-FTW-4.6B tränades på: ett ord som modellen har stött på ofta är ett ord den förstår.'
 	},
+	'compose.vocabHintSimple': {
+		one: 'Förslagen och antalen kommer från den <link>{count} låt</link> som modellen har lärt sig av: ett ord som den har hört ofta är ett ord den förstår.',
+		other:
+			'Förslagen och antalen kommer från de <link>{count} låtar</link> som modellen har lärt sig av: ett ord som den har hört ofta är ett ord den förstår.'
+	},
 	'compose.wordGroups': 'Grupper av stilord',
 	'compose.trainingTracks': {
 		one: '{count} låt i träningsdatan',
