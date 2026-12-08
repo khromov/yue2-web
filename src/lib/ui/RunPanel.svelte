@@ -18,6 +18,9 @@
 
 	const run = $derived(app.run);
 	const elapsed = $derived(run ? (now - run.startedAt) / 1000 : 0);
+	// Pro mode names the parts at work and counts tokens and steps; simple mode says what happens
+	// to the song, with the same stages and progress
+	const pro = $derived(app.mode === 'pro');
 	let showLog = $state(false);
 	let panel: HTMLElement | undefined = $state();
 
@@ -55,6 +58,10 @@
 		return s.total > 0 ? Math.min(100, (100 * s.done) / s.total) : 0;
 	}
 
+	function stageName(stage: StageState['stage']): string {
+		return pro ? t(`stage.${stage}`) : t(`simpleStage.${stage}`);
+	}
+
 	function detail(s: StageState): string {
 		const secs = ((s.status === 'done' ? s.endedAt : now) - s.startedAt) / 1000;
 		if (s.status === 'pending') return '';
@@ -66,6 +73,7 @@
 					: '';
 			return `${formatBytes(s.done)} / ${formatBytes(s.total)}${tail}`;
 		}
+		if (!pro) return plainDetail(s, secs);
 		if ((s.unit === 'tokens' || s.unit === 'evals' || s.unit === 'frames') && s.done > 0) {
 			const rate = s.done / Math.max(secs, 0.001);
 			if (s.unit === 'tokens') {
@@ -88,6 +96,19 @@
 				return `${count} · ${each}${eta}`;
 			}
 			return count;
+		}
+		return s.status === 'done' && secs > 0.05 ? formatDuration(secs) : '';
+	}
+
+	/** Simple mode: the seconds of music written and the time the sound needs, not tokens or steps. */
+	function plainDetail(s: StageState, secs: number): string {
+		if (s.status === 'active' && s.done > 0) {
+			if (s.stage === 'music') return t('run.musicSeconds', { seconds: fixed(s.done / 25, 1) });
+			if (s.unit === 'evals') {
+				const rate = s.done / Math.max(secs, 0.001);
+				return t('run.left', { time: formatDuration((s.total - s.done) / rate) });
+			}
+			return '';
 		}
 		return s.status === 'done' && secs > 0.05 ? formatDuration(secs) : '';
 	}
@@ -124,7 +145,7 @@
 				<p class="now-stage">
 					{#if active}
 						<span class="mono step">{activeIndex + 1}/{run.stages.length}</span>
-						{t(`stage.${active.stage}`)}
+						{stageName(active.stage)}
 					{:else if phase === 'done'}
 						{t(run.kind === 'plan' ? 'run.scoreReady' : 'run.takeBelow')}
 					{:else}
@@ -162,11 +183,12 @@
 						<span class="node" aria-hidden="true"></span>
 						<div class="body">
 							<div class="line">
-								<span class="name">{t(`stage.${s.stage}`)}</span>
+								<span class="name">{stageName(s.stage)}</span>
 								<span class="detail mono">{detail(s)}</span>
 							</div>
 							{#if s.status === 'active'}
-								{#if s.detail && s.detail !== s.label}<div
+								<!-- the engine's own line (files, streams, graphs): Pro mode's -->
+								{#if pro && s.detail && s.detail !== s.label}<div
 										class="sub mono"
 										lang={shownInEnglish({ text: s.detail }) ? 'en' : undefined}
 									>

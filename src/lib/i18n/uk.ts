@@ -310,6 +310,16 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'stage.load-vae': 'Завантаження декодера',
 	'stage.decode': 'Декодування аудіо',
 
+	'simpleStage.engine': 'Підготовка',
+	'simpleStage.tokenizer': 'Читання тексту',
+	'simpleStage.load-ar': 'Завантаження музичної моделі',
+	'simpleStage.score': 'Написання партитури',
+	'simpleStage.music': 'Написання музики',
+	'simpleStage.load-nar': 'Завантаження звукової моделі',
+	'simpleStage.sound': 'Створення звуку',
+	'simpleStage.load-vae': 'Завантаження аудіомоделі',
+	'simpleStage.decode': 'Завершення аудіо',
+
 	'pipeline.scoreAgain': 'Пишемо партитуру знову (спроба {n})',
 	'pipeline.musicStreams': {
 		one: 'Пишемо музичні токени ({count} потік)',

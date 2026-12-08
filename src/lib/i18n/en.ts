@@ -280,6 +280,17 @@ export const en = {
 	'stage.load-vae': 'Load the decoder',
 	'stage.decode': 'Decode the audio',
 
+	// the same stages in simple mode: what happens to the song, not the parts that do it
+	'simpleStage.engine': 'Get ready',
+	'simpleStage.tokenizer': 'Read the lyrics',
+	'simpleStage.load-ar': 'Load the music model',
+	'simpleStage.score': 'Write the score',
+	'simpleStage.music': 'Write the music',
+	'simpleStage.load-nar': 'Load the sound model',
+	'simpleStage.sound': 'Make the sound',
+	'simpleStage.load-vae': 'Load the audio model',
+	'simpleStage.decode': 'Finish the audio',
+
 	// the pipeline's own stage lines that carry a number (the fixed ones are in external.ts)
 	'pipeline.scoreAgain': 'Writing the score again (try {n})',
 	'pipeline.musicStreams': {

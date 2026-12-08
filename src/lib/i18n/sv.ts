@@ -267,6 +267,16 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'stage.load-vae': 'Ladda avkodaren',
 	'stage.decode': 'Avkoda ljudet',
 
+	'simpleStage.engine': 'Förbered',
+	'simpleStage.tokenizer': 'Läs texten',
+	'simpleStage.load-ar': 'Ladda musikmodellen',
+	'simpleStage.score': 'Skriv noterna',
+	'simpleStage.music': 'Skriv musiken',
+	'simpleStage.load-nar': 'Ladda ljudmodellen',
+	'simpleStage.sound': 'Skapa ljudet',
+	'simpleStage.load-vae': 'Ladda modellen för ljudfilen',
+	'simpleStage.decode': 'Gör klart ljudfilen',
+
 	'pipeline.scoreAgain': 'Skriver noterna igen (försök {n})',
 	'pipeline.musicStreams': {
 		one: 'Skriver musiktokens ({count} ström)',
