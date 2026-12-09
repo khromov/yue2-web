@@ -2,7 +2,7 @@
 // same progress events a local run reports. Protocol: protocol.ts.
 
 import { isLoopback } from '../yue2/models';
-import { CancelledError } from '../yue2/client';
+import { CancelledError } from '../yue2/cancelled';
 import type { PipelineEvent, Selection } from '../yue2/pipeline';
 import { solvePow } from './pow';
 import type {

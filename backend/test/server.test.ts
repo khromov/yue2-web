@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { RemoteClient, RemoteError } from '../../src/lib/remote/client';
 import { solvePow } from '../../src/lib/remote/pow';
 import type { Challenge, JobBody, RemoteInfo } from '../../src/lib/remote/protocol';
-import { CancelledError } from '../../src/lib/yue2/client';
+import { CancelledError } from '../../src/lib/yue2/cancelled';
 import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
 import { defaultRequest } from '../../src/lib/yue2/request';
 
