@@ -514,11 +514,7 @@ async function generateInner(
 		if (guided) prefixes.push(buildNegativeIds(encode, cot, cot === 'off' ? null : abcIds));
 		if (split)
 			prefixes.push(buildLyriclessIds(encode, cot, req.style, cot === 'off' ? null : abcIds));
-		emit({
-			type: 'stage',
-			stage: 'music',
-			label: `Writing the music tokens (${prefixes.length} stream${prefixes.length > 1 ? 's' : ''})`
-		});
+		emit({ type: 'stage', stage: 'music', label: 'Writing the musical tokens' });
 		const t0 = performance.now();
 		const run = await runStage(
 			b,
@@ -553,7 +549,7 @@ async function generateInner(
 	if (replay || b.kvLength(0) !== arLen) {
 		const sequence = Int32Array.from([...prompt, ...codes, MUSIC_END]);
 		b.kvTrim(0, 0);
-		emit({ type: 'stage', stage: 'music', label: 'Reading the music tokens' });
+		emit({ type: 'stage', stage: 'music', label: 'Reading the musical tokens' });
 		await b.arForward(0, sequence, PHASES.semantic.row0, PHASES.semantic.rows);
 	}
 

@@ -154,10 +154,6 @@ const DEVICE_LOST = ` ${translate('en', 'error.deviceLost')}`;
 const PATTERNS: [RegExp, (m: RegExpExecArray) => string][] = [
 	// the pipeline
 	[/^Writing the score again \(try (\d+)\)$/, (m) => t('pipeline.scoreAgain', { n: Number(m[1]) })],
-	[
-		/^Writing the music tokens \((\d+) streams?\)$/,
-		(m) => t('pipeline.musicStreams', { count: Number(m[1]) })
-	],
 	// the webgpu-gguf engine's loads
 	[/^Downloading (\S.*)$/, (m) => t('pipeline.downloading', { file: m[1] })],
 	[

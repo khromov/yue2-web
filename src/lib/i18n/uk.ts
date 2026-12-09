@@ -327,7 +327,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'run.left': 'лишилося ~{time}',
 
 	'stage.engine': 'Запуск рушія',
-	'stage.tokenizer': 'Токенізатор',
+	'stage.tokenizer': 'Завантаження токенізатора',
 	'stage.load-ar': 'Завантаження музичної вежі',
 	'stage.score': 'Написання партитури',
 	'stage.music': 'Написання музичних токенів',
@@ -347,12 +347,6 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'simpleStage.decode': 'Завершення аудіо',
 
 	'pipeline.scoreAgain': 'Пишемо партитуру знову (спроба {n})',
-	'pipeline.musicStreams': {
-		one: 'Пишемо музичні токени ({count} потік)',
-		few: 'Пишемо музичні токени ({count} потоки)',
-		many: 'Пишемо музичні токени ({count} потоків)',
-		other: 'Пишемо музичні токени ({count} потоку)'
-	},
 	'pipeline.downloading': 'Завантажуємо {file}',
 	'pipeline.uploadMusic': 'Передаємо музичну вежу на GPU ({file})',
 	'pipeline.uploadSound': 'Передаємо звукову вежу на GPU ({file})',
@@ -587,7 +581,8 @@ export const ukExternal: ExternalCatalog = {
 	'Loading the sound tower': 'Завантажуємо звукову вежу',
 	'Loading the decoder': 'Завантажуємо декодер',
 	'Writing the score': 'Пишемо партитуру',
-	'Reading the music tokens': 'Читаємо музичні токени',
+	'Writing the musical tokens': 'Пишемо музичні токени',
+	'Reading the musical tokens': 'Читаємо музичні токени',
 	'Painting the sound': 'Малюємо звук',
 	'Decoding the audio': 'Декодуємо аудіо'
 };
