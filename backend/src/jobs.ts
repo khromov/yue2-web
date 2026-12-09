@@ -15,6 +15,8 @@ import type { JobSpec } from './request';
 import { RunError, type RunnerHost } from './runner-host';
 
 const PROGRESS_MS = 250;
+/** How long a failed or cancelled job is kept for a late event stream (nothing to download). */
+const FAILED_TTL_MS = 60_000;
 
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 
@@ -58,12 +60,16 @@ export class Job {
 	/** Where the runner writes a song's WAV. */
 	readonly wavPath: string | null;
 
+	/** What to run; dropped once the job is over (it can hold half a megabyte of tokens and text). */
+	spec: JobSpec | null;
+
 	constructor(
 		/** The client it counts against (one unfinished job each); null: no limit (this machine). */
 		readonly ipKey: string | null,
-		readonly spec: JobSpec,
+		spec: JobSpec,
 		resultsDir: string
 	) {
+		this.spec = spec;
 		this.wavPath = spec.kind === 'generate' ? join(resultsDir, `${this.id}.wav`) : null;
 	}
 
@@ -115,12 +121,24 @@ export class Job {
 	/** Listen from history entry `after` on (-1: all of it). Returns the unsubscribe function. */
 	subscribe(after: number, f: Listener): () => void {
 		if (this.status === 'queued') f(null, { type: 'queue', ...this.queue });
-		for (const e of this.history) if (e.seq > after) f(e.seq, e.event);
+		let last = after;
+		for (const e of this.history) {
+			if (e.seq <= after) continue;
+			f(e.seq, e.event);
+			last = Math.max(last, e.seq);
+		}
 		if (this.finished) return () => {};
-		this.listeners.add(f);
+		// a progress entry replayed just now is also still pending: never send one twice
+		const listener: Listener = (seq, event) => {
+			if (seq !== null && seq <= last) return;
+			if (seq !== null) last = seq;
+			f(seq, event);
+		};
+		this.listeners.add(listener);
 		this.detachedAt = null;
 		return () => {
-			if (this.listeners.delete(f) && this.listeners.size === 0) this.detachedAt = Date.now();
+			if (this.listeners.delete(listener) && this.listeners.size === 0)
+				this.detachedAt = Date.now();
 		};
 	}
 
@@ -188,6 +206,7 @@ export class Jobs {
 	private end(job: Job, status: JobStatus, event: RemoteEvent) {
 		job.status = status;
 		job.finishedAt = Date.now();
+		job.spec = null;
 		if (job.ipKey !== null && this.byClient.get(job.ipKey) === job) this.byClient.delete(job.ipKey);
 		job.push(event);
 	}
@@ -200,13 +219,16 @@ export class Jobs {
 		job.status = 'running';
 		job.startedAt = Date.now();
 		job.push({ type: 'start' });
+		// what the server held to its limits (request.ts), in the run's log
+		for (const message of job.spec!.notes ?? [])
+			job.push({ type: 'pipeline', event: { type: 'log', message } });
 		this.places();
 		const timeout = setTimeout(
 			() => this.runner.kill(job.id, 'The song took longer than this server allows.'),
 			this.cfg.jobTimeoutMs
 		);
 		try {
-			const result = await this.runner.run(job.id, job.spec, job.wavPath ?? '', (event) =>
+			const result = await this.runner.run(job.id, job.spec!, job.wavPath ?? '', (event) =>
 				job.push({ type: 'pipeline', event })
 			);
 			job.result = result;
@@ -228,15 +250,20 @@ export class Jobs {
 		}
 	}
 
-	/** Cancel jobs nobody watches any more; forget finished ones (and their WAV) after a while. */
+	/**
+	 * Cancel jobs nobody watches any more; forget finished ones after a while: a song (and its WAV)
+	 * after RESULT_TTL_S, a failed or cancelled job (nothing to fetch) after a minute at most.
+	 */
 	sweep(now = Date.now()) {
+		const keepFailed = Math.min(this.cfg.resultTtlMs, FAILED_TTL_MS);
 		for (const job of this.jobs.values()) {
 			if (!job.finished) {
 				if (job.detachedAt !== null && now - job.detachedAt > this.cfg.abandonMs)
 					this.cancel(job.id, 'abandoned (nobody listening)');
 				continue;
 			}
-			if (now - job.finishedAt > this.cfg.resultTtlMs) {
+			const ttl = job.status === 'done' ? this.cfg.resultTtlMs : keepFailed;
+			if (now - job.finishedAt > ttl) {
 				this.jobs.delete(job.id);
 				if (job.wavPath) void unlink(job.wavPath).catch(() => {});
 			}

@@ -350,6 +350,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 		other: 'Перед вашою {count} пісні'
 	},
 	'run.remoteNext': 'Ваша наступна',
+	'run.remoteStarting': 'Запуск на сервері…',
 
 	'stage.engine': 'Запуск рушія',
 	'stage.tokenizer': 'Завантаження токенізатора',

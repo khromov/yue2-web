@@ -139,7 +139,8 @@
 		</div>
 	</section>
 
-	{#if app.gpu && !app.gpu.ok}
+	<!-- not while songs go to the remote server: this browser's GPU doesn't matter then -->
+	{#if app.gpu && !app.gpu.ok && !app.runsRemote}
 		<div class="notice error" role="status">
 			<span class="led bad" aria-hidden="true"></span>
 			<span>

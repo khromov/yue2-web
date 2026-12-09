@@ -1,8 +1,12 @@
 // The client's address, and the key the one-job-per-client rule counts by.
 
-/** The client IP: the TCP peer, or with `trustProxy` hops the X-Forwarded-For entry they added. */
+/**
+ * The client IP: the TCP peer, or with `trustProxy` hops the X-Forwarded-For entry they added.
+ * The header counts only from a peer that can be such a proxy, on this machine or a private
+ * network: a client that reaches the server's port directly can't name its own address.
+ */
 export function clientIp(req: Request, peer: string | null, trustProxy: number): string | null {
-	if (trustProxy > 0) {
+	if (trustProxy > 0 && peer && isPrivate(peer)) {
 		const chain = (req.headers.get('x-forwarded-for') ?? '')
 			.split(',')
 			.map((s) => s.trim())
@@ -70,16 +74,62 @@ export function isLoopback(ip: string): boolean {
 	return isLoopback(ipKey(bare)); // ::ffff:127.x.x.x
 }
 
+/** An IPv4 address in a.b.c.d form, as numbers; null otherwise. */
+function v4(ip: string): number[] | null {
+	const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+	const b = m?.slice(1).map(Number);
+	return b && b.every((x) => x <= 255) ? b : null;
+}
+
+/**
+ * An address a proxy in front of this server can have: this machine, a private network (RFC 1918,
+ * carrier-grade NAT, IPv6 unique local) or a link-local one. Not one on the internet.
+ */
+export function isPrivate(ip: string): boolean {
+	if (isLoopback(ip)) return true;
+	const bare = ip.replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+	const b = v4(bare.includes(':') ? ipKey(bare) : bare); // IPv4-mapped IPv6 as its IPv4
+	if (b) {
+		const [x, y] = b as [number, number];
+		return (
+			x === 10 ||
+			(x === 172 && y >= 16 && y < 32) ||
+			(x === 192 && y === 168) ||
+			(x === 100 && y >= 64 && y < 128) ||
+			(x === 169 && y === 254)
+		);
+	}
+	const g = expandV6(bare);
+	if (!g) return false;
+	const head = parseInt(g[0]!, 16);
+	return (head & 0xfe00) === 0xfc00 || (head & 0xffc0) === 0xfe80; // fc00::/7, fe80::/10
+}
+
 /** Headers a reverse proxy adds: a request with one of them did not come from this machine. */
 const PROXY_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip', 'cf-connecting-ip'];
 
+/** A page served from this machine (or no page at all: a script, a test). */
+function localOrigin(req: Request): boolean {
+	const origin = req.headers.get('origin');
+	if (!origin) return true;
+	try {
+		const host = new URL(origin).hostname;
+		return host === 'localhost' || isLoopback(host);
+	} catch {
+		return false;
+	}
+}
+
 /**
  * A client on this machine (development: the app and the server on one computer), which the
- * one-job-per-client rule leaves alone. Without trusted proxies, a loopback peer counts only when
- * the request carries no proxy header: a reverse proxy on this machine makes every visitor's
- * peer address 127.0.0.1. With trusted proxies, the client IP they report must be loopback.
+ * one-job-per-client rule leaves alone. It must come from a page on this machine (a visitor of
+ * the site sends the site's origin, through any proxy). Without trusted proxies, a loopback peer
+ * counts only when the request carries no proxy header: a reverse proxy on this machine makes
+ * every visitor's peer address 127.0.0.1. With trusted proxies, the client IP they report (in
+ * X-Forwarded-For, from a private peer: clientIp) must be loopback.
  */
 export function isLocalClient(req: Request, ip: string, trustProxy: number): boolean {
-	if (!isLoopback(ip)) return false;
-	return trustProxy > 0 || !PROXY_HEADERS.some((h) => req.headers.has(h));
+	if (!isLoopback(ip) || !localOrigin(req)) return false;
+	if (trustProxy > 0 && req.headers.has('x-forwarded-for')) return true;
+	return !PROXY_HEADERS.some((h) => req.headers.has(h));
 }

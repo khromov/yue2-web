@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { clientIp, ipKey, isLocalClient, isLoopback } from '../src/ip';
+import { clientIp, ipKey, isLocalClient, isLoopback, isPrivate } from '../src/ip';
 
 const req = (xff?: string) =>
 	new Request('http://x/', { headers: xff ? { 'x-forwarded-for': xff } : {} });
@@ -76,5 +76,46 @@ describe('isLocalClient (no one-job limit)', () => {
 	test('with trusted proxies, the client they report decides', () => {
 		expect(isLocalClient(req('127.0.0.1'), '127.0.0.1', 1)).toBe(true);
 		expect(isLocalClient(req('203.0.113.7'), '203.0.113.7', 1)).toBe(false);
+	});
+});
+
+describe('isPrivate (where a proxy can be)', () => {
+	test('this machine, private networks, link-local; not the internet', () => {
+		for (const ip of [
+			'127.0.0.1',
+			'::1',
+			'10.1.2.3',
+			'172.16.0.1',
+			'172.31.255.255',
+			'192.168.1.1',
+			'100.64.0.1',
+			'169.254.1.1',
+			'fd00::1',
+			'fe80::1',
+			'::ffff:192.168.1.1'
+		])
+			expect(isPrivate(ip), ip).toBe(true);
+		for (const ip of ['8.8.8.8', '172.32.0.1', '100.128.0.1', '2001:db8::1', '::ffff:8.8.8.8'])
+			expect(isPrivate(ip), ip).toBe(false);
+	});
+});
+
+describe('trusting X-Forwarded-For', () => {
+	test('only from a peer that can be a proxy: a client on the internet can’t name its address', () => {
+		expect(clientIp(req('127.0.0.1'), '203.0.113.9', 1)).toBe('203.0.113.9');
+		expect(isLocalClient(req('127.0.0.1'), clientIp(req('127.0.0.1'), '203.0.113.9', 1)!, 1)).toBe(
+			false
+		);
+		expect(clientIp(req('203.0.113.7'), '10.0.0.2', 1)).toBe('203.0.113.7');
+	});
+	test('a visitor of the site is never local, whatever the proxy adds', () => {
+		const visitor = new Request('http://x/', { headers: { origin: 'https://site.example' } });
+		expect(isLocalClient(visitor, '127.0.0.1', 0)).toBe(false);
+		const dev = new Request('http://x/', { headers: { origin: 'http://localhost:5173' } });
+		expect(isLocalClient(dev, '127.0.0.1', 0)).toBe(true);
+	});
+	test('with trusted proxies but no X-Forwarded-For, a proxy header still means a visitor', () => {
+		const realIp = new Request('http://x/', { headers: { 'x-real-ip': '203.0.113.7' } });
+		expect(isLocalClient(realIp, '127.0.0.1', 1)).toBe(false);
 	});
 });

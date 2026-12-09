@@ -42,6 +42,10 @@ export interface RemoteHandlers {
 const MAX_RECONNECTS = 8;
 /** The server pings every 15 s: a stream silent for this long is dead. */
 const STALL_MS = 45_000;
+/** Queueing a job: the request alone, no work behind it. */
+const POST_TIMEOUT_MS = 30_000;
+/** Tries at downloading a finished song's WAV. */
+const AUDIO_ATTEMPTS = 4;
 
 /**
  * The remote server this page uses: a `?remote=` link to a server on this machine (development,
@@ -196,31 +200,59 @@ export class RemoteClient {
 			throw e;
 		}
 		const body: JobBody = { ...job, pow: { challenge: ch.challenge, nonce } };
-		const created = await this.json<JobCreated>(
-			'/api/jobs',
-			{
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(body)
-			},
-			signal
-		);
+		// The request is not cut off by a cancel: the server may have made the job already, and
+		// only its id lets the page stop it. It has a time limit of its own instead.
+		let created: JobCreated;
+		try {
+			created = await this.json<JobCreated>(
+				'/api/jobs',
+				{
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify(body)
+				},
+				AbortSignal.timeout(POST_TIMEOUT_MS)
+			);
+		} catch (e) {
+			// the time limit, not the visitor, stopped it
+			if (e instanceof CancelledError)
+				throw new RemoteError('Can’t reach the remote server.', 'unreachable', { cause: e });
+			throw e;
+		}
 		onCreated?.(created.id);
 		try {
+			signal?.throwIfAborted();
 			h.onQueue(created.ahead, created.ahead);
 			const result = await this.follow(created.id, h, signal);
-			let wav: Blob | null = null;
-			if (result.kind === 'generate') {
-				const res = await this.fetch(`/api/jobs/${created.id}/audio`, {}, signal);
-				wav = new Blob([await res.arrayBuffer()], { type: 'audio/wav' });
-			}
+			const wav = result.kind === 'generate' ? await this.audio(created.id, signal) : null;
 			return { result, wav };
 		} catch (e) {
-			if (signal?.aborted) {
-				this.cancel(created.id);
-				throw new CancelledError();
-			}
+			// whatever stopped the page following the job, stop the job too (it may be running still,
+			// holding the visitor's one place; a job that is over answers 404, which is fine)
+			this.cancel(created.id);
+			if (signal?.aborted) throw new CancelledError();
 			throw e;
+		}
+	}
+
+	/** A finished song's WAV, tried again after a network failure (it stays on the server a while). */
+	private async audio(id: string, signal?: AbortSignal): Promise<Blob> {
+		for (let attempt = 1; ; attempt++) {
+			try {
+				const res = await this.fetch(`/api/jobs/${id}/audio`, {}, signal);
+				return new Blob([await res.arrayBuffer()], { type: 'audio/wav' });
+			} catch (e) {
+				if (signal?.aborted) throw new CancelledError();
+				// the server refused it (expired, unknown): no use asking again
+				const network = !(e instanceof RemoteError) || e.code === 'unreachable';
+				if (!network || attempt >= AUDIO_ATTEMPTS)
+					throw e instanceof RemoteError
+						? e
+						: new RemoteError('Lost the connection to the remote server.', 'unreachable', {
+								cause: e
+							});
+				await sleep(1000 * 2 ** (attempt - 1), signal);
+			}
 		}
 	}
 

@@ -216,12 +216,15 @@ class App {
 	 * form may have changed since). Seeds the run drew itself are drawn anew, as another run
 	 * would (a failure tied to them would only repeat); the form's own seeds stay. Fast mode
 	 * follows the switch as it is now: turning it off is the way out of a failing fast kernel.
+	 * Where it runs (Run on) likewise.
 	 */
 	async retry() {
 		if (this.busy || !this.canRetry) return;
 		const job = structuredClone(this.job!.job);
 		for (const k of job.drawn) job.req[k] = randomSeed();
 		job.req.fast = this.request.fast !== false;
+		// so does where it runs: picking This device is the way out of a failing server
+		job.remote = this.runsRemote;
 		if (job.kind === 'plan') await this.runPlan(job);
 		else await this.runGenerate(job);
 	}
@@ -281,7 +284,9 @@ class App {
 			this.useRemote = remoteChoice !== '0';
 			void this.refreshRemote();
 			// a closed page stops its song on the server at once, not when the server notices
-			addEventListener('pagehide', () => {
+			window.addEventListener('pagehide', (e) => {
+				// a page kept for the back button comes back to its run: leave the run alone
+				if (e.persisted) return;
 				const id = this.remoteRun?.id;
 				if (id) this.remote?.cancel(id);
 			});

@@ -13,6 +13,7 @@ import { Session, generate, planScore, type PipelineEvent } from '../../src/lib/
 import { encodeWav, normalizeAudio, softStart } from '../../src/lib/yue2/wav';
 import { config } from './config';
 import { fetchModels, modelFiles, useModelsDir } from './models';
+import { redact } from './redact';
 import type { FromRunner, ToRunner } from './runner-protocol';
 import { adapterName, installWebGpu, isSoftware } from './webgpu';
 
@@ -93,7 +94,8 @@ async function run(msg: Extract<ToRunner, { type: 'run' }>) {
 			message += ' The GPU device was lost; the engine restarts on the next run.';
 			await session.dispose();
 		}
-		send({ type: 'error', id: msg.id, message, aborted });
+		// the page reads this: no internal URL or path (the full error is in the log above)
+		send({ type: 'error', id: msg.id, message: redact(message), aborted });
 	} finally {
 		current = null;
 	}

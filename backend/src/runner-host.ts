@@ -22,6 +22,10 @@ export class RunError extends Error {
 
 interface Running {
 	id: string;
+	/** The message that starts it in the GPU process. */
+	msg: Extract<ToRunner, { type: 'run' }>;
+	/** Sent to the GPU process (false: waiting for one that is ready). */
+	sent: boolean;
 	onEvent: (e: PipelineEvent) => void;
 	resolve: (r: RemoteResult) => void;
 	reject: (e: RunError) => void;
@@ -35,14 +39,18 @@ export class RunnerHost {
 	/** The device is a driver running on the CPU (no GPU visible to the process). */
 	cpu = false;
 	private proc: Subprocess | null = null;
+	/** The process said it is ready, and is not being stopped. */
 	private ready = false;
-	private waiters: (() => void)[] = [];
 	private job: Running | null = null;
 	private startedAt = 0;
 	private backoff = 1000;
 	private stopping = false;
 
-	constructor(private path: string) {}
+	/** `env`: the GPU process's environment (tests set their stand-in's through it). */
+	constructor(
+		private path: string,
+		private env: Record<string, string | undefined> = process.env
+	) {}
 
 	get up(): boolean {
 		return this.ready;
@@ -53,6 +61,7 @@ export class RunnerHost {
 		this.startedAt = Date.now();
 		const proc = Bun.spawn({
 			cmd: [process.execPath, this.path],
+			env: this.env,
 			stdin: 'ignore',
 			stdout: 'inherit',
 			stderr: 'inherit',
@@ -77,7 +86,8 @@ export class RunnerHost {
 				);
 			else console.log(`GPU: ${msg.gpu}`);
 			this.ready = true;
-			for (const w of this.waiters.splice(0)) w();
+			// a job that waited for this process starts now
+			this.dispatch();
 			return;
 		}
 		const job = this.job;
@@ -98,7 +108,8 @@ export class RunnerHost {
 		this.proc = null;
 		this.ready = false;
 		const job = this.job;
-		if (job) {
+		// a job that never reached this process waits for the next one
+		if (job?.sent) {
 			const cancelled = job.cancelTimer !== undefined;
 			this.settle(job, () =>
 				job.reject(
@@ -120,47 +131,53 @@ export class RunnerHost {
 		setTimeout(() => this.start(), this.backoff);
 	}
 
-	private send(msg: ToRunner) {
-		this.proc?.send(msg);
+	/** Send the waiting job to the process, once it is ready. */
+	private dispatch() {
+		const job = this.job;
+		if (!job || job.sent || !this.ready || !this.proc) return;
+		job.sent = true;
+		this.proc.send(job.msg);
 	}
 
-	private untilReady(): Promise<void> {
-		if (this.ready) return Promise.resolve();
-		return new Promise((resolve) => this.waiters.push(resolve));
+	/** Restart the process: no job goes to it from now on, the next one waits for its successor. */
+	private restart() {
+		this.ready = false;
+		this.proc?.kill();
 	}
 
-	/** Run a job; resolves with its result, rejects with a RunError. One at a time. */
-	async run(
+	/**
+	 * Run a job; resolves with its result, rejects with a RunError. One at a time. The promise is
+	 * returned at once (the caller handles every outcome); the job starts when the process is ready.
+	 */
+	run(
 		id: string,
 		spec: JobSpec,
 		wavPath: string,
 		onEvent: (e: PipelineEvent) => void
 	): Promise<RemoteResult> {
-		if (this.job) throw new Error('The GPU process is busy.');
-		const result = new Promise<RemoteResult>((resolve, reject) => {
-			this.job = { id, onEvent, resolve, reject };
+		if (this.job) return Promise.reject(new Error('The GPU process is busy.'));
+		const { kind, selection, request, abcIds } = spec;
+		const msg = { type: 'run' as const, id, kind, selection, request, abcIds, wavPath };
+		return new Promise<RemoteResult>((resolve, reject) => {
+			this.job = { id, msg, sent: false, onEvent, resolve, reject };
+			this.dispatch();
 		});
-		await this.untilReady();
-		const now = this.job as Running | null; // set in the promise above, maybe cleared since
-		if (now?.id !== id) return result; // cancelled while the process was starting
-		this.send({ type: 'run', id, ...spec, wavPath });
-		return result;
 	}
 
 	/** Ask the running job to stop; a job that doesn't within a grace period gets the process killed. */
 	cancel(id: string) {
 		const job = this.job;
 		if (!job || job.id !== id || job.cancelTimer) return;
-		if (!this.ready) {
+		if (!job.sent) {
 			// not sent yet: nothing on the GPU to stop
 			this.settle(job, () => job.reject(new RunError('Cancelled.', true)));
 			return;
 		}
 		job.cancelTimer = setTimeout(() => {
 			console.error(`Job ${id} did not stop when cancelled; restarting the GPU process.`);
-			this.proc?.kill();
+			this.restart();
 		}, CANCEL_GRACE_MS);
-		this.send({ type: 'cancel', id });
+		this.proc?.send({ type: 'cancel', id });
 	}
 
 	/** Stop a job by restarting the process (a job past its time limit). */
@@ -168,11 +185,11 @@ export class RunnerHost {
 		const job = this.job;
 		if (!job || job.id !== id) return;
 		this.settle(job, () => job.reject(new RunError(message, false)));
-		this.proc?.kill();
+		if (job.sent) this.restart();
 	}
 
 	stop() {
 		this.stopping = true;
-		this.proc?.kill();
+		this.restart();
 	}
 }

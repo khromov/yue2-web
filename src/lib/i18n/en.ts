@@ -303,6 +303,7 @@ export const en = {
 	'run.remoteConnecting': 'Connecting to the server…',
 	'run.remoteAhead': { one: '{count} song ahead of yours', other: '{count} songs ahead of yours' },
 	'run.remoteNext': 'Yours is next',
+	'run.remoteStarting': 'Starting on the server…',
 
 	// stages of a run
 	'stage.engine': 'Starting the engine',

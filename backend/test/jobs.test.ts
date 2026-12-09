@@ -176,6 +176,50 @@ describe('Jobs', () => {
 		});
 	});
 
+	test('says in the log what the server held to its limits, and drops a request once over', async () => {
+		const { runner, jobs } = setup();
+		const a = jobs.add('ip-a', { ...spec, notes: ['held to 60 s'] }) as Job;
+		const b = jobs.add('ip-b', spec) as Job;
+		await tick();
+		expect(watch(a).seen.map((s) => s.event)).toContainEqual({
+			type: 'pipeline',
+			event: { type: 'log', message: 'held to 60 s' }
+		});
+		expect(a.spec).not.toBeNull();
+		runner.runs.get(a.id)!.resolve(plan);
+		jobs.cancel(b.id);
+		await tick();
+		// a finished or cancelled job keeps its outcome, not its (possibly large) request
+		expect([a.spec, b.spec]).toEqual([null, null]);
+	});
+
+	test('forgets a cancelled job within a minute, a finished song after RESULT_TTL_S', async () => {
+		const { runner, jobs } = setup({ resultTtlMs: 900_000 });
+		const a = jobs.add('ip-a', spec) as Job;
+		const b = jobs.add('ip-b', spec) as Job;
+		await tick();
+		jobs.cancel(b.id);
+		runner.runs.get(a.id)!.resolve(plan);
+		await tick();
+		jobs.sweep(Date.now() + 61_000);
+		expect(jobs.find(b.id)).toBeUndefined();
+		expect(jobs.find(a.id)).toBe(a);
+	});
+
+	test('a listener that joins mid-update gets each progress report once', async () => {
+		const { runner, jobs } = setup();
+		const a = jobs.add('ip-a', spec) as Job;
+		await tick();
+		runner.runs.get(a.id)!.onEvent({ type: 'progress', stage: 'music', done: 1, total: 9 });
+		// pending: in the history (replayed now) and due for the flush
+		const w = watch(a);
+		await Bun.sleep(300);
+		const progress = w.seen.filter(
+			(s) => s.event.type === 'pipeline' && s.event.event.type === 'progress'
+		);
+		expect(progress).toHaveLength(1);
+	});
+
 	test('cancels jobs nobody watches and forgets finished ones', async () => {
 		const { runner, jobs } = setup({ abandonMs: 1000, resultTtlMs: 5000 });
 		const a = jobs.add('ip-a', spec) as Job;

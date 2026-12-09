@@ -18,6 +18,7 @@ import { parseJob } from './request';
 import { RunnerHost } from './runner-host';
 
 const SSE_PING_MS = 15_000;
+const MAX_STREAMS_PER_JOB = 4;
 const SWEEP_MS = 10_000;
 
 // Songs of an earlier run are gone with its jobs (only files named as this server names them)
@@ -143,6 +144,9 @@ function events(
 ): Response {
 	const job = jobs.find(req.params.id);
 	if (!job) return fail(req, 404, 'not-found', 'No such job (it may have expired).');
+	// a page needs one stream (two while a dropped one is noticed): more only hold sockets open
+	if (job.listening >= MAX_STREAMS_PER_JOB)
+		return fail(req, 429, 'bad-request', 'Too many event streams for this job.');
 	// a stream stays open for the whole run: no idle timeout
 	server.timeout(req, 0);
 	const raw = new URL(req.url).searchParams.get('after') ?? req.headers.get('last-event-id');

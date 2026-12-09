@@ -89,15 +89,21 @@ export const config = {
 	 *  many hops from the end. 0 = use the TCP peer and ignore the header. */
 	trustProxy: int('TRUST_PROXY', 0, 0, 10),
 	maxQueue: int('MAX_QUEUE', 20, 1),
-	powBits: int('POW_BITS', 20, 0, 32),
+	/** Proof-of-work difficulty: 2^bits hashes a job (18: about a second in a browser). */
+	powBits: int('POW_BITS', 18, 0, 32),
 	powTtlMs: int('POW_TTL_S', 300, 10) * 1000,
 	/** HMAC key of the challenges; a random one per start unless set (several replicas). */
 	powSecret: env.POW_SECRET || crypto.randomUUID(),
 	models: allowedModels(env.ALLOW_MODELS),
 	decoders: allowedDecoders(env.ALLOW_DECODERS),
 	allowMock: flag('ALLOW_MOCK', false),
-	maxDuration: int('MAX_DURATION_S', 300, 1, 3600),
-	maxSteps: int('MAX_STEPS', 100, 1, 200),
+	// What one job may take of the GPU; a request past a limit is held to it (request.ts). The
+	// length and steps default to the page's own limits, the score's budget and retries to the
+	// app's default preset (a 24,576-token score written 9 times would hold the GPU for long).
+	maxDuration: int('MAX_DURATION_S', 480, 1, 3600),
+	maxSteps: int('MAX_STEPS', 200, 1, 200),
+	maxScoreTokens: int('MAX_SCORE_TOKENS', 6144, 1, 24576),
+	maxPlanRetries: int('MAX_PLAN_RETRIES', 2, 0, 8),
 	/** Model files, laid out as <repo>/<path> (the same layout as a local mirror). */
 	modelsDir: resolve(env.MODELS_DIR || 'models'),
 	/** Download model files from this mirror (<base>/<repo>/<path>) instead of Hugging Face. */

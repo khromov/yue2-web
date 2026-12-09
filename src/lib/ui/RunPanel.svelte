@@ -165,6 +165,9 @@
 						<!-- before the server's GPU takes it: the place in its queue -->
 						{#if run.remote.phase === 'connecting'}
 							{t('run.remoteConnecting')}
+						{:else if run.remote.phase === 'running'}
+							<!-- taken, before its first stage (the server may still be starting its GPU) -->
+							{t('run.remoteStarting')}
 						{:else if run.remote.ahead > 0}
 							{t('run.remoteAhead', { count: run.remote.ahead })}
 						{:else}

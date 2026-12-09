@@ -98,9 +98,10 @@
 				<!-- what the server runs for this choice: its engine, files and GPU are Pro mode's -->
 				{#if pro && remoteSel}
 					<p class="hint mono">
+						<!-- a decoder this page doesn't know (a newer server): its id -->
 						{ENGINES[remoteSel.engine]?.label ?? remoteSel.engine} · {remoteSel.weights} · {DECODERS[
 							remoteSel.decoder
-						].label}{app.remoteInfo?.gpu ? ` · ${app.remoteInfo.gpu}` : ''}
+						]?.label ?? remoteSel.decoder}{app.remoteInfo?.gpu ? ` · ${app.remoteInfo.gpu}` : ''}
 					</p>
 				{/if}
 			{/if}

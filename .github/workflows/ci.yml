@@ -50,6 +50,11 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: bun-backend-${{ runner.os }}-${{ hashFiles('backend/bun.lock') }}
+      # the tokenizer the server's tests need (2.5 MB from Hugging Face): fetched once, then kept
+      - uses: actions/cache@v4
+        with:
+          path: backend/models
+          key: backend-models-tokenizer-v1
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test

@@ -292,6 +292,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'run.remoteConnecting': 'Ansluter till servern…',
 	'run.remoteAhead': { one: '{count} låt före din', other: '{count} låtar före din' },
 	'run.remoteNext': 'Din är näst på tur',
+	'run.remoteStarting': 'Startar på servern…',
 
 	'stage.engine': 'Startar motorn',
 	'stage.tokenizer': 'Laddar tokeniseraren',

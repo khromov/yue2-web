@@ -12,6 +12,7 @@ import type { OpenOptions, RandomAccessSource } from '../../src/lib/yue2/storage
 
 const MARKER = '.partial';
 const REPORT_EVERY = 8 << 20;
+const SYNC_EVERY = 256 << 20;
 const MAX_RETRIES = 6;
 
 class DiskSource implements RandomAccessSource {
@@ -112,6 +113,7 @@ async function download(url: string, path: string, size: number, report: Progres
 		await fh.truncate(offset);
 		let failures = 0;
 		let sinceReport = 0;
+		let sinceSync = 0;
 		while (offset < size) {
 			const before = offset;
 			try {
@@ -147,6 +149,12 @@ async function download(url: string, path: string, size: number, report: Progres
 					}
 					offset += value.byteLength;
 					sinceReport += value.byteLength;
+					sinceSync += value.byteLength;
+					// on disk before it counts: a resume after a crash trusts the file's size
+					if (sinceSync >= SYNC_EVERY) {
+						sinceSync = 0;
+						await fh.datasync();
+					}
 					if (sinceReport >= REPORT_EVERY) {
 						sinceReport = 0;
 						report(offset, size);
@@ -155,6 +163,8 @@ async function download(url: string, path: string, size: number, report: Progres
 				if (offset > before) failures = 0;
 				else if (++failures > MAX_RETRIES) throw new Error(`${url} stopped sending data.`);
 			} catch (e) {
+				// a drop after real progress starts the count again: only drops in a row give up
+				if (offset > before) failures = 0;
 				if (!retryable(e) || ++failures > MAX_RETRIES) throw e;
 				console.warn(`Download of ${url} failed (${String(e)}); retrying.`);
 				await Bun.sleep(1000 * failures);
