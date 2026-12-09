@@ -2,7 +2,7 @@
 // reuse outlives the failure, no promise is left to reject unobserved, and the error says what
 // happened.
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebGpuGgufBackend } from './engine';
 import { enableFastMode } from './fastcheck';
 import { GGML, type GGUFFile } from './gguf';
@@ -136,6 +136,11 @@ beforeEach(() => {
 });
 afterEach(() => {
 	process.off('unhandledRejection', onUnhandled);
+	// a spy of a failed test does not outlive it
+	vi.restoreAllMocks();
+});
+afterAll(() => {
+	vi.unstubAllGlobals();
 });
 
 describe('Gpu.read', () => {
@@ -155,12 +160,17 @@ describe('Gpu.read', () => {
 	it('reports the cause it knows when the browser refuses the mapping', async () => {
 		const { gpu, device } = runtime();
 		const src = gpu.buffer(64, 'src');
-		device.mapError = new Error("Failed to execute 'mapAsync' on 'GPUBuffer'");
+		const refusal = new Error("Failed to execute 'mapAsync' on 'GPUBuffer'");
+		device.mapError = refusal;
 		// an error recorded before the mapping was refused
 		gpu.error = 'the GPU is out of memory (Buffer allocation failed)';
-		await expect(gpu.read(src, 0, 16)).rejects.toThrow(
+		const failure = await gpu.read(src, 0, 16).catch((e: Error) => e);
+		expect(failure).toBeInstanceOf(Error);
+		expect((failure as Error).message).toBe(
 			'WebGPU error: the GPU is out of memory (Buffer allocation failed)'
 		);
+		// the browser's own words stay attached
+		expect((failure as Error).cause).toBe(refusal);
 		expect(gpu.error).toBeNull();
 		// the device lost while the mapping was awaited
 		device.onMap = () => (gpu.lost = 'A valid external Instance reference no longer exists.');
@@ -199,6 +209,8 @@ describe('Gpu.discard', () => {
 		device.hold();
 		pass();
 		gpu.discard();
+		// still read by the submitted work: destroyed only once it is done
+		expect(uniforms()).toEqual([false]);
 		device.release();
 		await turn();
 		expect(uniforms()).toEqual([true]);
@@ -224,6 +236,7 @@ describe('WebGPU errors in words', () => {
 	it('names an out-of-memory error, and leaves the others as the browser wrote them', async () => {
 		const oom: GPUError = new FakeOutOfMemoryError('Buffer allocation failed');
 		expect(gpuErrorText(oom)).toBe('the GPU is out of memory (Buffer allocation failed)');
+		expect(gpuErrorText(new FakeOutOfMemoryError(''))).toBe('the GPU is out of memory');
 		expect(gpuErrorText({ message: 'Binding size is too large' })).toBe(
 			'Binding size is too large'
 		);
@@ -288,6 +301,26 @@ describe('enableFastMode', () => {
 		warn.mockRestore();
 		expect(lm.fastFor('gemm')).toBe(false);
 	});
+
+	it('leaves the test undone after a failure that did not stop the GPU: it runs again', async () => {
+		const { gpu } = runtime();
+		gpu.info.adapter = 'stand-in, a self-test that throws';
+		const lm = new Backbone(gpu);
+		let probes = 0;
+		const failing = async () => {
+			probes++;
+			// the self-test's first allocation fails, once it has begun (and counted itself ready)
+			gpu.buffer = () => {
+				throw new Error('a stand-in failure');
+			};
+		};
+		await expect(enableFastMode(lm, failing)).rejects.toThrow('a stand-in failure');
+		// the exact kernels meanwhile, and no crash remembered for the GPU
+		expect(lm.fastReady).toBe(false);
+		expect(lm.fastFor('gemm')).toBe(false);
+		await expect(enableFastMode(lm, failing)).rejects.toThrow('a stand-in failure');
+		expect(probes).toBe(2);
+	});
 });
 
 describe('WeightLoader', () => {
@@ -332,11 +365,15 @@ describe('WeightLoader', () => {
 			device.hold();
 			const load = ld.matrix(['w'], 'w');
 			const failed = expect(load).rejects.toThrow(abort ? 'aborted' : 'Short read');
-			await turn();
-			expect(reads).toBe(2);
-			expect(unhandled).toEqual([]);
-			device.release();
-			await failed;
+			try {
+				await turn();
+				expect(reads).toBe(2);
+				expect(unhandled).toEqual([]);
+			} finally {
+				// settled whatever the checks above found: no load left held for the next test
+				device.release();
+				await failed;
+			}
 			expect(unhandled).toEqual([]);
 		}
 	);
@@ -371,7 +408,7 @@ describe('VaeRunner.decode', () => {
 	}
 
 	it('observes both readbacks in flight when the device fails them', async () => {
-		const { gpu } = runtime();
+		const { gpu, device } = runtime();
 		gpu.bindingLimit = 8 << 20;
 		const vae = new VaeRunner(gpu, decoder(gpu));
 		const T = 100;
@@ -387,5 +424,9 @@ describe('VaeRunner.decode', () => {
 		await failed;
 		await turn();
 		expect(unhandled).toEqual([]);
+		// its latents' buffer is not kept (made outside an error scope, it may be invalid)
+		const lat = device.named('vae.lat');
+		expect(lat.length).toBeGreaterThan(0);
+		expect(lat.every((b) => b.destroyed)).toBe(true);
 	});
 });

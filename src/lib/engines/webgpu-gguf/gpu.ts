@@ -87,7 +87,8 @@ function layoutEntries(code: string): GPUBindGroupLayoutEntry[] {
  */
 export function gpuErrorText(e: GPUError): string {
 	const oom = typeof GPUOutOfMemoryError !== 'undefined' && e instanceof GPUOutOfMemoryError;
-	return oom ? `the GPU is out of memory (${e.message})` : e.message;
+	if (!oom) return e.message;
+	return e.message ? `the GPU is out of memory (${e.message})` : 'the GPU is out of memory';
 }
 
 export class Gpu {
@@ -670,7 +671,7 @@ export class Gpu {
 			return out;
 		} catch (e) {
 			// a mapping the browser refused: its cause is the error to report (see check)
-			this.check();
+			this.check(e);
 			throw e;
 		} finally {
 			if (temp) rd.destroy();
@@ -722,7 +723,7 @@ export class Gpu {
 		try {
 			await this.device.queue.onSubmittedWorkDone();
 		} catch (e) {
-			this.check();
+			this.check(e);
 			throw e;
 		}
 		this.check();
@@ -738,12 +739,14 @@ export class Gpu {
 	 * error. Also when the browser rejects an awaited call: it words that by the call ("Failed to
 	 * execute 'mapAsync'", "Instance dropped"), while the cause is one of these two.
 	 */
-	private check() {
-		if (this.lost) throw new Error(`WebGPU device lost: ${this.lost}`);
+	private check(cause?: unknown) {
+		// the browser's own rejection, when there is one, stays attached for the console
+		const opts = cause === undefined ? undefined : { cause };
+		if (this.lost) throw new Error(`WebGPU device lost: ${this.lost}`, opts);
 		if (this.error) {
 			const e = this.error;
 			this.error = null;
-			throw new Error(`WebGPU error: ${e}`);
+			throw new Error(`WebGPU error: ${e}`, opts);
 		}
 	}
 

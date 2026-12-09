@@ -678,6 +678,13 @@ export class VaeRunner {
 				if (prev) await drain(prev, i);
 			}
 			await drain(last!, tiles);
+		} catch (e) {
+			// the latents' buffer is made outside an error scope (the tiles' are scoped): one the
+			// device could not create (out of memory) stays invalid, and reused it would fail every
+			// later decode. The next one makes it anew.
+			this.gpu.free(this.lat);
+			this.lat = null;
+			throw e;
 		} finally {
 			// a failed or aborted decode leaves no read in flight
 			await last?.read.catch(() => {});
