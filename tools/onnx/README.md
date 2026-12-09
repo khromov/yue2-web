@@ -43,7 +43,7 @@ uv run python gen_catalog.py --root $OUT  # writes src/lib/engines/onnx/catalog.
 
 `--bits 4` makes the optional int4 variant (`--out .../q4`). Each output folder has a
 `manifest.json` (files, sizes, sha256, layer ranges) that `gen_catalog.py` turns into the engine's
-catalog. Serve the mirror with CORS and Range (`npx http-server ~/yue2-models --cors -p 8091`) and
+catalog. Serve the mirror with CORS and Range (`bunx http-server ~/yue2-models --cors -p 8091`) and
 open the app with `?models=http://localhost:8091`.
 
 ## Hosting
@@ -143,17 +143,17 @@ through the graphs with ORT CPU, and the browser bench runs the same scenario th
 engine (`window.yue2onnx.runCase` on `/dev/onnx`), comparing with both:
 
 ```sh
-npm run dev -- --port 5180 &
-node tools/onnx/browser/run.mjs runCase '"http://localhost:8091"' '"http://localhost:8091/onnx-dev/val/case-3b-q8"' '"yue2-3b"' '"q8"'
-node tools/onnx/browser/run.mjs runVae  '"http://localhost:8091"' '"http://localhost:8091/onnx-dev/val/vae-map"' '"map-vae"'
-node tools/onnx/browser/run.mjs bench   '"http://localhost:8091"' '"yue2-3b"' '"q8"' '{"decoder":"map-vae"}'
+bun run dev --port 5180 &
+bun tools/onnx/browser/run.mjs runCase '"http://localhost:8091"' '"http://localhost:8091/onnx-dev/val/case-3b-q8"' '"yue2-3b"' '"q8"'
+bun tools/onnx/browser/run.mjs runVae  '"http://localhost:8091"' '"http://localhost:8091/onnx-dev/val/vae-map"' '"map-vae"'
+bun tools/onnx/browser/run.mjs bench   '"http://localhost:8091"' '"yue2-3b"' '"q8"' '{"decoder":"map-vae"}'
 # one sound-tower evaluation near the end of the window (T = 8000 over a 9500-row prefix)
-node tools/onnx/browser/run.mjs bench   '"http://localhost:8091"' '"yue2-3b"' '"q8"' '{"skipAR":true,"narT":[8000],"narPrefix":9500,"narReps":0}'
-node tools/onnx/browser/run.mjs song    '"http://localhost:8091"' '"yue2-3b"' '"q8"' '"map-vae"' '{"duration":10}'
+bun tools/onnx/browser/run.mjs bench   '"http://localhost:8091"' '"yue2-3b"' '"q8"' '{"skipAR":true,"narT":[8000],"narPrefix":9500,"narReps":0}'
+bun tools/onnx/browser/run.mjs song    '"http://localhost:8091"' '"yue2-3b"' '"q8"' '"map-vae"' '{"duration":10}'
 # the deployed path: production build under /yue2-web, files from Hugging Face cached in OPFS,
 # the pipeline in the app's engine worker; two songs, the second loading from the cache
-BASE_PATH=/yue2-web npm run build && BASE_PATH=/yue2-web npx vite preview --port 5190 &
-node tools/onnx/browser/run.mjs --persistent --url http://localhost:5190/yue2-web/dev/onnx \
+BASE_PATH=/yue2-web bun run build && BASE_PATH=/yue2-web bun run preview --port 5190 &
+bun tools/onnx/browser/run.mjs --persistent --url http://localhost:5190/yue2-web/dev/onnx \
   workerSong null '"yue2-3b"' '"q8"' '"map-vae"' '{"duration":10,"steps":24}' 2
 ```
 
@@ -214,7 +214,7 @@ the local mirror and again from Hugging Face at the pinned commits, on a tempora
 **Measured on a shared, heavily loaded machine** (other agents' browsers on the same GPU, a Linux
 VM, 11–14 GB of swap in use): the same run varied up to 10× between attempts. The table gives the
 best observed value and, in brackets, the range; re-run serially for a fair comparison
-(`node tools/onnx/browser/run.mjs --gpumem bench ...`).
+(`bun tools/onnx/browser/run.mjs --gpumem bench ...`).
 
 |                               | 3B q8                                                       | 4.6B q8                            |
 | ----------------------------- | ----------------------------------------------------------- | ---------------------------------- |

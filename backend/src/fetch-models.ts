@@ -3,7 +3,7 @@
 // before the first start, or to fill a Docker volume. No GPU needed. (The server does the same
 // at start, in the background, unless PREFETCH=0.)
 //
-//   npm run server:models                        (from the repository root)
+//   bun run server:models                        (from the repository root)
 //   bun run fetch-models                         (from backend/)
 //   docker run --rm -v yue2-models:/models yue2-server bun dist/fetch-models.js
 //

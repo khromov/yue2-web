@@ -19,16 +19,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # Bun runs everything (bunfig.toml), at package.json's packageManager version
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run check
-      - run: npx vitest --run
-      - run: npx playwright install --with-deps chromium firefox
-      - run: npx playwright test
-      - run: npm run build
+          bun-version-file: package.json
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run test:unit --run
+      - run: bun run playwright install --with-deps chromium firefox
+      - run: bun run playwright test
+      - run: bun run build
         env:
           BASE_PATH: /${{ github.event.repository.name }}
           # The remote server (backend/) the site offers, if any: a repository variable

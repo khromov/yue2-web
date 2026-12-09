@@ -1,5 +1,5 @@
 // Print the metadata and tensor table of a GGUF file with the engine's own parser.
-//   node tools/webgpu-gguf/inspect-gguf.ts ~/yue2-models/Serveurperso/YuE2-GGUF/YuE2-3B-Q6_K.gguf [filter]
+//   bun tools/webgpu-gguf/inspect-gguf.ts ~/yue2-models/Serveurperso/YuE2-GGUF/YuE2-3B-Q6_K.gguf [filter]
 import { openSync, readSync, fstatSync } from 'node:fs';
 import { parseGGUF, GGML_TYPE_NAMES } from '../../src/lib/engines/webgpu-gguf/gguf.ts';
 

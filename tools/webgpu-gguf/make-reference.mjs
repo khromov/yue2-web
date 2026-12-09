@@ -1,7 +1,7 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Builds the reference dumps the webgpu-gguf validation page compares against.
 //
-//   node tools/webgpu-gguf/make-reference.mjs --bin <yue2.cpp build dir> --models ~/yue2-models \
+//   bun tools/webgpu-gguf/make-reference.mjs --bin <yue2.cpp build dir> --models ~/yue2-models \
 //        --out ~/yue2-models/_webgpu-gguf-ref [--rs-npz yue2_vae_rs_reference.npz]
 //        [--only lm,nar,vae,rs] [--model yue2-3b,ftw-4.6b] [--quant Q6_K,Q8_0] [--force]
 //

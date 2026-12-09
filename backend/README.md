@@ -19,9 +19,9 @@ new one; the job running fails, the queue carries on).
 From the repository root:
 
 ```sh
-npm run server:models   # download the allowed models into backend/models/ (16.7 GB), then exit
-npm run server          # http://localhost:8787 (it downloads what is missing itself, too)
-npm run dev:server      # the app (vite dev), offering this server: pick "Remote server" under Model
+bun run server:models   # download the allowed models into backend/models/ (16.7 GB), then exit
+bun run server          # http://localhost:8787 (it downloads what is missing itself, too)
+bun run dev:server      # the app (vite dev), offering this server: pick "Remote server" under Model
 ```
 
 Or in `backend/`:
@@ -40,7 +40,7 @@ when one failed (run it again). It needs no GPU.
 Any app run takes `?remote=http://localhost:8787` as well (a link may only name a server on this
 machine). `ALLOW_MOCK=1 PREFETCH=0` runs the server for the mock engine (the app at `?mock`)
 without the model files. A built site offers the server it was
-built with: `VITE_REMOTE_SERVER=https://songs.example.com npm run build` (the deploy workflow
+built with: `VITE_REMOTE_SERVER=https://songs.example.com bun run build` (the deploy workflow
 takes it from the repository variable `REMOTE_SERVER`).
 
 The server logs the device it got at start: `GPU: …`, or a warning when WebGPU fell back to a

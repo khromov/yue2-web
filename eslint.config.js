@@ -43,7 +43,7 @@ export default defineConfig(
 		}
 	},
 	{
-		// Scripts under tools/ (Node, Playwright) are outside the TypeScript project: lint them
+		// Scripts under tools/ (Bun, Playwright) are outside the TypeScript project: lint them
 		// without type information
 		files: ['tools/**/*.mjs', 'tools/**/*.ts'],
 		extends: [ts.configs.disableTypeChecked]

@@ -3,6 +3,10 @@
 	"version": "0.0.1",
 	"private": true,
 	"type": "module",
+	"packageManager": "bun@1.4.5",
+	"engines": {
+		"bun": ">=1.4.0"
+	},
 	"imports": {
 		"#lib": "./src/lib/index.js",
 		"#lib/*": "./src/lib/*"
@@ -20,7 +24,7 @@
 		"lint": "prettier --check . && eslint .",
 		"format": "prettier --write .",
 		"test:unit": "vitest",
-		"test": "npm run test:unit -- --run && npm run test:e2e",
+		"test": "bun run test:unit --run && bun run test:e2e",
 		"test:e2e": "playwright install && playwright test"
 	},
 	"devDependencies": {

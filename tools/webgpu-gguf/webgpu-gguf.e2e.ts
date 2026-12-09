@@ -3,9 +3,9 @@
 // Needs the local model mirror (GGUFs + reference dumps from make-reference.mjs) served on
 // WEBGPU_GGUF_MODELS (default http://localhost:8090): skipped when it is not reachable.
 //
-//   npx http-server ~/yue2-models --cors -p 8090 &
-//   npx playwright test tools/webgpu-gguf/webgpu-gguf.e2e.ts
-//   WEBGPU_GGUF_MODEL=ftw-4.6b npx playwright test tools/webgpu-gguf/webgpu-gguf.e2e.ts
+//   bunx http-server ~/yue2-models --cors -p 8090 &
+//   bun run playwright test tools/webgpu-gguf/webgpu-gguf.e2e.ts
+//   WEBGPU_GGUF_MODEL=ftw-4.6b bun run playwright test tools/webgpu-gguf/webgpu-gguf.e2e.ts
 
 import { expect, test, type Page } from '@playwright/test';
 
@@ -14,7 +14,7 @@ const MODEL = process.env.WEBGPU_GGUF_MODEL ?? 'yue2-3b';
 const QUANT = process.env.WEBGPU_GGUF_QUANT ?? 'Q6_K';
 
 test.use({
-	// playwright.config.ts serves the built app with `npm run preview` on 4173
+	// playwright.config.ts serves the built app with `bun run preview` on 4173
 	baseURL: process.env.WEBGPU_GGUF_APP ?? 'http://localhost:4173',
 	channel: 'chrome',
 	launchOptions: { args: ['--enable-unsafe-webgpu'] }
