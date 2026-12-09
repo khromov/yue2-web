@@ -9,7 +9,9 @@ import { MODELS } from '../yue2/models';
 import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '../yue2/request';
 import { SOLVERS } from '../yue2/solver';
 import { EXTERNAL_TEXTS } from './external';
+import { en } from './en';
 import { external, setLocale, translate } from './i18n.svelte';
+import type { MessageKey } from './messages';
 
 const known = new Set<string>(EXTERNAL_TEXTS);
 const source = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -79,6 +81,26 @@ describe('the external catalog covers', () => {
 		expect(labels.filter((t) => !known.has(t))).toEqual([]);
 	});
 
+	// Pro mode's run panel shows the pipeline's line under a stage only when it differs from the
+	// stage's name (a retry, a replay): each stage's plain line must be its English name, word for
+	// word, or it repeats the name in other words
+	it('each stage’s name, as the pipeline’s plain line for it', () => {
+		const lines = [
+			...source('../yue2/pipeline.ts').matchAll(
+				/type: 'stage',\s*stage: '([\w-]+)',\s*label:([^}]+)\}/g
+			)
+		];
+		const stages = Object.keys(en)
+			.filter((k) => k.startsWith('stage.'))
+			.map((k) => k.slice('stage.'.length));
+		expect(stages.length).toBeGreaterThanOrEqual(9);
+		const unnamed = stages.filter((stage) => {
+			const name = translate('en', `stage.${stage}` as MessageKey);
+			return !lines.some((m) => m[1] === stage && m[2].includes(`'${name}'`));
+		});
+		expect(unnamed).toEqual([]);
+	});
+
 	it('the engine worker’s and its client’s errors', () => {
 		const client = [
 			...source('../yue2/client.ts').matchAll(/new Error\(\s*(?:[\w.]+\s*\|\|\s*)?'([^']+)'\s*\)/g)
@@ -145,11 +167,9 @@ describe('external()', () => {
 		setLocale('sv');
 		expect(external('Painting the sound')).toBe('Målar ljudet');
 		expect(external('Writing the score again (try 2)')).toBe('Skriver noterna igen (försök 2)');
-		expect(external('Writing the music tokens (1 stream)')).toBe('Skriver musiktokens (1 ström)');
 		setLocale('uk');
-		expect(external('Writing the music tokens (3 streams)')).toBe(
-			'Пишемо музичні токени (3 потоки)'
-		);
+		expect(external('Writing the score again (try 3)')).toBe('Пишемо партитуру знову (спроба 3)');
+		expect(external('Reading the musical tokens')).toBe('Читаємо музичні токени');
 		expect(external('Downloading YuE2-3B-Q6_K.gguf')).toBe('Завантажуємо YuE2-3B-Q6_K.gguf');
 	});
 

@@ -70,7 +70,8 @@ export const EXTERNAL_TEXTS = [
 	'Loading the sound tower',
 	'Loading the decoder',
 	'Writing the score',
-	'Reading the music tokens',
+	'Writing the musical tokens',
+	'Reading the musical tokens',
 	'Painting the sound',
 	'Decoding the audio'
 ] as const;

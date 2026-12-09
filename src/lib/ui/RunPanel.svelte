@@ -210,7 +210,8 @@
 								<span class="detail mono">{detail(s)}</span>
 							</div>
 							{#if s.status === 'active'}
-								<!-- the engine's own line (files, streams, graphs): Pro mode's -->
+								<!-- the engine's own line, Pro mode's: only when it says more than the stage's
+								     name (a file, a graph, a retry, a replay) -->
 								{#if pro && s.detail && s.detail !== s.label}<div
 										class="sub mono"
 										lang={shownInEnglish({ text: s.detail }) ? 'en' : undefined}
