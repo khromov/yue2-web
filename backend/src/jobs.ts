@@ -153,6 +153,8 @@ export class Jobs {
 	private running: Job | null = null;
 	/** The unfinished job of each client. */
 	private byClient = new Map<string, Job>();
+	/** No new job is taken (the backend is about to update itself: update.ts). */
+	closed = false;
 
 	constructor(
 		private runner: RunnerHost,
@@ -163,12 +165,18 @@ export class Jobs {
 		return { waiting: this.waiting.length, running: this.running !== null };
 	}
 
+	/** No job waiting or running. */
+	get idle(): boolean {
+		return this.running === null && this.waiting.length === 0;
+	}
+
 	find(id: string): Job | undefined {
 		return this.jobs.get(id);
 	}
 
 	/** Queue a job for client `ipKey` (one unfinished job each; null: a client with no limit). */
-	add(ipKey: string | null, spec: JobSpec): Job | 'ip-busy' | 'queue-full' {
+	add(ipKey: string | null, spec: JobSpec): Job | 'ip-busy' | 'queue-full' | 'updating' {
+		if (this.closed) return 'updating';
 		if (ipKey !== null && this.byClient.has(ipKey)) return 'ip-busy';
 		if (this.waiting.length >= this.cfg.maxQueue) return 'queue-full';
 		const job = new Job(ipKey, spec, this.cfg.resultsDir);
