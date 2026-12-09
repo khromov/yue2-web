@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HOLD_ATTRIBUTE, READY_ATTRIBUTE, release } from '../ui/hold';
 import { SETTINGS_KEY } from '../ui/settings';
+import { sharedFragment } from '../ui/share';
 import { isLoopback, MODEL_BASE_KEY, modelMirror } from '../yue2/models';
 import { browserLanguages, dateLocale, detectLocale, localeOfTag, LOCALE_KEY } from './locales';
 
@@ -89,7 +90,7 @@ type Listener = (event: unknown) => void;
 function runBoot(
 	storage: Record<string, string> | 'blocked',
 	languages: string[] | undefined,
-	{ language = '', search = '' } = {}
+	{ language = '', search = '', hash = '' } = {}
 ) {
 	const attributes = new Map<string, string>();
 	const root = {
@@ -126,7 +127,7 @@ function runBoot(
 		localStorage,
 		{ languages, language },
 		{ documentElement: root },
-		{ search },
+		{ search, hash },
 		win,
 		(type: string, fn: Listener, capture?: boolean) => listeners.set(key(type, capture), fn),
 		(type: string, fn: Listener, capture?: boolean) => {
@@ -236,6 +237,15 @@ describe('the hold of app.html', () => {
 				undefined
 			]);
 		}
+	});
+
+	it('holds for a share link exactly when the app finds one (src/lib/ui/share.ts)', () => {
+		for (const hash of ['', '#', '#top', '#songs=x', '#song=x', '#x=1&song=', 'song=x']) {
+			const boot = runBoot({}, ['en-US'], { hash });
+			expect([hash, boot.held()]).toEqual([hash, sharedFragment(hash) !== null]);
+		}
+		// a ?models= elsewhere doesn't lose it
+		expect(runBoot({}, ['en-US'], { search: '?models=x', hash: '#song=x' }).held()).toBe(true);
 	});
 
 	it('reads a ?models= mirror as src/lib/yue2/models.ts does: only one on this machine', () => {

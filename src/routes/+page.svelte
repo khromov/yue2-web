@@ -15,7 +15,10 @@
 	import StorageDialog from '../lib/ui/StorageDialog.svelte';
 	import TakeCard from '../lib/ui/TakeCard.svelte';
 	import { keepAwake } from '../lib/ui/wake-lock';
+	import { ENGINES } from '../lib/engines';
 	import { FRAME_RATE } from '../lib/yue2/constants';
+	import { DECODERS, MODELS } from '../lib/yue2/models';
+	import type { Selection } from '../lib/yue2/pipeline';
 
 	let storageOpen = $state(false);
 	let ready = $state(false);
@@ -66,6 +69,15 @@
 	const pro = $derived(app.mode === 'pro');
 	/** The commit this build was made from, inlined by vite.config.ts: '' without git */
 	const build = __BUILD_COMMIT__;
+
+	/** A shared song's model, engine and files, by name where this version knows them. */
+	const madeWith = (s: Selection) =>
+		[
+			MODELS[s.model]?.label ?? s.model,
+			ENGINES[s.engine]?.label ?? s.engine,
+			s.weights,
+			DECODERS[s.decoder]?.label ?? s.decoder
+		].join(' · ');
 </script>
 
 {#snippet url()}<span class="mono">{app.modelBase}</span>{/snippet}
@@ -157,6 +169,37 @@
 				<Rich parts={rich('notice.mirror')} slots={{ url }} />
 				<button type="button" class="ghost small" onclick={() => app.setModelBase(null)}>
 					{t('notice.useHf')}
+				</button>
+			</span>
+		</div>
+	{/if}
+
+	<!-- a share link opened (src/lib/ui/share.ts): its song is in the form, or it couldn't be read -->
+	{#if app.shared?.status === 'broken'}
+		<div class="notice error" role="status">
+			<span class="led bad" aria-hidden="true"></span>
+			<span>
+				{t('notice.sharedBroken')}
+				<button type="button" class="ghost small" onclick={() => (app.shared = null)}>
+					{t('notice.dismiss')}
+				</button>
+			</span>
+		</div>
+	{:else if app.shared?.status === 'loaded'}
+		<div class="notice" role="status">
+			<span>
+				<Rich parts={rich('notice.shared')} />
+				{#if app.shared.fast !== null}
+					{t(app.shared.fast ? 'notice.sharedFastOn' : 'notice.sharedFastOff')}
+				{/if}
+				{#if app.shared.other}
+					{t('notice.sharedOther', { made: madeWith(app.shared.other) })}
+				{/if}
+				{#if app.shared.remote && app.remoteOffered && !app.runsRemote}
+					{t('notice.sharedRemote')}
+				{/if}
+				<button type="button" class="ghost small" onclick={() => (app.shared = null)}>
+					{t('notice.dismiss')}
 				</button>
 			</span>
 		</div>

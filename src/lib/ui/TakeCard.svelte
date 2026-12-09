@@ -16,6 +16,7 @@
 	import { coverStyle } from './cover';
 	import { formatDuration, formatMs, slug } from './format';
 	import { plainModelName } from './labels';
+	import { shareLink } from './share';
 	import { statsOf } from './stats';
 	import type { Take } from './takes-db';
 	import WavePlayer from './WavePlayer.svelte';
@@ -45,6 +46,46 @@
 		return '';
 	});
 	const parent = $derived(take.parent ? app.takes.find((t) => t.id === take.parent) : undefined);
+
+	// The share link, made ahead: the clipboard takes it only within the click (Safari doesn't wait
+	// for a link still being deflated)
+	let link = $state('');
+	$effect(() => {
+		let current = true;
+		void shareLink(take, location.href).then((l) => current && (link = l));
+		return () => (current = false);
+	});
+	/** Copied a moment ago: the key says so. */
+	let copied = $state(false);
+	let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+	/** The link to copy by hand, when the clipboard refused it. */
+	let manual = $state('');
+	$effect(() => () => clearTimeout(copiedTimer));
+	/** For screen readers, the card's one status: the MP3's, then a link just copied. */
+	const status = $derived(
+		[mp3Status, copied ? t('take.linkCopied') : ''].filter(Boolean).join('. ')
+	);
+
+	function share() {
+		if (!link) return;
+		const url = link;
+		// no clipboard at all outside a secure context
+		(navigator.clipboard?.writeText(url) ?? Promise.reject(new Error('No clipboard'))).then(
+			() => {
+				manual = '';
+				copied = true;
+				clearTimeout(copiedTimer);
+				copiedTimer = setTimeout(() => (copied = false), 2500);
+			},
+			() => (manual = url)
+		);
+	}
+
+	function selectOnMount(el: HTMLInputElement) {
+		el.focus();
+		el.select();
+	}
+
 	const cover = $derived(coverStyle(take.request.style, take.lmSeed, take.seed));
 	const made = $derived(
 		formatDate(take.createdAt, {
@@ -195,7 +236,38 @@
 				{t(mp3?.state === 'ready' ? 'take.saveMp3' : 'take.downloadMp3')}
 			{/if}
 		</button>
-		<span class="sr-only" role="status">{mp3Status}</span>
+		<span class="sr-only" role="status">{status}</span>
+		<button
+			type="button"
+			class="small share"
+			class:copied
+			aria-disabled={!link}
+			title={t('take.shareNote')}
+			onclick={share}
+		>
+			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+				{#if copied}
+					<path
+						d="M3.5 8.5 6.5 11.5 12.5 4.5"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.6"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+					/>
+				{:else}
+					<path
+						d="M6.8 9.2a2.8 2.8 0 0 0 4 0l2.1-2.1a2.8 2.8 0 0 0-4-4l-.9.9M9.2 6.8a2.8 2.8 0 0 0-4 0L3.1 8.9a2.8 2.8 0 0 0 4 4l.9-.9"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.6"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+					/>
+				{/if}
+			</svg>
+			{t(copied ? 'take.linkCopied' : 'take.share')}
+		</button>
 		<button
 			type="button"
 			class="small"
@@ -232,6 +304,12 @@
 		<button type="button" class="ghost small danger delete" onclick={() => app.removeTake(take.id)}>
 			{t('take.delete')}
 		</button>
+		{#if manual}
+			<label class="manual">
+				<span>{t('take.shareManual')}</span>
+				<input class="mono" readonly value={manual} use:selectOnMount />
+			</label>
+		{/if}
 		{#if mp3?.state === 'failed'}
 			<p class="mp3-error" role="alert">
 				{#if mp3Error}<Rich parts={rich('take.mp3FailedDetail')} slots={{ detail }} />{:else}
@@ -486,6 +564,23 @@
 		font-family: var(--mono);
 		font-variant-numeric: tabular-nums;
 		text-align: right;
+	}
+	.share.copied,
+	.share.copied:hover {
+		color: var(--signal);
+		border-color: var(--signal-line);
+	}
+	.manual {
+		flex-basis: 100%;
+		display: grid;
+		gap: 4px;
+		margin: 2px 0 0;
+		font-size: 0.78rem;
+		color: var(--muted);
+	}
+	.manual input {
+		width: 100%;
+		font-size: 0.74rem;
 	}
 	.mp3-error {
 		flex-basis: 100%;

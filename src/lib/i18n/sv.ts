@@ -26,6 +26,17 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'notice.mirror': '<b>Modellfilerna hämtas från en spegel:</b> <url/>, inte från Hugging Face.',
 	'notice.useHf': 'Använd Hugging Face',
 	'notice.noGpuRemote': 'Du kan ändå skapa låtar på fjärrservern: välj den under Modell.',
+	'notice.shared':
+		'<b>En delad låt finns i formuläret,</b> med sina seeds och inställningar. Skapa låten för att höra den.',
+	'notice.sharedFastOn': 'Snabbläget är på, som när låten skapades.',
+	'notice.sharedFastOff': 'Snabbläget är av, som när låten skapades.',
+	'notice.sharedOther':
+		'Den skapades med {made}, som den här sidan inte kan köra, så låten blir en annan.',
+	'notice.sharedRemote':
+		'Den skapades på fjärrservern: välj den under Modell för att skapa den där igen.',
+	'notice.sharedBroken':
+		'Delningslänken går inte att läsa. Den kan vara avklippt eller komma från en nyare version av sidan.',
+	'notice.dismiss': 'Stäng',
 
 	'dock.working': 'Arbetar…',
 	'dock.makeFromScore': 'Skapa låten från noterna',
@@ -357,6 +368,11 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'take.mp3Saved': 'MP3-filen är sparad',
 	'take.mp3Failed': 'MP3-exporten misslyckades.',
 	'take.mp3FailedDetail': 'MP3-exporten misslyckades: <detail/>',
+	'take.share': 'Dela',
+	'take.shareNote':
+		'Kopiera en länk med låtens seeds och inställningar, så att den kan skapas igen',
+	'take.linkCopied': 'Länken är kopierad',
+	'take.shareManual': 'Kopiera den här länken för att dela låten:',
 	'take.newTake': 'Ny tagning',
 	'take.newTakeNote': 'Samma musik, ny seed för ljudet',
 	'take.newTakeNoteSimple': 'Behåller musiken och byter ljudet',

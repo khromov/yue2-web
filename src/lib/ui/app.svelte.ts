@@ -1,5 +1,6 @@
 // App state and actions. One instance, shared by the page's components.
 
+import { goto } from '$app/navigation';
 import { DEFAULT_ENGINE, ENGINES } from '../engines';
 import { t, translate, type UiText } from '../i18n/i18n.svelte';
 import type { MessageKey } from '../i18n/messages';
@@ -15,6 +16,7 @@ import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '
 import { randomSeed } from '../yue2/rng';
 import { encodeWav, normalizeAudio, softStart } from '../yue2/wav';
 import { needsDownload } from './first-run';
+import { holdFor } from './hold';
 import { forgetPeaks } from './peaks';
 import {
 	SETTINGS_KEY,
@@ -27,6 +29,7 @@ import {
 	type Mode,
 	type Settings
 } from './settings';
+import { decodeSharedSong, sharedFragment, type SharedSong } from './share';
 import { deleteTake, loadTakes, saveTake, type Take } from './takes-db';
 import { loadVocabulary, type Vocabulary } from './vocabulary';
 
@@ -92,6 +95,19 @@ interface GenerateJob extends JobBase {
 	parent?: string;
 }
 type Job = PlanJob | GenerateJob;
+
+/** What became of a share link opened in this visit (the page's notice says it). */
+export type SharedLink =
+	| { status: 'broken' }
+	| {
+			status: 'loaded';
+			/** What the song was made with, when this page can't run it: another song comes out. */
+			other: Selection | null;
+			/** Fast mode as the link turned it, when it changed the switch. */
+			fast: boolean | null;
+			/** Made on the remote server (where it comes out the same: the same GPU). */
+			remote: boolean;
+	  };
 
 /** An error the UI raises itself: the message is a dictionary key, translated when shown. */
 class UiError extends Error {
@@ -182,6 +198,8 @@ class App {
 	/** What the server last said about its queue and models; remoteUp false: it didn't answer. */
 	remoteInfo = $state.raw<RemoteInfo | null>(null);
 	remoteUp = $state<boolean | null>(null);
+	/** A share link opened in this visit, until its notice is dismissed or a song is made. */
+	shared = $state<SharedLink | null>(null);
 	wavUrls = new Map<string, string>();
 	/** Saves still writing to IndexedDB, by take id. */
 	private saving = new Map<string, Promise<void>>();
@@ -269,6 +287,9 @@ class App {
 		// fields this version no longer has or values it doesn't take (no key at all when the
 		// defaults are back). An override of the URL alone (?mock) writes nothing.
 		if (this.storedSettings() !== raw) this.persist();
+		// A share link's song goes over them; the page shows once it is in the form
+		holdFor(this.openSharedLink());
+		addEventListener('hashchange', () => void this.openSharedLink());
 		this.modelBase = getModelBaseOverride();
 		const remote = remoteServer(location.search, import.meta.env.VITE_REMOTE_SERVER);
 		if (remote) {
@@ -312,6 +333,61 @@ class App {
 		this.selection = validSelection(p.selection, d.selection);
 		this.request = validRequest(p.request, d.request);
 		if (typeof p.keepSeeds === 'boolean') this.keepSeeds = p.keepSeeds;
+	}
+
+	/**
+	 * A share link in the address (#song=…, src/lib/ui/share.ts): its song into the form. The
+	 * fragment leaves the address once read, so that a reload keeps the form as saved instead of
+	 * putting the link's song back over later edits.
+	 */
+	private async openSharedLink() {
+		const fragment = sharedFragment(location.hash);
+		if (fragment === null) return;
+		const song = await decodeSharedSong(fragment);
+		const url = location.pathname + location.search;
+		// after the await: SvelteKit's router has started by then (goto() before it throws)
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- this page, as it is
+		await goto(url, { replace: true, shallow: true }).catch(() =>
+			history.replaceState(history.state, '', url)
+		);
+		if (song) this.applySharedSong(song);
+		else this.shared = { status: 'broken' };
+	}
+
+	/**
+	 * A shared song into the form, as reuse() puts a take's, so that making it makes the same song:
+	 * the seeds kept, the score's exact token ids, and the kernels it ran (WebGPU · GGUF's fast mode;
+	 * the switch stays as it is for the other engines, which don't have it).
+	 */
+	private applySharedSong(song: SharedSong) {
+		const fastBefore = this.request.fast !== false;
+		const gguf = song.selection.engine === 'webgpu-gguf';
+		this.request = {
+			...song.request,
+			fast: gguf ? song.request.fast !== false : this.request.fast
+		};
+		this.selection = { ...song.selection };
+		this.fixSelection();
+		this.planned = song.abcIds
+			? { text: song.request.abc, ids: [...song.abcIds], lmSeed: song.request.lmSeed }
+			: null;
+		this.mode = 'pro';
+		this.keepSeeds = true;
+		const s = this.selection;
+		const same =
+			s.engine === song.selection.engine &&
+			s.model === song.selection.model &&
+			s.weights === song.selection.weights &&
+			s.decoder === song.selection.decoder;
+		const fastAfter = this.request.fast !== false;
+		this.shared = {
+			status: 'loaded',
+			other: same ? null : { ...song.selection },
+			fast: gguf && fastAfter !== fastBefore ? fastAfter : null,
+			// where it runs stays the visitor's choice (the server would read their words): the
+			// notice says where the take was made
+			remote: song.remote === true
+		};
 	}
 
 	/** Set by resetSettings: no save may write the old settings back before the reload. */
@@ -654,6 +730,7 @@ class App {
 		} else {
 			({ req, drawn } = this.effectiveRequest());
 			selection = $state.snapshot(this.selection);
+			this.shared = null;
 		}
 		const problem = validateRequest(req);
 		if (problem) {

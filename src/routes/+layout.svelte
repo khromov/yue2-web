@@ -9,20 +9,23 @@
 	import { onMount, tick } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { locale, startLocale, t } from '../lib/i18n/i18n.svelte';
-	import { release } from '../lib/ui/hold';
+	import { heldWork, release } from '../lib/ui/hold';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 
 	// The page hydrated as it was prerendered: in English, with the default settings. Now the
-	// visitor's language (and, in the page's own onMount, their saved settings); once the page
-	// shows them, it is shown if src/app.html held it (src/lib/ui/hold.ts). Shown even if the
-	// start fails: the page, or its error, beats a hidden one.
+	// visitor's language (and, in the page's own onMount, their saved settings, and a share link's
+	// song once read); once the page shows them, it is shown if src/app.html held it
+	// (src/lib/ui/hold.ts). Shown even if the start fails: the page, or its error, beats a hidden one.
 	onMount(() => {
 		try {
 			startLocale();
 		} finally {
-			void tick().finally(() => release(locale()));
+			void tick()
+				.then(heldWork)
+				.then(() => tick())
+				.finally(() => release(locale()));
 		}
 	});
 
