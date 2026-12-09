@@ -60,8 +60,26 @@ export const sv: Dictionary<'one' | 'other'> = {
 
 	'compose.region': 'Låt',
 	'compose.title': 'Din låt',
-	'compose.examples': 'Välj ett exempel',
-	'compose.examplesPlaceholder': 'Exempel…',
+	'compose.inspiration': 'Sök inspiration',
+	'compose.inspirationPlaceholder': 'Sök inspiration…',
+	'compose.inspirationLanguage': 'Sjungs på',
+	'compose.inspirationAllLanguages': 'Alla språk',
+	'compose.inspirationResults': 'Låtar',
+	'compose.inspirationBrowse': {
+		one: '{count} låt att utgå från. Sök på genre, stämning eller ett ord ur texten.',
+		other: '{count} låtar att utgå från. Sök på genre, stämning eller ett ord ur texten.'
+	},
+	'compose.inspirationMatches': { one: '{count} låt', other: '{count} låtar' },
+	'compose.inspirationMore': {
+		one: '{count} till: lägg till ett ord för att smalna av sökningen',
+		other: '{count} till: lägg till ett ord för att smalna av sökningen'
+	},
+	'compose.inspirationNone':
+		'Ingen låt matchar. Prova en genre, en stämning eller ett ord ur texten.',
+	'compose.inspirationAi': 'Alla de här låtarna är skrivna av AI, för den här appen.',
+	'compose.inspirationLoading': 'Hämtar låtar…',
+	'compose.inspirationFailed':
+		'Låtarna kunde inte hämtas. Kontrollera anslutningen och försök igen.',
 	'compose.style': 'Stil',
 	'compose.browseTags': 'Bläddra bland taggar',
 	'compose.hideTags': 'Dölj taggar',
@@ -121,13 +139,6 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'category.form': 'Form',
 	'category.trigger': 'Trigger',
 	'category.other': 'Övrigt',
-
-	'example.folk': 'Indiefolk · engelska',
-	'example.synthpop': 'Synthpop · engelska',
-	'example.blues': 'Chicagoblues · engelska',
-	'example.chanson': 'Chanson, en vals · franska',
-	'example.jpop': 'J-pop · japanska',
-	'example.instrumental': 'Instrumental · lo-fi',
 
 	'score.region': 'Noter',
 	'score.title': 'Noter och ackord',

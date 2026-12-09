@@ -1,0 +1,56 @@
+[
+	{
+		"title": "Breathe on Me",
+		"language": "English",
+		"genre": "Folk",
+		"subgenre": "Indie folk",
+		"style": "English, indie folk, warm male vocal, acoustic guitar, cello, soft frame drum, 84 BPM",
+		"lyrics": "[Verse]\nI left the lamp burning by the open door\nThe wind came in and read the letters on the floor\nEvery name I wrote you, every word I meant\nFolded in the morning where the river went\n\n[Chorus]\nBreathe on me, breathe on me\nLike the morning on the sea\nCarry what I couldn't say\nOver the water, far away\n",
+		"duration": 75
+	},
+	{
+		"title": "Turn It Up",
+		"language": "English",
+		"genre": "Pop",
+		"subgenre": "Synth-pop",
+		"style": "English, synth-pop, female vocal, analog synthesizer, drum machine, bass synth, bright, nostalgic, A minor, 118 BPM",
+		"lyrics": "[Verse]\nNeon on the windshield, city in the rain\nEvery traffic signal spelling out your name\nWe were young and reckless, running every light\nChasing down the summer on a Friday night\n\n[Chorus]\nTurn it up, turn it up\nLet the radio decide\nWe were never giving up\nOnly learning how to fly\n",
+		"duration": 90
+	},
+	{
+		"title": "Monday Blues",
+		"language": "English",
+		"genre": "Blues",
+		"subgenre": "Chicago blues",
+		"style": "English, Chicago blues, gritty male vocal, electric guitar, harmonica, upright bass, shuffle drums, E major, 92 BPM",
+		"lyrics": "[Verse]\nWoke up this morning, coffee cold as stone\nWoke up this morning, coffee cold as stone\nThe rent man's knocking and my baby's gone\n\n[Chorus]\nI got the Monday, Monday, Monday blues\nWalking these streets in a borrowed pair of shoes\n",
+		"duration": 75
+	},
+	{
+		"title": "La valse du temps",
+		"language": "French",
+		"genre": "Folk",
+		"subgenre": "Chanson waltz",
+		"style": "French, chanson, waltz, accordion, nylon guitar, double bass, female vocal, tender, 3/4, 150 BPM",
+		"lyrics": "[Verse]\nSur le pont des Arts, le soir est tombé\nLes pas des amants se sont envolés\nJe garde ta main au creux de ma voix\nEt Paris s'endort encore une fois\n\n[Chorus]\nTourne, tourne, la valse du temps\nTourne, tourne, comme au printemps\n",
+		"duration": 70
+	},
+	{
+		"title": "未来をつかめ",
+		"language": "Japanese",
+		"genre": "Pop",
+		"subgenre": "J-pop anime opening",
+		"style": "Japanese, J-pop, anime opening, energetic female vocal, electric guitar, piano, drums, uplifting, 170 BPM",
+		"lyrics": "[Verse]\n朝の光が窓をたたく\nまだ見ぬ空へ走り出そう\n\n[Chorus]\nこの手を伸ばして 未来をつかめ\n夢はまだ終わらない\n",
+		"duration": 60
+	},
+	{
+		"title": "Late Night Notes",
+		"language": "Instrumental",
+		"genre": "Chill & Downtempo",
+		"subgenre": "Lo-fi hip hop",
+		"style": "Instrumental, lo-fi hip hop, mellow piano, vinyl crackle, soft drums, warm bass, relaxed, F major, 78 BPM",
+		"lyrics": "",
+		"duration": 60
+	}
+]

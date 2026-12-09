@@ -3,9 +3,11 @@
 	import { formatNumber, rich, t } from '../i18n/i18n.svelte';
 	import Rich from '../i18n/Rich.svelte';
 	import { app } from './app.svelte';
-	import { EXAMPLES, SECTION_TAGS, STYLE_WORDS } from './examples';
+	import { SECTION_TAGS, STYLE_WORDS } from './examples';
 	import { formatDuration } from './format';
-	import { categoryName, exampleLabel } from './labels';
+	import Inspiration from './Inspiration.svelte';
+	import type { Song } from './inspiration';
+	import { categoryName } from './labels';
 	import StyleInput from './StyleInput.svelte';
 	import { BROWSE_ORDER, VOCABULARY_PAGE, topByCategory } from './vocabulary';
 
@@ -65,13 +67,11 @@
 		});
 	}
 
-	function loadExample(id: string) {
-		const ex = EXAMPLES.find((e) => e.id === id);
-		if (!ex) return;
-		app.request.style = ex.style;
-		app.request.lyrics = ex.lyrics;
+	function loadSong(song: Song) {
+		app.request.style = song.style;
+		app.request.lyrics = song.lyrics;
 		lyricsCaret = null;
-		app.request.duration = ex.duration;
+		app.request.duration = Math.min(MAX_LEN, Math.max(MIN_LEN, song.duration));
 		app.request.abc = '';
 		app.planned = null;
 	}
@@ -93,21 +93,7 @@
 <section class="panel compose" aria-label={t('compose.region')}>
 	<div class="mod-head">
 		<h2>{t('compose.title')}</h2>
-		<select
-			autocomplete="off"
-			class="examples"
-			aria-label={t('compose.examples')}
-			value=""
-			onchange={(e) => {
-				loadExample(e.currentTarget.value);
-				e.currentTarget.value = '';
-			}}
-		>
-			<option value="" disabled>{t('compose.examplesPlaceholder')}</option>
-			{#each EXAMPLES as ex (ex.id)}
-				<option value={ex.id}>{exampleLabel(ex)}</option>
-			{/each}
-		</select>
+		<Inspiration onpick={loadSong} />
 	</div>
 
 	<div class="field">
@@ -229,13 +215,6 @@
 		display: grid;
 		gap: 24px;
 	}
-	.examples {
-		width: auto;
-		max-width: 52%;
-		padding: 7px 34px 7px 12px;
-		font-size: 0.82rem;
-		border-radius: 999px;
-	}
 	.field-head {
 		display: flex;
 		justify-content: space-between;
@@ -336,10 +315,6 @@
 		margin-top: 2px;
 	}
 	@media (max-width: 520px) {
-		.examples {
-			max-width: 100%;
-			width: 100%;
-		}
 		textarea {
 			min-height: 200px;
 		}
