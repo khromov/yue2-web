@@ -33,6 +33,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'dock.seedsKept': 'Seeds från formuläret behålls.',
 	'dock.seedsNew': 'Nya seeds vid varje körning.',
 	'dock.time': 'En minut musik tar flera minuter med grafikkortet i en bärbar dator.',
+	'dock.firstRun': 'Första låten tar en stund: modellen laddas ned först, bara en gång.',
 
 	'takes.title': 'Dina tagningar',
 	'how.title': 'Så fungerar det',

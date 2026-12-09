@@ -37,6 +37,15 @@
 		if (app.busy) return keepAwake();
 	});
 
+	// Whether the next run downloads the models first: for this selection, and again after each run
+	// and each visit to the Storage dialog (which deletes files)
+	$effect(() => {
+		if (!ready || app.busy || storageOpen) return;
+		void [app.selection.engine, app.selection.model, app.selection.weights, app.selection.decoder];
+		void app.modelBase;
+		void app.checkDownloads();
+	});
+
 	const gpuOk = $derived((app.gpu?.ok ?? false) || app.selection.engine === 'mock');
 	const usesScore = $derived(
 		app.mode === 'pro' && app.request.cot !== 'off' && !!app.request.abc.trim()
@@ -140,7 +149,13 @@
 				<ProSettings />
 			{/if}
 			<ModelBar onStorage={() => (storageOpen = true)} />
-			<div class="dock" class:sticky={pro}>
+			<!-- data-downloads-first: the check's answer, once known (e2e/first-run.e2e.ts waits for it) -->
+			<div class="dock" class:sticky={pro} data-downloads-first={app.downloadsFirst}>
+				{#if gpuOk && !app.busy && app.downloadsFirst}
+					<p class="first-run">
+						<span class="led" aria-hidden="true"></span>{t('dock.firstRun')}
+					</p>
+				{/if}
 				<button
 					type="button"
 					class="primary go"
@@ -514,6 +529,20 @@
 	}
 	.go-label {
 		text-align: left;
+	}
+	/* a first run downloads the models: said once, above the button */
+	.first-run {
+		font-size: 0.8rem;
+		color: var(--muted);
+		text-align: center;
+		text-wrap: balance;
+	}
+	/* in the line, so that it stays by the text when it wraps */
+	.first-run .led {
+		margin-right: 8px;
+		vertical-align: 1px;
+		background: var(--warn);
+		box-shadow: 0 0 10px rgba(255, 203, 92, 0.5);
 	}
 	.caption {
 		font-size: 0.76rem;

@@ -18,7 +18,7 @@ import { FRAME_RATE, HOP, LATENT_DIM } from '../../yue2/constants';
 import { hfUrl, type HFFile } from '../../yue2/models';
 import { openSource } from '../../yue2/storage';
 import { DECODER_GRAPHS, LM_VARIANTS, type GraphEntry, type LmVariant } from './catalog';
-import { ONNX_REPOS } from './descriptor';
+import { ONNX_REPOS, arGraphs, narGraphs } from './descriptor';
 import { KvCache } from './kv';
 import { framePosEmbed, narChunks, ropeRows, timestepFeatures, vaeWindows } from './math';
 import { loadOrt, type Ort, type OrtSession, type OrtTensor } from './ort';
@@ -311,8 +311,7 @@ class OnnxBackend implements YuE2Backend {
 		const v = this.variant(model, weights);
 		this.setLayers(v.layers);
 		const repo = ONNX_REPOS[model];
-		const graphs = [v.ar.embed, ...v.ar.segments, v.ar.heads.abc, v.ar.heads.semantic];
-		const s = await this.loadGraphs(repo, graphs, 'Music tower', onProgress, {}, signal);
+		const s = await this.loadGraphs(repo, arGraphs(v), 'Music tower', onProgress, {}, signal);
 		const n = v.ar.segments.length;
 		this.ar = {
 			key,
@@ -350,7 +349,7 @@ class OnnxBackend implements YuE2Backend {
 		const acc = (globalThis as { __onnxNarFp32Acc?: boolean }).__onnxNarFp32Acc ?? true;
 		const s = await this.loadGraphs(
 			ONNX_REPOS[model],
-			[v.nar.input, ...v.nar.kv, ...v.nar.attn],
+			narGraphs(v),
 			'Sound tower',
 			onProgress,
 			{ ...contextOptions(this.ctxMode ?? 'lm'), enableMatmulFp32Accumulation: acc },

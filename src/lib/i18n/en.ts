@@ -35,6 +35,7 @@ export const en = {
 	'dock.seedsKept': 'Seeds kept from the form.',
 	'dock.seedsNew': 'New seeds every run.',
 	'dock.time': 'A minute of music takes several minutes on a laptop GPU.',
+	'dock.firstRun': 'The first song takes a while: the model downloads first, just once.',
 
 	// takes and the empty state
 	'takes.title': 'Your takes',

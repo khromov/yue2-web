@@ -5,6 +5,8 @@
 //
 // Full semantics, with pointers into yue2.cpp: docs/ENGINE_CONTRACT.md
 
+import type { HFFile } from './models';
+
 export type BackendId = 'webgpu-gguf' | 'onnx-webgpu' | 'mock';
 
 /** Logical model, independent of the engine's file format. */
@@ -50,6 +52,11 @@ export interface BackendDescriptor {
 	decoders: DecoderOption[];
 	/** Lazily imports the implementation (keeps each engine's code out of the other's bundle). */
 	create(): Promise<YuE2Backend>;
+	/**
+	 * The files a run with this selection downloads and caches, besides the tokenizer every engine
+	 * shares: the page tells a first run, which downloads them, from the next ones.
+	 */
+	files(model: ModelFamily, weights: string, decoder: DecoderId): HFFile[];
 }
 
 export interface DeviceInfo {

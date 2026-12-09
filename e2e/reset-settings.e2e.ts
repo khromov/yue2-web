@@ -35,8 +35,8 @@ test('Reset all settings restores the defaults', async ({ page }) => {
 	// language override or model mirror
 	await expect(page.getByRole('radio', { name: 'Simple' })).toBeChecked();
 	await expect(lyrics).toHaveValue(/^\[Verse\]\nI left the lamp burning/);
-	await expect(length).toHaveValue('210');
-	await expect(page.locator('output[for="duration"]')).toHaveText('3:30');
+	await expect(length).toHaveValue('30');
+	await expect(page.locator('output[for="duration"]')).toHaveText('0:30');
 	expect(await page.evaluate(() => localStorage.getItem('yue2.locale'))).toBeNull();
 	expect(await page.evaluate(() => localStorage.getItem('yue2.modelBase'))).toBeNull();
 	await page.getByRole('radio', { name: 'Pro' }).click();

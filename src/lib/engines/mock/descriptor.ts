@@ -12,6 +12,8 @@ export const descriptor: BackendDescriptor = {
 		{ id: 'map-vae', label: 'Mock decoder', bytes: 0, default: true },
 		{ id: 'rs-x3-v1', label: 'Mock decoder (RS)', bytes: 0 }
 	],
+	// it reads the tokenizer only
+	files: () => [],
 	create: async () => {
 		const { createBackend } = await import('./engine');
 		return createBackend();
