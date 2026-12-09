@@ -91,4 +91,55 @@ test('a cleared sampling field stops the run with a message, before anything run
 	await expect(page.getByRole('heading', { name: 'Something went wrong' })).toBeVisible();
 	await expect(page.getByText('Music token sampling is outside the protocol bounds')).toBeVisible();
 	await expect(page.locator('article.take')).toHaveCount(0);
+	// refused before it began: trying the same request again cannot help
+	await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+});
+
+test('a run that fails under way marks the stage it stopped at, and can be tried again', async ({
+	page
+}) => {
+	test.setTimeout(180_000);
+	// the tokenizer download fails (a 404: no retries) until let through; the mock engine
+	// fetches it as it starts, in the engine worker
+	let fail = true;
+	await page
+		.context()
+		.route('**/qwen.tiktoken', (route) =>
+			fail ? route.fulfill({ status: 404, body: '' }) : route.fallback()
+		);
+	await page.goto('/?mock');
+	await started(page);
+	await page.getByRole('radio', { name: 'Pro' }).click();
+	await expect(page.getByRole('radio', { name: 'Mock' })).toBeChecked();
+	await page.getByRole('radio', { name: 'Simple' }).click();
+	const lyrics = page.getByLabel('Lyrics', { exact: true });
+	const firstLine = (await lyrics.inputValue())
+		.split('\n')
+		.map((l) => l.trim())
+		.find((l) => l && !/^\[.*\]$/.test(l))!;
+	await page.getByRole('button', { name: 'Make the song' }).click();
+	await expect(page.getByRole('heading', { name: 'Something went wrong' })).toBeVisible({
+		timeout: 60_000
+	});
+	const panel = page.getByRole('region', { name: 'Progress' });
+	// the stage it stopped at, in words and marked; none after it ran
+	await expect(panel.locator('.now-stage')).toContainText('Getting ready');
+	await expect(panel.locator('.stages li.failed')).toHaveText(/Getting ready/);
+	await expect(panel.locator('.stages li.done')).toHaveCount(0);
+	// the long message (a URL) wraps inside the notice instead of running under the button
+	const message = panel.locator('.notice .message');
+	await expect(message).toContainText('HTTP 404 for https://');
+	expect(await message.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+
+	// the retry sends the failed run's request, not the form as it is now
+	await lyrics.fill('[verse]\nWords written after the failure');
+	fail = false;
+	await panel.getByRole('button', { name: 'Try again' }).click();
+	await expect(panel).toBeFocused();
+	await expect(page.getByRole('heading', { name: 'Done' })).toBeVisible({ timeout: 120_000 });
+	const takes = page.locator('article.take');
+	await expect(takes).toHaveCount(1);
+	await expect(takes.first().locator('h3.title')).toHaveText(firstLine);
+	await expect(panel.locator('.stages li.failed')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
 });

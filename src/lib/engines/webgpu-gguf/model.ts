@@ -571,9 +571,17 @@ export class Backbone {
 	/** Tile of fast mode's GEMM (overridable for tuning, like gemmShape). */
 	fastShape: GemmShape = GEMM_FAST;
 
+	/**
+	 * Scratch buffer `name` of at least `bytes`. Growing one replaces it: a pass takes all its
+	 * buffers before its first dispatch (arTokens, narVelocity), never between dispatches.
+	 */
 	buf(name: string, bytes: number): GPUBuffer {
 		const b = this.scratch.get(name);
 		if (b && b.size >= bytes) return b;
+		// the dispatches before would keep the old buffer, those after get the new one: their
+		// data would not meet (silently wrong output), so a pass growing one mid-way is a bug
+		if (b && this.gpu.queued)
+			throw new Error(`Scratch buffer ${name} grown while work that may bind it is queued`);
 		// the replacement first: if it cannot be made, the map still holds a live buffer
 		const nb = this.gpu.buffer(bytes, name);
 		this.scratch.set(name, nb);
@@ -1107,23 +1115,29 @@ export class Backbone {
 		const { pe, rope, info } = this.narCache;
 		const xin = new Float32Array(N * 64);
 		xin.set(x.subarray(0, T * 64), 64);
+		const chunks = narChunks(N);
+		const C = Math.max(...chunks.map(([a, b]) => b - a));
+		// every buffer of the pass before its first dispatch: a scratch buffer grown mid-pass is
+		// destroyed while the dispatches queued before it still bind it, and the submit fails. The
+		// MLP's gu / ff take the largest chunk (chunks differ by a row: a later one can be larger).
 		const xb = this.upload('nar.x', xin);
 		const tf = this.upload('nar.tf', timeFeatures(t));
 		const temb0 = this.buf('nar.temb0', H * 4);
 		const temb = this.buf('nar.temb', H * 4);
-		this.mm(w.t0, tf, 0, 256, 1, temb0, 0, H, { bias: w.t0B });
-		this.gpu.dispatch(SILU, [temb0], p(H, 0, 0, 0), Math.ceil(H / 256), 'silu');
-		this.mm(w.t1, temb0, 0, H, 1, temb, 0, H, { bias: w.t1B });
-
 		const h = this.buf('nar.h', N * H * 4);
 		const n = this.buf('nar.n', N * H * 4);
 		const q = this.buf('nar.q', N * H * 4);
 		const att = this.buf('nar.att', N * H * 4);
 		const kb = this.buf('nar.kb', N * 8 * 128 * 2);
 		const vb = this.buf('nar.vb', N * 8 * 128 * 2);
-		const chunks = narChunks(N);
-		const C = Math.max(...chunks.map(([a, b]) => b - a));
 		const qkv = this.buf('nar.qkv', C * QKV * 4);
+		this.buf('gu', C * 2 * FF * 4);
+		this.buf('ff', C * FF * 4);
+		const v = this.buf('nar.v', T * 64 * 4);
+
+		this.mm(w.t0, tf, 0, 256, 1, temb0, 0, H, { bias: w.t0B });
+		this.gpu.dispatch(SILU, [temb0], p(H, 0, 0, 0), Math.ceil(H / 256), 'silu');
+		this.mm(w.t1, temb0, 0, H, 1, temb, 0, H, { bias: w.t1B });
 		this.mm(w.vae2llm, xb, 0, 64, N, h, 0, H, { bias: w.vae2llmB });
 		const ne = Math.ceil((N * H) / 256);
 		const gx = Math.min(ne, 32768);
@@ -1165,7 +1179,6 @@ export class Backbone {
 			if (N > NAR_SUBMIT_EVERY_LAYER || (l & 3) === 3) this.gpu.submit();
 		}
 		this.rmsnorm(h, H, T, w.norm, n, 0);
-		const v = this.buf('nar.v', T * 64 * 4);
 		this.mm(w.llm2vae, n, 0, H, T, v, 0, 64, { bias: w.llm2vaeB });
 		return this.gpu.readF32(v, 0, T * 64);
 	}

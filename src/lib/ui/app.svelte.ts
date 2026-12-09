@@ -28,7 +28,8 @@ import { deleteTake, loadTakes, saveTake, type Take } from './takes-db';
 import { loadVocabulary, type Vocabulary } from './vocabulary';
 
 export type { Mode };
-export type StageStatus = 'pending' | 'active' | 'done';
+/** failed: the stage a run stopped at with an error (a cancelled one goes back to pending). */
+export type StageStatus = 'pending' | 'active' | 'done' | 'failed';
 
 export interface StageState {
 	stage: Stage;
@@ -56,6 +57,26 @@ export interface RunState {
 	cancelled: boolean;
 	finished: boolean;
 }
+
+type SeedField = 'lmSeed' | 'seed';
+
+/** What a run was asked to do, as sent to the engine: "Try again" sends it again. */
+interface JobBase {
+	selection: Selection;
+	req: GenerateRequest;
+	/** The seeds the run drew itself (not the form's own): a retry draws them anew. */
+	drawn: SeedField[];
+}
+interface PlanJob extends JobBase {
+	kind: 'plan';
+}
+interface GenerateJob extends JobBase {
+	kind: 'generate';
+	abcIds?: number[];
+	/** The take whose music this run renders again (a new take of it). */
+	parent?: string;
+}
+type Job = PlanJob | GenerateJob;
 
 /** An error the UI raises itself: the message is a dictionary key, translated when shown. */
 class UiError extends Error {
@@ -138,6 +159,30 @@ class App {
 	private saving = new Map<string, Promise<void>>();
 
 	busy = $derived(this.run !== null && !this.run.finished);
+
+	/** The job of the run it started (none for a run refused before it began). */
+	private job = $state.raw<{ job: Job; run: RunState } | null>(null);
+
+	/** The run failed once under way (not cancelled, not refused): it can be tried again. */
+	get canRetry(): boolean {
+		const run = this.run;
+		return !!run && run.finished && !!run.error && !run.cancelled && this.job?.run === run;
+	}
+
+	/**
+	 * Try the failed run again as it was asked: the same models, settings, lyrics and score (the
+	 * form may have changed since). Seeds the run drew itself are drawn anew, as another run
+	 * would (a failure tied to them would only repeat); the form's own seeds stay. Fast mode
+	 * follows the switch as it is now: turning it off is the way out of a failing fast kernel.
+	 */
+	async retry() {
+		if (this.busy || !this.canRetry) return;
+		const job = structuredClone(this.job!.job);
+		for (const k of job.drawn) job.req[k] = randomSeed();
+		job.req.fast = this.request.fast !== false;
+		if (job.kind === 'plan') await this.runPlan(job);
+		else await this.runGenerate(job);
+	}
 
 	private client: EngineClient | null = null;
 	private initialized = false;
@@ -277,13 +322,16 @@ class App {
 		if (p) Object.assign(this.request, structuredClone(p.values));
 	}
 
-	/** The request a run actually uses: simple mode keeps the style, lyrics and length only. */
-	effectiveRequest(): GenerateRequest {
+	/**
+	 * The request a run actually uses (simple mode keeps the style, lyrics and length only), and
+	 * the seeds it drew itself instead of taking the form's.
+	 */
+	effectiveRequest(): { req: GenerateRequest; drawn: SeedField[] } {
 		const r: GenerateRequest = $state.snapshot(this.request);
 		// The style reaches the model verbatim: drop the dangling separator the tag picker leaves
 		r.style = r.style.trim().replace(/[\s,]+$/, '');
 		if (this.mode === 'simple') {
-			return {
+			const req: GenerateRequest = {
 				...defaultRequest(),
 				...structuredClone(PRESETS[0].values),
 				style: r.style,
@@ -294,13 +342,18 @@ class App {
 				lmSeed: randomSeed(),
 				seed: randomSeed()
 			};
+			return { req, drawn: ['lmSeed', 'seed'] };
 		}
 		// An emptied number field binds null; NaN from a cleared lyrics guidance means "same"
 		const okSeed = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 0;
-		if (!this.keepSeeds || !okSeed(r.lmSeed)) r.lmSeed = randomSeed();
-		if (!this.keepSeeds || !okSeed(r.seed)) r.seed = randomSeed();
+		const drawn: SeedField[] = [];
+		for (const k of ['lmSeed', 'seed'] as const) {
+			if (this.keepSeeds && okSeed(r[k])) continue;
+			r[k] = randomSeed();
+			drawn.push(k);
+		}
 		if (r.cfgLyrics !== null && !Number.isFinite(r.cfgLyrics)) r.cfgLyrics = null;
-		return r;
+		return { req: r, drawn };
 	}
 
 	private ensureClient(): EngineClient {
@@ -420,14 +473,15 @@ class App {
 	private finish(error: unknown, run: RunState | null = this.run) {
 		if (!run || run !== this.run || run.finished) return;
 		const now = performance.now();
+		const cancelled = error instanceof CancelledError;
 		for (const s of run.stages) {
 			if (s.status === 'active') {
-				s.status = error ? 'pending' : 'done';
+				s.status = !error ? 'done' : cancelled ? 'pending' : 'failed';
 				s.endedAt = now;
 			}
 		}
 		if (error) {
-			run.cancelled = error instanceof CancelledError;
+			run.cancelled = cancelled;
 			const message = error instanceof Error ? error.message : JSON.stringify(error);
 			run.error =
 				error instanceof UiError
@@ -442,19 +496,24 @@ class App {
 	/** Pro mode: let the model write the score only, for editing before the song is made. */
 	async planScore() {
 		if (this.busy) return;
-		const req = this.effectiveRequest();
+		const { req, drawn } = this.effectiveRequest();
 		const problem = validateRequest(req);
 		if (problem) {
 			this.startRun('plan', req);
 			this.finish(new Error(problem));
 			return;
 		}
-		const run = this.startRun('plan', req);
+		await this.runPlan({ kind: 'plan', selection: $state.snapshot(this.selection), req, drawn });
+	}
+
+	private async runPlan(job: PlanJob) {
+		const run = this.startRun('plan', job.req);
+		this.job = { job, run };
 		void this.requestPersistence();
 		try {
 			const plan = await this.ensureClient().plan(
-				$state.snapshot(this.selection),
-				{ ...req, abc: '' },
+				job.selection,
+				{ ...job.req, abc: '' },
 				this.onEvent
 			);
 			if (run !== this.run) return; // superseded (engine restarted)
@@ -473,6 +532,7 @@ class App {
 		if (this.busy) return;
 		let req: GenerateRequest;
 		let selection: Selection;
+		let drawn: SeedField[];
 		if (from) {
 			req = {
 				...structuredClone<GenerateRequest>($state.snapshot(from.request)),
@@ -489,28 +549,47 @@ class App {
 				return;
 			}
 			selection = { ...from.selection };
+			drawn = ['seed'];
 		} else {
-			req = this.effectiveRequest();
+			({ req, drawn } = this.effectiveRequest());
 			selection = $state.snapshot(this.selection);
 		}
 		const problem = validateRequest(req);
-		const run = this.startRun('generate', req, !!from);
 		if (problem) {
-			this.finish(new Error(problem), run);
+			this.finish(new Error(problem), this.startRun('generate', req, !!from));
 			return;
 		}
-		void this.requestPersistence();
 		// The exact score tokens of a planned score or an earlier take keep the prompt identical
 		const abcIds = from?.abcIds
 			? [...from.abcIds]
 			: !from && this.planned && req.abc === this.planned.text
 				? [...this.planned.ids]
 				: undefined;
+		await this.runGenerate({
+			kind: 'generate',
+			selection,
+			req,
+			drawn,
+			abcIds,
+			parent: from?.id
+		});
+	}
+
+	private async runGenerate(job: GenerateJob) {
+		const { selection, req } = job;
+		const run = this.startRun('generate', req, job.parent !== undefined);
+		this.job = { job, run };
+		void this.requestPersistence();
 		const t0 = performance.now();
 		try {
-			const result = await this.ensureClient().generate(selection, req, this.onEvent, abcIds);
+			const result = await this.ensureClient().generate(
+				selection,
+				req,
+				this.onEvent,
+				job.abcIds && [...job.abcIds]
+			);
 			if (run !== this.run) return; // superseded (engine restarted)
-			const take = this.makeTake(result, selection, req, performance.now() - t0, from?.id);
+			const take = this.makeTake(result, selection, req, performance.now() - t0, job.parent);
 			this.takes = [take, ...this.takes];
 			this.finish(null, run);
 			const saving = saveTake(take)

@@ -187,6 +187,11 @@ export class Gpu {
 		return b;
 	}
 
+	/**
+	 * Release a buffer. Submitted work that reads it keeps it alive until it completes; work
+	 * queued but not submitted yet would not (a destroyed buffer fails the whole submit), so
+	 * while any is queued the buffer is destroyed at the next submit (or discard).
+	 */
 	free(b: GPUBuffer | null | undefined) {
 		if (!b) return;
 		const sz = this.live.get(b);
@@ -195,7 +200,14 @@ export class Gpu {
 			this.live.delete(b);
 			this.serial.delete(b);
 		}
-		if (!this.destroyed) b.destroy();
+		if (this.destroyed) return;
+		if (this.pending.length || this.encoder) this.transient.push(b);
+		else b.destroy();
+	}
+
+	/** Work is queued and not submitted yet, or being recorded: either may bind any buffer. */
+	get queued(): boolean {
+		return this.pending.length > 0 || this.encoder !== null || this.rec !== null;
 	}
 
 	/** A point in the allocation order: freeSince(mark) releases what was created after it. */
@@ -584,11 +596,9 @@ export class Gpu {
 			this.device.queue.submit([this.encoder.finish()]);
 			this.encoder = null;
 		}
-		if (this.transient.length) {
-			const t = this.transient;
-			this.transient = [];
-			void this.device.queue.onSubmittedWorkDone().then(() => t.forEach((b) => b.destroy()));
-		}
+		// freed while that work was queued: submitted now, it keeps them alive until it completes
+		for (const b of this.transient) b.destroy();
+		this.transient = [];
 		if (this.uniformsOpen.length) {
 			const u = this.uniformsOpen;
 			this.uniformsOpen = [];

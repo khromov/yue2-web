@@ -271,6 +271,7 @@ export const en = {
 	'run.writingScore': 'Writing the score…',
 	'run.makingSong': 'Making the song…',
 	'run.failed': 'Something went wrong',
+	'run.tryAgain': 'Try again',
 	'run.done': 'Done',
 	'run.scoreReady': 'The score is ready to edit.',
 	'run.takeBelow': 'Your take is below.',
