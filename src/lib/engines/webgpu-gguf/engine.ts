@@ -14,6 +14,7 @@ import { parseGGUF, type ByteSource, type GGUFFile } from './gguf';
 import { Gpu } from './gpu';
 import { SUBGROUP_PROBE, minWorkgroupBytes } from './kernels';
 import { enableFastMode } from './fastcheck';
+import { browserDevice, pacedByDefault } from './pacing';
 import { Backbone, loadARWeights, loadNARWeights, readConfig, type LMConfig } from './model';
 import { VaeRunner, freeVae, loadVae } from './vae';
 import { WeightLoader } from './weights';
@@ -62,6 +63,22 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		if (on && !this.lm.fastReady) await enableFastMode(this.lm, () => this.probeSubgroups());
 	}
 
+	/** Paced mode as asked: true, false, or null for this device's default (pacing.ts). */
+	private pacing: boolean | null = null;
+
+	/**
+	 * Paced mode (Gpu.paced): the GPU handed a layer or a chunk of rows at a time, each waited for,
+	 * so a phone's display keeps drawing. Same results, slower. Returns whether it is on (false
+	 * before the device is up: init applies what was asked).
+	 */
+	setPacing(pref: boolean | null): boolean {
+		this.pacing = pref;
+		if (!this.gpu.device || this.gpu.destroyed) return false;
+		const d = browserDevice();
+		this.gpu.paced = pref ?? pacedByDefault(this.gpu.info.vendor, d.userAgent, d.mobile);
+		return this.gpu.paced;
+	}
+
 	/** True once the device is lost: the session disposes this backend and makes a new one. */
 	get lost(): boolean {
 		return !!this.gpu.lost;
@@ -78,6 +95,7 @@ export class WebGpuGgufBackend implements YuE2Backend {
 					);
 				this.lm = new Backbone(this.gpu);
 				this.lm.fast = this.fast;
+				this.setPacing(this.pacing);
 			} catch (e) {
 				// a failed start leaves no device behind (the session drops this backend)
 				if (!this.gpu.destroyed) this.gpu.destroy();

@@ -603,20 +603,31 @@ export class VaeRunner {
 		try {
 			// queued after the previous tile's submitted work, which has read it
 			this.gpu.write(inp, 0, lat);
+			// paced (Gpu.paced): every conv and unit waited for, the GPU never handed more at a time
+			const paced = this.gpu.paced;
 			this.conv(this.w.conv1, inp, a, T, null);
+			if (paced) await this.gpu.pace();
 			let t = T;
 			let x0 = 0; // the level's frame at row 0 of a
-			for (const u of this.w.pre) this.unit(u, a, b, t);
+			for (const u of this.w.pre) {
+				this.unit(u, a, b, t);
+				if (paced) await this.gpu.pace();
+			}
 			const B = this.w.blocks.length;
-			this.w.blocks.forEach((blk, i) => {
+			for (let i = 0; i < B; i++) {
+				const blk = this.w.blocks[i];
 				const span = plan.blocks[i];
 				t = this.convT(blk.convT, a, b, x0, span, blk.snake);
 				x0 = span[0] * blk.convT.stride;
 				[a, b] = [b, a];
-				for (const u of blk.units) this.unit(u, a, b, t);
+				if (paced) await this.gpu.pace();
+				for (const u of blk.units) {
+					this.unit(u, a, b, t);
+					if (paced) await this.gpu.pace();
+				}
 				// one command buffer up to the first heavy block (the last three: most of the samples)
 				if (i >= B - HEAVY) this.gpu.submit();
-			});
+			}
 			this.convOut(this.w.conv2, a, b, x0, plan.out, [o0, o1], this.w.snake);
 			this.gpu.submit();
 		} catch (e) {

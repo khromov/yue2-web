@@ -6,6 +6,8 @@
 
 export interface GpuInfo {
 	adapter: string;
+	/** The adapter's vendor as the browser names it ("apple", "nvidia", "arm", ...), or "". */
+	vendor: string;
 	features: string[];
 	limits: Record<string, number>;
 	f16: boolean;
@@ -62,6 +64,8 @@ export interface Graph {
 		wg: [number, number, number];
 	}[];
 	uniforms: GPUBuffer | null;
+	/** The index into cmds after each layer (Gpu.cut while recording): replayPaced's slices. */
+	cuts: number[];
 }
 
 /** The bind-group layout entries of a kernel's group-0 bindings; its uniform at a dynamic offset. */
@@ -153,6 +157,7 @@ export class Gpu {
 		this.info = {
 			adapter:
 				[ai?.vendor, ai?.architecture, ai?.description].filter(Boolean).join(' / ') || 'unknown',
+			vendor: (ai?.vendor ?? '').toLowerCase(),
 			features: [...this.device.features],
 			limits,
 			f16: this.device.features.has('shader-f16'),
@@ -376,7 +381,9 @@ export class Gpu {
 		this.alive();
 		if (this.rec) throw new Error('record() does not nest');
 		this.rec = [];
+		this.recCuts = [];
 		let list: RecordedDispatch[];
+		const cuts = this.recCuts;
 		try {
 			fn();
 		} finally {
@@ -431,15 +438,39 @@ export class Gpu {
 			cmds.push({ pipeline, bg, offset, wg: d.wg });
 		}
 		if (uniforms) this.device.queue.writeBuffer(uniforms, 0, packed);
-		return { cmds, uniforms };
+		return { cmds, uniforms, cuts };
 	}
 
 	/** Queue a recorded graph (after whatever is queued already). */
 	replay(g: Graph) {
 		this.alive();
 		this.flushDispatches();
+		this.encode(g, 0, g.cmds.length);
+	}
+
+	/**
+	 * Paced replay (see `paced`): the graph a slice at a time, `layers` of its cuts a slice, each
+	 * submitted and waited for before the next is queued.
+	 */
+	async replayPaced(g: Graph, layers: number) {
+		this.alive();
+		this.flushDispatches();
+		// a cut ends a layer: a slice ends at every `layers`-th one, the last at the end
+		const ends = g.cuts.filter((_, i) => (i + 1) % layers === 0);
+		ends.push(g.cmds.length);
+		let start = 0;
+		for (const end of ends) {
+			if (end <= start) continue;
+			this.encode(g, start, end);
+			await this.sync();
+			start = end;
+		}
+	}
+
+	private encode(g: Graph, start: number, end: number) {
 		const pass = this.enc().beginComputePass();
-		for (const c of g.cmds) {
+		for (let i = start; i < end; i++) {
+			const c = g.cmds[i];
 			pass.setPipeline(c.pipeline);
 			if (c.offset === null) pass.setBindGroup(0, c.bg);
 			else pass.setBindGroup(0, c.bg, [c.offset]);
@@ -448,11 +479,36 @@ export class Gpu {
 		pass.end();
 	}
 
+	/**
+	 * Paced mode, for phones: a GPU that also draws the screen, and that cannot pause a long
+	 * compute job to draw a frame, freezes the display while a pass runs (minutes, for a song).
+	 * Paced, the passes queue a layer or a few hundred rows at a time and wait for each to finish
+	 * before queuing more (`pace`, `cut`, `replayPaced`), so the display gets the GPU between them.
+	 * Only how the work is cut up and scheduled changes: results stay bit for bit the same.
+	 */
+	paced = false;
+
+	/** Paced: submit what is queued and wait until the GPU has run it. Else nothing. */
+	async pace() {
+		if (this.paced) await this.sync();
+	}
+
+	/**
+	 * The end of a layer of a pass that cannot wait (it may be recorded): a recording keeps it as a
+	 * cut (replayPaced's slices); run directly and paced, what is queued is submitted.
+	 */
+	cut() {
+		if (this.rec) this.recCuts.push(this.rec.length);
+		else if (this.paced) this.submit();
+	}
+	private recCuts: number[] = [];
+
 	/** Free a graph's uniform buffer (submitted replays keep it alive until they complete). */
 	dropGraph(g: Graph) {
 		this.free(g.uniforms);
 		g.uniforms = null;
 		g.cmds = [];
+		g.cuts = [];
 	}
 
 	copy(src: GPUBuffer, srcOff: number, dst: GPUBuffer, dstOff: number, size: number) {
