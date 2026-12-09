@@ -261,6 +261,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'run.writingScore': 'Skriver noterna…',
 	'run.makingSong': 'Skapar låten…',
 	'run.failed': 'Något gick fel',
+	'run.tryAgain': 'Försök igen',
 	'run.done': 'Klart',
 	'run.scoreReady': 'Noterna är klara att redigera.',
 	'run.takeBelow': 'Din tagning finns nedan.',

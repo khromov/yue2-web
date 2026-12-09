@@ -91,4 +91,36 @@ test('a cleared sampling field stops the run with a message, before anything run
 	await expect(page.getByRole('heading', { name: 'Something went wrong' })).toBeVisible();
 	await expect(page.getByText('Music token sampling is outside the protocol bounds')).toBeVisible();
 	await expect(page.locator('article.take')).toHaveCount(0);
+	// refused before it began: trying the same request again cannot help
+	await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+});
+
+test('a run that fails under way marks the stage it stopped at, and can be tried again', async ({
+	page
+}) => {
+	test.setTimeout(180_000);
+	// the tokenizer download fails until let through (the engine worker fetches it)
+	let fail = true;
+	await page
+		.context()
+		.route('**/qwen.tiktoken', (route) => (fail ? route.abort() : route.fallback()));
+	await page.goto('/?mock');
+	await started(page);
+	await page.getByRole('radio', { name: 'Pro' }).click();
+	await expect(page.getByRole('radio', { name: 'Mock' })).toBeChecked();
+	await page.getByRole('radio', { name: 'Simple' }).click();
+	await page.getByRole('button', { name: 'Make the song' }).click();
+	await expect(page.getByRole('heading', { name: 'Something went wrong' })).toBeVisible({
+		timeout: 60_000
+	});
+	const panel = page.getByRole('region', { name: 'Progress' });
+	await expect(panel.locator('.stages li.failed')).toHaveCount(1);
+	await expect(panel.locator('.stages li.active')).toHaveCount(0);
+
+	fail = false;
+	await panel.getByRole('button', { name: 'Try again' }).click();
+	await expect(page.getByRole('heading', { name: 'Done' })).toBeVisible({ timeout: 120_000 });
+	await expect(page.locator('article.take')).toHaveCount(1);
+	await expect(panel.locator('.stages li.failed')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
 });

@@ -28,7 +28,8 @@ import { deleteTake, loadTakes, saveTake, type Take } from './takes-db';
 import { loadVocabulary, type Vocabulary } from './vocabulary';
 
 export type { Mode };
-export type StageStatus = 'pending' | 'active' | 'done';
+/** failed: the stage a run stopped at with an error (a cancelled one goes back to pending). */
+export type StageStatus = 'pending' | 'active' | 'done' | 'failed';
 
 export interface StageState {
 	stage: Stage;
@@ -56,6 +57,22 @@ export interface RunState {
 	cancelled: boolean;
 	finished: boolean;
 }
+
+/** What a run was asked to do, as sent to the engine (seeds drawn): "Try again" sends it again. */
+interface PlanJob {
+	kind: 'plan';
+	selection: Selection;
+	req: GenerateRequest;
+}
+interface GenerateJob {
+	kind: 'generate';
+	selection: Selection;
+	req: GenerateRequest;
+	abcIds?: number[];
+	/** The take whose music this run renders again (a new take of it). */
+	parent?: string;
+}
+type Job = PlanJob | GenerateJob;
 
 /** An error the UI raises itself: the message is a dictionary key, translated when shown. */
 class UiError extends Error {
@@ -138,6 +155,26 @@ class App {
 	private saving = new Map<string, Promise<void>>();
 
 	busy = $derived(this.run !== null && !this.run.finished);
+
+	/** The job of the run it started (none for a run refused before it began). */
+	private job = $state.raw<{ job: Job; run: RunState } | null>(null);
+
+	/** The run failed once under way (not cancelled, not refused): it can be tried again. */
+	get canRetry(): boolean {
+		const run = this.run;
+		return !!run && run.finished && !!run.error && !run.cancelled && this.job?.run === run;
+	}
+
+	/**
+	 * Try the failed run again exactly as it was asked: the same models, settings and seeds (the
+	 * form may have changed since; the same seeds make the same song a run that worked would have).
+	 */
+	async retry() {
+		if (this.busy || !this.canRetry) return;
+		const job = structuredClone(this.job!.job);
+		if (job.kind === 'plan') await this.runPlan(job);
+		else await this.runGenerate(job);
+	}
 
 	private client: EngineClient | null = null;
 	private initialized = false;
@@ -420,14 +457,15 @@ class App {
 	private finish(error: unknown, run: RunState | null = this.run) {
 		if (!run || run !== this.run || run.finished) return;
 		const now = performance.now();
+		const cancelled = error instanceof CancelledError;
 		for (const s of run.stages) {
 			if (s.status === 'active') {
-				s.status = error ? 'pending' : 'done';
+				s.status = !error ? 'done' : cancelled ? 'pending' : 'failed';
 				s.endedAt = now;
 			}
 		}
 		if (error) {
-			run.cancelled = error instanceof CancelledError;
+			run.cancelled = cancelled;
 			const message = error instanceof Error ? error.message : JSON.stringify(error);
 			run.error =
 				error instanceof UiError
@@ -449,12 +487,17 @@ class App {
 			this.finish(new Error(problem));
 			return;
 		}
-		const run = this.startRun('plan', req);
+		await this.runPlan({ kind: 'plan', selection: $state.snapshot(this.selection), req });
+	}
+
+	private async runPlan(job: PlanJob) {
+		const run = this.startRun('plan', job.req);
+		this.job = { job, run };
 		void this.requestPersistence();
 		try {
 			const plan = await this.ensureClient().plan(
-				$state.snapshot(this.selection),
-				{ ...req, abc: '' },
+				job.selection,
+				{ ...job.req, abc: '' },
 				this.onEvent
 			);
 			if (run !== this.run) return; // superseded (engine restarted)
@@ -494,23 +537,34 @@ class App {
 			selection = $state.snapshot(this.selection);
 		}
 		const problem = validateRequest(req);
-		const run = this.startRun('generate', req, !!from);
 		if (problem) {
-			this.finish(new Error(problem), run);
+			this.finish(new Error(problem), this.startRun('generate', req, !!from));
 			return;
 		}
-		void this.requestPersistence();
 		// The exact score tokens of a planned score or an earlier take keep the prompt identical
 		const abcIds = from?.abcIds
 			? [...from.abcIds]
 			: !from && this.planned && req.abc === this.planned.text
 				? [...this.planned.ids]
 				: undefined;
+		await this.runGenerate({ kind: 'generate', selection, req, abcIds, parent: from?.id });
+	}
+
+	private async runGenerate(job: GenerateJob) {
+		const { selection, req } = job;
+		const run = this.startRun('generate', req, job.parent !== undefined);
+		this.job = { job, run };
+		void this.requestPersistence();
 		const t0 = performance.now();
 		try {
-			const result = await this.ensureClient().generate(selection, req, this.onEvent, abcIds);
+			const result = await this.ensureClient().generate(
+				selection,
+				req,
+				this.onEvent,
+				job.abcIds && [...job.abcIds]
+			);
 			if (run !== this.run) return; // superseded (engine restarted)
-			const take = this.makeTake(result, selection, req, performance.now() - t0, from?.id);
+			const take = this.makeTake(result, selection, req, performance.now() - t0, job.parent);
 			this.takes = [take, ...this.takes];
 			this.finish(null, run);
 			const saving = saveTake(take)

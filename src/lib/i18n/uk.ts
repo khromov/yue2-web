@@ -302,6 +302,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'run.writingScore': 'Пишемо партитуру…',
 	'run.makingSong': 'Створюємо пісню…',
 	'run.failed': 'Щось пішло не так',
+	'run.tryAgain': 'Спробувати ще раз',
 	'run.done': 'Готово',
 	'run.scoreReady': 'Партитура готова до редагування.',
 	'run.takeBelow': 'Ваш дубль — нижче.',

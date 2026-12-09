@@ -64,7 +64,7 @@
 
 	function detail(s: StageState): string {
 		const secs = ((s.status === 'done' ? s.endedAt : now) - s.startedAt) / 1000;
-		if (s.status === 'pending') return '';
+		if (s.status === 'pending' || s.status === 'failed') return '';
 		if (s.unit === 'bytes' && s.total > 0) {
 			const rate = s.done / Math.max(secs, 0.001);
 			const tail =
@@ -170,9 +170,17 @@
 
 		{#if failed && run.error}
 			<div class="notice error">
-				<span class="led bad"></span><span lang={shownInEnglish(run.error) ? 'en' : undefined}>
+				<span class="led bad"></span><span
+					class="message"
+					lang={shownInEnglish(run.error) ? 'en' : undefined}
+				>
 					{show(run.error)}
 				</span>
+				{#if app.canRetry}
+					<button type="button" class="small retry" onclick={() => app.retry()}>
+						{t('run.tryAgain')}
+					</button>
+				{/if}
 			</div>
 		{/if}
 
@@ -382,6 +390,21 @@
 	.done .node {
 		border-color: var(--signal-2);
 		background: var(--signal-2);
+	}
+	.failed .node {
+		border-color: var(--err);
+		background: var(--err);
+	}
+	.failed .name {
+		color: var(--err);
+	}
+	.notice .message {
+		flex: 1;
+		min-width: 0;
+	}
+	.notice .retry {
+		flex: none;
+		margin: -3px 0;
 	}
 	.line {
 		display: flex;
