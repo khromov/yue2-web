@@ -35,9 +35,12 @@
 		if (app.remoteUp === false) return { text: t('rig.remoteDown'), warn: true };
 		if (!info) return null;
 		if (!remoteSel) return { text: t('rig.remoteNoModel'), warn: true };
-		if (info.waiting > 0)
-			return { text: t('rig.remoteWaiting', { count: info.waiting }), warn: false };
-		return { text: t(info.running ? 'rig.remoteRunning' : 'rig.remoteFree'), warn: false };
+		// the queue as a number, 0 included, and whether a song is being made now
+		const queue = { count: info.waiting };
+		return {
+			text: t(info.running ? 'rig.remoteQueueRunning' : 'rig.remoteQueue', queue),
+			warn: false
+		};
 	});
 
 	function pickModel(m: ModelFamily) {
@@ -70,7 +73,8 @@
 		<div class="where">
 			<span class="label" id="where-label">{t('rig.runOn')}</span>
 			<div class="segmented" role="radiogroup" aria-labelledby="where-label">
-				{#each [false, true] as remote (remote)}
+				<!-- the remote server first: it runs for any visitor, this device only on a strong GPU -->
+				{#each [true, false] as remote (remote)}
 					<button
 						type="button"
 						role="radio"
@@ -85,8 +89,11 @@
 				{/each}
 			</div>
 			{#if app.useRemote}
+				<p class="remote-note">{t('rig.remoteNote')}</p>
 				{#if remoteStatus}
-					<p class="hint" class:warn={remoteStatus.warn}>{remoteStatus.text}</p>
+					<p class="hint" class:warn={remoteStatus.warn} class:queue={!remoteStatus.warn}>
+						{remoteStatus.text}
+					</p>
 				{/if}
 				<!-- what the server runs for this choice: its engine, files and GPU are Pro mode's -->
 				{#if pro && remoteSel}
@@ -125,7 +132,7 @@
 					<span class="meta">{t('rig.layers', { count: m.layers })} · {m.license}</span>
 					<span class="desc">{external(m.description)}</span>
 				{:else}
-					<span class="plain">{plainModelNote(m.id)}</span>
+					<span class="plain">{plainModelNote(m.id, app.runsRemote)}</span>
 					<span class="meta">{t('rig.nonCommercial')}</span>
 				{/if}
 			</button>
@@ -189,16 +196,15 @@
 		</div>
 		{#if notes}<p class="hint notes">{notes}</p>{/if}
 	{/if}
-	<div class="foot">
-		<span class="dl">
-			{#if app.runsRemote}
-				<span class="faint">{t('rig.remoteNoDownload')}</span>
-			{:else}
+	<!-- the download is this device's: a song made on the server downloads nothing here -->
+	{#if !app.runsRemote}
+		<div class="foot">
+			<span class="dl">
 				<span class="size">{formatBytes(download)}</span>
 				<span class="faint">{t(pro ? 'rig.download' : 'rig.downloadOnce')}</span>
-			{/if}
-		</span>
-	</div>
+			</span>
+		</div>
+	{/if}
 </section>
 
 <style>
@@ -290,11 +296,27 @@
 	.where .hint {
 		margin-top: 8px;
 	}
+	/* what the remote server is, in a box of its own: neutral (amber boxes are warnings) */
+	.remote-note {
+		margin-top: 10px;
+		padding: 10px 14px;
+		border: 1px solid var(--line);
+		border-radius: var(--radius-s);
+		background: var(--bg-2);
+		font-size: 0.82rem;
+		line-height: 1.45;
+		color: var(--muted);
+	}
 	.where .hint + .hint {
 		margin-top: 2px;
 	}
 	.hint.warn {
 		color: var(--warn);
+	}
+	/* the server's queue: bold, a soft yellow (the full amber is for the warnings above) */
+	.hint.queue {
+		font-weight: 650;
+		color: color-mix(in oklab, var(--warn) 70%, var(--text));
 	}
 	.segmented .led {
 		width: 6px;

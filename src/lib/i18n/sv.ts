@@ -247,6 +247,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'rig.betterNote': 'Högre kvalitet, tar längre tid',
 	'rig.faster': 'Snabbare',
 	'rig.fasterNote': 'Snabba utkast, mindre nedladdning',
+	'rig.fasterNoteRemote': 'Snabba utkast',
 	'rig.nonCommercial': 'Endast för icke-kommersiellt bruk',
 	'rig.layers': { one: '{count} lager', other: '{count} lager' },
 	'rig.engine': 'Motor',
@@ -260,15 +261,12 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'rig.runOn': 'Kör på',
 	'rig.thisDevice': 'Den här enheten',
 	'rig.remote': 'Fjärrserver',
-	'rig.remoteFree': 'Servern är ledig.',
-	'rig.remoteRunning': 'Servern skapar en låt; ingen väntar.',
-	'rig.remoteWaiting': {
-		one: '{count} låt väntar på servern.',
-		other: '{count} låtar väntar på servern.'
-	},
+	'rig.remoteNote':
+		'Låten skapas på en fjärrserver, utan att använda din egen enhets resurser. Tjänsten erbjuds i mån av möjlighet.',
+	'rig.remoteQueue': 'Fjärrserverns kö: {count} väntar',
+	'rig.remoteQueueRunning': 'Fjärrserverns kö: {count} väntar, en låt skapas',
 	'rig.remoteDown': 'Servern går inte att nå just nu.',
 	'rig.remoteNoModel': 'Servern kör inte den här modellen: välj den andra.',
-	'rig.remoteNoDownload': 'inget att hämta: servern har modellen',
 
 	'run.region': 'Förlopp',
 	'run.stopped': 'Stoppad',

@@ -257,6 +257,7 @@ export const en = {
 	'rig.betterNote': 'Higher quality, takes longer',
 	'rig.faster': 'Faster',
 	'rig.fasterNote': 'Quicker drafts, smaller download',
+	'rig.fasterNoteRemote': 'Quicker drafts',
 	'rig.nonCommercial': 'Non-commercial use only',
 	'rig.layers': { one: '{count} layer', other: '{count} layers' },
 	'rig.engine': 'Engine',
@@ -270,15 +271,12 @@ export const en = {
 	'rig.runOn': 'Run on',
 	'rig.thisDevice': 'This device',
 	'rig.remote': 'Remote server',
-	'rig.remoteFree': 'The server is free.',
-	'rig.remoteRunning': 'The server is making a song; nobody is waiting.',
-	'rig.remoteWaiting': {
-		one: '{count} song waiting on the server.',
-		other: '{count} songs waiting on the server.'
-	},
+	'rig.remoteNote':
+		'Your song is made on a remote server, without using your own device’s resources. Offered on a best-effort basis.',
+	'rig.remoteQueue': 'Remote server queue: {count} waiting',
+	'rig.remoteQueueRunning': 'Remote server queue: {count} waiting, one song being made',
 	'rig.remoteDown': 'Can’t reach the server right now.',
 	'rig.remoteNoModel': 'The server doesn’t run this model: pick the other one.',
-	'rig.remoteNoDownload': 'nothing to download: the server has the model',
 
 	// the run
 	'run.region': 'Progress',

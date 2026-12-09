@@ -284,6 +284,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'rig.betterNote': 'Вища якість, але генерація довша',
 	'rig.faster': 'Швидша',
 	'rig.fasterNote': 'Швидкі чернетки, менший обсяг завантаження',
+	'rig.fasterNoteRemote': 'Швидкі чернетки',
 	'rig.nonCommercial': 'Лише для некомерційного використання',
 	'rig.layers': {
 		one: '{count} шар',
@@ -302,17 +303,13 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'rig.runOn': 'Де запускати',
 	'rig.thisDevice': 'Цей пристрій',
 	'rig.remote': 'Віддалений сервер',
-	'rig.remoteFree': 'Сервер вільний.',
-	'rig.remoteRunning': 'Сервер створює пісню; у черзі нікого.',
-	'rig.remoteWaiting': {
-		one: 'На сервері в черзі {count} пісня.',
-		few: 'На сервері в черзі {count} пісні.',
-		many: 'На сервері в черзі {count} пісень.',
-		other: 'На сервері в черзі {count} пісні.'
-	},
+	'rig.remoteNote':
+		'Пісня створюється на віддаленому сервері, без використання ресурсів вашого пристрою. Сервіс надається за можливості, без гарантій.',
+	'rig.remoteQueue': 'Черга віддаленого сервера: {count} в очікуванні',
+	'rig.remoteQueueRunning':
+		'Черга віддаленого сервера: {count} в очікуванні, одна пісня створюється',
 	'rig.remoteDown': 'Зараз не вдається звʼязатися із сервером.',
 	'rig.remoteNoModel': 'Сервер не запускає цю модель: виберіть іншу.',
-	'rig.remoteNoDownload': 'нічого не треба завантажувати: модель уже на сервері',
 
 	'run.region': 'Хід виконання',
 	'run.stopped': 'Зупинено',

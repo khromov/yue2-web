@@ -163,8 +163,18 @@ test('a song made on the remote server, with its place in the queue', async ({ p
 	const server = await fakeServer(page);
 	const model = await chooseRemote(page);
 	await expect(model.getByRole('radio', { name: 'Remote server' })).toBeChecked();
-	await expect(model).toContainText('2 songs waiting on the server.');
-	await expect(model).toContainText('nothing to download: the server has the model');
+	// the remote server comes first, with a note on what it is
+	await expect(model.getByRole('radio', { name: /^(Remote server|This device)$/ })).toHaveText([
+		'Remote server',
+		'This device'
+	]);
+	await expect(model.locator('.remote-note')).toContainText('Offered on a best-effort basis.');
+	// the queue as a number; nothing about downloads (none happens here)
+	await expect(model.locator('.hint.queue')).toHaveText(
+		'Remote server queue: 2 waiting, one song being made'
+	);
+	await expect(model.locator('.foot')).toHaveCount(0);
+	await expect(model).not.toContainText(/download/i);
 
 	await page.getByRole('button', { name: 'Make the song' }).click();
 	const panel = page.getByRole('region', { name: 'Progress' });
