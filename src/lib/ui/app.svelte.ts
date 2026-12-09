@@ -58,16 +58,20 @@ export interface RunState {
 	finished: boolean;
 }
 
-/** What a run was asked to do, as sent to the engine (seeds drawn): "Try again" sends it again. */
-interface PlanJob {
-	kind: 'plan';
+type SeedField = 'lmSeed' | 'seed';
+
+/** What a run was asked to do, as sent to the engine: "Try again" sends it again. */
+interface JobBase {
 	selection: Selection;
 	req: GenerateRequest;
+	/** The seeds the run drew itself (not the form's own): a retry draws them anew. */
+	drawn: SeedField[];
 }
-interface GenerateJob {
+interface PlanJob extends JobBase {
+	kind: 'plan';
+}
+interface GenerateJob extends JobBase {
 	kind: 'generate';
-	selection: Selection;
-	req: GenerateRequest;
 	abcIds?: number[];
 	/** The take whose music this run renders again (a new take of it). */
 	parent?: string;
@@ -166,12 +170,16 @@ class App {
 	}
 
 	/**
-	 * Try the failed run again exactly as it was asked: the same models, settings and seeds (the
-	 * form may have changed since; the same seeds make the same song a run that worked would have).
+	 * Try the failed run again as it was asked: the same models, settings, lyrics and score (the
+	 * form may have changed since). Seeds the run drew itself are drawn anew, as another run
+	 * would (a failure tied to them would only repeat); the form's own seeds stay. Fast mode
+	 * follows the switch as it is now: turning it off is the way out of a failing fast kernel.
 	 */
 	async retry() {
 		if (this.busy || !this.canRetry) return;
 		const job = structuredClone(this.job!.job);
+		for (const k of job.drawn) job.req[k] = randomSeed();
+		job.req.fast = this.request.fast !== false;
 		if (job.kind === 'plan') await this.runPlan(job);
 		else await this.runGenerate(job);
 	}
@@ -314,13 +322,16 @@ class App {
 		if (p) Object.assign(this.request, structuredClone(p.values));
 	}
 
-	/** The request a run actually uses: simple mode keeps the style, lyrics and length only. */
-	effectiveRequest(): GenerateRequest {
+	/**
+	 * The request a run actually uses (simple mode keeps the style, lyrics and length only), and
+	 * the seeds it drew itself instead of taking the form's.
+	 */
+	effectiveRequest(): { req: GenerateRequest; drawn: SeedField[] } {
 		const r: GenerateRequest = $state.snapshot(this.request);
 		// The style reaches the model verbatim: drop the dangling separator the tag picker leaves
 		r.style = r.style.trim().replace(/[\s,]+$/, '');
 		if (this.mode === 'simple') {
-			return {
+			const req: GenerateRequest = {
 				...defaultRequest(),
 				...structuredClone(PRESETS[0].values),
 				style: r.style,
@@ -331,13 +342,18 @@ class App {
 				lmSeed: randomSeed(),
 				seed: randomSeed()
 			};
+			return { req, drawn: ['lmSeed', 'seed'] };
 		}
 		// An emptied number field binds null; NaN from a cleared lyrics guidance means "same"
 		const okSeed = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 0;
-		if (!this.keepSeeds || !okSeed(r.lmSeed)) r.lmSeed = randomSeed();
-		if (!this.keepSeeds || !okSeed(r.seed)) r.seed = randomSeed();
+		const drawn: SeedField[] = [];
+		for (const k of ['lmSeed', 'seed'] as const) {
+			if (this.keepSeeds && okSeed(r[k])) continue;
+			r[k] = randomSeed();
+			drawn.push(k);
+		}
 		if (r.cfgLyrics !== null && !Number.isFinite(r.cfgLyrics)) r.cfgLyrics = null;
-		return r;
+		return { req: r, drawn };
 	}
 
 	private ensureClient(): EngineClient {
@@ -480,14 +496,14 @@ class App {
 	/** Pro mode: let the model write the score only, for editing before the song is made. */
 	async planScore() {
 		if (this.busy) return;
-		const req = this.effectiveRequest();
+		const { req, drawn } = this.effectiveRequest();
 		const problem = validateRequest(req);
 		if (problem) {
 			this.startRun('plan', req);
 			this.finish(new Error(problem));
 			return;
 		}
-		await this.runPlan({ kind: 'plan', selection: $state.snapshot(this.selection), req });
+		await this.runPlan({ kind: 'plan', selection: $state.snapshot(this.selection), req, drawn });
 	}
 
 	private async runPlan(job: PlanJob) {
@@ -516,6 +532,7 @@ class App {
 		if (this.busy) return;
 		let req: GenerateRequest;
 		let selection: Selection;
+		let drawn: SeedField[];
 		if (from) {
 			req = {
 				...structuredClone<GenerateRequest>($state.snapshot(from.request)),
@@ -532,8 +549,9 @@ class App {
 				return;
 			}
 			selection = { ...from.selection };
+			drawn = ['seed'];
 		} else {
-			req = this.effectiveRequest();
+			({ req, drawn } = this.effectiveRequest());
 			selection = $state.snapshot(this.selection);
 		}
 		const problem = validateRequest(req);
@@ -547,7 +565,14 @@ class App {
 			: !from && this.planned && req.abc === this.planned.text
 				? [...this.planned.ids]
 				: undefined;
-		await this.runGenerate({ kind: 'generate', selection, req, abcIds, parent: from?.id });
+		await this.runGenerate({
+			kind: 'generate',
+			selection,
+			req,
+			drawn,
+			abcIds,
+			parent: from?.id
+		});
 	}
 
 	private async runGenerate(job: GenerateJob) {

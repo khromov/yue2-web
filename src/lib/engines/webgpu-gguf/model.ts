@@ -578,6 +578,10 @@ export class Backbone {
 	buf(name: string, bytes: number): GPUBuffer {
 		const b = this.scratch.get(name);
 		if (b && b.size >= bytes) return b;
+		// the dispatches before would keep the old buffer, those after get the new one: their
+		// data would not meet (silently wrong output), so a pass growing one mid-way is a bug
+		if (b && this.gpu.queued)
+			throw new Error(`Scratch buffer ${name} grown while work that may bind it is queued`);
 		// the replacement first: if it cannot be made, the map still holds a live buffer
 		const nb = this.gpu.buffer(bytes, name);
 		this.scratch.set(name, nb);

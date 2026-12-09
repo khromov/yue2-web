@@ -26,6 +26,9 @@
 
 	const active = $derived(run?.stages.find((s) => s.status === 'active'));
 	const activeIndex = $derived(run && active ? run.stages.indexOf(active) : -1);
+	/** The stage a failed run stopped at, named in words (not by its colour alone). */
+	const stopped = $derived(run?.stages.find((s) => s.status === 'failed'));
+	const stoppedIndex = $derived(run && stopped ? run.stages.indexOf(stopped) : -1);
 	const failed = $derived(!!run?.error && !run.cancelled);
 	const phase = $derived(
 		!run ? 'idle' : !run.finished ? 'live' : run.error ? (failed ? 'error' : 'stopped') : 'done'
@@ -122,6 +125,7 @@
 		class="runpanel {phase}"
 		aria-label={t('run.region')}
 		aria-busy={!run.finished}
+		tabindex="-1"
 	>
 		{#if !run.finished}
 			<div class="top">
@@ -146,6 +150,9 @@
 					{#if active}
 						<span class="mono step">{activeIndex + 1}/{run.stages.length}</span>
 						{stageName(active.stage)}
+					{:else if stopped}
+						<span class="mono step">{stoppedIndex + 1}/{run.stages.length}</span>
+						{stageName(stopped.stage)}
 					{:else if phase === 'done'}
 						{t(run.kind === 'plan' ? 'run.scoreReady' : 'run.takeBelow')}
 					{:else}
@@ -177,7 +184,15 @@
 					{show(run.error)}
 				</span>
 				{#if app.canRetry}
-					<button type="button" class="small retry" onclick={() => app.retry()}>
+					<!-- the button goes with the failure: the focus stays on the panel, not the page -->
+					<button
+						type="button"
+						class="small retry"
+						onclick={() => {
+							panel?.focus();
+							void app.retry();
+						}}
+					>
 						{t('run.tryAgain')}
 					</button>
 				{/if}
@@ -391,20 +406,31 @@
 		border-color: var(--signal-2);
 		background: var(--signal-2);
 	}
+	/* a diamond: told apart from the round done and pending nodes without the colour */
 	.failed .node {
 		border-color: var(--err);
 		background: var(--err);
+		border-radius: 2px;
+		transform: rotate(45deg) scale(0.85);
 	}
 	.failed .name {
 		color: var(--err);
 	}
+	/* the button wraps below a message too long to share its line (a URL breaks anywhere) */
+	.notice.error {
+		flex-wrap: wrap;
+	}
 	.notice .message {
-		flex: 1;
+		flex: 1 1 14rem;
 		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 	.notice .retry {
 		flex: none;
-		margin: -3px 0;
+		margin: -3px 0 -3px auto;
+	}
+	.runpanel:focus:not(:focus-visible) {
+		outline: none;
 	}
 	.line {
 		display: flex;
