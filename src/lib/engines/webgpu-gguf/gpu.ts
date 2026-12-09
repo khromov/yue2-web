@@ -81,6 +81,15 @@ function layoutEntries(code: string): GPUBindGroupLayoutEntry[] {
 	return out;
 }
 
+/**
+ * A WebGPU error in words: an out-of-memory one is named (browsers describe the call that
+ * failed, "Buffer allocation failed", not the cause).
+ */
+export function gpuErrorText(e: GPUError): string {
+	const oom = typeof GPUOutOfMemoryError !== 'undefined' && e instanceof GPUOutOfMemoryError;
+	return oom ? `the GPU is out of memory (${e.message})` : e.message;
+}
+
 export class Gpu {
 	device!: GPUDevice;
 	/** Set by destroy(): every later call fails instead of touching a destroyed device. */
@@ -129,7 +138,7 @@ export class Gpu {
 			this.lost = i.message || i.reason || 'device lost';
 		});
 		this.device.addEventListener('uncapturederror', (e) => {
-			const msg = e.error.message;
+			const msg = gpuErrorText(e.error);
 			console.error(`WebGPU error: ${msg}`);
 			this.error ??= msg;
 		});
@@ -237,7 +246,7 @@ export class Gpu {
 		const o = await this.device.popErrorScope();
 		if (failed) throw failed;
 		const e = o ?? v;
-		if (e) throw new Error(`${what}: ${e.message}`);
+		if (e) throw new Error(`${what}: ${gpuErrorText(e)}`);
 		return r as T;
 	}
 
@@ -659,6 +668,10 @@ export class Gpu {
 			const out = rd.getMappedRange(0, n).slice(0, size);
 			ok = true;
 			return out;
+		} catch (e) {
+			// a mapping the browser refused: its cause is the error to report (see check)
+			this.check();
+			throw e;
 		} finally {
 			if (temp) rd.destroy();
 			else {
@@ -706,7 +719,12 @@ export class Gpu {
 	async sync() {
 		this.alive();
 		this.submit();
-		await this.device.queue.onSubmittedWorkDone();
+		try {
+			await this.device.queue.onSubmittedWorkDone();
+		} catch (e) {
+			this.check();
+			throw e;
+		}
 		this.check();
 	}
 
@@ -715,6 +733,11 @@ export class Gpu {
 		if (this.lost) throw new Error(`WebGPU device lost: ${this.lost}`);
 	}
 
+	/**
+	 * Throw what went wrong on the device since the last check: its loss, or the first uncaptured
+	 * error. Also when the browser rejects an awaited call: it words that by the call ("Failed to
+	 * execute 'mapAsync'", "Instance dropped"), while the cause is one of these two.
+	 */
 	private check() {
 		if (this.lost) throw new Error(`WebGPU device lost: ${this.lost}`);
 		if (this.error) {

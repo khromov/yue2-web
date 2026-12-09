@@ -62,6 +62,9 @@ export interface DeviceInfo {
 /**
  * A backend instance. All methods may be called from a Web Worker (the pipeline runs in one).
  * Calls are strictly sequential: the pipeline never issues a call before the previous resolved.
+ * A call that rejects (an abort, a GPU error) leaves the backend usable unless `lost` is now
+ * true: the pipeline frees the KV cache and the next run ("Try again") calls it again, with the
+ * towers it had loaded still loaded.
  */
 export interface YuE2Backend {
 	readonly id: BackendId;
