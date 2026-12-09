@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { descriptor as gguf } from '../../src/lib/engines/webgpu-gguf/descriptor';
 import type { DecoderId, ModelFamily } from '../../src/lib/yue2/backend';
-import { GGUF, GGUF_DECODERS } from '../../src/lib/yue2/models';
+import { GGUF, GGUF_DECODERS, isLoopback } from '../../src/lib/yue2/models';
 
 const env = process.env;
 
@@ -80,14 +80,44 @@ export function allowedDecoders(raw: string | undefined): DecoderId[] {
 	return out;
 }
 
+/** SITE_URL: the site this backend serves, which it connects to (the dev server by default). */
+export function siteUrl(raw: string | undefined): string {
+	const url = (raw?.trim() || 'http://localhost:5173').replace(/\/+$/, '');
+	let protocol: string;
+	try {
+		protocol = new URL(url).protocol;
+	} catch {
+		throw new Error(`SITE_URL must be the site's address, like https://kernel.band, not “${url}”.`);
+	}
+	if (protocol !== 'https:' && protocol !== 'http:')
+		throw new Error(`SITE_URL must be an http(s) address, not “${url}”.`);
+	if (protocol === 'http:' && !isLoopback(url))
+		throw new Error(`SITE_URL must use https unless the site is on this machine, not “${url}”.`);
+	return url;
+}
+
+/**
+ * BACKEND_TOKEN: the key the site knows this backend by. A site on this machine (`vite dev`, or
+ * `bun run preview`) takes "local" without one; any other needs it set.
+ */
+export function backendToken(raw: string | undefined, site: string): string {
+	const token = raw?.trim();
+	if (token) return token;
+	if (isLoopback(site)) return 'local';
+	throw new Error(`BACKEND_TOKEN must be set: the key ${site} knows this backend by.`);
+}
+
+const site = siteUrl(env.SITE_URL);
+
 export const config = {
-	port: int('PORT', 8787, 0, 65535),
-	host: env.HOST || '0.0.0.0',
-	/** Origins allowed to call the API (CORS); "*" allows any. */
-	corsOrigins: list('CORS_ORIGINS', '*'),
-	/** Reverse proxies in front of the server: the client IP is the X-Forwarded-For entry that
-	 *  many hops from the end. 0 = use the TCP peer and ignore the header. */
-	trustProxy: int('TRUST_PROXY', 0, 0, 10),
+	/** The site to connect to: it hands this backend its visitors' requests (tunnel). */
+	siteUrl: site,
+	backendToken: backendToken(env.BACKEND_TOKEN, site),
+	/**
+	 * Update to the site's commit when the site runs a newer one (update.ts): on by default when
+	 * the site is elsewhere (the GPU host), never for a site on this machine (development).
+	 */
+	autoUpdate: flag('AUTO_UPDATE', !isLoopback(site)),
 	maxQueue: int('MAX_QUEUE', 20, 1),
 	/** Proof-of-work difficulty: 2^bits hashes a job (18: about a second in a browser). */
 	powBits: int('POW_BITS', 18, 0, 32),

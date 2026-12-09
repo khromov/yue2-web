@@ -1,26 +1,43 @@
-name: Deploy to GitHub Pages
+name: Check, build and deploy to CapRover
 
+# A pull request runs the checks (the site's types, lint, unit and e2e tests; the cloud backend's
+# types and tests), builds the site's image and tries it, and stops there. A push to main (or a
+# manual run, on its branch) also pushes the image to GHCR and deploys it: CapRover pulls it and
+# runs it at https://kernel.band/.
+#
+# The cloud backend is not deployed from here: it runs from a git checkout on its GPU host, which
+# connects to the site, and updates itself to the commit the site runs (backend/README.md).
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
+# Jobs get only what they need. check and backend install packages from npm, which run
+# third-party code: they hold neither the package token nor CapRover's; image and deploy ask for
+# those themselves.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
+env:
+  # The site's image (Dockerfile), which CapRover runs
+  IMAGE: ghcr.io/khromov/yue2-web
+
+# A queued deploy supersedes a waiting one, but never cancels one under way. Pull requests queue
+# on their own, per PR, and a new push cancels the last one's run.
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.ref) || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  # The site: types, lint, unit tests, and the e2e tests against its production build (Bun runs
+  # everything: bunfig.toml, at package.json's packageManager version)
+  check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      # Bun runs everything (bunfig.toml), at package.json's packageManager version
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
       - uses: actions/cache@v4
@@ -29,24 +46,127 @@ jobs:
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
       - run: bun install --frozen-lockfile
       - run: bun run check
+      - run: bun run lint
       - run: bun run test:unit --run
       - run: bun run playwright install --with-deps chromium firefox
+      # builds the site and serves it (playwright.config.ts)
       - run: bun run playwright test
-      - run: bun run build
-        env:
-          BASE_PATH: /${{ github.event.repository.name }}
-          # The remote server (backend/) the site offers, if any: a repository variable
-          VITE_REMOTE_SERVER: ${{ vars.REMOTE_SERVER }}
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: build
 
-  deploy:
-    needs: build
+  # The cloud backend (backend/): its types and its tests, end to end through the site's relay on
+  # the mock engine
+  backend:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    defaults:
+      run:
+        working-directory: backend
     steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-backend-${{ runner.os }}-${{ hashFiles('backend/bun.lock') }}
+      # the tokenizer the backend's tests need (2.5 MB from Hugging Face): fetched once, then kept
+      - uses: actions/cache@v4
+        with:
+          path: backend/models
+          key: backend-models-tokenizer-v1
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+
+  # The site's image: built and tried on every run, pushed to GHCR (tagged with the branch and the
+  # full commit) by pushes and manual runs only. deploy hands CapRover the commit's tag.
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=ref,event=branch
+            type=sha,format=long
+
+      # loaded into the runner's Docker to be tried below; pushed only after that
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          # the commit, for the footer and the backend's version check (no .git in the image)
+          build-args: GITHUB_SHA=${{ github.sha }}
+          tags: |
+            ${{ steps.meta.outputs.tags }}
+            yue2-site:smoke
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The image starts, serves the prerendered page, and runs the relay: no backend is connected,
+      # so the cloud is offline, and the tunnel wants the key
+      - name: Try the image
+        run: |
+          docker run -d --name site -p 3000:3000 -e BACKEND_TOKEN=smoke yue2-site:smoke
+          for i in $(seq 30); do curl -fs -o /dev/null http://localhost:3000/ && break; sleep 1; done
+          ok=1
+          curl -fsS -o /dev/null http://localhost:3000/ || ok=0
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 203.0.113.9' http://localhost:3000/api/info)" = 503 || ok=0
+          status=$(curl -sN --max-time 2 http://localhost:3000/api/status || true)
+          grep -q '"online":false' <<<"$status" || ok=0
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/tunnel)" = 401 || ok=0
+          docker logs site
+          docker rm -f site > /dev/null
+          if [ "$ok" != 1 ]; then echo "::error::the image does not serve the site as it should"; exit 1; fi
+
+      - if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - if: github.event_name != 'pull_request'
+        name: Push the image
+        run: docker push --all-tags "$IMAGE"
+
+  # CapRover pulls the image this commit pushed and runs it. This job holds the app's token
+  # (secrets CAPROVER_SERVER, CAPROVER_APP_TOKEN; the app's name is the repository variable
+  # CAPROVER_APP) and nothing else: no checkout, no GitHub token rights.
+  deploy:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    needs: [check, backend, image]
+    permissions: {}
+    environment:
+      name: production
+      url: https://kernel.band/
+    steps:
+      - name: Deploy to CapRover
+        env:
+          CAPROVER_URL: ${{ secrets.CAPROVER_SERVER }}
+          APP_TOKEN: ${{ secrets.CAPROVER_APP_TOKEN }}
+          CAPROVER_APP: ${{ vars.CAPROVER_APP }}
+        run: |
+          for name in CAPROVER_URL APP_TOKEN CAPROVER_APP; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Not set: the secrets CAPROVER_SERVER and CAPROVER_APP_TOKEN and the variable CAPROVER_APP are needed to deploy"
+              exit 1
+            fi
+          done
+          npm install --global caprover@2.4.4
+          caprover deploy \
+            --caproverUrl "$CAPROVER_URL" \
+            --appToken "$APP_TOKEN" \
+            --appName "$CAPROVER_APP" \
+            --imageName "$IMAGE:sha-$GITHUB_SHA"

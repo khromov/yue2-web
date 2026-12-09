@@ -1,6 +1,5 @@
 // The service worker: after one online visit the app loads and makes songs offline (mock engine).
-// Runs at the root and under the production base path (playwright.config.ts): every URL here is
-// relative to the project's baseURL.
+// Every URL here is relative to the project's baseURL.
 import { readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';

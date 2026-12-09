@@ -12,11 +12,6 @@ declare global {
 	/** The full hash of the commit the site was built from, '' if unknown (src/lib/commit.ts). */
 	const __BUILD_COMMIT__: string;
 
-	interface ImportMetaEnv {
-		/** The remote server that can make songs for this site (backend/), set at build time. */
-		readonly VITE_REMOTE_SERVER?: string;
-	}
-
 	interface Window {
 		/** Set by src/app.html while it holds the page: stops its fallbacks (src/lib/ui/hold.ts). */
 		__yue2Hold?: () => void;

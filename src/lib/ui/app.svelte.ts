@@ -4,7 +4,7 @@ import { DEFAULT_ENGINE, ENGINES } from '../engines';
 import { t, translate, type UiText } from '../i18n/i18n.svelte';
 import type { MessageKey } from '../i18n/messages';
 import { forgetMp3 } from '../mp3/downloads.svelte';
-import { RemoteClient, RemoteError, remoteSelection, remoteServer } from '../remote/client';
+import { RemoteClient, RemoteError, remoteSelection } from '../remote/client';
 import type { RemoteGenerateResult, RemoteInfo } from '../remote/protocol';
 import type { BackendDescriptor, BackendId, DecoderId, ModelFamily } from '../yue2/backend';
 import { CancelledError, EngineClient, checkWebGPU } from '../yue2/client';
@@ -48,7 +48,7 @@ export interface StageState {
 	endedAt: number;
 }
 
-/** A run on the remote server: where it is before the server's GPU takes it. */
+/** A run in the cloud: where it is before the cloud's GPU takes it. */
 export interface RemoteRun {
 	/** connecting: the proof of work and the request; queued: waiting; running: on the GPU. */
 	phase: 'connecting' | 'queued' | 'running';
@@ -58,7 +58,7 @@ export interface RemoteRun {
 
 export interface RunState {
 	kind: 'plan' | 'generate';
-	/** Made on the remote server (null: on this device). */
+	/** Made in the cloud (null: on this device). */
 	remote: RemoteRun | null;
 	startedAt: number;
 	stages: StageState[];
@@ -79,7 +79,7 @@ interface JobBase {
 	req: GenerateRequest;
 	/** The seeds the run drew itself (not the form's own): a retry draws them anew. */
 	drawn: SeedField[];
-	/** On the remote server (a retry goes there too). */
+	/** In the cloud (a retry goes there too). */
 	remote: boolean;
 }
 interface PlanJob extends JobBase {
@@ -100,7 +100,7 @@ class UiError extends Error {
 	}
 }
 
-/** localStorage key of the choice to make songs on the remote server ('1') or here ('0'). */
+/** localStorage key of the choice to make songs in the cloud ('1') or here ('0'). */
 const REMOTE_KEY = 'yue2.remote';
 
 const STAGE_ORDER: Stage[] = [
@@ -173,13 +173,18 @@ class App {
 	/** ?mock in the URL offers the stand-in engine (UI development and tests). */
 	showMock = $state(false);
 	/**
-	 * This site offers a remote server: songs can be made there instead. (Its address is never
-	 * shown: the page says "the remote server", nothing more.)
+	 * The site offers the cloud: songs can be made on its backend's GPU instead (the site relays
+	 * them: src/lib/server/relay.ts). Set once the app runs in a browser.
 	 */
 	remoteOffered = $state(false);
-	/** Make songs on the remote server rather than on this device's GPU (the default). */
+	/** Make songs in the cloud rather than on this device's GPU (the default). */
 	useRemote = $state(false);
-	/** What the server last said about its queue and models; remoteUp false: it didn't answer. */
+	/**
+	 * A cloud backend is connected to the site, as /api/status says (null: not known yet). While
+	 * it isn't, songs are made on this device and the Cloud choice waits, greyed out.
+	 */
+	remoteOnline = $state<boolean | null>(null);
+	/** What the cloud last said about its queue and models; remoteUp false: it didn't answer. */
 	remoteInfo = $state.raw<RemoteInfo | null>(null);
 	remoteUp = $state<boolean | null>(null);
 	wavUrls = new Map<string, string>();
@@ -187,8 +192,8 @@ class App {
 	private saving = new Map<string, Promise<void>>();
 
 	busy = $derived(this.run !== null && !this.run.finished);
-	/** Runs go to the remote server. */
-	runsRemote = $derived(this.remoteOffered && this.useRemote);
+	/** Runs go to the cloud: it is the choice and is not offline (not known yet counts as there). */
+	runsRemote = $derived(this.remoteOffered && this.useRemote && this.remoteOnline !== false);
 
 	/** The next run downloads model files first (null: not known); see checkDownloads(). */
 	downloadsFirst = $state<boolean | null>(null);
@@ -270,27 +275,25 @@ class App {
 		// defaults are back). An override of the URL alone (?mock) writes nothing.
 		if (this.storedSettings() !== raw) this.persist();
 		this.modelBase = getModelBaseOverride();
-		const remote = remoteServer(location.search, import.meta.env.VITE_REMOTE_SERVER);
-		if (remote) {
-			this.remote = new RemoteClient(remote);
-			this.remoteOffered = true;
-			let remoteChoice: string | null = null;
-			try {
-				remoteChoice = localStorage.getItem(REMOTE_KEY);
-			} catch {
-				/* storage blocked */
-			}
-			// the remote server is the default: this device only when the visitor picked it
-			this.useRemote = remoteChoice !== '0';
-			void this.refreshRemote();
-			// a closed page stops its song on the server at once, not when the server notices
-			window.addEventListener('pagehide', (e) => {
-				// a page kept for the back button comes back to its run: leave the run alone
-				if (e.persisted) return;
-				const id = this.remoteRun?.id;
-				if (id) this.remote?.cancel(id);
-			});
+		// the cloud's API is the site's own (/api), relayed to its backend while one is connected
+		this.remote = new RemoteClient('');
+		this.remoteOffered = true;
+		let remoteChoice: string | null = null;
+		try {
+			remoteChoice = localStorage.getItem(REMOTE_KEY);
+		} catch {
+			/* storage blocked */
 		}
+		// the cloud is the default: this device only when the visitor picked it
+		this.useRemote = remoteChoice !== '0';
+		this.watchCloud();
+		// a closed page stops its song in the cloud at once, not when the cloud notices
+		window.addEventListener('pagehide', (e) => {
+			// a page kept for the back button comes back to its run: leave the run alone
+			if (e.persisted) return;
+			const id = this.remoteRun?.id;
+			if (id) this.remote?.cancel(id);
+		});
 		void loadVocabulary()
 			.then((v) => (this.vocab = v))
 			.catch((e) => console.warn('Style vocabulary unavailable:', e));
@@ -380,7 +383,31 @@ class App {
 		}
 	}
 
-	/** Make songs on the remote server (true) or on this device (false), and remember it. */
+	/**
+	 * Follow whether a cloud backend is connected (/api/status, server-sent events: EventSource
+	 * reconnects by itself). The cloud's queue is asked for whenever it comes online.
+	 */
+	private watchCloud() {
+		if (typeof EventSource === 'undefined') return;
+		const status = new EventSource('/api/status');
+		status.onmessage = (e: MessageEvent<string>) => {
+			let online: boolean;
+			try {
+				online = (JSON.parse(e.data) as { online?: unknown }).online === true;
+			} catch {
+				return;
+			}
+			const was = this.remoteOnline;
+			this.remoteOnline = online;
+			if (online && was !== true) void this.refreshRemote();
+		};
+		// the site itself is out of reach (offline, restarting): so is the cloud, until it answers
+		status.onerror = () => {
+			this.remoteOnline = false;
+		};
+	}
+
+	/** Make songs in the cloud (true) or on this device (false), and remember it. */
 	setUseRemote(on: boolean) {
 		this.useRemote = on;
 		try {
@@ -391,9 +418,9 @@ class App {
 		if (on) void this.refreshRemote();
 	}
 
-	/** Ask the remote server for its queue and models. */
+	/** Ask the cloud for its queue and models. */
 	async refreshRemote() {
-		if (!this.remote) return;
+		if (!this.remote || this.remoteOnline === false) return;
 		try {
 			this.remoteInfo = await this.remote.info();
 			this.remoteUp = true;
@@ -721,8 +748,8 @@ class App {
 	}
 
 	/**
-	 * A job on the remote server, with the progress of a local run (plus its place in the queue)
-	 * on `run`. The server runs its own engine with the same model and decoder (remoteSelection):
+	 * A job in the cloud, with the progress of a local run (plus its place in the queue) on `run`.
+	 * The cloud runs its own engine with the same model and decoder (remoteSelection):
 	 * a take records what ran. A plan comes back as `plan`, a song as `song` and `wav`.
 	 */
 	private async runRemote(
@@ -774,7 +801,9 @@ class App {
 			if (e.code === 'ip-busy') throw new UiError('error.remoteBusy');
 			if (e.code === 'queue-full') throw new UiError('error.remoteFull');
 			if (e.code === 'lost') throw new UiError('error.remoteLost');
-			throw e; // the server's own words (a request it refused)
+			if (e.code === 'offline') throw new UiError('error.remoteOffline');
+			if (e.code === 'updating') throw new UiError('error.remoteUpdating');
+			throw e; // the cloud's own words (a request it refused)
 		} finally {
 			if (this.remoteRun === state) this.remoteRun = null;
 		}
@@ -794,7 +823,7 @@ class App {
 		return this.takeOf(r, wav, selection, req, totalMs, parent);
 	}
 
-	/** A take of a finished song (the remote server sends its WAV finished the same way). */
+	/** A take of a finished song (the cloud sends its WAV finished the same way). */
 	private takeOf(
 		r: Omit<GenerateResult, 'audio' | 'latents'>,
 		wav: Blob,

@@ -25,7 +25,7 @@ export interface Take {
 	wav: Blob;
 	/** "New take" of an earlier one: same music, another sound seed. */
 	parent?: string;
-	/** Made on the remote server, not on this device: its timings are the server's. */
+	/** Made in the cloud, not on this device: its timings are the cloud's. */
 	remote?: boolean;
 }
 

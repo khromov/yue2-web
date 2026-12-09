@@ -1,13 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { defineConfig } from 'vitest/config';
-import adapter from '@sveltejs/adapter-static';
+import adapter from '@sveltejs/adapter-bun';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { resolveCommit } from './src/lib/commit.ts';
 
-// GitHub Pages serves the site from /<repo>; the deploy workflow sets BASE_PATH.
-const base = (process.env.BASE_PATH ?? '') as '' | `/${string}`;
-
-// The commit this build is made from, for the footer: '' without git (src/lib/commit.ts)
+// The commit this build is made from, for the footer and the cloud backend's version check: ''
+// without git (src/lib/commit.ts). The Dockerfile has no .git: the workflow passes GITHUB_SHA in.
 const commit = resolveCommit(
 	() =>
 		execFileSync('git', ['rev-parse', 'HEAD'], {
@@ -26,10 +24,14 @@ export default defineConfig({
 				runes: ({ filename }) =>
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
-			// GitHub Pages serves 404.html for any URL without a file: SvelteKit renders a fallback
-			// without SSR (an empty shell), and the client router shows that URL's page or the 404
-			adapter: adapter({ fallback: '404.html' }),
-			paths: { base }
+			// A Bun server (`bun ./build`): the pages are prerendered and served as files; the cloud's
+			// relay (src/routes/api, src/routes/tunnel) is all that runs on the server
+			adapter: adapter({
+				// The cloud backend uploads a finished song's WAV through the tunnel: 48 kHz stereo
+				// 24-bit, 138 MB for the longest song it makes (MAX_DURATION_S, 480 s). A visitor's own
+				// requests are held to 1 MB by the relay (src/lib/server/relay.ts).
+				serverOptions: { maxRequestBodySize: 256 * 1024 * 1024 }
+			})
 		})
 	],
 	worker: { format: 'es' },
