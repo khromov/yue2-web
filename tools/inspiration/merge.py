@@ -27,7 +27,7 @@ FIELDS = ['title', 'language', 'genre', 'subgenre', 'style', 'lyrics', 'duration
 
 def slug(text):
     text = unicodedata.normalize('NFC', text.lower())
-    return re.sub(r'[^\w]+', '-', text).strip('-_')[:48] or 'song'
+    return re.sub(r'[^\w]+', '-', text)[:48].strip('-_') or 'song'
 
 
 def main():
@@ -38,19 +38,25 @@ def main():
     args = ap.parse_args()
 
     first = json.load(open(args.first, encoding='utf-8')) if args.first else []
+    for s in first:
+        missing_fields = [k for k in FIELDS if k not in s]
+        if missing_fields or not s['style'].startswith(s['language']):
+            sys.exit(f'--first song {s.get("title")!r}: needs {FIELDS}, and a style line that '
+                     'starts with its language')
     songs, origin, missing = [], [], []
     for batch in sorted(os.listdir(args.batches)):
         path = os.path.join(args.batches, batch, 'songs.json')
         if not os.path.isfile(path):
             missing.append(batch)
             continue
-        language = LANG_OF_PREFIX[batch.split('-')[0]]
-        genre = 'any' if batch.startswith(('uk-', 'sv-')) or batch == 'en-hemmingway' else None
-        if genre is None:
-            genre = json.load(open(path, encoding='utf-8'))[0]['genre']
+        prefix = batch.split('-')[0]
+        if prefix not in LANG_OF_PREFIX:
+            sys.exit(f'{batch}: a batch name starts with {sorted(LANG_OF_PREFIX)} and a hyphen')
+        language = LANG_OF_PREFIX[prefix]
+        # Each batch was checked against its own genre as it was written; here any listed genre
         check = subprocess.run(
             [sys.executable, '-I', os.path.join(HERE, 'validate.py'), path, '--language', language,
-             '--genre', genre], capture_output=True, text=True)
+             '--genre', 'any'], capture_output=True, text=True)
         if check.returncode:
             sys.exit(f'{batch} fails validation:\n{check.stdout}{check.stderr}')
         batch_songs = json.load(open(path, encoding='utf-8'))
@@ -68,20 +74,22 @@ def main():
         ids.add(sid)
         merged.append({'id': sid, **{k: s[k] for k in FIELDS}})
 
+    for field in ('title', 'style'):
+        counts = Counter(s[field].strip().lower() for s in merged)
+        dup = [v for v, c in counts.items() if c > 1]
+        if dup:
+            sys.exit(f'{field} used by more than one song (rename one; nothing written): {dup}')
+
     with open(args.out, 'w', encoding='utf-8') as f:
         json.dump(merged, f, ensure_ascii=False, indent='\t')
         f.write('\n')
 
-    titles = Counter(s['title'].lower() for s in merged)
     print(f'{len(merged)} songs ({len(first)} first) -> {args.out}')
     print('languages:', dict(Counter(s['language'] for s in merged)))
     print('genres:', dict(Counter(s['genre'] for s in merged)))
     print('batches:', dict(Counter(origin)))
     if missing:
         print('no songs.json yet:', missing)
-    dup = [t for t, c in titles.items() if c > 1]
-    if dup:
-        print('titles used more than once:', dup)
 
 
 if __name__ == '__main__':

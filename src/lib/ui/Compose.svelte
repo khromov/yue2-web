@@ -215,6 +215,10 @@
 		display: grid;
 		gap: 24px;
 	}
+	/* the inspiration search's popout spans the header row */
+	.mod-head {
+		position: relative;
+	}
 	.field-head {
 		display: flex;
 		justify-content: space-between;

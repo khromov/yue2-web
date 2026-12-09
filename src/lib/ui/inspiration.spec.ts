@@ -74,7 +74,10 @@ describe('languageName', () => {
 describe('queryWords and fold', () => {
 	it('folds case and accents, splits on spaces, hyphens and punctuation', () => {
 		expect(fold('Blå Skymning')).toBe('bla skymning');
-		expect(queryWords('  Lo-fi, JAZZ × samba ')).toEqual(['lo', 'fi', 'jazz', 'samba']);
+		expect(queryWords('  Lo-fi, JAZZ × samba ')).toEqual(['lo fi', 'jazz', 'samba']);
+		expect(queryWords('Hip–Hop -pop')).toEqual(['hip hop', 'pop']);
+		expect(queryWords('бʼється storm’s')).toEqual(["б'ється", "storm's"]);
+		expect(queryWords('???')).toEqual([]);
 		expect(queryWords('R&B')).toEqual(['r&b']);
 		expect(queryWords('Їжак')).toEqual(['іжак']);
 		expect(queryWords(' , ')).toEqual([]);
@@ -126,6 +129,37 @@ describe('searchSongs', () => {
 		expect(searchSongs(other, 'ukr', null, 10).songs.map((s) => s.title)).toEqual(['Вечір']);
 	});
 
+	it('takes a hyphenated word as a phrase, apostrophes as one, and CJK words anywhere', () => {
+		const other = indexSongs([
+			song({ title: 'Late Night Notes', subgenre: 'Lo-fi hip hop' }),
+			song({ title: 'Whistle Blows at Five', subgenre: 'Western swing' }),
+			song({
+				title: 'Удома',
+				language: 'Ukrainian',
+				genre: 'Folk',
+				subgenre: 'Folk',
+				style: 'Ukrainian, folk, male vocal, violin, calm, C major, 90 BPM',
+				lyrics: "[Verse]\nсерце б'ється\n"
+			}),
+			song({
+				title: '未来をつかめ',
+				language: 'Japanese',
+				genre: 'Jazz',
+				subgenre: 'J-pop',
+				style: 'Japanese, j-pop, female vocal, piano, happy, C major, 170 BPM',
+				lyrics: '[Verse]\n朝の光が窓をたたく\n'
+			})
+		]);
+		const find = (q: string) => searchSongs(other, q, null, 10).songs.map((s) => s.title);
+		expect(find('lo-fi')).toEqual(['Late Night Notes']);
+		expect(find('lofi hip-hop')).toEqual([]);
+		expect(find('j-pop')).toEqual(['未来をつかめ']);
+		expect(find('光')).toEqual(['未来をつかめ']);
+		expect(find('бʼється')).toEqual(['Удома']);
+		expect(searchSongs(other, '???', null, 10).total).toBe(0);
+		expect(searchSongs(other, '  ', null, 10).total).toBe(4);
+	});
+
 	it('needs every word somewhere in the song', () => {
 		expect(titles('rain samba')).toEqual(['Samba of the Rain']);
 		expect(titles('rain metal')).toEqual([]);
@@ -163,6 +197,12 @@ describe('searchSongs', () => {
 		const r = searchSongs(real, 'metal', null, 5);
 		expect(r.total).toBeGreaterThan(5);
 		for (const s of r.songs) expect(`${s.genre} ${s.subgenre} ${s.title}`).toMatch(/metal/i);
+		// hyphenated genres find their own songs first, not words that start with "lo" or "j"
+		const lofi = searchSongs(real, 'lo-fi', null, 5).songs;
+		for (const s of lofi) expect(`${s.subgenre} ${s.style}`).toMatch(/lo-fi/i);
+		expect(searchSongs(real, 'j-pop', null, 1).songs[0].title).toBe('未来をつかめ');
+		// several words found together in the style line beat titles that start with one of them
+		for (const s of searchSongs(real, 'C minor', null, 5).songs) expect(s.style).toMatch(/C minor/);
 		const uk = searchSongs(real, '', 'Ukrainian', 1000);
 		expect(uk.total).toBeGreaterThanOrEqual(20);
 		expect(uk.songs.every((s) => s.language === 'Ukrainian')).toBe(true);
@@ -178,6 +218,12 @@ describe('highlight', () => {
 			{ text: 'bär', hit: false }
 		]);
 		expect(highlight('Rain', [])).toEqual([{ text: 'Rain', hit: false }]);
+		// a decomposed accent stays with its letter
+		expect(highlight('Bla\u030a', ['bla'])).toEqual([{ text: 'Blå', hit: true }]);
+		expect(highlight('Lo-Fi Love', ['lo fi'])).toEqual([
+			{ text: 'Lo-Fi', hit: true },
+			{ text: ' Love', hit: false }
+		]);
 		expect(highlight('Rain on the Roof', ['r', 'oo'])).toEqual([
 			{ text: 'R', hit: true },
 			{ text: 'ain on the ', hit: false },

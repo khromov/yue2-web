@@ -25,7 +25,16 @@ WORDLESS_OK = {'[Intro]', '[Interlude]', '[Instrumental]', '[Outro]'}
 FIELDS = ['title', 'language', 'genre', 'subgenre', 'style', 'lyrics', 'duration']
 KEY_RE = re.compile(r'^[A-G](#|b)? (major|minor)$')
 BPM_RE = re.compile(r'^(\d{2,3}) BPM$')
-VOICE_RE = re.compile(r'vocal|voice|singer|choir|rapper|rap\b|duet|vocals|soprano|tenor|baritone|alto|falsetto|crooner|chant', re.I)
+# A voice tag names a voice; tenor, baritone and alto only when no instrument follows them
+VOICE_RE = re.compile(r'\b(vocals?|vocalists?|voices?|singers?|singing|choir|choral|rappers?|rap|mcs?|duet|crooner|'
+                      r'soprano|mezzo|contralto|falsetto|chant(ing)?|a cappella|harmon(y|ies))\b', re.I)
+RANGE_RE = re.compile(r'\b(tenor|baritone|alto)\b', re.I)
+INSTRUMENT_RE = re.compile(r'sax|guitar|horn|clarinet|flute|recorder|trombone|ukulele|violin|viola|'
+                           r'banjo|drum|synth|piano', re.I)
+
+
+def is_voice(tag):
+    return bool(VOICE_RE.search(tag) or (RANGE_RE.search(tag) and not INSTRUMENT_RE.search(tag)))
 REPEAT_RE = re.compile(r'(\bx\s?\d+\b|\b\d+\s?x\b|×\s?\d|\brepeat (the )?(chorus|verse|hook|x)|\((repeat|chorus|verse|instrumental|fade|guitar|solo|spoken|x\d)[^)]*\)|^(verse|chorus|bridge|intro|outro|hook|pre-chorus)\s*\d*\s*:)', re.I)
 UK_ONLY = set('іїєґІЇЄҐ')
 RU_ONLY = set('ыэъёЫЭЪЁ')
@@ -89,7 +98,7 @@ def check_song(i, s, args):
         keys = [t for t in tags if KEY_RE.match(t)]
         if len(keys) != 1:
             errs.append(f'{where}: style needs exactly one key tag like "D minor" or "Bb major" (found {keys})')
-        if not any(VOICE_RE.search(t) for t in tags[1:]):
+        if not any(is_voice(t) for t in tags[1:]):
             errs.append(f'{where}: style needs a voice tag (e.g. "warm male vocal", "female vocal", "choir")')
         if 'instrumental' in [t.lower() for t in tags]:
             errs.append(f'{where}: these are sung songs; do not tag them Instrumental')
@@ -109,8 +118,9 @@ def check_song(i, s, args):
     if not isinstance(lyrics, str) or not lyrics.strip():
         errs.append(f'{where}: lyrics must be a non-empty string')
         return errs
-    lines = lyrics.strip('\n').split('\n')
-    if not lines[0].strip().startswith('['):
+    lyrics = unicodedata.normalize('NFC', lyrics)
+    lines = lyrics.strip().split('\n')
+    if not lines[0].startswith('['):
         errs.append(f'{where}: lyrics must start with a section tag line')
     sections = []  # [tag, sung line count]
     sung = []
@@ -119,6 +129,8 @@ def check_song(i, s, args):
         if not line:
             continue
         if line.startswith('[') or line.endswith(']'):
+            if line != raw:
+                errs.append(f'{where}: lyrics line {n}: a section tag stands alone on its line, without spaces around it')
             if line not in SECTIONS:
                 errs.append(f'{where}: lyrics line {n}: {line!r} is not an allowed section tag {SECTIONS}')
             sections.append([line, 0])
@@ -148,7 +160,8 @@ def check_song(i, s, args):
     if isinstance(d, int) and len(sung) > 110:
         errs.append(f'{where}: {len(sung)} sung lines is too many for {d} seconds')
 
-    text = ''.join(sung)
+    # the title is in the lyrics' language too
+    text = unicodedata.normalize('NFC', str(title)) + ''.join(sung)
     letters = [ch for ch in text if ch.isalpha()]
     if args.language == 'Ukrainian':
         cyr = sum(1 for ch in letters if 'CYRILLIC' in unicodedata.name(ch, ''))
@@ -189,7 +202,7 @@ def parse_text(raw):
                 raise ValueError(f'line {n}: text before the first "=== Title" line')
             continue
         if in_lyrics:
-            cur['lyrics'] += line + '\n'
+            cur['lyrics'] += line.strip() + '\n'
             continue
         if not line.strip():
             continue

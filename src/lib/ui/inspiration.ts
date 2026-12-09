@@ -61,9 +61,18 @@ export function languageName(language: string, loc: Locale): string {
 	return name ? name.charAt(0).toLocaleUpperCase(loc) + name.slice(1) : language;
 }
 
-/** Text as search compares it: lowercase, without accents (å → a, é → e, й → и). */
+/**
+ * Text as search compares it: lowercase, without accents (å → a, é → e, й → и), one apostrophe
+ * (’ and the Ukrainian ʼ are '), and hyphens and dashes as spaces ("lo-fi" is "lo fi"). Each
+ * character folds on its own, which highlight() relies on.
+ */
 export function fold(text: string): string {
-	return text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+	return text
+		.normalize('NFKD')
+		.replace(/\p{M}/gu, '')
+		.toLowerCase()
+		.replace(/[’‘ʼ`′]/g, "'")
+		.replace(/[-‐‑‒–—]/g, ' ');
 }
 
 interface Indexed {
@@ -113,20 +122,30 @@ export function indexSongs(songs: Song[]): SongIndex {
 	return { songs, entries, browse };
 }
 
-/** The words of a query, folded; spaces, hyphens and punctuation between them are dropped. */
+/**
+ * The words of a query, folded; spaces and punctuation between them are dropped. A hyphenated
+ * word stays one, as a phrase: "lo-fi" is "lo fi", not "lo" and "fi" anywhere.
+ */
 export function queryWords(query: string): string[] {
-	return fold(query)
-		.split(/[^\p{L}\p{N}#&']+/u)
-		.map((w) => w.replace(/^'+|'+$/g, ''))
+	return query
+		.split(/[^\p{L}\p{M}\p{N}#&'’‘ʼ`′\-‐‑‒–—]+/u)
+		.map((w) =>
+			fold(w)
+				.replace(/^[\s']+|[\s']+$/g, '')
+				.replace(/\s+/g, ' ')
+		)
 		.filter(Boolean);
 }
 
 const WORD_CHAR = /[\p{L}\p{N}]/u;
+/** Scripts written without spaces between words: there a match anywhere starts a word. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 
 /** 2 if `word` starts a word of `text`, 1 if it is inside one, 0 if it is absent. */
 function hit(text: string, word: string): number {
 	let i = text.indexOf(word);
 	if (i < 0) return 0;
+	if (UNSPACED.test(word)) return 2;
 	for (; i >= 0; i = text.indexOf(word, i + 1)) {
 		if (i === 0 || !WORD_CHAR.test(text[i - 1])) return 2;
 	}
@@ -158,6 +177,8 @@ function score(e: Indexed, words: string[], phrase: string): number {
 		total += best;
 	}
 	if (phrase && e.title.startsWith(phrase)) total += 10;
+	// Several words found together in the genre or the style line: "C minor", "jazz fusion"
+	if (phrase.includes(' ') && (e.tags.includes(phrase) || e.style.includes(phrase))) total += 10;
 	return total;
 }
 
@@ -179,6 +200,8 @@ export function searchSongs(
 ): SearchResult {
 	const inLanguage = (s: Song) => !language || s.language === language;
 	const words = queryWords(query);
+	// Only punctuation: nothing to look for, so nothing found
+	if (!words.length && query.trim()) return { total: 0, songs: [] };
 	if (!words.length) {
 		const order = index.browse.filter((i) => inLanguage(index.songs[i]));
 		return { total: order.length, songs: order.slice(0, limit).map((i) => index.songs[i]) };
@@ -197,7 +220,8 @@ export function searchSongs(
 /** `text` cut into runs, `hit` where a query word matches (compared folded, shown as written). */
 export function highlight(text: string, words: string[]): { text: string; hit: boolean }[] {
 	// Fold character by character so every folded position maps back to the original text
-	const chars = [...text];
+	// Composed, so an accent stays with its letter
+	const chars = [...text.normalize('NFC')];
 	let folded = '';
 	const from: number[] = [];
 	chars.forEach((c, i) => {

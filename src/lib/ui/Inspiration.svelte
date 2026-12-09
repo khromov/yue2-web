@@ -24,6 +24,8 @@
 	let list: HTMLUListElement | undefined = $state();
 	let index = $state.raw<SongIndex | null>(null);
 	let failed = $state(false);
+	/** A load is under way: no second one. */
+	let loading = false;
 	let query = $state('');
 	/** The language filter: a song language, or '' for all of them. */
 	let language = $state('');
@@ -46,27 +48,56 @@
 	});
 
 	function load() {
-		if (index) return;
+		if (index || loading) return;
+		loading = true;
 		failed = false;
-		loadSongs().then(
-			(x) => (index = x),
-			() => (failed = true)
-		);
+		loadSongs()
+			.then(
+				(x) => (index = x),
+				() => (failed = true)
+			)
+			.finally(() => (loading = false));
 	}
 
-	function show() {
+	/**
+	 * Opens the list. Every caller is an event of the focused input, which may have taken the focus
+	 * before the app started (no focus event then). After a failed load, typing does not load again:
+	 * a click, a focus or a key that asks for the list does.
+	 */
+	function show(retry = true) {
+		focused = true;
 		open = true;
-		load();
+		if (retry || !failed) load();
+	}
+
+	/** A new search or language starts the list at the top, at the best match. */
+	function toTop() {
+		active = -1;
+		if (list) list.scrollTop = 0;
+	}
+
+	function close() {
+		open = false;
+		active = -1;
 	}
 
 	function pick(song: Song) {
 		onpick(song);
 		query = '';
-		open = false;
-		active = -1;
+		close();
+	}
+
+	/** Highlights a song from the keyboard and scrolls it into view (the pointer never scrolls). */
+	function move(to: number) {
+		active = to;
+		void tick().then(() =>
+			list?.querySelector(`#${listId}-${to}`)?.scrollIntoView({ block: 'nearest' })
+		);
 	}
 
 	function onkeydown(e: KeyboardEvent) {
+		// Keys that compose text in an input method (Japanese, Chinese…) are the input method's
+		if (e.isComposing || e.keyCode === 229) return;
 		const n = songs.length;
 		if (!showing) {
 			if (e.key === 'ArrowDown') {
@@ -76,27 +107,22 @@
 			return;
 		}
 		if (e.key === 'ArrowDown' && n) {
-			active = (active + 1) % n;
+			move((active + 1) % n);
 			e.preventDefault();
 		} else if (e.key === 'ArrowUp' && n) {
-			active = active <= 0 ? n - 1 : active - 1;
+			move(active <= 0 ? n - 1 : active - 1);
 			e.preventDefault();
 		} else if (e.key === 'Enter') {
+			if (failed) load();
 			// A typed search takes its best match; an empty one only a song you highlighted
 			const i = active >= 0 ? active : words.length ? 0 : -1;
 			if (i >= 0 && i < n) pick(songs[i]);
 			e.preventDefault();
 		} else if (e.key === 'Escape') {
-			open = false;
+			close();
 			e.preventDefault();
 		}
 	}
-
-	// Keep the highlighted song in view while the arrow keys move it
-	$effect(() => {
-		if (active < 0 || !list) return;
-		list.querySelector(`#${listId}-${active}`)?.scrollIntoView({ block: 'nearest' });
-	});
 </script>
 
 <div class="inspiration">
@@ -124,15 +150,15 @@
 			autocomplete="off"
 			spellcheck="false"
 			oninput={() => {
-				show();
+				show(false);
+				toTop();
+			}}
+			onfocus={() => show()}
+			onclick={() => show()}
+			onblur={() => {
+				focused = false;
 				active = -1;
 			}}
-			onfocus={() => {
-				focused = true;
-				show();
-			}}
-			onclick={show}
-			onblur={() => (focused = false)}
 			{onkeydown}
 		/>
 		<select
@@ -141,11 +167,7 @@
 			aria-label={t('compose.inspirationLanguage')}
 			bind:value={language}
 			onfocus={load}
-			onchange={() => {
-				active = -1;
-				// Back to the list, now in that language
-				void tick().then(() => input?.focus());
-			}}
+			onchange={toTop}
 		>
 			<option value="">{t('compose.inspirationAllLanguages')}</option>
 			{#each SONG_LANGUAGES as l (l)}
@@ -154,8 +176,15 @@
 		</select>
 	</div>
 	{#if showing}
-		<!-- A click anywhere in the panel keeps the focus in the search -->
-		<div class="panel-drop" role="presentation" onmousedown={(e) => e.preventDefault()}>
+		<!-- A press in the panel keeps the focus in the search, except on the list's scrollbar -->
+		<div
+			class="panel-drop"
+			role="presentation"
+			onmousedown={(e) => {
+				if (e.target !== list) e.preventDefault();
+			}}
+		>
+			<p class="heading" class:warn={failed} role="status">{heading}</p>
 			<ul
 				class="list"
 				id={listId}
@@ -163,18 +192,20 @@
 				role="listbox"
 				aria-label={t('compose.inspirationResults')}
 			>
-				<li class="heading" class:warn={failed} role="presentation">{heading}</li>
 				{#each songs as song, i (song.id)}
 					<li
 						id={`${listId}-${i}`}
 						role="option"
+						tabindex="-1"
 						aria-selected={i === active}
 						class:active={i === active}
-						onmousedown={(e) => {
-							e.preventDefault();
-							if (e.button === 0) pick(song);
+						onclick={() => pick(song)}
+						onkeydown={(e) => {
+							if (e.key === 'Enter') pick(song);
 						}}
-						onmouseenter={() => (active = i)}
+						onmousemove={() => {
+							if (active !== i) active = i;
+						}}
 					>
 						<span class="title" lang={languageCode(song.language)}>
 							{#each highlight(song.title, words) as run, k (k)}
@@ -185,20 +216,20 @@
 						<span class="len mono">{formatDuration(song.duration)}</span>
 					</li>
 				{/each}
-				{#if result && result.total > songs.length}
-					<li class="heading more" role="presentation">
-						{t('compose.inspirationMore', { count: result.total - songs.length })}
-					</li>
-				{/if}
 			</ul>
-			<p class="note">{t('compose.inspirationAi')}</p>
+			<div class="foot">
+				{#if result && result.total > songs.length}
+					<p>{t('compose.inspirationMore', { count: result.total - songs.length })}</p>
+				{/if}
+				<p>{t('compose.inspirationAi')}</p>
+			</div>
 		</div>
 	{/if}
 </div>
 
 <style>
+	/* the popout is placed against the header row it sits in (Compose.svelte's .mod-head) */
 	.inspiration {
-		position: relative;
 		flex: 0 1 24rem;
 		min-width: 13rem;
 	}
@@ -262,16 +293,16 @@
 	.field-pill select:focus-visible {
 		color: var(--signal);
 	}
-	/* the popout: the songs scroll, the note stays at the bottom */
+	/* the popout, the header row's width: the songs scroll, the heading and the notes stay */
 	.panel-drop {
 		position: absolute;
 		z-index: 30;
+		left: 0;
 		right: 0;
 		top: calc(100% + 6px);
-		width: min(34rem, calc(100vw - 40px));
 		display: flex;
 		flex-direction: column;
-		max-height: min(460px, 64vh);
+		max-height: min(480px, 66vh);
 		background: rgba(26, 26, 31, 0.97);
 		backdrop-filter: blur(16px);
 		border: 1px solid var(--line-2);
@@ -282,21 +313,39 @@
 		overflow: hidden;
 		animation: drop 0.18s var(--ease-out);
 	}
+	.heading {
+		flex: none;
+		margin: 0;
+		padding: 10px 16px 4px;
+		font-size: 0.76rem;
+		color: var(--faint);
+	}
+	.heading.warn {
+		color: var(--warn);
+	}
 	.list {
 		flex: 1 1 auto;
 		min-height: 0;
 		margin: 0;
-		padding: 6px;
+		padding: 2px 6px 6px;
 		list-style: none;
 		overflow: auto;
 	}
-	.note {
+	.list:empty {
+		display: none;
+	}
+	.foot {
 		flex: none;
-		margin: 0;
-		padding: 8px 16px 9px;
+		padding: 7px 16px 9px;
 		border-top: 1px solid var(--line);
 		font-size: 0.72rem;
 		color: var(--faint);
+	}
+	.foot p {
+		margin: 0;
+	}
+	.foot p + p {
+		margin-top: 2px;
 	}
 	@keyframes drop {
 		from {
@@ -313,19 +362,6 @@
 		padding: 7px 10px;
 		border-radius: 8px;
 		cursor: pointer;
-	}
-	.list li.heading {
-		display: block;
-		cursor: default;
-		font-size: 0.76rem;
-		color: var(--faint);
-		padding: 6px 10px 4px;
-	}
-	.list li.heading.warn {
-		color: var(--warn);
-	}
-	.list li.more {
-		padding-top: 8px;
 	}
 	.list li.active {
 		background: var(--signal-soft);
@@ -364,10 +400,6 @@
 	@media (max-width: 520px) {
 		.inspiration {
 			flex: 1 1 100%;
-		}
-		.panel-drop {
-			left: 0;
-			width: auto;
 		}
 	}
 </style>
