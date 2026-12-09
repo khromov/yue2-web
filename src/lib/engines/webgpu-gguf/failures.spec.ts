@@ -95,6 +95,7 @@ function runtime() {
 	gpu.device = device as unknown as GPUDevice;
 	gpu.info = {
 		adapter: 'stand-in',
+		vendor: '',
 		features: [],
 		limits: {
 			maxBufferSize: 2 ** 30,

@@ -9,7 +9,13 @@ import { Session, generate, planScore, type PipelineEvent, type Selection } from
 import type { GenerateRequest } from './request';
 
 export type WorkerRequest =
-	| { id: number; type: 'configure'; modelBase: string | null }
+	| {
+			id: number;
+			type: 'configure';
+			modelBase: string | null;
+			paced?: boolean | null;
+			mobile?: boolean;
+	  }
 	| { id: number; type: 'probe'; engine: BackendId }
 	| { id: number; type: 'plan'; selection: Selection; request: GenerateRequest }
 	| {
@@ -47,6 +53,7 @@ async function handle(msg: WorkerRequest, signal: AbortSignal) {
 	const emit = (event: PipelineEvent) => post({ id: msg.id, type: 'event', event });
 	switch (msg.type) {
 		case 'configure': {
+			session.setPacing(msg.paced ?? null, msg.mobile ?? false);
 			if (msg.modelBase !== getModelBaseOverride()) {
 				// Weights, tokenizer and residency came from the old source: start over
 				setModelBaseOverride(msg.modelBase);

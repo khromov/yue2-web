@@ -299,6 +299,8 @@ export class KvCache {
 									n * HEAD_ROW
 								);
 						}
+						// paced (Gpu.paced): a layer's K or V at a time
+						await this.gpu.pace();
 					}
 				await this.gpu.sync();
 			}
@@ -335,11 +337,14 @@ export class KvCache {
 		// copyBufferToBuffer may not use one buffer as both source and destination: bounce
 		const tmp = await this.gpu.scoped('Copying a KV set', () => this.gpu.buffer(size, 'kv.copy'));
 		try {
-			for (const bufs of [this.k, this.v])
-				for (const b of bufs) {
+			for (let l = 0; l < this.k.length; l++) {
+				for (const b of [this.k[l], this.v[l]]) {
 					this.gpu.copy(b, src * size, tmp, 0, size);
 					this.gpu.copy(tmp, 0, b, dst * size, size);
 				}
+				// paced (Gpu.paced): a layer's copies at a time
+				await this.gpu.pace();
+			}
 			await this.gpu.sync();
 		} catch (e) {
 			this.gpu.discard();
@@ -425,6 +430,48 @@ const MAX_GRAPHS = 8;
 const GEMV_MAX = 8;
 /** Sound-tower rows beyond which every layer is its own command buffer (GPU watchdogs). */
 const NAR_SUBMIT_EVERY_LAYER = 1024;
+/**
+ * Paced mode (Gpu.paced): rows of row-wise work and of attention queued at a time. A multiple of
+ * 64, the widest attention tile, so chunked attention runs the same workgroups as unchunked.
+ */
+const PACED_ROWS = 512;
+/**
+ * Paced mode: slices a decode step is replayed in (each but the last waited for). A step is
+ * short (the weights read once): a few slices keep the waits, and the idle GPU, few.
+ */
+const PACED_DECODE_SLICES = 3;
+/** Paced mode: rows x keys of attention queued at a time (512 rows over 2048 keys). */
+const PACED_ATTENTION = 512 * 2048;
+
+/**
+ * Row chunks [start, end) of a paced pass: each starts at a multiple of `max` (a multiple of 64);
+ * a remainder of at most GEMV_MAX rows joins the chunk before it. No chunk drops to the
+ * matrix-vector kernel (M <= GEMV_MAX, other sums) unless N does, and a tile of attention covers
+ * the same rows as without chunks: results bit for bit those of one dispatch.
+ */
+export function pacedChunks(N: number, max = PACED_ROWS): [number, number][] {
+	const out: [number, number][] = [];
+	for (let a = 0; a < N; a += max) out.push([a, Math.min(N, a + max)]);
+	if (out.length > 1 && N - out[out.length - 1][0] <= GEMV_MAX) {
+		out.pop();
+		out[out.length - 1][1] = N;
+	}
+	return out;
+}
+
+/**
+ * Query rows of attention a paced pass queues at a time over `keys` keys: PACED_ATTENTION
+ * row-keys, a multiple of 64 (the widest tile) from 64 to PACED_ROWS.
+ */
+export function pacedAttentionRows(keys: number): number {
+	const rows = Math.floor(PACED_ATTENTION / Math.max(1, keys) / 64) * 64;
+	return Math.max(64, Math.min(PACED_ROWS, rows));
+}
+
+/** Run a pass step by step without pausing (see arLayer). */
+function runSteps(steps: Generator<void>) {
+	while (!steps.next().done) continue;
+}
 
 /**
  * Row chunks [start, end) of the sound tower's row-wise work (QKV, MLP): at most NAR_CHUNK rows,
@@ -434,15 +481,33 @@ const NAR_SUBMIT_EVERY_LAYER = 1024;
  * their own: those went through the matrix-vector kernel, whose sums run in another order, and
  * still do.
  */
-export function narChunks(N: number): [number, number][] {
+export function narChunks(N: number, paced = false): [number, number][] {
 	const tail = N > 1024 && N % 1024 <= GEMV_MAX ? N % 1024 : 0;
 	const body = N - tail;
-	const k = Math.ceil(body / NAR_CHUNK);
-	const out: [number, number][] = [];
-	for (let i = 0; i < k; i++)
-		out.push([Math.floor((i * body) / k), Math.floor(((i + 1) * body) / k)]);
+	// paced (Gpu.paced): smaller chunks of the same body, the same tail
+	let out: [number, number][] = [];
+	if (paced) out = pacedChunks(body);
+	else {
+		const k = Math.ceil(body / NAR_CHUNK);
+		for (let i = 0; i < k; i++)
+			out.push([Math.floor((i * body) / k), Math.floor(((i + 1) * body) / k)]);
+	}
 	if (tail) out.push([body, N]);
 	return out;
+}
+
+/** The scratch buffers of an AR pass (arTokens takes them all before its first dispatch). */
+interface ArBuffers {
+	h: GPUBuffer;
+	n: GPUBuffer;
+	qkv: GPUBuffer;
+	q: GPUBuffer;
+	att: GPUBuffer;
+	ids: GPUBuffer;
+	inf: GPUBuffer;
+	rope: GPUBuffer;
+	part: GPUBuffer | null;
+	logits: GPUBuffer | null;
 }
 
 /** Fast mode's kernel families (fastcheck.ts turns off one that fails its self-test). */
@@ -712,7 +777,9 @@ export class Backbone {
 		aBase: number,
 		aStride: number,
 		bStride: number,
-		causal0: number
+		causal0: number,
+		/** The first query row of a chunk of S (paced): Q and Y from that row, positions shifted. */
+		q0 = 0
 	) {
 		const v = this.gpu.info.f16 ? this.flashVariant : 'f32';
 		const params = p(
@@ -722,9 +789,9 @@ export class Backbone {
 			aBase,
 			aStride,
 			bStride,
-			causal0,
-			0,
-			0,
+			causal0 === 0xffffffff ? causal0 : causal0 + q0,
+			q0,
+			q0,
 			['f', 1 / Math.sqrt(128)],
 			0,
 			0
@@ -771,8 +838,19 @@ export class Backbone {
 		this.gpu.dispatch(SWIGLU, [x, y], p(M, FF), [gx, Math.ceil(n / gx)], 'swiglu');
 	}
 
-	/** One layer's attention + MLP sub-blocks around an attention callback. */
+	/** One layer's MLP over rows [rowOff, rowOff + M) of h (accumulated into h). */
 	private mlp(ly: Layer, h: GPUBuffer, n: GPUBuffer, rowOff: number, M: number) {
+		runSteps(this.mlpSteps(ly, h, n, rowOff, M));
+	}
+
+	/** mlp in two steps (paced passes wait between them): norm + gate / up, then down. */
+	private *mlpSteps(
+		ly: Layer,
+		h: GPUBuffer,
+		n: GPUBuffer,
+		rowOff: number,
+		M: number
+	): Generator<void> {
 		const gu = this.buf('gu', M * 2 * FF * 4);
 		const small = M <= GEMV_MAX;
 		// decode (GEMV) path: post-attention norm fused into gate/up, SwiGLU fused into down
@@ -782,11 +860,13 @@ export class Backbone {
 			this.rmsnorm(h, rowOff * H, M, ly.postNorm, n, 0);
 			this.mm(ly.gateUp, n, 0, H, M, gu, 0, 2 * FF);
 		}
-		if (small && this.fuse.swiglu)
+		if (small && this.fuse.swiglu) {
+			yield;
 			this.mm(ly.down, gu, 0, 2 * FF, M, h, rowOff * H, H, { acc: true, swiglu: true });
-		else {
+		} else {
 			const f = this.buf('ff', M * FF * 4);
 			this.swiglu(gu, f, M);
+			yield;
 			this.mm(ly.down, f, 0, FF, M, h, rowOff * H, H, { acc: true });
 		}
 	}
@@ -839,7 +919,8 @@ export class Backbone {
 			logits: rows ? this.buf('logits', M * rows * 4) : null
 		};
 		if (prefill || !this.replay || this.gpu.profile) {
-			this.arPass(S, b, prefill, nchunks, row0, rows, lastOnly);
+			if (this.gpu.paced) await this.arPassPaced(S, b, prefill, nchunks, row0, rows, lastOnly);
+			else this.arPass(S, b, prefill, nchunks, row0, rows, lastOnly);
 			if (!rows) {
 				this.gpu.submit();
 				return new Float32Array(0);
@@ -870,7 +951,9 @@ export class Backbone {
 			this.graphs.set(key, g);
 			this.graphStats.recorded++;
 		}
-		this.gpu.replay(g);
+		if (this.gpu.paced)
+			await this.gpu.replayPaced(g, Math.ceil(this.cfg!.layers / PACED_DECODE_SLICES));
+		else this.gpu.replay(g);
 		this.graphStats.replayed++;
 		if (!rows) {
 			this.gpu.submit();
@@ -895,62 +978,104 @@ export class Backbone {
 	/** The dispatches of one AR pass (embedding, layers, final norm and LM head unless rows = 0). */
 	private arPass(
 		S: number,
-		b: {
-			h: GPUBuffer;
-			n: GPUBuffer;
-			qkv: GPUBuffer;
-			q: GPUBuffer;
-			att: GPUBuffer;
-			ids: GPUBuffer;
-			inf: GPUBuffer;
-			rope: GPUBuffer;
-			part: GPUBuffer | null;
-			logits: GPUBuffer | null;
-		},
+		b: ArBuffers,
 		prefill: { set: number; p0: number } | null,
 		nchunks: number,
 		row0: number,
 		rows: number,
 		lastOnly: boolean
 	) {
+		this.arEmbed(S, b);
+		for (let l = 0; l < this.cfg!.layers; l++) {
+			runSteps(this.arLayer(l, S, b, prefill, nchunks, false));
+			this.gpu.cut();
+			// a long prefill in one command buffer can trip a GPU watchdog (Windows TDR)
+			if (S > GEMV_MAX && (l & 3) === 3) this.gpu.submit();
+		}
+		this.arHead(S, b, row0, rows, lastOnly);
+	}
+
+	/** A pass paced (Gpu.paced): its layers a step at a time, each waited for (see arLayer). */
+	private async arPassPaced(
+		S: number,
+		b: ArBuffers,
+		prefill: { set: number; p0: number } | null,
+		nchunks: number,
+		row0: number,
+		rows: number,
+		lastOnly: boolean
+	) {
+		this.arEmbed(S, b);
+		for (let l = 0; l < this.cfg!.layers; l++) {
+			const steps = this.arLayer(l, S, b, prefill, nchunks, true);
+			while (!steps.next().done) await this.gpu.pace();
+			await this.gpu.pace();
+		}
+		this.arHead(S, b, row0, rows, lastOnly);
+	}
+
+	private arEmbed(S: number, b: ArBuffers) {
 		const w = this.ar!;
-		const cfg = this.cfg!;
-		const kv = this.kv;
-		const { h, n, qkv, q, att, ids, inf, rope, part } = b;
 		for (const part of w.embed.parts)
 			this.gpu.dispatch(
 				embedKernel(w.embed.fmt),
-				[part.buf, ids, h],
+				[part.buf, b.ids, b.h],
 				p(H, w.embed.rw, part.row0, part.rows),
 				S,
 				'embed'
 			);
-		for (let l = 0; l < cfg.layers; l++) {
-			const ly = w.layers[l];
-			if (S <= GEMV_MAX && this.fuse.norm)
-				this.mm(ly.qkv, h, 0, H, S, qkv, 0, QKV, { norm: ly.inNorm });
-			else {
-				this.rmsnorm(h, 0, S, ly.inNorm, n, 0);
-				this.mm(ly.qkv, n, 0, H, S, qkv, 0, QKV);
+	}
+
+	/**
+	 * Layer l of an AR pass. `paced` (a prefill of more than GEMV_MAX rows): its row-wise work and
+	 * attention go a chunk of rows at a time (pacedChunks), a step after each for the caller to
+	 * wait at; else one dispatch each, the same as ever, and no step.
+	 */
+	private *arLayer(
+		l: number,
+		S: number,
+		b: ArBuffers,
+		prefill: { set: number; p0: number } | null,
+		nchunks: number,
+		paced: boolean
+	): Generator<void> {
+		const ly = this.ar!.layers[l];
+		const cfg = this.cfg!;
+		const kv = this.kv;
+		const { h, n, qkv, q, att, inf, rope, part } = b;
+		const chunked = paced && S > GEMV_MAX;
+		const rowChunks: [number, number][] = chunked ? pacedChunks(S) : [[0, S]];
+		// attention costs rows x keys: fewer rows a chunk over a longer context
+		const attnChunks: [number, number][] =
+			chunked && prefill ? pacedChunks(S, pacedAttentionRows(prefill.p0 + S)) : [[0, S]];
+		if (S <= GEMV_MAX && this.fuse.norm)
+			this.mm(ly.qkv, h, 0, H, S, qkv, 0, QKV, { norm: ly.inNorm });
+		else {
+			this.rmsnorm(h, 0, S, ly.inNorm, n, 0);
+			for (const [c0, c1] of rowChunks) {
+				this.mm(ly.qkv, n, c0 * H, H, c1 - c0, qkv, c0 * QKV, QKV);
+				if (chunked) yield;
 			}
+		}
+		this.gpu.dispatch(
+			QKNORM_ROPE,
+			[qkv, ly.qNorm, ly.kNorm, rope, inf, q, kv.k[l], kv.v[l]],
+			p(S, QKV, 0, kv.rows, ['f', cfg.eps], 0, 0, 0),
+			[32, S],
+			'qknorm_rope'
+		);
+		if (part) {
 			this.gpu.dispatch(
-				QKNORM_ROPE,
-				[qkv, ly.qNorm, ly.kNorm, rope, inf, q, kv.k[l], kv.v[l]],
-				p(S, QKV, 0, kv.rows, ['f', cfg.eps], 0, 0, 0),
-				[32, S],
-				'qknorm_rope'
+				this.fastFor('decode') && this.subgroupsOf(16) ? ATTN_DECODE_SG : ATTN_DECODE,
+				[q, kv.k[l], kv.v[l], inf, part],
+				p(DECODE_CHUNK, nchunks, kv.rows, ['f', 1 / Math.sqrt(128)]),
+				[nchunks, 8, S],
+				'attn_decode'
 			);
-			if (part) {
-				this.gpu.dispatch(
-					this.fastFor('decode') && this.subgroupsOf(16) ? ATTN_DECODE_SG : ATTN_DECODE,
-					[q, kv.k[l], kv.v[l], inf, part],
-					p(DECODE_CHUNK, nchunks, kv.rows, ['f', 1 / Math.sqrt(128)]),
-					[nchunks, 8, S],
-					'attn_decode'
-				);
-				this.gpu.dispatch(ATTN_COMBINE, [part, att], p(nchunks, 0, 0, 0), [16, S], 'attn_combine');
-			} else {
-				const pf = prefill!;
+			this.gpu.dispatch(ATTN_COMBINE, [part, att], p(nchunks, 0, 0, 0), [16, S], 'attn_combine');
+		} else {
+			const pf = prefill!;
+			for (const [c0, c1] of attnChunks) {
 				this.flash(
 					q,
 					kv.k[l],
@@ -958,29 +1083,40 @@ export class Backbone {
 					kv.k[l],
 					kv.v[l],
 					att,
-					S,
+					c1 - c0,
 					pf.p0 + S,
 					0,
 					kv.base(pf.set),
 					kv.rows,
 					0,
-					pf.p0
+					pf.p0,
+					c0
 				);
+				if (chunked) yield;
 			}
-			this.mm(ly.o, att, 0, H, S, h, 0, H, { acc: true });
-			this.mlp(ly, h, n, 0, S);
-			// a long prefill in one command buffer can trip a GPU watchdog (Windows TDR)
-			if (S > GEMV_MAX && (l & 3) === 3) this.gpu.submit();
 		}
+		for (const [c0, c1] of rowChunks) {
+			this.mm(ly.o, att, c0 * H, H, c1 - c0, h, c0 * H, H, { acc: true });
+			if (chunked) yield;
+		}
+		for (const [c0, c1] of rowChunks) {
+			yield* this.mlpSteps(ly, h, n, c0, c1 - c0);
+			if (chunked) yield;
+		}
+	}
+
+	/** The final norm and the LM head's window of logits (nothing when rows = 0). */
+	private arHead(S: number, b: ArBuffers, row0: number, rows: number, lastOnly: boolean) {
 		if (!rows) return;
+		const w = this.ar!;
 		const M = lastOnly ? 1 : S;
 		const first = lastOnly ? S - 1 : 0;
 		const logits = b.logits!;
 		if (M <= GEMV_MAX && this.fuse.norm)
-			this.mm(w.head, h, first * H, H, M, logits, 0, rows, { r0: row0, rows, norm: w.norm });
+			this.mm(w.head, b.h, first * H, H, M, logits, 0, rows, { r0: row0, rows, norm: w.norm });
 		else {
-			this.rmsnorm(h, first * H, M, w.norm, n, 0);
-			this.mm(w.head, n, 0, H, M, logits, 0, rows, { r0: row0, rows });
+			this.rmsnorm(b.h, first * H, M, w.norm, b.n, 0);
+			this.mm(w.head, b.n, 0, H, M, logits, 0, rows, { r0: row0, rows });
 		}
 	}
 
@@ -1115,7 +1251,10 @@ export class Backbone {
 		const { pe, rope, info } = this.narCache;
 		const xin = new Float32Array(N * 64);
 		xin.set(x.subarray(0, T * 64), 64);
-		const chunks = narChunks(N);
+		// paced (Gpu.paced): smaller row chunks, attention and the O projection in chunks too, and a
+		// wait after each, so the GPU is never handed more than a chunk at a time
+		const paced = this.gpu.paced;
+		const chunks = narChunks(N, paced);
 		const C = Math.max(...chunks.map(([a, b]) => b - a));
 		// every buffer of the pass before its first dispatch: a scratch buffer grown mid-pass is
 		// destroyed while the dispatches queued before it still bind it, and the submit fails. The
@@ -1156,24 +1295,42 @@ export class Backbone {
 					[32, M],
 					'qknorm_rope'
 				);
+				if (paced) await this.gpu.pace();
 			}
-			this.flash(
-				q,
-				kv.k[l],
-				kv.v[l],
-				kb,
-				vb,
-				att,
-				N,
-				arLen,
-				N,
-				kv.base(set),
-				kv.rows,
-				N,
-				0xffffffff
-			);
-			this.mm(ly.o, att, 0, H, N, h, 0, H, { acc: true });
-			for (const [c0, c1] of chunks) this.mlp(ly, h, n, c0, c1 - c0);
+			// every query row attends to every key (no mask): a chunk of rows is those rows' result;
+			// fewer rows a chunk over a longer context (attention costs rows x keys)
+			const rowChunks: [number, number][] = paced ? pacedChunks(N) : [[0, N]];
+			const attnChunks: [number, number][] = paced
+				? pacedChunks(N, pacedAttentionRows(arLen + N))
+				: [[0, N]];
+			for (const [c0, c1] of attnChunks) {
+				this.flash(
+					q,
+					kv.k[l],
+					kv.v[l],
+					kb,
+					vb,
+					att,
+					c1 - c0,
+					arLen,
+					N,
+					kv.base(set),
+					kv.rows,
+					N,
+					0xffffffff,
+					c0
+				);
+				if (paced) await this.gpu.pace();
+			}
+			for (const [c0, c1] of rowChunks) {
+				this.mm(ly.o, att, c0 * H, H, c1 - c0, h, c0 * H, H, { acc: true });
+				if (paced) await this.gpu.pace();
+			}
+			for (const [c0, c1] of chunks) {
+				const steps = this.mlpSteps(ly, h, n, c0, c1 - c0);
+				while (!steps.next().done) if (paced) await this.gpu.pace();
+				if (paced) await this.gpu.pace();
+			}
 			// four layers of a long song in one command buffer can outlast a GPU watchdog
 			// (Windows TDR, 2 s): past NAR_SUBMIT_EVERY_LAYER rows each layer is submitted alone
 			if (N > NAR_SUBMIT_EVERY_LAYER || (l & 3) === 3) this.gpu.submit();

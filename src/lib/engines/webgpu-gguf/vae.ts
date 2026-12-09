@@ -221,6 +221,8 @@ export const HOP = 1920;
  * buffers are ~240 MiB each instead of ~480 MiB at 1024. The output does not depend on the core.
  */
 const MAX_CORE = 512;
+/** Paced mode (Gpu.paced): the core of a tile, smaller pieces of work (the output is the same). */
+const PACED_CORE = 128;
 const MIN_CORE = 16;
 
 /** The last blocks, which hold most of the samples: a submit after each, one before them. */
@@ -603,20 +605,31 @@ export class VaeRunner {
 		try {
 			// queued after the previous tile's submitted work, which has read it
 			this.gpu.write(inp, 0, lat);
+			// paced (Gpu.paced): every conv and unit waited for, the GPU never handed more at a time
+			const paced = this.gpu.paced;
 			this.conv(this.w.conv1, inp, a, T, null);
+			if (paced) await this.gpu.pace();
 			let t = T;
 			let x0 = 0; // the level's frame at row 0 of a
-			for (const u of this.w.pre) this.unit(u, a, b, t);
+			for (const u of this.w.pre) {
+				this.unit(u, a, b, t);
+				if (paced) await this.gpu.pace();
+			}
 			const B = this.w.blocks.length;
-			this.w.blocks.forEach((blk, i) => {
+			for (let i = 0; i < B; i++) {
+				const blk = this.w.blocks[i];
 				const span = plan.blocks[i];
 				t = this.convT(blk.convT, a, b, x0, span, blk.snake);
 				x0 = span[0] * blk.convT.stride;
 				[a, b] = [b, a];
-				for (const u of blk.units) this.unit(u, a, b, t);
+				if (paced) await this.gpu.pace();
+				for (const u of blk.units) {
+					this.unit(u, a, b, t);
+					if (paced) await this.gpu.pace();
+				}
 				// one command buffer up to the first heavy block (the last three: most of the samples)
 				if (i >= B - HEAVY) this.gpu.submit();
-			});
+			}
 			this.convOut(this.w.conv2, a, b, x0, plan.out, [o0, o1], this.w.snake);
 			this.gpu.submit();
 		} catch (e) {
@@ -640,7 +653,7 @@ export class VaeRunner {
 			throw new Error(`vaeDecode: ${latents.length} values cannot hold ${T} frames of 64`);
 		const total = T * HOP;
 		const out = new Float32Array(2 * total);
-		const core = this.core;
+		const core = this.gpu.paced ? Math.min(this.core, PACED_CORE) : this.core;
 		const halo = this.w.halo;
 		// one tile only when the whole song's window fits (it is not cropped): else tiles of `core`
 		const single = T <= core + 2 * halo && this.plan(T, 0, total).floats * 4 <= this.gpu.maxBinding;
