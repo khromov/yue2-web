@@ -1,11 +1,24 @@
+import { execFileSync } from 'node:child_process';
 import { defineConfig } from 'vitest/config';
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
+import { resolveCommit } from './src/lib/commit.ts';
 
 // GitHub Pages serves the site from /<repo>; the deploy workflow sets BASE_PATH.
 const base = (process.env.BASE_PATH ?? '') as '' | `/${string}`;
 
+// The commit this build is made from, for the footer: '' without git (src/lib/commit.ts)
+const commit = resolveCommit(
+	() =>
+		execFileSync('git', ['rev-parse', 'HEAD'], {
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'ignore']
+		}),
+	process.env.GITHUB_SHA
+);
+
 export default defineConfig({
+	define: { __BUILD_COMMIT__: JSON.stringify(commit) },
 	plugins: [
 		sveltekit({
 			compilerOptions: {

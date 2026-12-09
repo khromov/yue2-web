@@ -58,6 +58,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 		'Моделі: <ftw/> від Ruach Studio (CC BY-NC-SA 4.0) і <map/> від m-a-p (CC BY-NC 4.0); декодери від m-a-p і Ruach Studio (CC BY-NC 4.0). Лише для некомерційного використання. Конвеєр портовано з <cpp/> (MIT). Моделі завантажуються з Hugging Face; нічого з написаного вами нікуди не надсилається.',
 	'footer.mp3':
 		'Експорт у MP3 використовує <lame>LAME</lame> (<lgpl>LGPL</lgpl>, <source>вихідний код</source>).',
+	'footer.version': 'Версія <commit/>.',
 
 	'compose.region': 'Пісня',
 	'compose.title': 'Ваша пісня',

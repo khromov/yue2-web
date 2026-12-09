@@ -51,6 +51,8 @@
 		app.mode === 'pro' && app.request.cot !== 'off' && !!app.request.abc.trim()
 	);
 	const pro = $derived(app.mode === 'pro');
+	/** The commit this build was made from, inlined by vite.config.ts: '' without git */
+	const build = __BUILD_COMMIT__;
 </script>
 
 {#snippet url()}<span class="mono">{app.modelBase}</span>{/snippet}
@@ -64,6 +66,10 @@
 {#snippet lgpl(text: string)}<a href={asset('licenses/lame/COPYING.txt')}>{text}</a>{/snippet}
 {#snippet source(text: string)}<a href={asset('licenses/lame/lame-3.100-arseneyr-98db548.tar.gz')}>
 		{text}
+	</a>{/snippet}
+<!-- the commit the site was built from: its short hash, as GitHub shows it -->
+{#snippet commit()}<a class="mono" href="https://github.com/khromov/yue2-web/commit/{build}">
+		{build.slice(0, 7)}
 	</a>{/snippet}
 
 <div class="page">
@@ -249,6 +255,9 @@
 		<p>
 			<Rich parts={rich('footer')} slots={{ ftw, map, cpp }} />
 			<Rich parts={rich('footer.mp3')} slots={{ lame, lgpl, source }} />
+			{#if build}<span class="version">
+					<Rich parts={rich('footer.version')} slots={{ commit }} />
+				</span>{/if}
 		</p>
 	</footer>
 </div>
@@ -624,6 +633,10 @@
 	}
 	footer a {
 		color: var(--muted);
+	}
+	/* "Version 1a2b3c4." stays on one line */
+	footer .version {
+		white-space: nowrap;
 	}
 
 	@media (max-width: 1023px) {
