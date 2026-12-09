@@ -1,10 +1,10 @@
-// The page's side of the remote server (backend/): make a song on the server's GPU, with the
-// same progress events a local run reports. Protocol: protocol.ts.
+// The page's side of the cloud: make a song on the cloud backend's GPU (backend/, reached through
+// the site: protocol.ts), with the same progress events a local run reports.
 
-import { isLoopback } from '../yue2/models';
 import { CancelledError } from '../yue2/cancelled';
 import type { PipelineEvent, Selection } from '../yue2/pipeline';
 import { solvePow } from './pow';
+import { readEvents } from './sse';
 import type {
 	ApiError,
 	ApiErrorCode,
@@ -48,29 +48,6 @@ const POST_TIMEOUT_MS = 30_000;
 const AUDIO_ATTEMPTS = 4;
 
 /**
- * The remote server this page uses: a `?remote=` link to a server on this machine (development,
- * as `?models=` is), else the one the site was built with (VITE_REMOTE_SERVER), else none.
- */
-export function remoteServer(search: string, built: string | undefined): string | null {
-	let url: string | null = null;
-	try {
-		const q = new URLSearchParams(search).get('remote');
-		if (q && isLoopback(q)) url = q;
-	} catch {
-		/* not a query string */
-	}
-	url ??= built?.trim() || null;
-	if (!url) return null;
-	try {
-		const u = new URL(url);
-		if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-	} catch {
-		return null;
-	}
-	return url.replace(/\/+$/, '');
-}
-
-/**
  * What a selection runs as on the server: its own engine (WebGPU · GGUF) with the same model,
  * the same weights when the server has them (else its default) and the same decoder (likewise).
  * null when the server doesn't run the model.
@@ -102,40 +79,11 @@ function sleep(ms: number, signal?: AbortSignal) {
 	});
 }
 
-/** Server-sent events of a response body: `onChunk` runs on every chunk (pings included). */
-async function* readEvents(
-	body: ReadableStream<Uint8Array>,
-	onChunk: () => void
-): AsyncGenerator<{ id?: number; data: string }> {
-	const reader = body.getReader();
-	const text = new TextDecoder();
-	let buf = '';
-	try {
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) return;
-			onChunk();
-			buf += text.decode(value, { stream: true });
-			let end: number;
-			while ((end = buf.indexOf('\n\n')) >= 0) {
-				const block = buf.slice(0, end);
-				buf = buf.slice(end + 2);
-				let id: number | undefined;
-				const data: string[] = [];
-				for (const line of block.split('\n')) {
-					if (line.startsWith('data:')) data.push(line.slice(line[5] === ' ' ? 6 : 5));
-					else if (line.startsWith('id:')) id = Number(line.slice(3).trim());
-				}
-				if (data.length) yield { id, data: data.join('\n') };
-			}
-		}
-	} finally {
-		reader.cancel().catch(() => {});
-	}
-}
-
 export class RemoteClient {
-	/** `fetcher`: how requests are made (tests set headers through it). */
+	/**
+	 * `base`: where the API is ('' on the site itself, which serves it under /api); `fetcher`: how
+	 * requests are made (tests set headers through it).
+	 */
 	constructor(
 		readonly base: string,
 		private fetcher: Fetcher = (input, init) => fetch(input, init)
@@ -147,8 +95,8 @@ export class RemoteClient {
 			res = await this.fetcher(this.base + path, { ...init, signal });
 		} catch (e) {
 			if (signal?.aborted) throw new CancelledError();
-			// the network error stays the cause: its text may name the server's address
-			throw new RemoteError('Can’t reach the remote server.', 'unreachable', { cause: e });
+			// the network error stays the cause: its text may name an address
+			throw new RemoteError('Can’t reach the cloud.', 'unreachable', { cause: e });
 		}
 		if (!res.ok) {
 			let body: Partial<ApiError> = {};
@@ -158,7 +106,7 @@ export class RemoteClient {
 				/* not our JSON: a proxy's page */
 			}
 			throw new RemoteError(
-				body.error ?? `The remote server answered HTTP ${res.status}.`,
+				body.error ?? `The cloud answered HTTP ${res.status}.`,
 				body.code ?? (res.status >= 500 ? 'unreachable' : 'bad-request')
 			);
 		}
@@ -216,7 +164,7 @@ export class RemoteClient {
 		} catch (e) {
 			// the time limit, not the visitor, stopped it
 			if (e instanceof CancelledError)
-				throw new RemoteError('Can’t reach the remote server.', 'unreachable', { cause: e });
+				throw new RemoteError('Can’t reach the cloud.', 'unreachable', { cause: e });
 			throw e;
 		}
 		onCreated?.(created.id);
@@ -248,7 +196,7 @@ export class RemoteClient {
 				if (!network || attempt >= AUDIO_ATTEMPTS)
 					throw e instanceof RemoteError
 						? e
-						: new RemoteError('Lost the connection to the remote server.', 'unreachable', {
+						: new RemoteError('Lost the connection to the cloud.', 'unreachable', {
 								cause: e
 							});
 				await sleep(1000 * 2 ** (attempt - 1), signal);
@@ -279,7 +227,7 @@ export class RemoteClient {
 				});
 				if (res.status === 404)
 					throw new RemoteError(
-						'The server no longer has this song (it may have restarted).',
+						'The cloud no longer has this song (it may have restarted).',
 						'lost'
 					);
 				if (res.ok && res.body) {
@@ -309,10 +257,10 @@ export class RemoteClient {
 			if (end?.type === 'error') throw new Error(end.message);
 			if (end?.type === 'cancelled') {
 				if (signal?.aborted) throw new CancelledError();
-				throw new RemoteError('The server dropped this song.', 'lost');
+				throw new RemoteError('The cloud dropped this song.', 'lost');
 			}
 			if (++failures > MAX_RECONNECTS)
-				throw new RemoteError('Lost the connection to the remote server.', 'unreachable');
+				throw new RemoteError('Lost the connection to the cloud.', 'unreachable');
 			await sleep(Math.min(1000 * failures, 5000), signal);
 		}
 	}

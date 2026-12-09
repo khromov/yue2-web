@@ -150,10 +150,10 @@ bun tools/onnx/browser/run.mjs bench   '"http://localhost:8091"' '"yue2-3b"' '"q
 # one sound-tower evaluation near the end of the window (T = 8000 over a 9500-row prefix)
 bun tools/onnx/browser/run.mjs bench   '"http://localhost:8091"' '"yue2-3b"' '"q8"' '{"skipAR":true,"narT":[8000],"narPrefix":9500,"narReps":0}'
 bun tools/onnx/browser/run.mjs song    '"http://localhost:8091"' '"yue2-3b"' '"q8"' '"map-vae"' '{"duration":10}'
-# the deployed path: production build under /yue2-web, files from Hugging Face cached in OPFS,
+# the deployed path: the production build (adapter-bun), files from Hugging Face cached in OPFS,
 # the pipeline in the app's engine worker; two songs, the second loading from the cache
-BASE_PATH=/yue2-web bun run build && BASE_PATH=/yue2-web bun run preview --port 5190 &
-bun tools/onnx/browser/run.mjs --persistent --url http://localhost:5190/yue2-web/dev/onnx \
+bun run build && PORT=5190 ORIGIN=http://localhost:5190 bun ./build &
+bun tools/onnx/browser/run.mjs --persistent --url http://localhost:5190/dev/onnx \
   workerSong null '"yue2-3b"' '"q8"' '"map-vae"' '{"duration":10,"steps":24}' 2
 ```
 
