@@ -123,8 +123,8 @@ test('a run that fails under way marks the stage it stopped at, and can be tried
 	});
 	const panel = page.getByRole('region', { name: 'Progress' });
 	// the stage it stopped at, in words and marked; none after it ran
-	await expect(panel.locator('.now-stage')).toContainText('Get ready');
-	await expect(panel.locator('.stages li.failed')).toHaveText(/Get ready/);
+	await expect(panel.locator('.now-stage')).toContainText('Getting ready');
+	await expect(panel.locator('.stages li.failed')).toHaveText(/Getting ready/);
 	await expect(panel.locator('.stages li.done')).toHaveCount(0);
 	// the long message (a URL) wraps inside the notice instead of running under the button
 	const message = panel.locator('.notice .message');
