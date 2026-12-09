@@ -91,6 +91,8 @@ Wants=network-online.target
 [Service]
 User=yue2
 WorkingDirectory=/home/yue2/yue2-web
+# `bun run server` runs bun and git again: both must be on the service's PATH
+Environment=PATH=/home/yue2/.bun/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/home/yue2/.bun/bin/bun run server
 Restart=always
 RestartSec=5

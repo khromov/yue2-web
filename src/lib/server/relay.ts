@@ -362,11 +362,12 @@ export class Relay {
 				}, this.answerTimeoutMs)
 			};
 			s.pending.set(id, p);
-			// a visitor gone before the answer began: nothing more to wait for
+			// the visitor is gone: before the answer began, or from its event stream (which its
+			// stream's cancel() says too)
 			req.signal.addEventListener(
 				'abort',
 				() => {
-					if (s.pending.get(id) === p && !p.stream) this.drop(s, id);
+					if (s.pending.get(id) === p) this.drop(s, id);
 				},
 				{ once: true }
 			);

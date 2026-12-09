@@ -38,8 +38,12 @@ export interface RemoteHandlers {
 	onEvent(e: PipelineEvent): void;
 }
 
-/** Reconnections of the event stream in a row before the run is given up. */
-const MAX_RECONNECTS = 8;
+/**
+ * Reconnections of the event stream in a row before the run is given up: about 90 s, enough for
+ * the site to be deployed again (it restarts) and the backend to connect to it again. The job
+ * waits on the backend meanwhile.
+ */
+const MAX_RECONNECTS = 20;
 /** The server pings every 15 s: a stream silent for this long is dead. */
 const STALL_MS = 45_000;
 /** Queueing a job: the request alone, no work behind it. */

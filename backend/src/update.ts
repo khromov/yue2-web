@@ -146,7 +146,8 @@ export class Updater {
 				return;
 			}
 			const installed = await this.run(
-				['bun', 'install', '--frozen-lockfile'],
+				// this Bun (PATH may not have one: a systemd service)
+				[process.execPath, 'install', '--frozen-lockfile'],
 				join(v.repo, 'backend')
 			);
 			// the code is the site's now: restart even so (the supervisor waits longer if it crashes)

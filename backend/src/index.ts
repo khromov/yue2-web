@@ -35,6 +35,7 @@ setInterval(() => {
 }, SWEEP_MS);
 
 const version = await gitVersion(import.meta.dir);
+let stopping = false;
 const short = (sha: string | undefined) => sha?.slice(0, 12) || 'unknown';
 
 const updater = new Updater({
@@ -56,7 +57,9 @@ const tunnel = new TunnelClient({
 		);
 		void updater.siteCommit(hello.commit);
 	},
-	onDisconnect: () => console.log(`cloud: disconnected from ${config.siteUrl}; connecting again`)
+	onDisconnect: () => {
+		if (!stopping) console.log(`cloud: disconnected from ${config.siteUrl}; connecting again`);
+	}
 });
 tunnel.start();
 
@@ -67,7 +70,6 @@ console.log(
 		` · auto-update ${config.autoUpdate ? 'on' : 'off'}`
 );
 
-let stopping = false;
 async function shutdown(code: number) {
 	if (stopping) return;
 	stopping = true;

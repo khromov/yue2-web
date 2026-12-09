@@ -54,7 +54,7 @@ describe('the backend keeps in step with the site', () => {
 			`git cat-file -e ${NEWER}^{commit}`,
 			`git merge-base --is-ancestor ${OURS} ${NEWER}`,
 			`git merge --ff-only ${NEWER}`,
-			'bun install --frozen-lockfile'
+			`${process.execPath} install --frozen-lockfile`
 		]);
 		expect(s.restarts()).toBe(1);
 	});

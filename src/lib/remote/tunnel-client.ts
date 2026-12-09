@@ -38,8 +38,11 @@ export interface TunnelClientOptions {
 	silenceMs?: number;
 }
 
-/** Waits between connection attempts: doubling from 1 s up to this, after a failure. */
-const MAX_BACKOFF_MS = 30_000;
+/**
+ * Waits between connection attempts: doubling from 1 s up to this, after a failure. Short: a site
+ * being deployed again is back in seconds, and the pages following a job wait for the backend.
+ */
+const MAX_BACKOFF_MS = 10_000;
 /** The site refused the token, or another backend took the place: no use asking often. */
 const REFUSED_BACKOFF_MS = 60_000;
 
