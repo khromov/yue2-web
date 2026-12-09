@@ -58,6 +58,9 @@ beforeAll(async () => {
 			PORT: String(port),
 			HOST: '127.0.0.1',
 			ALLOW_MOCK: '1',
+			// one model and decoder: the 3B is refused below (the default runs every model)
+			ALLOW_MODELS: 'ftw-4.6b:Q6_K',
+			ALLOW_DECODERS: 'rs-x3-v1',
 			PREFETCH: '0',
 			POW_BITS: '8',
 			TRUST_PROXY: '1',

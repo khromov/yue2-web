@@ -39,7 +39,7 @@ npm run dev
 The remote server on this machine ([Bun](https://bun.com) needed), and the app offering it:
 
 ```sh
-npm run server:models   # download the server's model files (about 4.6 GB, into backend/models/)
+npm run server:models   # download the server's model files (all of them: 16.7 GB, into backend/models/)
 npm run server          # backend/ on http://localhost:8787, on this machine's GPU
 npm run dev:server      # the app, with "Remote server" in the Model section pointing there
 ```

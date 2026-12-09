@@ -2,6 +2,7 @@
 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { descriptor as gguf } from '../../src/lib/engines/webgpu-gguf/descriptor';
 import type { DecoderId, ModelFamily } from '../../src/lib/yue2/backend';
 import { GGUF, GGUF_DECODERS } from '../../src/lib/yue2/models';
 
@@ -16,11 +17,14 @@ function int(name: string, fallback: number, min = 0, max = Number.MAX_SAFE_INTE
 	return n;
 }
 
-function list(name: string, fallback: string): string[] {
-	return (env[name] ?? fallback)
+const split = (raw: string) =>
+	raw
 		.split(',')
 		.map((s) => s.trim())
 		.filter(Boolean);
+
+function list(name: string, fallback: string): string[] {
+	return split(env[name] ?? fallback);
 }
 
 function flag(name: string, fallback: boolean): boolean {
@@ -29,10 +33,25 @@ function flag(name: string, fallback: boolean): boolean {
 	return !['0', 'false', 'no', 'off'].includes(raw.toLowerCase());
 }
 
-/** ALLOW_MODELS: model:weights pairs (webgpu-gguf ids), the first of a model is its default. */
-function models(): Partial<Record<ModelFamily, string[]>> {
+/** An engine's options, its default first (the order otherwise kept). */
+const defaultFirst = <T extends { id: string; default?: boolean }>(opts: T[]) =>
+	[...opts].sort((a, b) => Number(!!b.default) - Number(!!a.default)).map((o) => o.id);
+
+/** Everything the WebGPU · GGUF engine runs: both models, each in every quantization. */
+const ALL_MODELS = Object.fromEntries(
+	Object.entries(gguf.models).map(([model, opts]) => [model, defaultFirst(opts ?? [])])
+) as Partial<Record<ModelFamily, string[]>>;
+const ALL_DECODERS = defaultFirst(gguf.decoders) as DecoderId[];
+
+/**
+ * ALLOW_MODELS: model:weights pairs (webgpu-gguf ids), the first of a model is its default;
+ * unset or "all": every model in every quantization, the app's defaults first.
+ */
+export function allowedModels(raw: string | undefined): Partial<Record<ModelFamily, string[]>> {
+	const pairs = split(raw ?? '');
+	if (!pairs.length || pairs.includes('all')) return structuredClone(ALL_MODELS);
 	const out: Partial<Record<ModelFamily, string[]>> = {};
-	for (const pair of list('ALLOW_MODELS', 'ftw-4.6b:Q6_K')) {
+	for (const pair of pairs) {
 		const [model, weights] = pair.split(':') as [ModelFamily, string | undefined];
 		const files = GGUF[model] as Record<string, unknown> | undefined;
 		if (!files || !weights || !files[weights]) {
@@ -41,20 +60,23 @@ function models(): Partial<Record<ModelFamily, string[]>> {
 				.join(', ');
 			throw new Error(`ALLOW_MODELS: unknown “${pair}” (known: ${known}).`);
 		}
-		(out[model] ??= []).push(weights);
+		const allowed = (out[model] ??= []);
+		if (!allowed.includes(weights)) allowed.push(weights);
 	}
 	return out;
 }
 
-function decoders(): DecoderId[] {
-	const out = list('ALLOW_DECODERS', 'rs-x3-v1') as DecoderId[];
+/** ALLOW_DECODERS: decoder ids, the first is the default; unset or "all": both, the app's first. */
+export function allowedDecoders(raw: string | undefined): DecoderId[] {
+	const ids = split(raw ?? '');
+	if (!ids.length || ids.includes('all')) return [...ALL_DECODERS];
+	const out = [...new Set(ids)] as DecoderId[];
 	for (const d of out) {
 		if (!Object.hasOwn(GGUF_DECODERS, d))
 			throw new Error(
 				`ALLOW_DECODERS: unknown “${d}” (known: ${Object.keys(GGUF_DECODERS).join(', ')}).`
 			);
 	}
-	if (!out.length) throw new Error('ALLOW_DECODERS lists no decoder.');
 	return out;
 }
 
@@ -71,8 +93,8 @@ export const config = {
 	powTtlMs: int('POW_TTL_S', 300, 10) * 1000,
 	/** HMAC key of the challenges; a random one per start unless set (several replicas). */
 	powSecret: env.POW_SECRET || crypto.randomUUID(),
-	models: models(),
-	decoders: decoders(),
+	models: allowedModels(env.ALLOW_MODELS),
+	decoders: allowedDecoders(env.ALLOW_DECODERS),
 	allowMock: flag('ALLOW_MOCK', false),
 	maxDuration: int('MAX_DURATION_S', 300, 1, 3600),
 	maxSteps: int('MAX_STEPS', 100, 1, 200),

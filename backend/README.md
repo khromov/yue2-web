@@ -19,7 +19,7 @@ new one; the job running fails, the queue carries on).
 From the repository root:
 
 ```sh
-npm run server:models   # download the allowed models into backend/models/ (several GB), then exit
+npm run server:models   # download the allowed models into backend/models/ (16.7 GB), then exit
 npm run server          # http://localhost:8787 (it downloads what is missing itself, too)
 npm run dev:server      # the app (vite dev), offering this server: pick "Remote server" under Model
 ```
@@ -72,8 +72,9 @@ docker run --device /dev/dri --group-add "$(getent group render | cut -d: -f3)" 
 
 The image has the Vulkan loader and Mesa's drivers (RADV for AMD). `/dev/dri` gives the container
 the GPU, the render group lets its `bun` user open it. Model files go to the `/models` volume
-(about 4.6 GB for the default model and decoder), downloaded from Hugging Face at the first start;
-a folder laid out as `<repo>/<path>` (a local mirror) can be mounted there instead.
+(16.7 GB for every model, quantization and decoder; `ALLOW_MODELS=ftw-4.6b:Q6_K` with
+`ALLOW_DECODERS=rs-x3-v1` is 4.6 GB), downloaded from Hugging Face at the first start; a folder
+laid out as `<repo>/<path>` (a local mirror) can be mounted there instead.
 
 Behind a reverse proxy, set `TRUST_PROXY=1` (the client IP is then the last `X-Forwarded-For`
 entry) and let the event streams through unbuffered (nginx: `proxy_buffering off`; the server
@@ -114,25 +115,25 @@ cancellation. An event stream that drops can reconnect with `?after=<last id>` (
 
 All from the environment (Bun reads `.env`).
 
-| Variable         | Default                | What                                                                                               |
-| ---------------- | ---------------------- | -------------------------------------------------------------------------------------------------- |
-| `PORT`, `HOST`   | `8787`, `0.0.0.0`      | where to listen                                                                                    |
-| `CORS_ORIGINS`   | `*`                    | origins that may use the API, comma-separated (e.g. the site's)                                    |
-| `TRUST_PROXY`    | `0`                    | reverse proxies in front: the client IP is the `X-Forwarded-For` entry that many hops from the end |
-| `ALLOW_MODELS`   | `ftw-4.6b:Q6_K`        | `model:weights` pairs the server runs (the first of a model is its default)                        |
-| `ALLOW_DECODERS` | `rs-x3-v1`             | decoders it runs (the first is the default)                                                        |
-| `ALLOW_MOCK`     | off                    | accept the mock engine (testing)                                                                   |
-| `MAX_QUEUE`      | `20`                   | waiting jobs at most                                                                               |
-| `MAX_DURATION_S` | `300`                  | longest song                                                                                       |
-| `MAX_STEPS`      | `100`                  | most sound steps                                                                                   |
-| `POW_BITS`       | `20`                   | proof-of-work difficulty                                                                           |
-| `POW_TTL_S`      | `300`                  | how long a challenge is valid                                                                      |
-| `POW_SECRET`     | random per start       | HMAC key of the challenges (set it for several replicas)                                           |
-| `MODELS_DIR`     | `./models`             | model files, as `<repo>/<path>`                                                                    |
-| `MODELS_BASE`    | Hugging Face           | download from this mirror (`<base>/<repo>/<path>`) instead                                         |
-| `PREFETCH`       | on                     | download the allowed model files at start, not at the first job                                    |
-| `RESULTS_DIR`    | `$TMPDIR/yue2-results` | finished WAVs                                                                                      |
-| `RESULT_TTL_S`   | `900`                  | how long a finished song stays downloadable                                                        |
-| `ABANDON_S`      | `60`                   | cancel a job nobody has listened to for this long                                                  |
-| `JOB_TIMEOUT_S`  | `2700`                 | stop a job running longer than this                                                                |
-| `DAWN_FLAGS`     | none                   | Dawn toggles, comma-separated (e.g. `backend=vulkan`)                                              |
+| Variable         | Default                | What                                                                                                                         |
+| ---------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`, `HOST`   | `8787`, `0.0.0.0`      | where to listen                                                                                                              |
+| `CORS_ORIGINS`   | `*`                    | origins that may use the API, comma-separated (e.g. the site's)                                                              |
+| `TRUST_PROXY`    | `0`                    | reverse proxies in front: the client IP is the `X-Forwarded-For` entry that many hops from the end                           |
+| `ALLOW_MODELS`   | `all`                  | `model:weights` pairs the server runs (the first of a model is its default); `all`: both models in Q6_K and Q8_0, Q6_K first |
+| `ALLOW_DECODERS` | `all`                  | decoders it runs (the first is the default); `all`: `rs-x3-v1`, then `map-vae`                                               |
+| `ALLOW_MOCK`     | off                    | accept the mock engine (testing)                                                                                             |
+| `MAX_QUEUE`      | `20`                   | waiting jobs at most                                                                                                         |
+| `MAX_DURATION_S` | `300`                  | longest song                                                                                                                 |
+| `MAX_STEPS`      | `100`                  | most sound steps                                                                                                             |
+| `POW_BITS`       | `20`                   | proof-of-work difficulty                                                                                                     |
+| `POW_TTL_S`      | `300`                  | how long a challenge is valid                                                                                                |
+| `POW_SECRET`     | random per start       | HMAC key of the challenges (set it for several replicas)                                                                     |
+| `MODELS_DIR`     | `./models`             | model files, as `<repo>/<path>`                                                                                              |
+| `MODELS_BASE`    | Hugging Face           | download from this mirror (`<base>/<repo>/<path>`) instead                                                                   |
+| `PREFETCH`       | on                     | download the allowed model files at start, not at the first job                                                              |
+| `RESULTS_DIR`    | `$TMPDIR/yue2-results` | finished WAVs                                                                                                                |
+| `RESULT_TTL_S`   | `900`                  | how long a finished song stays downloadable                                                                                  |
+| `ABANDON_S`      | `60`                   | cancel a job nobody has listened to for this long                                                                            |
+| `JOB_TIMEOUT_S`  | `2700`                 | stop a job running longer than this                                                                                          |
+| `DAWN_FLAGS`     | none                   | Dawn toggles, comma-separated (e.g. `backend=vulkan`)                                                                        |
