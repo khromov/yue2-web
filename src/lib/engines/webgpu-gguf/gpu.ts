@@ -187,6 +187,11 @@ export class Gpu {
 		return b;
 	}
 
+	/**
+	 * Release a buffer. Submitted work that reads it keeps it alive until it completes; work
+	 * queued but not submitted yet would not (a destroyed buffer fails the whole submit), so
+	 * while any is queued the buffer is destroyed once that work has run (or been discarded).
+	 */
 	free(b: GPUBuffer | null | undefined) {
 		if (!b) return;
 		const sz = this.live.get(b);
@@ -195,7 +200,9 @@ export class Gpu {
 			this.live.delete(b);
 			this.serial.delete(b);
 		}
-		if (!this.destroyed) b.destroy();
+		if (this.destroyed) return;
+		if (this.pending.length || this.encoder) this.transient.push(b);
+		else b.destroy();
 	}
 
 	/** A point in the allocation order: freeSince(mark) releases what was created after it. */
