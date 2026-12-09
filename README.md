@@ -22,9 +22,11 @@ Both share one pipeline (tokenizer, prompts, sampling, guidance, ODE solver), po
 A browser with WebGPU (Chrome/Edge 113+, Safari 26+, Firefox 141+ on Windows) and a GPU with
 roughly 6 GB or more of free memory; several GB of disk for the cached weights.
 
-Without one, a site built with a remote server (`VITE_REMOTE_SERVER`) can make the song there:
-the same pipeline and engine run on the server's GPU, queued, with the run's stages shown as for
-a local one. The server, a small Bun service, is in [backend/](backend/README.md).
+Without one, the song can be made in the cloud: the site's backend makes it on its own GPU (the
+same pipeline and engine), queued, with the run's stages shown as for a local one. The backend, a
+small Bun service, runs on a GPU host that takes no incoming connections: it connects to the site,
+which relays its visitors' requests to it ([backend/](backend/README.md)). While it isn't
+connected, the Cloud choice is greyed out.
 
 ## Development
 
@@ -40,28 +42,48 @@ bun run check && bun run lint && bun run test   # types, lint, unit and e2e test
 `?models=http://localhost:8090` points the app at a local mirror of the model files laid out as
 `<repo>/<path>` (served with CORS and Range support) instead of Hugging Face.
 
-The remote server on this machine, and the app offering it:
+The cloud on this machine: the site and its backend, which connects to it.
 
 ```sh
-bun run server:models   # download the server's model files (all of them: 16.7 GB, into backend/models/)
-bun run server          # backend/ on http://localhost:8787, on this machine's GPU
-bun run dev:server      # the app, with "Remote server" in the Model section pointing there
+bun run server:models   # download the backend's model files (all of them: 16.7 GB, into backend/models/)
+bun run dev             # the site, http://localhost:5173
+bun run server          # backend/, connecting to it, on this machine's GPU
 ```
 
-Without `server:models` first, the server downloads the files itself when it starts, in the
-background; either resumes a partial download. `ALLOW_MOCK=1 PREFETCH=0 bun run server`
-with the app at `?mock` tries the whole flow on the stand-in engine without them. Any app run
-takes `?remote=http://localhost:8787` (a link may only name a server on this machine).
+Or the production build of the site (adapter-bun, `bun ./build`), as deployed:
 
-Deployment: every push to `main` builds the static site (`@sveltejs/adapter-static`) and
-publishes it to GitHub Pages. The repository variable `REMOTE_SERVER` (a URL), when set, is the
-remote server the site offers.
+```sh
+bun run build && bun run preview                # http://localhost:4173
+SITE_URL=http://localhost:4173 bun run server
+```
+
+Without `server:models` first, the backend downloads the files itself when it starts, in the
+background; either resumes a partial download. `ALLOW_MOCK=1 PREFETCH=0 bun run server` with the
+app at `?mock` tries the whole flow on the stand-in engine without them.
+
+## Deployment
+
+The site is a Bun server (`@sveltejs/adapter-bun`): the prerendered pages, served as files, and
+the cloud's relay (`src/routes/api`, `src/routes/tunnel`, `src/lib/server/relay.ts`). Every push
+to `main` runs the checks, builds its image (`Dockerfile`), pushes it to GHCR
+(`ghcr.io/khromov/yue2-web`) and deploys it to CapRover (`.github/workflows/deploy.yml`), which
+needs:
+
+- the secrets `CAPROVER_SERVER` (the CapRover dashboard's URL) and `CAPROVER_APP_TOKEN` (the
+  app's deployment token), and the variable `CAPROVER_APP` (the app's name);
+- in the CapRover app: the container HTTP port `3000`, and the environment variable
+  `BACKEND_TOKEN`, the key the backend connects with (a long random string: `openssl rand -hex
+32`). Without it no backend can connect;
+- the image public on GHCR, or CapRover logged in to it.
+
+The image expects one reverse proxy in front (CapRover's nginx): the visitor's address is the last
+`X-Forwarded-For` entry (`ADDRESS_HEADER`, `XFF_DEPTH`; with Cloudflare in front as well,
+`XFF_DEPTH=2`). The backend is not deployed from here: it runs from a git checkout on the GPU host
+and updates itself to the commit the site runs ([backend/](backend/README.md#on-the-gpu-host)).
 
 Offline: after one visit the app loads without a network. A service worker
 (`src/service-worker`) caches the app itself; the model weights stay in the browser's private
-file system (OPFS). Link the app with its trailing slash (`…/yue2-web/`): the address without it
-lies outside the service worker's scope, so it can't open offline (online, GitHub Pages
-redirects it).
+file system (OPFS). The cloud needs the network, of course: offline it is greyed out.
 
 ## License
 

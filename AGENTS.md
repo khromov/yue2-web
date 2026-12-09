@@ -3,9 +3,10 @@
 This file provides guidance to AI coding agents (Claude Code and others) when working with code in
 this repository.
 
-YuE2 lyrics-to-song generation in the browser on WebGPU: a SvelteKit 3 / Svelte 5 static site
-(GitHub Pages), plus an optional Bun server (`backend/`) that runs the same pipeline on a server's
-GPU for visitors without one.
+YuE2 lyrics-to-song generation in the browser on WebGPU: a SvelteKit 3 / Svelte 5 site,
+prerendered and served by Bun (adapter-bun, deployed to CapRover), plus the cloud: a Bun backend
+(`backend/`) on a GPU host that runs the same pipeline for visitors without a GPU. The backend
+listens on no port: it connects to the site, which relays its visitors' requests to it.
 
 ## Commands
 
@@ -23,16 +24,19 @@ bun run test:unit --run src/lib/yue2/sampling.spec.ts   # one file
 bun run test:unit --run -t "<test name>"     # one test by name
 bun run playwright test                      # e2e, as CI runs it (test:e2e also runs `playwright install`)
 bun run playwright test e2e/mock-flow.e2e.ts # one e2e file
-bun run build                                # static site into build/ (Pages: BASE_PATH=/yue2-web)
+bun run build                                # the site into build/ (a Bun server: `bun ./build`)
+bun run preview                              # that build on :4173, taking a local backend
 ```
 
-CI (`.github/workflows/ci.yml`) runs check, lint, unit tests, playwright (chromium and firefox) and
-build, and a separate job for `backend/`. A push to `main` deploys to GitHub Pages (`deploy.yml`).
+CI (`.github/workflows/deploy.yml`) runs check, lint, unit tests, playwright (chromium and
+firefox), a separate job for `backend/`, and builds and tries the site's image (`Dockerfile`). A
+push to `main` also pushes the image to GHCR and deploys it to CapRover.
 
 - Some unit tests fetch the 2.5 MB tokenizer from Hugging Face once, into
   `node_modules/.cache/yue2/` (`QWEN_TIKTOKEN` points at a local copy instead).
-- Playwright's `webServer` builds the production site twice and serves it on 4173 (root) and 4174
-  (under `/yue2-web`, as Pages serves it), so even one e2e file costs two builds, and those ports
+- Playwright's `webServer` builds the production site once and serves it twice: on 4173 with the
+  cloud offline (no backend can connect), and on 4175 for `e2e/remote.e2e.ts`, whose stand-in
+  backend connects to it through the real tunnel. Even one e2e file costs a build, and those ports
   must be free.
 - e2e tests run the mock engine (`/?mock`), find controls by their English names (locale `en-US`),
   and must `await started(page)` (`e2e/started.ts`) first: the page is prerendered, and its
@@ -45,16 +49,18 @@ Backend (`backend/` is a Bun project of its own: package, lockfile, tsconfig):
 ```sh
 cd backend && bun install
 bun run typecheck            # bun check (the root eslint lints backend/ without type information)
-bun test                     # unit tests and an end-to-end server test on the mock engine
+bun test                     # unit tests, and the backend end to end through the site's relay (mock engine)
 bun test test/jobs.test.ts   # one file
 bun run selftest             # the engine's kernels on this GPU against the CPU, no model files
-bun run build                # bundle into dist/
 ```
 
-From the root: `bun run server` (http://localhost:8787), `bun run server:models` (all models,
-16.7 GB, into `backend/models/`) and `bun run dev:server` (the app, offering that server).
-`ALLOW_MOCK=1 PREFETCH=0 bun run server` with the app at `?mock` runs the whole remote flow with no
-models and no GPU. Server settings are environment variables, listed in `backend/README.md`.
+From the root: `bun run dev` (the site) and `bun run server` (the backend under its supervisor,
+connecting to http://localhost:5173; `SITE_URL=http://localhost:4173` for `bun run preview`), and
+`bun run server:models` (all models, 16.7 GB, into `backend/models/`). A site on this machine and
+the backend agree on the key `local` by themselves. `ALLOW_MOCK=1 PREFETCH=0 bun run server` with
+the app at `?mock` runs the whole cloud flow with no models and no GPU. Backend settings are
+environment variables, listed in `backend/README.md`; the site's own are `BACKEND_TOKEN` (`src/env.ts`)
+and adapter-bun's.
 
 URL switches for any app run:
 
@@ -62,7 +68,6 @@ URL switches for any app run:
 - `?models=http://localhost:8090`: a local model mirror laid out as `<repo>/<path>`, served with
   CORS and Range. Files are then read by Range requests and never cached in OPFS: use it instead of
   filling the browser with multi-GB downloads.
-- `?remote=http://localhost:8787`: a remote server (only one on this machine).
 
 ## Architecture
 
@@ -92,14 +97,22 @@ decode. The pipeline reports them as `PipelineEvent`s, which drive the run panel
 - Local run: the page's `EngineClient` (`src/lib/yue2/client.ts`) talks to a Web Worker
   (`src/lib/yue2/worker.ts`, which defines the message protocol) that owns the GPU device, the
   backend and the pipeline.
-- Remote run: `src/lib/remote/client.ts` talks HTTP and SSE to `backend/`, with a proof of work per
-  job. `src/lib/remote/protocol.ts` is shared by both sides. It emits the same `PipelineEvent`s, so
-  the UI shows a remote run like a local one.
-- `backend/src/index.ts` (Bun.serve: queue, proof of work, CORS, per-IP limits) hands jobs to
-  `runner-host.ts`, which runs them one at a time in a child process (`runner.ts`): the app's own
-  pipeline and `webgpu-gguf` engine on Dawn (the `webgpu` package) as `navigator.gpu`. It is a
-  process, not a Worker, because Dawn crashes Bun from a Worker thread, and so the server outlives a
-  driver crash.
+- Cloud run: `src/lib/remote/client.ts` talks HTTP and SSE to the site's own `/api`, with a proof
+  of work per job. `src/lib/remote/protocol.ts` is shared by the page and the backend. It emits the
+  same `PipelineEvent`s, so the UI shows a cloud run like a local one. The page follows
+  `/api/status` (server-sent events) to grey out Cloud while no backend is connected.
+- The site relays `/api` to the backend (`src/lib/server/relay.ts`, no SvelteKit in it; the routes
+  are `src/routes/api` and `src/routes/tunnel`), adding who is asking (`src/lib/server/ip.ts`). The
+  tunnel (`src/lib/remote/tunnel.ts`): the backend holds an SSE stream open to `GET /tunnel` (the
+  site's `hello` with its commit, then the visitors' requests) and POSTs the answers back
+  (`src/lib/remote/tunnel-client.ts`). The site keeps no job: a dropped tunnel only cuts the
+  streams, which the pages reconnect.
+- `backend/src/index.ts` connects out and answers with `api.ts` (queue, proof of work, per-visitor
+  limits), which hands jobs to `runner-host.ts`, which runs them one at a time in a child process
+  (`runner.ts`): the app's own pipeline and `webgpu-gguf` engine on Dawn (the `webgpu` package) as
+  `navigator.gpu`. It is a process, not a Worker, because Dawn crashes Bun from a Worker thread, and
+  so the backend outlives a driver crash. `update.ts` brings the backend's git checkout to the
+  site's commit when the site runs a newer one, and `supervise.ts` starts it again.
 - The backend imports `../../src/lib/...` directly. A change under `src/lib/yue2`,
   `src/lib/engines/webgpu-gguf` or `src/lib/remote` must also pass the backend's typecheck and
   tests.
