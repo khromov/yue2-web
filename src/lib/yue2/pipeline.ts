@@ -119,6 +119,13 @@ export class Session {
 	engine: BackendId | null = null;
 	tokenizer: Tokenizer | null = null;
 	private resident = { ar: '', nar: '', vae: '' };
+	/** Paced mode as asked (?paced=1 or 0), null: the engine's choice for the device. */
+	private pacing: boolean | null = null;
+
+	setPacing(pref: boolean | null) {
+		this.pacing = pref;
+		this.backend?.setPacing?.(pref);
+	}
 
 	constructor(private createBackend: (id: BackendId) => Promise<YuE2Backend>) {}
 
@@ -133,7 +140,8 @@ export class Session {
 		emit({ type: 'stage', stage: 'engine', label: 'Starting the engine' });
 		const backend = await this.createBackend(id);
 		const info = await backend.init();
-		emit({ type: 'log', message: `GPU: ${info.adapter}` });
+		const paced = backend.setPacing?.(this.pacing) ?? false;
+		emit({ type: 'log', message: `GPU: ${info.adapter}${paced ? ' (paced)' : ''}` });
 		this.backend = backend;
 		this.engine = id;
 		return backend;

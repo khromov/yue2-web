@@ -198,6 +198,14 @@ export interface YuE2Backend {
 	 */
 	setFastMode?(on: boolean): void | Promise<void>;
 
+	/**
+	 * Paced mode, for engines that schedule their own GPU work: true or false, or null for the
+	 * engine's choice for this device (on for phones and tablets, whose display shares the GPU).
+	 * The GPU gets the work a piece at a time, each waited for: slower, the same results. Returns
+	 * whether it is on.
+	 */
+	setPacing?(pref: boolean | null): boolean;
+
 	/** Release everything (device included). */
 	dispose(): Promise<void>;
 }

@@ -75,8 +75,9 @@ export class EngineClient {
 		});
 	}
 
-	configure(modelBase: string | null) {
-		return this.call<null>({ type: 'configure', modelBase });
+	/** `paced`: the engine's paced mode as asked (?paced=1 or 0), null for its choice. */
+	configure(modelBase: string | null, paced: boolean | null = null) {
+		return this.call<null>({ type: 'configure', modelBase, paced });
 	}
 
 	probe(engine: BackendId, onEvent?: (e: PipelineEvent) => void) {
