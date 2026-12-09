@@ -6,7 +6,7 @@ import { rm } from 'node:fs/promises';
 
 await rm('dist', { recursive: true, force: true });
 const result = await Bun.build({
-	entrypoints: ['src/index.ts', 'src/runner.ts', 'src/selftest.ts'],
+	entrypoints: ['src/index.ts', 'src/runner.ts', 'src/selftest.ts', 'src/fetch-models.ts'],
 	outdir: 'dist',
 	root: 'src',
 	target: 'bun',

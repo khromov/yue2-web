@@ -19,17 +19,23 @@ new one; the job running fails, the queue carries on).
 From the repository root:
 
 ```sh
-npm run server       # http://localhost:8787, downloads the allowed models first (several GB)
-npm run dev:server   # the app (vite dev), offering this server: pick "Remote server" under Model
+npm run server:models   # download the allowed models into backend/models/ (several GB), then exit
+npm run server          # http://localhost:8787 (it downloads what is missing itself, too)
+npm run dev:server      # the app (vite dev), offering this server: pick "Remote server" under Model
 ```
 
 Or in `backend/`:
 
 ```sh
 bun install
-bun run selftest   # the engine's kernels on this GPU against the CPU: no model files needed
-bun run dev        # the server, restarted when its code changes
+bun run selftest       # the engine's kernels on this GPU against the CPU: no model files needed
+bun run fetch-models   # the model files, as server:models
+bun run dev            # the server, restarted when its code changes
 ```
+
+`fetch-models` downloads the files of `ALLOW_MODELS`, `ALLOW_DECODERS` and the tokenizer into
+`MODELS_DIR`, resumes a partial one, checks the size of those already there, and exits non-zero
+when one failed (run it again). It needs no GPU.
 
 Any app run takes `?remote=http://localhost:8787` as well (a link may only name a server on this
 machine). `ALLOW_MOCK=1 PREFETCH=0` runs the server for the mock engine (the app at `?mock`)
@@ -42,8 +48,9 @@ driver that runs on the CPU (no GPU visible: Docker on a Mac, or a container wit
 `--device /dev/dri`). `/healthz` says the same (`"cpu": true`). On a Mac, run it natively: Dawn
 uses Metal there.
 
-`bun run build` bundles `src/index.ts`, `src/runner.ts` and `src/selftest.ts` with the app's
-shared code into `dist/` (`Bun.build`, see `build.ts`); `bun run start` runs the bundle. `webgpu`
+`bun run build` bundles `src/index.ts`, `src/runner.ts`, `src/selftest.ts` and
+`src/fetch-models.ts` with the app's shared code into `dist/` (`Bun.build`, see `build.ts`);
+`bun run start` runs the bundle. `webgpu`
 stays a runtime dependency (a native addon).
 
 `bun test` runs the unit tests and an end-to-end test of the server with the mock engine, driven
@@ -55,6 +62,7 @@ Build from the repository root (the server bundles `src/lib`):
 
 ```sh
 docker build -f backend/Dockerfile -t yue2-server .
+docker run --rm -v yue2-models:/models yue2-server bun dist/fetch-models.js   # models into the volume
 docker run --device /dev/dri --group-add "$(getent group render | cut -d: -f3)" \
   -p 8787:8787 -v yue2-models:/models \
   -e CORS_ORIGINS=https://you.github.io yue2-server

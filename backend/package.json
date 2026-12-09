@@ -8,6 +8,7 @@
 		"build": "bun build.ts",
 		"start": "bun dist/index.js",
 		"selftest": "bun src/selftest.ts",
+		"fetch-models": "bun src/fetch-models.ts",
 		"test": "bun test",
 		"typecheck": "bun check"
 	},

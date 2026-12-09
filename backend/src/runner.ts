@@ -9,27 +9,16 @@ import { descriptor as mock } from '../../src/lib/engines/mock/descriptor';
 import type { RemoteResult } from '../../src/lib/remote/protocol';
 import type { BackendId } from '../../src/lib/yue2/backend';
 import { SAMPLE_RATE } from '../../src/lib/yue2/constants';
-import {
-	GGUF,
-	GGUF_DECODERS,
-	TOKENIZER,
-	hfUrl,
-	setModelBaseOverride,
-	type HFFile
-} from '../../src/lib/yue2/models';
 import { Session, generate, planScore, type PipelineEvent } from '../../src/lib/yue2/pipeline';
-import { openSource, setSourceOpener } from '../../src/lib/yue2/storage';
 import { encodeWav, normalizeAudio, softStart } from '../../src/lib/yue2/wav';
 import { config } from './config';
+import { fetchModels, modelFiles, useModelsDir } from './models';
 import type { FromRunner, ToRunner } from './runner-protocol';
-import { diskOpener } from './storage';
 import { adapterName, installWebGpu, isSoftware } from './webgpu';
 
 // WebGPU for the engine, as a browser has it
 const gpu = installWebGpu(config.dawnFlags);
-
-if (config.modelsBase) setModelBaseOverride(config.modelsBase);
-setSourceOpener(diskOpener(config.modelsDir, config.modelsBase));
+useModelsDir(config);
 
 const log = (message: string) => console.log(`[gpu] ${message}`);
 const send = (msg: FromRunner) => process.send!(msg);
@@ -122,27 +111,12 @@ process.on('disconnect', () => process.exit(0));
 
 /** Download the allowed model files now, so the first job doesn't wait for gigabytes. */
 async function prefetch() {
-	const files: HFFile[] = [TOKENIZER];
-	for (const [model, weights] of Object.entries(config.models))
-		for (const w of weights ?? [])
-			files.push((GGUF as Record<string, Record<string, HFFile>>)[model]![w]!);
-	for (const d of config.decoders) files.push(GGUF_DECODERS[d]);
-	for (const f of files) {
-		let next = 0.1;
-		try {
-			await openSource(hfUrl(f), {
-				size: f.size,
-				onProgress: (loaded, total) => {
-					if (loaded / total < next && loaded < total) return;
-					next = Math.floor((loaded / total) * 10) / 10 + 0.1;
-					log(`prefetch ${f.path}: ${Math.round((100 * loaded) / total)} %`);
-				}
-			});
-		} catch (e) {
-			console.error(`[gpu] prefetch of ${f.path} failed:`, e);
-		}
-	}
-	log('prefetch done');
+	const failed = await fetchModels(modelFiles(config), (m) => log(`prefetch ${m}`));
+	if (failed.length)
+		console.error(
+			`[gpu] prefetch: ${failed.length} file(s) failed; a job needing them downloads them again.`
+		);
+	else log('prefetch done: all model files are here');
 }
 
 // Name the device the engine will get (it asks for it at the first job, the same way) for the

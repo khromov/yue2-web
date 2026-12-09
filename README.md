@@ -39,12 +39,13 @@ npm run dev
 The remote server on this machine ([Bun](https://bun.com) needed), and the app offering it:
 
 ```sh
-npm run server       # backend/ on http://localhost:8787, on this machine's GPU
-npm run dev:server   # the app, with "Remote server" in the Model section pointing there
+npm run server:models   # download the server's model files (about 4.6 GB, into backend/models/)
+npm run server          # backend/ on http://localhost:8787, on this machine's GPU
+npm run dev:server      # the app, with "Remote server" in the Model section pointing there
 ```
 
-(`bun run server` and `bun run dev:server` work alike.) The server downloads its model files at
-its first start (about 4.6 GB, into `backend/models/`); `ALLOW_MOCK=1 PREFETCH=0 npm run server`
+(`bun run …` works alike.) Without `server:models` first, the server downloads the files itself
+when it starts, in the background; either resumes a partial download. `ALLOW_MOCK=1 PREFETCH=0 npm run server`
 with the app at `?mock` tries the whole flow on the stand-in engine without them. Any app run
 takes `?remote=http://localhost:8787` (a link may only name a server on this machine).
 
