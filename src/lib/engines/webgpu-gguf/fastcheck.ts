@@ -76,8 +76,20 @@ export async function enableFastMode(lm: Backbone, probe: () => Promise<void>): 
 		return;
 	}
 	await stored(adapter, 'running');
-	await probe();
-	await checkFastKernels(lm);
+	try {
+		await probe();
+		await checkFastKernels(lm);
+	} catch (e) {
+		// a device lost mid-test fails the test's next allocation: reported below, like a loss
+		// the test ran through
+		if (!gpu.lost) {
+			// any other failure did not stop the GPU: no crash to remember ('running' would read as
+			// one at the next load), and the test is not done: the exact kernels until it is
+			lm.fastReady = false;
+			await stored(adapter, null);
+			throw e;
+		}
+	}
 	if (gpu.lost) {
 		crashed.add(adapter);
 		await stored(adapter, 'crashed');

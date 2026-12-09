@@ -647,10 +647,10 @@ export class VaeRunner {
 		const tiles = single ? 1 : Math.ceil(T / core);
 		// tile i's readback is in flight while tile i + 1 is queued (its copy is queued first, so
 		// the next tile cannot overwrite the samples before they are copied)
-		let pending: { read: Promise<Float32Array>; o: number; len: number } | null = null;
-		const drain = async (i: number) => {
-			const { read, o, len } = pending!;
-			pending = null;
+		type Tile = { read: Promise<Float32Array>; o: number; len: number };
+		/** The newest readback: awaited one tile later (or at the end). */
+		let last: Tile | null = null;
+		const drain = async ({ read, o, len }: Tile, i: number) => {
 			const inter = await read;
 			for (let k = 0; k < len; k++) {
 				out[o + k] = inter[2 * k];
@@ -669,14 +669,25 @@ export class VaeRunner {
 				const crop = (start - left) * HOP;
 				const len = (end - start) * HOP;
 				const y = await this.window(latents.subarray(left * 64, right * 64), n, crop, crop + len);
+				const prev = last;
 				const read = this.gpu.readF32(y, 0, len * 2);
-				if (pending) await drain(i);
-				pending = { read, o: start * HOP, len };
+				// observed at once: it can fail while the tile before it is awaited or the next one
+				// is queued (a lost device fails both), which must not be an unhandled rejection
+				read.catch(() => {});
+				last = { read, o: start * HOP, len };
+				if (prev) await drain(prev, i);
 			}
-			await drain(tiles);
+			await drain(last!, tiles);
+		} catch (e) {
+			// the latents' buffer is made outside an error scope (the tiles' are scoped): one the
+			// device could not create (out of memory) stays invalid, and reused it would fail every
+			// later decode. The next one makes it anew.
+			this.gpu.free(this.lat);
+			this.lat = null;
+			throw e;
 		} finally {
-			// a failed or aborted decode leaves no read unobserved
-			if (pending) await (pending as { read: Promise<Float32Array> }).read.catch(() => {});
+			// a failed or aborted decode leaves no read in flight
+			await last?.read.catch(() => {});
 		}
 		return out;
 	}

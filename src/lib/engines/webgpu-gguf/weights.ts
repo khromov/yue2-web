@@ -190,16 +190,19 @@ export class WeightLoader {
 			pieces.push({ r, n, part });
 			r += n;
 		}
-		let next = pieces.length
-			? this.readTimed(t.offset + pieces[0].r * rowBytes, pieces[0].n * rowBytes)
-			: null;
+		// a read ahead is awaited one piece later: if it fails meanwhile (an abort, a read error)
+		// it must not be an unhandled rejection, so it is observed at once; its await still throws
+		const ahead = (i: number) => {
+			if (i >= pieces.length) return null;
+			const read = this.readTimed(t.offset + pieces[i].r * rowBytes, pieces[i].n * rowBytes);
+			read.catch(() => {});
+			return read;
+		};
+		let next = ahead(0);
 		for (let i = 0; i < pieces.length; i++) {
 			const { r, n, part } = pieces[i];
 			const bytes = await next!;
-			next =
-				i + 1 < pieces.length
-					? this.readTimed(t.offset + pieces[i + 1].r * rowBytes, pieces[i + 1].n * rowBytes)
-					: null;
+			next = ahead(i + 1);
 			const dstRow = rowBase + r - part.row0;
 			if (t.type === GGML.F32) {
 				this.gpu.write(part.buf, dstRow * rw * 4, bytes);
