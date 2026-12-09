@@ -44,6 +44,9 @@
 		};
 		status = 'running';
 		let b: import('../../../lib/engines/webgpu-gguf/engine').WebGpuGgufBackend | null = null;
+		// --paced 1 / 0 (run-validate.mjs): paced mode on or off; else the device's default
+		const pacedArg = q.get('paced');
+		const pacedPref = pacedArg === '1' ? true : pacedArg === '0' ? false : null;
 		try {
 			if (run[0] === 'song') {
 				// The app's path: the engine worker running the shared pipeline
@@ -52,7 +55,8 @@
 				const { encodeWav } = await import('../../../lib/yue2/wav');
 				const client = new EngineClient();
 				try {
-					await client.configure(base);
+					const { isIpad } = await import('../../../lib/engines/webgpu-gguf/pacing');
+					await client.configure(base, pacedPref, isIpad());
 					const req = defaultRequest();
 					const preset = PRESETS.find((x) => x.id === (q.get('preset') ?? 'ruach'))!;
 					Object.assign(req, structuredClone(preset.values));
@@ -139,8 +143,8 @@
 			// step immediately too and fails on any differing logit bit
 			if (q.get('replay') === '0') b.lm.replay = false;
 			// --paced 1 / 0: paced mode on or off (else this device's default); the same outputs
-			const paced = q.get('paced');
-			log(`paced: ${b.setPacing(paced === '1' ? true : paced === '0' ? false : null)}`);
+			const { isIpad } = await import('../../../lib/engines/webgpu-gguf/pacing');
+			log(`paced: ${b.setPacing(pacedPref, isIpad())}`);
 			if (q.get('replayCheck') === '1') b.lm.replayCheck = true;
 			// fast=0: the exact kernels (bit-identical to the engine before fast mode); default on
 			await b.setFastMode(q.get('fast') !== '0');

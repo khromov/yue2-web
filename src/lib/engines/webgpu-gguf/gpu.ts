@@ -484,7 +484,7 @@ export class Gpu {
 	 * Paced mode, for phones: a GPU that also draws the screen, and that cannot pause a long
 	 * compute job to draw a frame, freezes the display while a pass runs (minutes, for a song).
 	 * Paced, the passes queue a layer or a few hundred rows at a time and wait for each to finish
-	 * before queuing more (`pace`, `cut`, `replayPaced`), so the display gets the GPU between them.
+	 * before queuing more (`pace`, `replayPaced`), so the display gets the GPU between them.
 	 * Only how the work is cut up and scheduled changes: results stay bit for bit the same.
 	 */
 	paced = false;

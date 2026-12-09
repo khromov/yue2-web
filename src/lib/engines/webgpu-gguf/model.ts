@@ -838,12 +838,10 @@ export class Backbone {
 		this.gpu.dispatch(SWIGLU, [x, y], p(M, FF), [gx, Math.ceil(n / gx)], 'swiglu');
 	}
 
-	/** One layer's MLP over rows [rowOff, rowOff + M) of h (accumulated into h). */
-	private mlp(ly: Layer, h: GPUBuffer, n: GPUBuffer, rowOff: number, M: number) {
-		runSteps(this.mlpSteps(ly, h, n, rowOff, M));
-	}
-
-	/** mlp in two steps (paced passes wait between them): norm + gate / up, then down. */
+	/**
+	 * One layer's MLP over rows [rowOff, rowOff + M) of h (accumulated into h), in two steps (a
+	 * paced pass waits between them): norm + gate / up, then down.
+	 */
 	private *mlpSteps(
 		ly: Layer,
 		h: GPUBuffer,
@@ -1100,7 +1098,9 @@ export class Backbone {
 			if (chunked) yield;
 		}
 		for (const [c0, c1] of rowChunks) {
-			yield* this.mlpSteps(ly, h, n, c0, c1 - c0);
+			const steps = this.mlpSteps(ly, h, n, c0, c1 - c0);
+			if (chunked) yield* steps;
+			else runSteps(steps);
 			if (chunked) yield;
 		}
 	}

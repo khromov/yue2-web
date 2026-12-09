@@ -46,7 +46,7 @@ export class WebGpuGgufBackend implements YuE2Backend {
 
 	/** Latent frames per decoder tile (derived from the device's binding limit). */
 	get vaeCore(): number {
-		return this.vae?.core ?? 0;
+		return this.vae?.tileCore ?? 0;
 	}
 
 	private fast = true;

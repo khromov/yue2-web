@@ -262,6 +262,11 @@ export class VaeRunner {
 	 */
 	core: number;
 
+	/** The core decode() tiles with: paced (Gpu.paced), at most PACED_CORE. */
+	get tileCore(): number {
+		return this.gpu.paced ? Math.min(this.core, PACED_CORE) : this.core;
+	}
+
 	constructor(gpu: Gpu, w: VaeWeights) {
 		this.gpu = gpu;
 		this.w = w;
@@ -653,7 +658,7 @@ export class VaeRunner {
 			throw new Error(`vaeDecode: ${latents.length} values cannot hold ${T} frames of 64`);
 		const total = T * HOP;
 		const out = new Float32Array(2 * total);
-		const core = this.gpu.paced ? Math.min(this.core, PACED_CORE) : this.core;
+		const core = this.tileCore;
 		const halo = this.w.halo;
 		// one tile only when the whole song's window fits (it is not cropped): else tiles of `core`
 		const single = T <= core + 2 * halo && this.plan(T, 0, total).floats * 4 <= this.gpu.maxBinding;
