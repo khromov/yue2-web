@@ -2,7 +2,7 @@
 // tokenizer, cached in models/), driven by the page's own client (src/lib/remote/client.ts).
 // TRUST_PROXY lets one machine play several clients through X-Forwarded-For.
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +12,11 @@ import type { Challenge, JobBody, RemoteInfo } from '../../src/lib/remote/protoc
 import { CancelledError } from '../../src/lib/yue2/cancelled';
 import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
 import { defaultRequest } from '../../src/lib/yue2/request';
+
+// These tests wait for whole (mock) songs, and the first downloads the tokenizer: seconds on a
+// laptop, more on a CI runner. Past bun's 5 s default a timed-out test also takes the server
+// down with it (bun kills the processes it left), failing every test after it.
+setDefaultTimeout(60_000);
 
 const port = 20000 + Math.floor(Math.random() * 20000);
 const base = `http://127.0.0.1:${port}`;
