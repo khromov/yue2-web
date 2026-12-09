@@ -62,6 +62,8 @@ export const en = {
 		'Models: <ftw/> by Ruach Studio (CC BY-NC-SA 4.0) and <map/> by m-a-p (CC BY-NC 4.0); decoders by m-a-p and Ruach Studio (CC BY-NC 4.0). Non-commercial use only. Pipeline ported from <cpp/> (MIT). The models download from Hugging Face; nothing you write is sent anywhere.',
 	// the MP3 export's encoder: <lame>, <lgpl> and <source> link its notice, license and source
 	'footer.mp3': 'MP3 export uses <lame>LAME</lame> (<lgpl>LGPL</lgpl>, <source>source</source>).',
+	// <commit/>: the short hash of the commit the site was built from, linked to it on GitHub
+	'footer.version': 'Version <commit/>.',
 
 	// 01 Your song
 	'compose.region': 'Song',

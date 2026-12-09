@@ -57,6 +57,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 		'Modeller: <ftw/> av Ruach Studio (CC BY-NC-SA 4.0) och <map/> av m-a-p (CC BY-NC 4.0); avkodare av m-a-p och Ruach Studio (CC BY-NC 4.0). Endast för icke-kommersiellt bruk. Pipelinen är portad från <cpp/> (MIT). Modellerna laddas ned från Hugging Face; inget du skriver skickas någonstans.',
 	'footer.mp3':
 		'MP3-exporten använder <lame>LAME</lame> (<lgpl>LGPL</lgpl>, <source>källkod</source>).',
+	'footer.version': 'Version <commit/>.',
 
 	'compose.region': 'Låt',
 	'compose.title': 'Din låt',

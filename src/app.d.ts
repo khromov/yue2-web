@@ -9,6 +9,9 @@ declare global {
 		// interface Platform {}
 	}
 
+	/** The full hash of the commit the site was built from, '' if unknown (src/lib/commit.ts). */
+	const __BUILD_COMMIT__: string;
+
 	interface Window {
 		/** Set by src/app.html while it holds the page: stops its fallbacks (src/lib/ui/hold.ts). */
 		__yue2Hold?: () => void;

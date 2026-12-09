@@ -44,6 +44,14 @@ test.describe('without JavaScript', () => {
 			'https://github.com/ServeurpersoCom/yue2.cpp'
 		);
 		await expect(footer.getByRole('link', { name: 'LAME' })).toBeVisible();
+		// the commit the site was built from, short, linked to the full one on GitHub
+		await expect(footer).toContainText(/\(LGPL, source\)\. Version [0-9a-f]{7}\./);
+		const commit = footer.getByRole('link', { name: /^[0-9a-f]{7}$/ });
+		const short = (await commit.textContent())?.trim();
+		await expect(commit).toHaveAttribute(
+			'href',
+			new RegExp(`^https://github\\.com/khromov/yue2-web/commit/${short}[0-9a-f]{33}$`)
+		);
 	});
 
 	test.describe('in a Swedish browser', () => {
@@ -78,7 +86,13 @@ function watch() {
 	const check = () => {
 		if (document.documentElement.hasAttribute('data-hold')) w.held = true;
 		if (!document.body) return;
-		for (const selector of ['#hero-title', '.compose h2', '.dock .go', 'footer']) {
+		for (const selector of [
+			'#hero-title',
+			'.compose h2',
+			'.dock .go',
+			'footer',
+			'footer a[href*="/commit/"]'
+		]) {
 			w.first[selector] ??= document.querySelector(selector);
 		}
 		if (getComputedStyle(document.body).visibility !== 'visible') return;
