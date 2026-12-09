@@ -14,6 +14,7 @@
 	import ScoreEditor from '../lib/ui/ScoreEditor.svelte';
 	import StorageDialog from '../lib/ui/StorageDialog.svelte';
 	import TakeCard from '../lib/ui/TakeCard.svelte';
+	import { keepAwake } from '../lib/ui/wake-lock';
 	import { FRAME_RATE } from '../lib/yue2/constants';
 
 	let storageOpen = $state(false);
@@ -29,6 +30,11 @@
 		void JSON.stringify([app.mode, app.selection, app.request, app.keepSeeds]);
 		const id = setTimeout(() => app.persist(), 300);
 		return () => clearTimeout(id);
+	});
+
+	// Keep the screen on while a run (a song or a score, with its downloads) is under way
+	$effect(() => {
+		if (app.busy) return keepAwake();
 	});
 
 	const gpuOk = $derived((app.gpu?.ok ?? false) || app.selection.engine === 'mock');
