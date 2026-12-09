@@ -1,5 +1,5 @@
 import type { BackendDescriptor } from '../../yue2/backend';
-import { GGUF, GGUF_DECODERS } from '../../yue2/models';
+import { GGUF, GGUF_DECODERS, type HFFile } from '../../yue2/models';
 
 // GPU memory below is what the engine allocates for the weights of one tower (the pipeline holds
 // one tower at a time), measured on Apple M3 / Chrome; the KV cache comes on top: 112 KiB per
@@ -56,6 +56,11 @@ export const descriptor: BackendDescriptor = {
 			default: true
 		}
 	],
+	// one GGUF holds both towers; the decoder is its own
+	files: (model, weights, decoder) =>
+		[(GGUF[model] as Record<string, HFFile> | undefined)?.[weights], GGUF_DECODERS[decoder]].filter(
+			(f): f is HFFile => !!f
+		),
 	create: async () => {
 		const { createBackend } = await import('./engine');
 		return createBackend();

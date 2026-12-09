@@ -12,6 +12,7 @@ import type { GenerateResult, PipelineEvent, Selection, Stage } from '../yue2/pi
 import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '../yue2/request';
 import { randomSeed } from '../yue2/rng';
 import { encodeWav, normalizeAudio, softStart } from '../yue2/wav';
+import { needsDownload } from './first-run';
 import { forgetPeaks } from './peaks';
 import {
 	SETTINGS_KEY,
@@ -159,6 +160,18 @@ class App {
 	private saving = new Map<string, Promise<void>>();
 
 	busy = $derived(this.run !== null && !this.run.finished);
+
+	/** The next run downloads model files first (null: not known); see checkDownloads(). */
+	downloadsFirst = $state<boolean | null>(null);
+	private downloadCheck = 0;
+
+	/** Look whether the selected models are all downloaded (src/lib/ui/first-run.ts). */
+	async checkDownloads() {
+		const id = ++this.downloadCheck;
+		const first = await needsDownload($state.snapshot(this.selection));
+		// a newer check (another selection) wins
+		if (id === this.downloadCheck) this.downloadsFirst = first;
+	}
 
 	/** The job of the run it started (none for a run refused before it began). */
 	private job = $state.raw<{ job: Job; run: RunState } | null>(null);

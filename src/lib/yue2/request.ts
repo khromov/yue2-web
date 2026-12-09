@@ -146,7 +146,7 @@ export function defaultRequest(): GenerateRequest {
 			'[Verse]\nI left the lamp burning by the open door\nThe wind came in and read the letters on the floor\n\n[Chorus]\nBreathe on me, breathe on me\nLike the morning on the sea\n',
 		cot: 'full',
 		abc: '',
-		duration: 210,
+		duration: 30,
 		...structuredClone(PRESETS[0].values),
 		lmSeed: -1,
 		seed: -1,

@@ -252,7 +252,7 @@ test.describe('hydration', () => {
 						weights: 'Q6_K',
 						decoder: 'rs-x3-v1'
 					},
-					request: { duration: 210, fast: true, renamed: 1 },
+					request: { duration: 30, fast: true, renamed: 1 },
 					gone: true
 				})
 			)

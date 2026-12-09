@@ -4,7 +4,8 @@ import type {
 	ModelFamily,
 	WeightOption
 } from '../../yue2/backend';
-import { DECODER_GRAPHS, LM_VARIANTS } from './catalog';
+import type { HFFile } from '../../yue2/models';
+import { DECODER_GRAPHS, LM_VARIANTS, type GraphEntry, type LmVariant } from './catalog';
 
 /**
  * Where the ONNX exports (tools/onnx/) are hosted: public model repos on Hugging Face, revisions
@@ -69,6 +70,21 @@ function decoderOptions(): DecoderOption[] {
 		}));
 }
 
+/** The music tower's graphs, in the order the engine loads them. */
+export const arGraphs = (v: LmVariant): GraphEntry[] => [
+	v.ar.embed,
+	...v.ar.segments,
+	v.ar.heads.abc,
+	v.ar.heads.semantic
+];
+
+/** The sound tower's graphs, in the order the engine loads them. */
+export const narGraphs = (v: LmVariant): GraphEntry[] => [v.nar.input, ...v.nar.kv, ...v.nar.attn];
+
+function graphFiles(repo: { repo: string; revision: string }, graphs: GraphEntry[]): HFFile[] {
+	return graphs.flatMap((g) => g.files.map((f) => ({ ...repo, path: f.path, size: f.size })));
+}
+
 export const descriptor: BackendDescriptor = {
 	id: 'onnx-webgpu',
 	label: 'ONNX Runtime Web',
@@ -79,6 +95,14 @@ export const descriptor: BackendDescriptor = {
 		'yue2-3b': weightOptions('yue2-3b')
 	},
 	decoders: decoderOptions(),
+	files(model, weights, decoder) {
+		const v = LM_VARIANTS[model]?.[weights];
+		const d = DECODER_GRAPHS[decoder];
+		return [
+			...(v ? graphFiles(ONNX_REPOS[model], [...arGraphs(v), ...narGraphs(v)]) : []),
+			...(d ? graphFiles(ONNX_REPOS.decoders, d.graphs) : [])
+		];
+	},
 	create: async () => {
 		const { createBackend } = await import('./engine');
 		return createBackend();
