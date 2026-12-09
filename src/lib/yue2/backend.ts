@@ -202,9 +202,10 @@ export interface YuE2Backend {
 	 * Paced mode, for engines that schedule their own GPU work: true or false, or null for the
 	 * engine's choice for this device (on for phones and tablets, whose display shares the GPU).
 	 * The GPU gets the work a piece at a time, each waited for: slower, the same results. Returns
-	 * whether it is on.
+	 * whether it is on. `mobile`: the page knows the device is a phone or tablet the browser does not
+	 * say is one (an iPad names itself a Mac).
 	 */
-	setPacing?(pref: boolean | null): boolean;
+	setPacing?(pref: boolean | null, mobile?: boolean): boolean;
 
 	/** Release everything (device included). */
 	dispose(): Promise<void>;

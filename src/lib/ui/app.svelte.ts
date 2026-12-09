@@ -1,6 +1,7 @@
 // App state and actions. One instance, shared by the page's components.
 
 import { DEFAULT_ENGINE, ENGINES } from '../engines';
+import { isIpad } from '../engines/webgpu-gguf/pacing';
 import { t, translate, type UiText } from '../i18n/i18n.svelte';
 import type { MessageKey } from '../i18n/messages';
 import { forgetMp3 } from '../mp3/downloads.svelte';
@@ -333,7 +334,7 @@ class App {
 	setModelBase(base: string | null) {
 		setModelBaseOverride(base);
 		this.modelBase = base;
-		void this.client?.configure(base, this.paced);
+		void this.client?.configure(base, this.paced, isIpad());
 	}
 
 	applyPreset(id: string) {
@@ -379,7 +380,7 @@ class App {
 		if (this.client?.dead) this.client = null;
 		if (!this.client) {
 			this.client = new EngineClient();
-			void this.client.configure(this.modelBase, this.paced);
+			void this.client.configure(this.modelBase, this.paced, isIpad());
 		}
 		return this.client;
 	}

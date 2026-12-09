@@ -138,6 +138,9 @@
 			// decode steps: replay=0 dispatches each step anew; replayCheck=1 runs every replayed
 			// step immediately too and fails on any differing logit bit
 			if (q.get('replay') === '0') b.lm.replay = false;
+			// --paced 1 / 0: paced mode on or off (else this device's default); the same outputs
+			const paced = q.get('paced');
+			log(`paced: ${b.setPacing(paced === '1' ? true : paced === '0' ? false : null)}`);
 			if (q.get('replayCheck') === '1') b.lm.replayCheck = true;
 			// fast=0: the exact kernels (bit-identical to the engine before fast mode); default on
 			await b.setFastMode(q.get('fast') !== '0');

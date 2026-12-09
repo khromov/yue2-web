@@ -65,17 +65,20 @@ export class WebGpuGgufBackend implements YuE2Backend {
 
 	/** Paced mode as asked: true, false, or null for this device's default (pacing.ts). */
 	private pacing: boolean | null = null;
+	/** The page's word that this is a phone or tablet (an iPad, which names itself a Mac). */
+	private mobile = false;
 
 	/**
 	 * Paced mode (Gpu.paced): the GPU handed a layer or a chunk of rows at a time, each waited for,
 	 * so a phone's display keeps drawing. Same results, slower. Returns whether it is on (false
 	 * before the device is up: init applies what was asked).
 	 */
-	setPacing(pref: boolean | null): boolean {
+	setPacing(pref: boolean | null, mobile = this.mobile): boolean {
 		this.pacing = pref;
+		this.mobile = mobile;
 		if (!this.gpu.device || this.gpu.destroyed) return false;
 		const d = browserDevice();
-		this.gpu.paced = pref ?? pacedByDefault(this.gpu.info.vendor, d.userAgent, d.mobile);
+		this.gpu.paced = pref ?? pacedByDefault(this.gpu.info.vendor, d.userAgent, d.mobile || mobile);
 		return this.gpu.paced;
 	}
 

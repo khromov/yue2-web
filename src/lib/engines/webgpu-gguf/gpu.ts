@@ -449,8 +449,9 @@ export class Gpu {
 	}
 
 	/**
-	 * Paced replay (see `paced`): the graph a slice at a time, `layers` of its cuts a slice, each
-	 * submitted and waited for before the next is queued.
+	 * Paced replay (see `paced`): the graph a slice of `layers` layers at a time, each submitted and
+	 * waited for before the next is queued; the last is left queued (the caller's readback submits
+	 * and waits for it).
 	 */
 	async replayPaced(g: Graph, layers: number) {
 		this.alive();
@@ -461,8 +462,8 @@ export class Gpu {
 		let start = 0;
 		for (const end of ends) {
 			if (end <= start) continue;
+			if (start > 0) await this.sync();
 			this.encode(g, start, end);
-			await this.sync();
 			start = end;
 		}
 	}
@@ -488,18 +489,14 @@ export class Gpu {
 	 */
 	paced = false;
 
-	/** Paced: submit what is queued and wait until the GPU has run it. Else nothing. */
+	/** Paced: submit what is queued and wait until the GPU has run it. Else, or nothing queued: nothing. */
 	async pace() {
-		if (this.paced) await this.sync();
+		if (this.paced && (this.pending.length || this.encoder)) await this.sync();
 	}
 
-	/**
-	 * The end of a layer of a pass that cannot wait (it may be recorded): a recording keeps it as a
-	 * cut (replayPaced's slices); run directly and paced, what is queued is submitted.
-	 */
+	/** The end of a layer while recording: the graph keeps it (replayPaced's slices). */
 	cut() {
 		if (this.rec) this.recCuts.push(this.rec.length);
-		else if (this.paced) this.submit();
 	}
 	private recCuts: number[] = [];
 

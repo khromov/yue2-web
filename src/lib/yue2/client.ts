@@ -75,9 +75,12 @@ export class EngineClient {
 		});
 	}
 
-	/** `paced`: the engine's paced mode as asked (?paced=1 or 0), null for its choice. */
-	configure(modelBase: string | null, paced: boolean | null = null) {
-		return this.call<null>({ type: 'configure', modelBase, paced });
+	/**
+	 * `paced`: the engine's paced mode as asked (?paced=1 or 0), null for its choice; `mobile`: the
+	 * page knows the device is a phone or tablet (an iPad names itself a Mac).
+	 */
+	configure(modelBase: string | null, paced: boolean | null = null, mobile = false) {
+		return this.call<null>({ type: 'configure', modelBase, paced, mobile });
 	}
 
 	probe(engine: BackendId, onEvent?: (e: PipelineEvent) => void) {

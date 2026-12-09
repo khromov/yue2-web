@@ -121,10 +121,13 @@ export class Session {
 	private resident = { ar: '', nar: '', vae: '' };
 	/** Paced mode as asked (?paced=1 or 0), null: the engine's choice for the device. */
 	private pacing: boolean | null = null;
+	/** The page's word that the device is a phone or tablet (an iPad names itself a Mac). */
+	private mobile = false;
 
-	setPacing(pref: boolean | null) {
+	setPacing(pref: boolean | null, mobile = false) {
 		this.pacing = pref;
-		this.backend?.setPacing?.(pref);
+		this.mobile = mobile;
+		this.backend?.setPacing?.(pref, mobile);
 	}
 
 	constructor(private createBackend: (id: BackendId) => Promise<YuE2Backend>) {}
@@ -140,7 +143,7 @@ export class Session {
 		emit({ type: 'stage', stage: 'engine', label: 'Starting the engine' });
 		const backend = await this.createBackend(id);
 		const info = await backend.init();
-		const paced = backend.setPacing?.(this.pacing) ?? false;
+		const paced = backend.setPacing?.(this.pacing, this.mobile) ?? false;
 		emit({ type: 'log', message: `GPU: ${info.adapter}${paced ? ' (paced)' : ''}` });
 		this.backend = backend;
 		this.engine = id;

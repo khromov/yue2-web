@@ -221,6 +221,8 @@ export const HOP = 1920;
  * buffers are ~240 MiB each instead of ~480 MiB at 1024. The output does not depend on the core.
  */
 const MAX_CORE = 512;
+/** Paced mode (Gpu.paced): the core of a tile, smaller pieces of work (the output is the same). */
+const PACED_CORE = 128;
 const MIN_CORE = 16;
 
 /** The last blocks, which hold most of the samples: a submit after each, one before them. */
@@ -651,7 +653,7 @@ export class VaeRunner {
 			throw new Error(`vaeDecode: ${latents.length} values cannot hold ${T} frames of 64`);
 		const total = T * HOP;
 		const out = new Float32Array(2 * total);
-		const core = this.core;
+		const core = this.gpu.paced ? Math.min(this.core, PACED_CORE) : this.core;
 		const halo = this.w.halo;
 		// one tile only when the whole song's window fits (it is not cropped): else tiles of `core`
 		const single = T <= core + 2 * halo && this.plan(T, 0, total).floats * 4 <= this.gpu.maxBinding;
