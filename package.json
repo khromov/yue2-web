@@ -9,8 +9,10 @@
 	},
 	"scripts": {
 		"dev": "vite dev",
+		"dev:server": "VITE_REMOTE_SERVER=http://localhost:8787 vite dev",
 		"build": "vite build",
 		"preview": "vite preview",
+		"server": "cd backend && bun install && bun src/index.ts",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && tsc -p src/service-worker",
 		"check:watch": "svelte-kit sync && tsc -p src/service-worker && svelte-check --tsconfig ./tsconfig.json --watch",

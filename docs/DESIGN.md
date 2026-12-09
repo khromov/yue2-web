@@ -80,6 +80,15 @@ numbers. From the step lists of
 (steps with elapsed time). When the run is done the panel settles: the bars dim and shrink and
 the chain folds into "All 9 stages".
 
+**On the remote server.** A site built with a server (`backend/`) offers it in the Model section:
+`Run on` keys, `This device` and `Remote server`, picked for a visitor without WebGPU; the hint
+under them is the server's queue (`2 songs waiting on the server.`), Pro mode adds what the server
+runs (engine, weights, decoder, its GPU) in mono, and the download size gives way to "nothing to
+download". A remote run is the same panel and the same chain of stages, with one line above the
+headline: an LED, `On the remote server` and the host. Until the server's GPU takes the song,
+the stage line is its place (`2 songs ahead of yours`, `Yours is next`). Its take carries a
+`Remote server` chip.
+
 **A finished take.** A track card: generative cover art, the title (the first sung line),
 the style line, a big round play key and a real **waveform**. The WAV is decoded with Web Audio
 (`OfflineAudioContext.decodeAudioData`, only when the card scrolls near the viewport, cached per

@@ -135,6 +135,7 @@
 					take.selection.model}
 			</span>
 		{/if}
+		{#if take.remote}<span class="chip" title={take.remote}>{t('take.remote')}</span>{/if}
 		{#if take.truncated}<span
 				class="chip warn"
 				title={t(pro ? 'take.truncatedNote' : 'take.truncatedNoteSimple')}

@@ -31,6 +31,8 @@ jobs:
       - run: npm run build
         env:
           BASE_PATH: /${{ github.event.repository.name }}
+          # The remote server (backend/) the site offers, if any: a repository variable
+          VITE_REMOTE_SERVER: ${{ vars.REMOTE_SERVER }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: build

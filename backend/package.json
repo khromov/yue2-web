@@ -1,0 +1,21 @@
+{
+	"name": "yue2-server",
+	"module": "src/index.ts",
+	"type": "module",
+	"private": true,
+	"scripts": {
+		"dev": "bun --watch src/index.ts",
+		"build": "bun build.ts",
+		"start": "bun dist/index.js",
+		"selftest": "bun src/selftest.ts",
+		"test": "bun test",
+		"typecheck": "bun check"
+	},
+	"dependencies": {
+		"webgpu": "^0.6.2"
+	},
+	"devDependencies": {
+		"@types/bun": "latest",
+		"typescript": "^7"
+	}
+}

@@ -25,6 +25,8 @@ export interface Take {
 	wav: Blob;
 	/** "New take" of an earlier one: same music, another sound seed. */
 	parent?: string;
+	/** Made on a remote server (its host), not on this device: its timings are the server's. */
+	remote?: string;
 }
 
 const DB = 'yue2-web';

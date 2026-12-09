@@ -3,6 +3,7 @@
 	import { external, t } from '../i18n/i18n.svelte';
 	import type { BackendId, ModelFamily } from '../yue2/backend';
 	import { MODELS, DECODERS } from '../yue2/models';
+	import { remoteSelection } from '../remote/client';
 	import { app, engineReady } from './app.svelte';
 	import { formatBytes } from './format';
 	import { plainModelName, plainModelNote } from './labels';
@@ -24,6 +25,20 @@
 			.map(external)
 			.join(' · ')
 	);
+
+	// On the remote server: what it would run for this selection, and how busy it is
+	const remoteSel = $derived(
+		app.remoteInfo ? remoteSelection($state.snapshot(app.selection), app.remoteInfo) : null
+	);
+	const remoteStatus = $derived.by(() => {
+		const info = app.remoteInfo;
+		if (app.remoteUp === false) return { text: t('rig.remoteDown'), warn: true };
+		if (!info) return null;
+		if (!remoteSel) return { text: t('rig.remoteNoModel'), warn: true };
+		if (info.waiting > 0)
+			return { text: t('rig.remoteWaiting', { count: info.waiting }), warn: false };
+		return { text: t(info.running ? 'rig.remoteRunning' : 'rig.remoteFree'), warn: false };
+	});
 
 	function pickModel(m: ModelFamily) {
 		app.selection.model = m;
@@ -50,6 +65,40 @@
 			{t('rig.storage')}
 		</button>
 	</div>
+
+	{#if app.remoteHost}
+		<div class="where">
+			<span class="label" id="where-label">{t('rig.runOn')}</span>
+			<div class="segmented" role="radiogroup" aria-labelledby="where-label">
+				{#each [false, true] as remote (remote)}
+					<button
+						type="button"
+						role="radio"
+						aria-checked={app.useRemote === remote}
+						class:on={app.useRemote === remote}
+						disabled={app.busy}
+						onclick={() => app.setUseRemote(remote)}
+					>
+						<span class="led" class:on={app.useRemote === remote} aria-hidden="true"></span>
+						{t(remote ? 'rig.remote' : 'rig.thisDevice')}
+					</button>
+				{/each}
+			</div>
+			{#if app.useRemote}
+				{#if remoteStatus}
+					<p class="hint" class:warn={remoteStatus.warn}>{remoteStatus.text}</p>
+				{/if}
+				<!-- what the server runs for this choice: its engine, files and GPU are Pro mode's -->
+				{#if pro && remoteSel}
+					<p class="hint mono">
+						{ENGINES[remoteSel.engine]?.label ?? remoteSel.engine} · {remoteSel.weights} · {DECODERS[
+							remoteSel.decoder
+						].label}{app.remoteInfo?.gpu ? ` · ${app.remoteInfo.gpu}` : ''}
+					</p>
+				{/if}
+			{/if}
+		</div>
+	{/if}
 
 	<div class="cards" role="radiogroup" aria-label={t('rig.model')}>
 		{#each Object.values(MODELS) as m (m.id)}
@@ -142,8 +191,12 @@
 	{/if}
 	<div class="foot">
 		<span class="dl">
-			<span class="size">{formatBytes(download)}</span>
-			<span class="faint">{t(pro ? 'rig.download' : 'rig.downloadOnce')}</span>
+			{#if app.runsRemote}
+				<span class="faint">{t('rig.remoteNoDownload')}</span>
+			{:else}
+				<span class="size">{formatBytes(download)}</span>
+				<span class="faint">{t(pro ? 'rig.download' : 'rig.downloadOnce')}</span>
+			{/if}
 		</span>
 	</div>
 </section>
@@ -233,6 +286,15 @@
 	}
 	.engine {
 		grid-column: 1 / -1;
+	}
+	.where .hint {
+		margin-top: 8px;
+	}
+	.where .hint + .hint {
+		margin-top: 2px;
+	}
+	.hint.warn {
+		color: var(--warn);
 	}
 	.segmented .led {
 		width: 6px;
