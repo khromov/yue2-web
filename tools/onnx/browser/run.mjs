@@ -1,8 +1,8 @@
 // Drives /dev/onnx in Chrome (Playwright) and prints the JSON result of one call on
 // window.yue2onnx. Usage:
-//   node tools/onnx/browser/run.mjs [--headed] [--gpumem] [--persistent] [--jspi|--asyncify]
+//   bun tools/onnx/browser/run.mjs [--headed] [--gpumem] [--persistent] [--jspi|--asyncify]
 //        [--url http://localhost:5180/dev/onnx] <fn> [json args...]
-// The dev server must be running (npm run dev -- --port 5180), and the local model mirror on 8091.
+// The dev server must be running (bun run dev --port 5180), and the local model mirror on 8091.
 // --gpumem samples the footprint of Chrome's GPU process (Metal allocations land there on macOS)
 // every 0.5 s and reports the peak as gpuProcessPeakMB.
 import { chromium } from '@playwright/test';

@@ -1,13 +1,13 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // One short song through the main UI with the webgpu-gguf engine, for an end-to-end identity
 // check: Pro mode, the default preset (Ruach Studio), kept seeds, YuE2-3B, the m-a-p decoder.
 // Prints (and with --out writes) the score text, every music token and the SHA-256 of the WAV
 // bytes; two builds that compute the same bits print the same JSON. A correctness check only.
 //
-//   npx http-server ~/yue2-models --cors -p 8090 -s -c-1 &
-//   npm run dev -- --port 5199 &
-//   node tools/webgpu-gguf/ui-song.mjs --out before.json   # on the old commit
-//   node tools/webgpu-gguf/ui-song.mjs --out after.json    # on the new one, then diff the two
+//   bunx http-server ~/yue2-models --cors -p 8090 -s -c-1 &
+//   bun run dev --port 5199 &
+//   bun tools/webgpu-gguf/ui-song.mjs --out before.json   # on the old commit
+//   bun tools/webgpu-gguf/ui-song.mjs --out after.json    # on the new one, then diff the two
 //   [--url http://localhost:5199] [--models http://localhost:8090] [--quant Q6_K]
 //   [--decoder map-vae] [--duration 10] [--lmSeed 42] [--seed 42] [--headed]
 //   [--fast 0|1]: set the Pro settings' fast-mode switch (left as it is when omitted; a build

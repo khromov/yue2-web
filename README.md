@@ -22,18 +22,40 @@ Both share one pipeline (tokenizer, prompts, sampling, guidance, ODE solver), po
 A browser with WebGPU (Chrome/Edge 113+, Safari 26+, Firefox 141+ on Windows) and a GPU with
 roughly 6 GB or more of free memory; several GB of disk for the cached weights.
 
+Without one, a site built with a remote server (`VITE_REMOTE_SERVER`) can make the song there:
+the same pipeline and engine run on the server's GPU, queued, with the run's stages shown as for
+a local one. The server, a small Bun service, is in [backend/](backend/README.md).
+
 ## Development
 
+[Bun](https://bun.com) 1.4 or later runs everything: installs, scripts, the dev server, the
+checks and tests (`bunfig.toml` runs the tools on Bun, not Node; no Node needed).
+
 ```sh
-npm install
-npm run dev
+bun install
+bun run dev
+bun run check && bun run lint && bun run test   # types, lint, unit and e2e tests
 ```
 
 `?models=http://localhost:8090` points the app at a local mirror of the model files laid out as
 `<repo>/<path>` (served with CORS and Range support) instead of Hugging Face.
 
+The remote server on this machine, and the app offering it:
+
+```sh
+bun run server:models   # download the server's model files (all of them: 16.7 GB, into backend/models/)
+bun run server          # backend/ on http://localhost:8787, on this machine's GPU
+bun run dev:server      # the app, with "Remote server" in the Model section pointing there
+```
+
+Without `server:models` first, the server downloads the files itself when it starts, in the
+background; either resumes a partial download. `ALLOW_MOCK=1 PREFETCH=0 bun run server`
+with the app at `?mock` tries the whole flow on the stand-in engine without them. Any app run
+takes `?remote=http://localhost:8787` (a link may only name a server on this machine).
+
 Deployment: every push to `main` builds the static site (`@sveltejs/adapter-static`) and
-publishes it to GitHub Pages.
+publishes it to GitHub Pages. The repository variable `REMOTE_SERVER` (a URL), when set, is the
+remote server the site offers.
 
 Offline: after one visit the app loads without a network. A service worker
 (`src/service-worker`) caches the app itself; the model weights stay in the browser's private

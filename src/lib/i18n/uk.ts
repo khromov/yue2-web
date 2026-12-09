@@ -26,6 +26,8 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'notice.noGpu': 'Цей браузер не може запустити модель.',
 	'notice.mirror': '<b>Файли моделей надходять із дзеркала:</b> <url/>, а не з Hugging Face.',
 	'notice.useHf': 'Повернутися до Hugging Face',
+	'notice.noGpuRemote':
+		'Ви все одно можете створювати пісні на віддаленому сервері: виберіть його в розділі «Модель».',
 
 	'dock.working': 'Працюємо…',
 	'dock.makeFromScore': 'Створити пісню за цією партитурою',
@@ -282,6 +284,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'rig.betterNote': 'Вища якість, але генерація довша',
 	'rig.faster': 'Швидша',
 	'rig.fasterNote': 'Швидкі чернетки, менший обсяг завантаження',
+	'rig.fasterNoteRemote': 'Швидкі чернетки',
 	'rig.nonCommercial': 'Лише для некомерційного використання',
 	'rig.layers': {
 		one: '{count} шар',
@@ -297,6 +300,16 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'rig.decoder': 'Декодер',
 	'rig.download': 'завантаження під час першого запуску, далі — з кешу браузера',
 	'rig.downloadOnce': 'завантажується лише першого разу, далі зберігається в цьому браузері',
+	'rig.runOn': 'Де запускати',
+	'rig.thisDevice': 'Цей пристрій',
+	'rig.remote': 'Віддалений сервер',
+	'rig.remoteNote':
+		'Пісня створюється на віддаленому сервері, без використання ресурсів вашого пристрою. Сервіс надається за можливості, без гарантій.',
+	'rig.remoteQueue': 'Черга віддаленого сервера: {count} в очікуванні',
+	'rig.remoteQueueRunning':
+		'Черга віддаленого сервера: {count} в очікуванні, одна пісня створюється',
+	'rig.remoteDown': 'Зараз не вдається звʼязатися із сервером.',
+	'rig.remoteNoModel': 'Сервер не запускає цю модель: виберіть іншу.',
 
 	'run.region': 'Хід виконання',
 	'run.stopped': 'Зупинено',
@@ -328,6 +341,16 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'run.upTo': 'до {total}',
 	'run.each': '{seconds} с на кожен',
 	'run.left': 'лишилося ~{time}',
+	'run.remote': 'На віддаленому сервері',
+	'run.remoteConnecting': 'Підключення до сервера…',
+	'run.remoteAhead': {
+		one: 'Перед вашою {count} пісня',
+		few: 'Перед вашою {count} пісні',
+		many: 'Перед вашою {count} пісень',
+		other: 'Перед вашою {count} пісні'
+	},
+	'run.remoteNext': 'Ваша наступна',
+	'run.remoteStarting': 'Запуск на сервері…',
 
 	'stage.engine': 'Запуск рушія',
 	'stage.tokenizer': 'Завантаження токенізатора',
@@ -366,6 +389,13 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'error.unknown': 'Невідома помилка.',
 	'error.unknownEngine': 'Невідомий рушій «{id}».',
 	'error.deviceLost': 'Втрачено звʼязок із GPU; рушій перезапуститься перед наступною генерацією.',
+	'error.remoteUnreachable':
+		'Не вдається звʼязатися з віддаленим сервером. Перевірте зʼєднання або спробуйте пізніше.',
+	'error.remoteBusy':
+		'У вас уже є пісня на сервері. Він створює по одній пісні для кожного відвідувача: дочекайтеся, поки вона завершиться.',
+	'error.remoteFull': 'Черга сервера заповнена. Спробуйте за кілька хвилин.',
+	'error.remoteLost': 'Сервер втратив цю пісню (можливо, він перезапустився). Спробуйте ще раз.',
+	'error.remoteNoModel': 'Віддалений сервер не запускає цю модель.',
 
 	'take.untitled': 'Без назви',
 	'take.noStyle': 'Без рядка стилю',
@@ -388,6 +418,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'take.newTakeNote': 'Та сама музика, новий сід звуку',
 	'take.newTakeNoteSimple': 'Залишає музику й змінює звук',
 	'take.waitForRun': 'Спершу має завершитися поточний запуск',
+	'take.remote': 'Віддалений сервер',
 	'take.reuse': 'Редагувати й використати знову',
 	'take.replayJson': 'JSON для повтору',
 	'take.delete': 'Видалити',

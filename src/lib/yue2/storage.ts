@@ -315,6 +315,17 @@ async function downloadLocked(url: string, opts: OpenOptions): Promise<File> {
 	return (await dir.getFileHandle(name)).getFile();
 }
 
+type Opener = (url: string, opts: OpenOptions) => Promise<RandomAccessSource>;
+let opener: Opener | null = null;
+
+/**
+ * Open model files another way than OPFS: the remote server (backend/) keeps them in a folder on
+ * its disk. Every openSource() call goes to `fn` from then on.
+ */
+export function setSourceOpener(fn: Opener | null) {
+	opener = fn;
+}
+
 const inflight = new Map<string, Promise<File>>();
 
 /** One download per URL at a time: per context with a map, across tabs with a Web Lock. */
@@ -337,6 +348,7 @@ function download(url: string, opts: OpenOptions): Promise<File> {
 
 /** Open a model file for random access, downloading it into the cache first if needed. */
 export async function openSource(url: string, opts: OpenOptions = {}): Promise<RandomAccessSource> {
+	if (opener) return opener(url, opts);
 	const { isOverridden } = await import('./models');
 	const useCache = opts.cache ?? !isOverridden(url);
 	if (!useCache) {

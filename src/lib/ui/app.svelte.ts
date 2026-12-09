@@ -4,11 +4,13 @@ import { DEFAULT_ENGINE, ENGINES } from '../engines';
 import { t, translate, type UiText } from '../i18n/i18n.svelte';
 import type { MessageKey } from '../i18n/messages';
 import { forgetMp3 } from '../mp3/downloads.svelte';
+import { RemoteClient, RemoteError, remoteSelection, remoteServer } from '../remote/client';
+import type { RemoteGenerateResult, RemoteInfo } from '../remote/protocol';
 import type { BackendDescriptor, BackendId, DecoderId, ModelFamily } from '../yue2/backend';
 import { CancelledError, EngineClient, checkWebGPU } from '../yue2/client';
 import { FRAME_RATE, SAMPLE_RATE } from '../yue2/constants';
 import { getModelBaseOverride, setModelBaseOverride } from '../yue2/models';
-import type { GenerateResult, PipelineEvent, Selection, Stage } from '../yue2/pipeline';
+import type { GenerateResult, PipelineEvent, PlanResult, Selection, Stage } from '../yue2/pipeline';
 import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '../yue2/request';
 import { randomSeed } from '../yue2/rng';
 import { encodeWav, normalizeAudio, softStart } from '../yue2/wav';
@@ -46,8 +48,18 @@ export interface StageState {
 	endedAt: number;
 }
 
+/** A run on the remote server: where it is before the server's GPU takes it. */
+export interface RemoteRun {
+	/** connecting: the proof of work and the request; queued: waiting; running: on the GPU. */
+	phase: 'connecting' | 'queued' | 'running';
+	/** Jobs ahead of this one in the queue. */
+	ahead: number;
+}
+
 export interface RunState {
 	kind: 'plan' | 'generate';
+	/** Made on the remote server (null: on this device). */
+	remote: RemoteRun | null;
 	startedAt: number;
 	stages: StageState[];
 	scoreText: string;
@@ -67,6 +79,8 @@ interface JobBase {
 	req: GenerateRequest;
 	/** The seeds the run drew itself (not the form's own): a retry draws them anew. */
 	drawn: SeedField[];
+	/** On the remote server (a retry goes there too). */
+	remote: boolean;
 }
 interface PlanJob extends JobBase {
 	kind: 'plan';
@@ -85,6 +99,9 @@ class UiError extends Error {
 		super(translate('en', key));
 	}
 }
+
+/** localStorage key of the choice to make songs on the remote server ('1') or here ('0'). */
+const REMOTE_KEY = 'yue2.remote';
 
 const STAGE_ORDER: Stage[] = [
 	'engine',
@@ -155,11 +172,23 @@ class App {
 	vocab = $state.raw<Vocabulary | null>(null);
 	/** ?mock in the URL offers the stand-in engine (UI development and tests). */
 	showMock = $state(false);
+	/**
+	 * This site offers a remote server: songs can be made there instead. (Its address is never
+	 * shown: the page says "the remote server", nothing more.)
+	 */
+	remoteOffered = $state(false);
+	/** Make songs on the remote server rather than on this device's GPU (the default). */
+	useRemote = $state(false);
+	/** What the server last said about its queue and models; remoteUp false: it didn't answer. */
+	remoteInfo = $state.raw<RemoteInfo | null>(null);
+	remoteUp = $state<boolean | null>(null);
 	wavUrls = new Map<string, string>();
 	/** Saves still writing to IndexedDB, by take id. */
 	private saving = new Map<string, Promise<void>>();
 
 	busy = $derived(this.run !== null && !this.run.finished);
+	/** Runs go to the remote server. */
+	runsRemote = $derived(this.remoteOffered && this.useRemote);
 
 	/** The next run downloads model files first (null: not known); see checkDownloads(). */
 	downloadsFirst = $state<boolean | null>(null);
@@ -187,17 +216,23 @@ class App {
 	 * form may have changed since). Seeds the run drew itself are drawn anew, as another run
 	 * would (a failure tied to them would only repeat); the form's own seeds stay. Fast mode
 	 * follows the switch as it is now: turning it off is the way out of a failing fast kernel.
+	 * Where it runs (Run on) likewise.
 	 */
 	async retry() {
 		if (this.busy || !this.canRetry) return;
 		const job = structuredClone(this.job!.job);
 		for (const k of job.drawn) job.req[k] = randomSeed();
 		job.req.fast = this.request.fast !== false;
+		// so does where it runs: picking This device is the way out of a failing server
+		job.remote = this.runsRemote;
 		if (job.kind === 'plan') await this.runPlan(job);
 		else await this.runGenerate(job);
 	}
 
 	private client: EngineClient | null = null;
+	private remote: RemoteClient | null = null;
+	/** The remote run under way: its cancel switch and, once queued, its job id. */
+	private remoteRun: { abort: AbortController; id: string | null } | null = null;
 	private initialized = false;
 	/**
 	 * With ?mock, the selection as saved: the stand-in engine is this visit's only, and is never
@@ -235,6 +270,27 @@ class App {
 		// defaults are back). An override of the URL alone (?mock) writes nothing.
 		if (this.storedSettings() !== raw) this.persist();
 		this.modelBase = getModelBaseOverride();
+		const remote = remoteServer(location.search, import.meta.env.VITE_REMOTE_SERVER);
+		if (remote) {
+			this.remote = new RemoteClient(remote);
+			this.remoteOffered = true;
+			let remoteChoice: string | null = null;
+			try {
+				remoteChoice = localStorage.getItem(REMOTE_KEY);
+			} catch {
+				/* storage blocked */
+			}
+			// the remote server is the default: this device only when the visitor picked it
+			this.useRemote = remoteChoice !== '0';
+			void this.refreshRemote();
+			// a closed page stops its song on the server at once, not when the server notices
+			window.addEventListener('pagehide', (e) => {
+				// a page kept for the back button comes back to its run: leave the run alone
+				if (e.persisted) return;
+				const id = this.remoteRun?.id;
+				if (id) this.remote?.cancel(id);
+			});
+		}
 		void loadVocabulary()
 			.then((v) => (this.vocab = v))
 			.catch((e) => console.warn('Style vocabulary unavailable:', e));
@@ -324,6 +380,28 @@ class App {
 		}
 	}
 
+	/** Make songs on the remote server (true) or on this device (false), and remember it. */
+	setUseRemote(on: boolean) {
+		this.useRemote = on;
+		try {
+			localStorage.setItem(REMOTE_KEY, on ? '1' : '0');
+		} catch {
+			/* private mode */
+		}
+		if (on) void this.refreshRemote();
+	}
+
+	/** Ask the remote server for its queue and models. */
+	async refreshRemote() {
+		if (!this.remote) return;
+		try {
+			this.remoteInfo = await this.remote.info();
+			this.remoteUp = true;
+		} catch {
+			this.remoteUp = false;
+		}
+	}
+
 	setModelBase(base: string | null) {
 		setModelBaseOverride(base);
 		this.modelBase = base;
@@ -378,7 +456,12 @@ class App {
 		return this.client;
 	}
 
-	private startRun(kind: RunState['kind'], req: GenerateRequest, replay = false): RunState {
+	private startRun(
+		kind: RunState['kind'],
+		req: GenerateRequest,
+		replay = false,
+		remote = false
+	): RunState {
 		const planning = kind === 'plan' || (!replay && req.cot !== 'off' && !req.abc.trim());
 		const stages = STAGE_ORDER.filter((s) => {
 			if (s === 'score') return planning;
@@ -398,6 +481,7 @@ class App {
 		}));
 		this.run = {
 			kind,
+			remote: remote && this.remoteOffered ? { phase: 'connecting', ahead: 0 } : null,
 			startedAt: performance.now(),
 			stages,
 			scoreText: '',
@@ -512,23 +596,27 @@ class App {
 		const { req, drawn } = this.effectiveRequest();
 		const problem = validateRequest(req);
 		if (problem) {
-			this.startRun('plan', req);
+			this.startRun('plan', req, false, this.runsRemote);
 			this.finish(new Error(problem));
 			return;
 		}
-		await this.runPlan({ kind: 'plan', selection: $state.snapshot(this.selection), req, drawn });
+		await this.runPlan({
+			kind: 'plan',
+			selection: $state.snapshot(this.selection),
+			req,
+			drawn,
+			remote: this.runsRemote
+		});
 	}
 
 	private async runPlan(job: PlanJob) {
-		const run = this.startRun('plan', job.req);
+		const run = this.startRun('plan', job.req, false, job.remote);
 		this.job = { job, run };
-		void this.requestPersistence();
+		if (!job.remote) void this.requestPersistence();
 		try {
-			const plan = await this.ensureClient().plan(
-				job.selection,
-				{ ...job.req, abc: '' },
-				this.onEvent
-			);
+			const plan = job.remote
+				? (await this.runRemote(job, run)).plan!
+				: await this.ensureClient().plan(job.selection, { ...job.req, abc: '' }, this.onEvent);
 			if (run !== this.run) return; // superseded (engine restarted)
 			this.planned = { text: plan.score, ids: plan.abcIds, lmSeed: plan.lmSeed };
 			this.request.abc = plan.score;
@@ -557,7 +645,7 @@ class App {
 				fast: this.request.fast !== false
 			};
 			if (!Object.hasOwn(ENGINES, from.selection.engine)) {
-				const run = this.startRun('generate', req, true);
+				const run = this.startRun('generate', req, true, this.runsRemote);
 				this.finish(new UiError('error.engineGone'), run);
 				return;
 			}
@@ -569,7 +657,7 @@ class App {
 		}
 		const problem = validateRequest(req);
 		if (problem) {
-			this.finish(new Error(problem), this.startRun('generate', req, !!from));
+			this.finish(new Error(problem), this.startRun('generate', req, !!from, this.runsRemote));
 			return;
 		}
 		// The exact score tokens of a planned score or an earlier take keep the prompt identical
@@ -584,25 +672,41 @@ class App {
 			req,
 			drawn,
 			abcIds,
-			parent: from?.id
+			parent: from?.id,
+			remote: this.runsRemote
 		});
 	}
 
 	private async runGenerate(job: GenerateJob) {
 		const { selection, req } = job;
-		const run = this.startRun('generate', req, job.parent !== undefined);
+		const run = this.startRun('generate', req, job.parent !== undefined, job.remote);
 		this.job = { job, run };
-		void this.requestPersistence();
+		if (!job.remote) void this.requestPersistence();
 		const t0 = performance.now();
 		try {
-			const result = await this.ensureClient().generate(
-				selection,
-				req,
-				this.onEvent,
-				job.abcIds && [...job.abcIds]
-			);
-			if (run !== this.run) return; // superseded (engine restarted)
-			const take = this.makeTake(result, selection, req, performance.now() - t0, job.parent);
+			let take: Take;
+			if (job.remote) {
+				const r = await this.runRemote(job, run);
+				if (run !== this.run) return;
+				take = this.takeOf(
+					r.song!,
+					r.wav!,
+					r.selection,
+					req,
+					performance.now() - t0,
+					job.parent,
+					true
+				);
+			} else {
+				const result = await this.ensureClient().generate(
+					selection,
+					req,
+					this.onEvent,
+					job.abcIds && [...job.abcIds]
+				);
+				if (run !== this.run) return; // superseded (engine restarted)
+				take = this.makeTake(result, selection, req, performance.now() - t0, job.parent);
+			}
 			this.takes = [take, ...this.takes];
 			this.finish(null, run);
 			const saving = saveTake(take)
@@ -613,6 +717,66 @@ class App {
 			this.saving.set(take.id, saving);
 		} catch (e) {
 			this.finish(e, run);
+		}
+	}
+
+	/**
+	 * A job on the remote server, with the progress of a local run (plus its place in the queue)
+	 * on `run`. The server runs its own engine with the same model and decoder (remoteSelection):
+	 * a take records what ran. A plan comes back as `plan`, a song as `song` and `wav`.
+	 */
+	private async runRemote(
+		job: Job,
+		run: RunState
+	): Promise<{ selection: Selection; plan?: PlanResult; song?: RemoteGenerateResult; wav?: Blob }> {
+		const client = this.remote;
+		if (!client) throw new UiError('error.remoteUnreachable');
+		const state = { abort: new AbortController(), id: null as string | null };
+		this.remoteRun = state;
+		try {
+			const info = await client.info(state.abort.signal);
+			this.remoteInfo = info;
+			this.remoteUp = true;
+			const selection = remoteSelection(job.selection, info);
+			if (!selection) throw new UiError('error.remoteNoModel');
+			const { result, wav } = await client.run(
+				{
+					kind: job.kind,
+					selection,
+					request: job.kind === 'plan' ? { ...job.req, abc: '' } : job.req,
+					abcIds: job.kind === 'generate' && job.abcIds ? [...job.abcIds] : undefined
+				},
+				{
+					onQueue: (ahead) => {
+						if (!run.remote || run.remote.phase === 'running') return;
+						run.remote.phase = 'queued';
+						run.remote.ahead = ahead;
+					},
+					onStart: () => {
+						if (!run.remote) return;
+						run.remote.phase = 'running';
+						run.remote.ahead = 0;
+					},
+					onEvent: this.onEvent
+				},
+				state.abort.signal,
+				(id) => (state.id = id)
+			);
+			if (result.kind === 'plan') return { selection, plan: result.plan };
+			if (!wav) throw new Error('The server sent no audio.');
+			return { selection, song: result.result, wav };
+		} catch (e) {
+			if (!(e instanceof RemoteError)) throw e;
+			if (e.code === 'unreachable') {
+				this.remoteUp = false;
+				throw new UiError('error.remoteUnreachable');
+			}
+			if (e.code === 'ip-busy') throw new UiError('error.remoteBusy');
+			if (e.code === 'queue-full') throw new UiError('error.remoteFull');
+			if (e.code === 'lost') throw new UiError('error.remoteLost');
+			throw e; // the server's own words (a request it refused)
+		} finally {
+			if (this.remoteRun === state) this.remoteRun = null;
 		}
 	}
 
@@ -627,6 +791,19 @@ class App {
 		normalizeAudio(r.audio);
 		softStart(r.audio, 2, SAMPLE_RATE);
 		const wav = encodeWav(r.audio, 2, SAMPLE_RATE, 'wav24');
+		return this.takeOf(r, wav, selection, req, totalMs, parent);
+	}
+
+	/** A take of a finished song (the remote server sends its WAV finished the same way). */
+	private takeOf(
+		r: Omit<GenerateResult, 'audio' | 'latents'>,
+		wav: Blob,
+		selection: Selection,
+		req: GenerateRequest,
+		totalMs: number,
+		parent?: string,
+		remote?: boolean
+	): Take {
 		return {
 			id: crypto.randomUUID(),
 			createdAt: Date.now(),
@@ -651,12 +828,14 @@ class App {
 			timings: r.timings,
 			totalMs,
 			wav,
-			parent
+			parent,
+			remote
 		};
 	}
 
 	cancel() {
-		this.client?.cancel();
+		if (this.remoteRun) this.remoteRun.abort.abort();
+		else this.client?.cancel();
 	}
 
 	/** Free the GPU (the weights stay cached on disk). */

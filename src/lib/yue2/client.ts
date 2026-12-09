@@ -1,6 +1,7 @@
 // Main-thread handle on the engine worker.
 
 import type { BackendId } from './backend';
+import { CancelledError } from './cancelled';
 import type { GenerateResult, PipelineEvent, PlanResult, Selection } from './pipeline';
 import type { GenerateRequest } from './request';
 import type { WorkerRequest, WorkerResponse } from './worker';
@@ -11,11 +12,7 @@ type Pending = {
 	onEvent?: (e: PipelineEvent) => void;
 };
 
-export class CancelledError extends Error {
-	constructor() {
-		super('Cancelled.');
-	}
-}
+export { CancelledError };
 
 type Request = WorkerRequest extends infer R
 	? R extends { id: number }

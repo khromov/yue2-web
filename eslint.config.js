@@ -43,9 +43,18 @@ export default defineConfig(
 		}
 	},
 	{
-		// Scripts under tools/ (Node, Playwright) are outside the TypeScript project: lint them
+		// Scripts under tools/ (Bun, Playwright) are outside the TypeScript project: lint them
 		// without type information
 		files: ['tools/**/*.mjs', 'tools/**/*.ts'],
 		extends: [ts.configs.disableTypeChecked]
+	},
+	{
+		// The remote server is a Bun project of its own (backend/: `bun check` types it, with its
+		// own dependencies): lint it without type information too
+		files: ['backend/**/*.ts'],
+		extends: [ts.configs.disableTypeChecked]
+	},
+	{
+		ignores: ['backend/dist/']
 	}
 );

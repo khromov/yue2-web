@@ -6,11 +6,11 @@ export default defineConfig({
 		{
 			// The production build (GitHub Pages: BASE_PATH=/yue2-web), served as GitHub Pages
 			// serves it; moved out of build/ before the next server builds
-			command: 'npm run build && node e2e/static-server.ts build /yue2-web 4174',
+			command: 'bun run build && bun e2e/static-server.ts build /yue2-web 4174',
 			env: { BASE_PATH: '/yue2-web' },
 			port: 4174
 		},
-		{ command: 'npm run build && npm run preview -- --port 4173', port: 4173 }
+		{ command: 'bun run build && bun run preview --port 4173', port: 4173 }
 	],
 	// The tests find controls by their English names: English whatever the OS language
 	// (e2e/i18n.e2e.ts sets other locales per test). Every project extends this.
