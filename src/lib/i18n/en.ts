@@ -66,8 +66,26 @@ export const en = {
 	// 01 Your song
 	'compose.region': 'Song',
 	'compose.title': 'Your song',
-	'compose.examples': 'Load an example',
-	'compose.examplesPlaceholder': 'Examples…',
+	'compose.inspiration': 'Search for inspiration',
+	'compose.inspirationPlaceholder': 'Search for inspiration…',
+	// the language filter beside the search: the songs' language, not the UI's
+	'compose.inspirationLanguage': 'Sung in',
+	'compose.inspirationAllLanguages': 'All languages',
+	'compose.inspirationResults': 'Songs',
+	'compose.inspirationBrowse': {
+		one: '{count} song to start from. Search by genre, mood or a word from the lyrics.',
+		other: '{count} songs to start from. Search by genre, mood or a word from the lyrics.'
+	},
+	'compose.inspirationMatches': { one: '{count} song', other: '{count} songs' },
+	'compose.inspirationMore': {
+		one: '{count} more: add a word to narrow the search',
+		other: '{count} more: add a word to narrow the search'
+	},
+	'compose.inspirationNone': 'No song matches. Try a genre, a mood or a word from the lyrics.',
+	'compose.inspirationAi': 'All of these songs were written by AI, for this app.',
+	'compose.inspirationLoading': 'Loading songs…',
+	'compose.inspirationFailed':
+		'The songs could not be loaded. Check your connection and try again.',
 	'compose.style': 'Style',
 	'compose.browseTags': 'Browse tags',
 	'compose.hideTags': 'Hide tags',
@@ -126,14 +144,6 @@ export const en = {
 	'category.form': 'Form',
 	'category.trigger': 'Trigger',
 	'category.other': 'Other',
-
-	// the examples menu
-	'example.folk': 'Indie folk · English',
-	'example.synthpop': 'Synth-pop · English',
-	'example.blues': 'Chicago blues · English',
-	'example.chanson': 'Chanson, a waltz · French',
-	'example.jpop': 'J-pop · Japanese',
-	'example.instrumental': 'Instrumental · lo-fi',
 
 	// 02 Score & chords
 	'score.region': 'Score',

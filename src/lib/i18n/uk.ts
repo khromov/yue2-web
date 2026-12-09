@@ -60,8 +60,34 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 
 	'compose.region': 'Пісня',
 	'compose.title': 'Ваша пісня',
-	'compose.examples': 'Вибрати приклад',
-	'compose.examplesPlaceholder': 'Приклади…',
+	'compose.inspiration': 'Пошук натхнення',
+	'compose.inspirationPlaceholder': 'Шукайте натхнення…',
+	'compose.inspirationLanguage': 'Мова пісень',
+	'compose.inspirationAllLanguages': 'Усі мови',
+	'compose.inspirationResults': 'Пісні',
+	'compose.inspirationBrowse': {
+		one: '{count} пісня для початку. Шукайте за жанром, настроєм чи словом із тексту.',
+		few: '{count} пісні для початку. Шукайте за жанром, настроєм чи словом із тексту.',
+		many: '{count} пісень для початку. Шукайте за жанром, настроєм чи словом із тексту.',
+		other: '{count} пісні для початку. Шукайте за жанром, настроєм чи словом із тексту.'
+	},
+	'compose.inspirationMatches': {
+		one: '{count} пісня',
+		few: '{count} пісні',
+		many: '{count} пісень',
+		other: '{count} пісні'
+	},
+	'compose.inspirationMore': {
+		one: 'Ще {count}: додайте слово, щоб звузити пошук',
+		few: 'Ще {count}: додайте слово, щоб звузити пошук',
+		many: 'Ще {count}: додайте слово, щоб звузити пошук',
+		other: 'Ще {count}: додайте слово, щоб звузити пошук'
+	},
+	'compose.inspirationNone': 'Жодна пісня не підходить. Спробуйте жанр, настрій чи слово з тексту.',
+	'compose.inspirationAi': 'Усі ці пісні написав ШІ спеціально для цього застосунку.',
+	'compose.inspirationLoading': 'Завантаження пісень…',
+	'compose.inspirationFailed':
+		'Не вдалося завантажити пісні. Перевірте зʼєднання і спробуйте ще раз.',
 	'compose.style': 'Стиль',
 	'compose.browseTags': 'Переглянути теги',
 	'compose.hideTags': 'Сховати теги',
@@ -139,13 +165,6 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'category.form': 'Форма',
 	'category.trigger': 'Тригер',
 	'category.other': 'Інше',
-
-	'example.folk': 'Інді-фолк · англійська',
-	'example.synthpop': 'Синті-поп · англійська',
-	'example.blues': 'Чиказький блюз · англійська',
-	'example.chanson': 'Шансон, вальс · французька',
-	'example.jpop': 'J-pop · японська',
-	'example.instrumental': 'Інструментал · lo-fi',
 
 	'score.region': 'Партитура',
 	'score.title': 'Партитура й акорди',

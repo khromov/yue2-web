@@ -76,8 +76,9 @@ export function fallsBack(outcome: number | 'error' | 'timeout'): boolean {
 /**
  * Build files cached on first use rather than at install. onnxruntime-web's .wasm binaries are
  * 18 MB (JSPI) and 29 MB (Asyncify), each emitted twice (for the engine worker and for the
- * dev/onnx page): 93 MB, against about 2 MB for the rest of the build. A browser runs only one
- * of them, and only with the ONNX engine, so each is fetched the first time it is used.
+ * dev/onnx page): 93 MB, against about 3.4 MB for the rest of the build (1.4 MB of it the
+ * inspiration songs, precached so the search works offline too). A browser runs only one of the
+ * .wasm files, and only with the ONNX engine, so each is fetched the first time it is used.
  */
 export function isLoadedOnUse(path: string): boolean {
 	return path.endsWith('.wasm');
