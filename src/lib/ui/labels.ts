@@ -9,7 +9,7 @@ import { categoryLabel } from './vocabulary';
 
 /**
  * Simple mode's names for the models: what the choice means, not what the model is. `remote`:
- * the note when the song is made on the remote server (nothing downloads here then).
+ * the note when the song is made in the cloud (nothing downloads here then).
  */
 const PLAIN_MODELS: Record<
 	ModelFamily,
@@ -25,7 +25,7 @@ export function plainModelName(model: string): string | null {
 	return translate(locale(), PLAIN_MODELS[model as ModelFamily].name);
 }
 
-/** What choosing the model means, in a few plain words (on the remote server: no download). */
+/** What choosing the model means, in a few plain words (in the cloud: no download). */
 export function plainModelNote(model: ModelFamily, remote = false): string {
 	const m = PLAIN_MODELS[model];
 	return translate(locale(), remote ? m.remote : m.note);
