@@ -88,6 +88,16 @@ describe('Jobs', () => {
 		expect(jobs.add('ip-a', spec)).not.toBe('ip-busy');
 	});
 
+	test('a client with no limit (this machine) may queue several, the queue still bounded', () => {
+		const { jobs } = setup();
+		expect(jobs.add(null, spec)).not.toBeString();
+		expect(jobs.add(null, spec)).not.toBeString();
+		expect(jobs.add(null, spec)).not.toBeString();
+		// the first runs, two wait: the queue of 2 is full
+		expect(jobs.add(null, spec)).toBe('queue-full');
+		expect(jobs.stats).toEqual({ waiting: 2, running: true });
+	});
+
 	test('cancels a queued job at once and a running one through the GPU process', async () => {
 		const { runner, jobs } = setup();
 		const a = jobs.add('ip-a', spec) as Job;

@@ -20,9 +20,10 @@ import type {
 export class RemoteError extends Error {
 	constructor(
 		message: string,
-		readonly code: ApiErrorCode | 'unreachable' | 'lost'
+		readonly code: ApiErrorCode | 'unreachable' | 'lost',
+		options?: ErrorOptions
 	) {
-		super(message);
+		super(message, options);
 	}
 }
 
@@ -130,15 +131,11 @@ async function* readEvents(
 }
 
 export class RemoteClient {
-	readonly host: string;
-
 	/** `fetcher`: how requests are made (tests set headers through it). */
 	constructor(
 		readonly base: string,
 		private fetcher: Fetcher = (input, init) => fetch(input, init)
-	) {
-		this.host = new URL(base).host;
-	}
+	) {}
 
 	private async fetch(path: string, init: RequestInit = {}, signal?: AbortSignal) {
 		let res: Response;
@@ -146,7 +143,8 @@ export class RemoteClient {
 			res = await this.fetcher(this.base + path, { ...init, signal });
 		} catch (e) {
 			if (signal?.aborted) throw new CancelledError();
-			throw new RemoteError(`Can’t reach the remote server (${String(e)}).`, 'unreachable');
+			// the network error stays the cause: its text may name the server's address
+			throw new RemoteError('Can’t reach the remote server.', 'unreachable', { cause: e });
 		}
 		if (!res.ok) {
 			let body: Partial<ApiError> = {};

@@ -69,7 +69,7 @@
 		</button>
 	</div>
 
-	{#if app.remoteHost}
+	{#if app.remoteOffered}
 		<div class="where">
 			<span class="label" id="where-label">{t('rig.runOn')}</span>
 			<div class="segmented" role="radiogroup" aria-labelledby="where-label">

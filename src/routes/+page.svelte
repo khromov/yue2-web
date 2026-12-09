@@ -145,7 +145,7 @@
 			<span>
 				<strong>{t('notice.noGpu')}</strong>
 				{app.gpu.reason ? external(app.gpu.reason) : ''}
-				{#if app.remoteHost}{t('notice.noGpuRemote')}{/if}
+				{#if app.remoteOffered}{t('notice.noGpuRemote')}{/if}
 			</span>
 		</div>
 	{/if}

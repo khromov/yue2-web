@@ -133,7 +133,6 @@
 					<p class="remote">
 						<span class="led" class:on={!run.finished} aria-hidden="true"></span>
 						{t('run.remote')}
-						<span class="mono host">{run.remote.host}</span>
 					</p>
 				{/if}
 				{#if !run.finished}
@@ -310,16 +309,10 @@
 	.remote {
 		display: flex;
 		align-items: center;
-		flex-wrap: wrap;
-		gap: 4px 8px;
+		gap: 8px;
 		min-width: 0;
 		font-size: 0.82rem;
 		color: var(--muted);
-	}
-	.remote .host {
-		font-size: 0.74rem;
-		color: var(--faint);
-		overflow-wrap: anywhere;
 	}
 	.hero {
 		display: flex;

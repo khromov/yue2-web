@@ -105,7 +105,10 @@ cancellation. An event stream that drops can reconnect with `?after=<last id>` (
   `SHA-256(challenge + ":" + nonce)` begins with `POW_BITS` zero bits (20: a second or a few in a
   browser, done in the background when a song is queued). Challenges are signed (HMAC), expire,
   and are accepted once.
-- **One unfinished job per client:** per IPv4 address, per /64 for IPv6.
+- **One unfinished job per client:** per IPv4 address, per /64 for IPv6. A client on this
+  machine (127.0.0.0/8, `::1`) has no such limit, for development; a request that came through
+  a reverse proxy never counts as one (it carries `X-Forwarded-For` or the like), unless
+  `TRUST_PROXY` names the proxy and the client it reports is local.
 - **A bounded queue** (`MAX_QUEUE`), a 1 MB body, the app's own request validation plus this
   server's limits (length, steps, the models it runs).
 - **Nobody listening:** a queued or running job whose page has gone for `ABANDON_S` is cancelled

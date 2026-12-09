@@ -59,3 +59,27 @@ export function ipKey(ip: string): string {
 	}
 	return `${g.slice(0, 4).join(':')}::/64`;
 }
+
+/** An address of this machine: 127.0.0.0/8, ::1, or an IPv4-mapped 127.x. */
+export function isLoopback(ip: string): boolean {
+	const bare = ip.replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+	if (!bare.includes(':')) return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare);
+	const g = expandV6(bare);
+	if (!g) return false;
+	if (g.slice(0, 7).every((x) => x === '0000') && g[7] === '0001') return true;
+	return isLoopback(ipKey(bare)); // ::ffff:127.x.x.x
+}
+
+/** Headers a reverse proxy adds: a request with one of them did not come from this machine. */
+const PROXY_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip', 'cf-connecting-ip'];
+
+/**
+ * A client on this machine (development: the app and the server on one computer), which the
+ * one-job-per-client rule leaves alone. Without trusted proxies, a loopback peer counts only when
+ * the request carries no proxy header: a reverse proxy on this machine makes every visitor's
+ * peer address 127.0.0.1. With trusted proxies, the client IP they report must be loopback.
+ */
+export function isLocalClient(req: Request, ip: string, trustProxy: number): boolean {
+	if (!isLoopback(ip)) return false;
+	return trustProxy > 0 || !PROXY_HEADERS.some((h) => req.headers.has(h));
+}

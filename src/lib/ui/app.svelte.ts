@@ -50,7 +50,6 @@ export interface StageState {
 
 /** A run on the remote server: where it is before the server's GPU takes it. */
 export interface RemoteRun {
-	host: string;
 	/** connecting: the proof of work and the request; queued: waiting; running: on the GPU. */
 	phase: 'connecting' | 'queued' | 'running';
 	/** Jobs ahead of this one in the queue. */
@@ -173,9 +172,12 @@ class App {
 	vocab = $state.raw<Vocabulary | null>(null);
 	/** ?mock in the URL offers the stand-in engine (UI development and tests). */
 	showMock = $state(false);
-	/** The remote server this site uses (its host), if any: songs can be made there instead. */
-	remoteHost = $state<string | null>(null);
-	/** Make songs on the remote server rather than on this device's GPU. */
+	/**
+	 * This site offers a remote server: songs can be made there instead. (Its address is never
+	 * shown: the page says "the remote server", nothing more.)
+	 */
+	remoteOffered = $state(false);
+	/** Make songs on the remote server rather than on this device's GPU (the default). */
 	useRemote = $state(false);
 	/** What the server last said about its queue and models; remoteUp false: it didn't answer. */
 	remoteInfo = $state.raw<RemoteInfo | null>(null);
@@ -186,7 +188,7 @@ class App {
 
 	busy = $derived(this.run !== null && !this.run.finished);
 	/** Runs go to the remote server. */
-	runsRemote = $derived(this.remoteHost !== null && this.useRemote);
+	runsRemote = $derived(this.remoteOffered && this.useRemote);
 
 	/** The next run downloads model files first (null: not known); see checkDownloads(). */
 	downloadsFirst = $state<boolean | null>(null);
@@ -266,16 +268,17 @@ class App {
 		if (this.storedSettings() !== raw) this.persist();
 		this.modelBase = getModelBaseOverride();
 		const remote = remoteServer(location.search, import.meta.env.VITE_REMOTE_SERVER);
-		let remoteChoice: string | null = null;
 		if (remote) {
 			this.remote = new RemoteClient(remote);
-			this.remoteHost = this.remote.host;
+			this.remoteOffered = true;
+			let remoteChoice: string | null = null;
 			try {
 				remoteChoice = localStorage.getItem(REMOTE_KEY);
 			} catch {
 				/* storage blocked */
 			}
-			this.useRemote = remoteChoice === '1';
+			// the remote server is the default: this device only when the visitor picked it
+			this.useRemote = remoteChoice !== '0';
 			void this.refreshRemote();
 			// a closed page stops its song on the server at once, not when the server notices
 			addEventListener('pagehide', () => {
@@ -290,8 +293,6 @@ class App {
 			ok: false,
 			reason: e instanceof Error ? e.message : String(e)
 		}));
-		// No WebGPU here and no choice made yet: the server it is
-		if (this.remote && remoteChoice === null && !this.gpu.ok) this.useRemote = true;
 		this.takes = await loadTakes();
 	}
 
@@ -475,8 +476,7 @@ class App {
 		}));
 		this.run = {
 			kind,
-			remote:
-				remote && this.remoteHost ? { host: this.remoteHost, phase: 'connecting', ahead: 0 } : null,
+			remote: remote && this.remoteOffered ? { phase: 'connecting', ahead: 0 } : null,
 			startedAt: performance.now(),
 			stages,
 			scoreText: '',
@@ -690,7 +690,7 @@ class App {
 					req,
 					performance.now() - t0,
 					job.parent,
-					run.remote?.host
+					true
 				);
 			} else {
 				const result = await this.ensureClient().generate(
@@ -797,7 +797,7 @@ class App {
 		req: GenerateRequest,
 		totalMs: number,
 		parent?: string,
-		remote?: string
+		remote?: boolean
 	): Take {
 		return {
 			id: crypto.randomUUID(),

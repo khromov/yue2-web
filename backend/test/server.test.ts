@@ -219,6 +219,23 @@ describe('the remote server', () => {
 		await run.catch(() => {});
 	});
 
+	test('lets a client on this machine queue more than one song', async () => {
+		// no X-Forwarded-For: the peer, 127.0.0.1, is the client
+		const local = (body: unknown) =>
+			fetch(`${base}/api/jobs`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(body)
+			});
+		const a = await local({ ...job({ duration: 30 }), pow: await solved() });
+		const b = await local({ ...job(), pow: await solved() });
+		expect([a.status, b.status]).toEqual([201, 201]);
+		for (const res of [a, b]) {
+			const { id } = (await res.json()) as { id: string };
+			await fetch(`${base}/api/jobs/${id}`, { method: 'DELETE' });
+		}
+	});
+
 	test('says when a job is unknown', async () => {
 		const res = await fetch(`${base}/api/jobs/nope/events`);
 		expect(res.status).toBe(404);

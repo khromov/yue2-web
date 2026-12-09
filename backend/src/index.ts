@@ -11,7 +11,7 @@ import type {
 	RemoteInfo
 } from '../../src/lib/remote/protocol';
 import { config } from './config';
-import { clientIp, ipKey } from './ip';
+import { clientIp, ipKey, isLocalClient } from './ip';
 import { Jobs, isTerminal } from './jobs';
 import { Pow } from './pow';
 import { parseJob } from './request';
@@ -127,7 +127,9 @@ async function createJob(req: Bun.BunRequest, server: Bun.Server<undefined>): Pr
 	const spec = parseJob(body, config);
 	if ('code' in spec)
 		return fail(req, spec.code === 'not-offered' ? 422 : 400, spec.code, spec.error);
-	const job = jobs.add(ipKey(ip), spec);
+	// a client on this machine (development) may queue several songs; everyone else one
+	const client = isLocalClient(req, ip, config.trustProxy) ? null : ipKey(ip);
+	const job = jobs.add(client, spec);
 	if (job === 'ip-busy')
 		return fail(req, 429, 'ip-busy', 'You already have a song on this server: one at a time.');
 	if (job === 'queue-full')

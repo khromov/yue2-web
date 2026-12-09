@@ -149,11 +149,12 @@ async function fakeServer(page: Page, postStatus = 201) {
 	return { posted, deleted, release };
 }
 
+/** A page whose site offers the stand-in server: it is the default, nothing to choose. */
 async function chooseRemote(page: Page) {
 	await page.goto(`/?remote=${encodeURIComponent(SERVER)}`);
 	await started(page);
 	const model = page.getByRole('region', { name: 'Model' });
-	await model.getByRole('radio', { name: 'Remote server' }).click();
+	await expect(model.getByRole('radio', { name: 'Remote server' })).toBeChecked();
 	return model;
 }
 
@@ -179,8 +180,9 @@ test('a song made on the remote server, with its place in the queue', async ({ p
 	await page.getByRole('button', { name: 'Make the song' }).click();
 	const panel = page.getByRole('region', { name: 'Progress' });
 	await expect(panel).toContainText('On the remote server');
-	await expect(panel).toContainText('127.0.0.1:8787');
 	await expect(panel).toContainText('2 songs ahead of yours');
+	// the server's address is nowhere on the page
+	await expect(page.locator('body')).not.toContainText(/127\.0\.0\.1|8787/);
 
 	// what the page sent: the server's engine for the chosen model, and a proof of work
 	expect(server.posted).toHaveLength(1);
@@ -203,11 +205,13 @@ test('a song made on the remote server, with its place in the queue', async ({ p
 	const take = page.locator('article.take').first();
 	await expect(take).toBeVisible();
 	await expect(take.locator('.chip', { hasText: 'Remote server' })).toBeVisible();
-	// the choice is remembered
+	await expect(page.locator('body')).not.toContainText(/127\.0\.0\.1|8787/);
+	// "This device", once picked, is remembered over the default
+	await model.getByRole('radio', { name: 'This device' }).click();
 	await page.reload();
 	await started(page);
 	await expect(
-		page.getByRole('region', { name: 'Model' }).getByRole('radio', { name: 'Remote server' })
+		page.getByRole('region', { name: 'Model' }).getByRole('radio', { name: 'This device' })
 	).toBeChecked();
 	expect(errors).toEqual([]);
 });

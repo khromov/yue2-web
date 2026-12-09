@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { clientIp, ipKey } from '../src/ip';
+import { clientIp, ipKey, isLocalClient, isLoopback } from '../src/ip';
 
 const req = (xff?: string) =>
 	new Request('http://x/', { headers: xff ? { 'x-forwarded-for': xff } : {} });
@@ -36,5 +36,45 @@ describe('ipKey', () => {
 	test('handles :: and loopback', () => {
 		expect(ipKey('::1')).toBe('0000:0000:0000:0000::/64');
 		expect(ipKey('fe80::1%en0')).toBe('fe80:0000:0000:0000::/64');
+	});
+});
+
+describe('isLoopback', () => {
+	test('knows this machine’s addresses, in every spelling', () => {
+		for (const ip of [
+			'127.0.0.1',
+			'127.1.2.3',
+			'::1',
+			'[::1]',
+			'0:0:0:0:0:0:0:1',
+			'::ffff:127.0.0.1'
+		])
+			expect(isLoopback(ip), ip).toBe(true);
+		for (const ip of [
+			'10.0.0.1',
+			'128.0.0.1',
+			'::2',
+			'::',
+			'2001:db8::1',
+			'::ffff:10.0.0.1',
+			'unknown'
+		])
+			expect(isLoopback(ip), ip).toBe(false);
+	});
+});
+
+describe('isLocalClient (no one-job limit)', () => {
+	test('a loopback peer without proxy headers: this machine', () => {
+		expect(isLocalClient(req(), '127.0.0.1', 0)).toBe(true);
+		expect(isLocalClient(req(), '::1', 0)).toBe(true);
+	});
+	test('a loopback peer that came through a proxy: a visitor, limited', () => {
+		expect(isLocalClient(req('203.0.113.7'), '127.0.0.1', 0)).toBe(false);
+		const forwarded = new Request('http://x/', { headers: { forwarded: 'for=203.0.113.7' } });
+		expect(isLocalClient(forwarded, '127.0.0.1', 0)).toBe(false);
+	});
+	test('with trusted proxies, the client they report decides', () => {
+		expect(isLocalClient(req('127.0.0.1'), '127.0.0.1', 1)).toBe(true);
+		expect(isLocalClient(req('203.0.113.7'), '203.0.113.7', 1)).toBe(false);
 	});
 });

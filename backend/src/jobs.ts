@@ -59,7 +59,8 @@ export class Job {
 	readonly wavPath: string | null;
 
 	constructor(
-		readonly ipKey: string,
+		/** The client it counts against (one unfinished job each); null: no limit (this machine). */
+		readonly ipKey: string | null,
 		readonly spec: JobSpec,
 		resultsDir: string
 	) {
@@ -148,12 +149,13 @@ export class Jobs {
 		return this.jobs.get(id);
 	}
 
-	add(ipKey: string, spec: JobSpec): Job | 'ip-busy' | 'queue-full' {
-		if (this.byClient.has(ipKey)) return 'ip-busy';
+	/** Queue a job for client `ipKey` (one unfinished job each; null: a client with no limit). */
+	add(ipKey: string | null, spec: JobSpec): Job | 'ip-busy' | 'queue-full' {
+		if (ipKey !== null && this.byClient.has(ipKey)) return 'ip-busy';
 		if (this.waiting.length >= this.cfg.maxQueue) return 'queue-full';
 		const job = new Job(ipKey, spec, this.cfg.resultsDir);
 		this.jobs.set(job.id, job);
-		this.byClient.set(ipKey, job);
+		if (ipKey !== null) this.byClient.set(ipKey, job);
 		this.waiting.push(job);
 		this.places();
 		console.log(`job ${job.id}: queued (${spec.kind}), ${job.queue.ahead} ahead`);
@@ -186,7 +188,7 @@ export class Jobs {
 	private end(job: Job, status: JobStatus, event: RemoteEvent) {
 		job.status = status;
 		job.finishedAt = Date.now();
-		if (this.byClient.get(job.ipKey) === job) this.byClient.delete(job.ipKey);
+		if (job.ipKey !== null && this.byClient.get(job.ipKey) === job) this.byClient.delete(job.ipKey);
 		job.push(event);
 	}
 
