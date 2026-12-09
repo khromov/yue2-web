@@ -128,13 +128,18 @@ export class WebGpuGgufBackend implements YuE2Backend {
 
 	/**
 	 * Run a call that queues GPU work; if it fails, drop whatever it queued but did not submit
-	 * (those dispatches may reference buffers the error path frees).
+	 * (those dispatches may reference buffers the error path frees), then the towers' scratch
+	 * buffers and decode recordings: one the device could not create (out of memory) stays invalid,
+	 * and kept for reuse it would fail every later pass. The next pass makes them anew.
 	 */
 	private async guard<T>(f: () => Promise<T>): Promise<T> {
 		try {
 			return await f();
 		} catch (e) {
-			if (!this.gpu.destroyed) this.gpu.discard();
+			if (!this.gpu.destroyed) {
+				this.gpu.discard();
+				this.lm.freeScratch();
+			}
 			throw e;
 		}
 	}

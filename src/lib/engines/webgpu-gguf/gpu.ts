@@ -243,17 +243,21 @@ export class Gpu {
 
 	/**
 	 * Drop everything queued but not submitted (after an error mid-pass): those dispatches may
-	 * reference buffers the error path frees, so they must never reach the queue.
+	 * reference buffers the error path frees, so they must never reach the queue. The uniform
+	 * buffers kept for reuse go too: after an error one of them may be a buffer the device could
+	 * not create (out of memory), which stays invalid and would fail every pass that took it.
 	 */
 	discard() {
 		this.pending = [];
 		this.encoder = null;
 		for (const b of this.transient) b.destroy();
 		this.transient = [];
-		// never submitted: no GPU work reads them
-		const u = this.uniformsOpen;
+		// the open ones were never submitted, the pooled ones are idle: no GPU work reads them
+		for (const b of this.uniformsOpen) b.destroy();
 		this.uniformsOpen = [];
-		this.returnUniforms(u);
+		for (const b of this.uniformPool) b.destroy();
+		this.uniformPool = [];
+		this.era++;
 		this.pendingReads = [];
 		this.qlabels = [];
 		this.qn = 0;
@@ -521,6 +525,8 @@ export class Gpu {
 	private uniformPool: GPUBuffer[] = [];
 	/** Uniform buffers of dispatches recorded but not submitted yet. */
 	private uniformsOpen: GPUBuffer[] = [];
+	/** Bumped by discard(): uniform buffers submitted before it are not pooled afterwards. */
+	private era = 0;
 	private ustage = new Uint8Array(0);
 
 	/** A pooled uniform buffer of at least `bytes` (sizes are powers of two from 4 KiB). */
@@ -536,9 +542,13 @@ export class Gpu {
 		});
 	}
 
-	/** Back to the pool (at most 32 kept; the smallest go first). */
-	private returnUniforms(bufs: GPUBuffer[]) {
+	/** Back to the pool (at most 32 kept; the smallest go first), unless discard() ran since. */
+	private returnUniforms(bufs: GPUBuffer[], era: number) {
 		if (this.destroyed) return;
+		if (era !== this.era) {
+			for (const b of bufs) b.destroy();
+			return;
+		}
 		this.uniformPool.push(...bufs);
 		this.uniformPool.sort((a, b) => a.size - b.size);
 		while (this.uniformPool.length > 32) this.uniformPool.shift()!.destroy();
@@ -601,9 +611,10 @@ export class Gpu {
 		this.transient = [];
 		if (this.uniformsOpen.length) {
 			const u = this.uniformsOpen;
+			const era = this.era;
 			this.uniformsOpen = [];
 			void this.device.queue.onSubmittedWorkDone().then(
-				() => this.returnUniforms(u),
+				() => this.returnUniforms(u, era),
 				() => {}
 			);
 		}
@@ -638,17 +649,26 @@ export class Gpu {
 			rd = this.readBuf;
 			this.readBusy = true;
 		}
+		let ok = false;
 		try {
 			this.flushDispatches();
 			this.enc().copyBufferToBuffer(src, offset, rd, 0, n);
 			this.submit();
 			await rd.mapAsync(GPUMapMode.READ, 0, n);
 			this.check();
-			return rd.getMappedRange(0, n).slice(0, size);
+			const out = rd.getMappedRange(0, n).slice(0, size);
+			ok = true;
+			return out;
 		} finally {
 			if (temp) rd.destroy();
 			else {
-				if (rd.mapState === 'mapped') rd.unmap();
+				// not kept after a failure: if it is a buffer the device could not create (out of
+				// memory) it stays invalid, and every later read would fail on it
+				if (ok) rd.unmap();
+				else {
+					rd.destroy();
+					this.readBuf = null;
+				}
 				this.readBusy = false;
 			}
 		}
@@ -707,8 +727,6 @@ export class Gpu {
 	/** Release every buffer and the device. Safe on a lost device and when called twice. */
 	destroy() {
 		this.discard();
-		for (const b of this.uniformPool) b.destroy();
-		this.uniformPool = [];
 		this.readBuf?.destroy();
 		this.readBuf = null;
 		for (const b of this.live.keys()) b.destroy();
