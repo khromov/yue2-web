@@ -3,12 +3,16 @@ import type { Selection } from '../yue2/pipeline';
 import { defaultRequest, type GenerateRequest } from '../yue2/request';
 import {
 	SHARE_KEY,
+	carriesMusic,
 	decodeSharedSong,
 	encodeSharedSong,
+	originOf,
+	packMusic,
 	parseSharedSong,
 	shareLink,
 	sharedFragment,
 	sharedSongOf,
+	unpackMusic,
 	type SharedSong
 } from './share';
 import type { Take } from './takes-db';
@@ -83,6 +87,12 @@ describe('sharedSongOf', () => {
 		expect(sharedSongOf(takeOf({ abcIds: undefined }, { abc })).abcIds).toBeUndefined();
 	});
 
+	it('leaves out a draft score that a take with no score didn’t sing', () => {
+		const song = sharedSongOf(takeOf({}, { cot: 'off', abc: 'X:1\nK:C\nCDEF|' }));
+		expect(song.request.abc).toBe('');
+		expect(song.request.cot).toBe('off');
+	});
+
 	it('says when the take was made on the remote server, and only then', () => {
 		expect(sharedSongOf(takeOf({ remote: true })).remote).toBe(true);
 		expect(sharedSongOf(takeOf()).remote).toBeUndefined();
@@ -97,6 +107,72 @@ describe('sharedSongOf', () => {
 	});
 });
 
+describe('carriesMusic', () => {
+	const first = takeOf({ id: 'first' });
+	const again = (over: Partial<Take> = {}, request: Partial<GenerateRequest> = {}) =>
+		takeOf({ id: 'again', parent: 'first', seed: 9, ...over }, { seed: 9, ...request });
+
+	it('is no for a take that wrote its own music', () => {
+		expect(carriesMusic(first)).toBe(false);
+		expect(carriesMusic(first, takeOf())).toBe(false);
+	});
+
+	it('is no for a new take whose music its own run would write again', () => {
+		expect(carriesMusic(again(), first)).toBe(false);
+		expect(carriesMusic(again({ music: originOf(first) }))).toBe(false);
+	});
+
+	it('is yes when the music came from other kernels, files, engine or machine', () => {
+		expect(carriesMusic(again({}, { fast: false }), first)).toBe(true);
+		expect(carriesMusic(again({ selection: { ...GGUF, weights: 'Q8_0' } }), first)).toBe(true);
+		expect(carriesMusic(again({ remote: true }), first)).toBe(true);
+		// what the new take kept wins over the first take as it is now
+		expect(carriesMusic(again({ music: { ...originOf(first), fast: false } }), first)).toBe(true);
+		// a new take of a new take: the music's own first run
+		const third = takeOf({ parent: 'again', music: originOf(first) });
+		expect(carriesMusic(third, again({}, { fast: false }))).toBe(false);
+	});
+
+	it('is yes when what wrote the music isn’t known: the first take gone, or a link’s music', () => {
+		expect(carriesMusic(again())).toBe(true);
+		expect(carriesMusic(takeOf({ music: null }))).toBe(true);
+		expect(carriesMusic(again(), takeOf({ id: 'first', music: null }))).toBe(true);
+	});
+
+	it('is yes for a new take that sang without the score its request asks for', () => {
+		expect(carriesMusic(again({ score: '' }), first)).toBe(true);
+		expect(carriesMusic(again({ score: '' }, { cot: 'off' }), first)).toBe(false);
+	});
+
+	it('puts the music tokens in the link then, and only then', () => {
+		expect(sharedSongOf(again({}, { fast: false }), first).music).toEqual([1, 2, 3]);
+		expect(sharedSongOf(again(), first).music).toBeUndefined();
+	});
+});
+
+describe('packMusic', () => {
+	it('gives the codec values back, from 0 to 32767', () => {
+		const tokens = [0, 1, 255, 256, 32767, 12345];
+		expect(unpackMusic(packMusic(tokens))).toEqual(tokens);
+	});
+
+	it('refuses what isn’t 1 to 24576 codec values', () => {
+		const big = btoa(String.fromCharCode(0xff, 0xff)).replace(/=+$/, '');
+		for (const text of [
+			'',
+			'A',
+			'AAAA',
+			big,
+			'a b',
+			7,
+			null,
+			packMusic(Array<number>(24577).fill(1))
+		]) {
+			expect(unpackMusic(text), String(text).slice(0, 20)).toBeNull();
+		}
+	});
+});
+
 describe('share links', () => {
 	it('give back the song they were made from', async () => {
 		const abc = 'X:1\nM:4/4\nK:G\n"G" B2 d2 |';
@@ -104,7 +180,8 @@ describe('share links', () => {
 			takeOf(),
 			takeOf({}, { abc, cfgLyrics: null, fast: false, style: '', lyrics: 'Привіт, світе ✨' }),
 			takeOf({ selection: { ...GGUF, engine: 'mock' } }, { fast: undefined, cot: 'off' }),
-			takeOf({ remote: true })
+			takeOf({ remote: true }),
+			takeOf({ parent: 'gone' }, { abc: 'X:1\nK:C\nCDEF|' })
 		]) {
 			const song = await decodeSharedSong(await linkValue(take));
 			const expected = sharedSongOf(take);
@@ -169,6 +246,10 @@ describe('decodeSharedSong', () => {
 		expect(await decodeSharedSong(btoa(String.fromCharCode(...bytes)))).toBeNull();
 	});
 
+	it('refuses a fragment longer than a megabyte of base64 without decoding it', async () => {
+		expect(await decodeSharedSong('A'.repeat(1_400_000))).toBeNull();
+	});
+
 	it('refuses one that inflates past a megabyte, unread past it', async () => {
 		const big = await encoded(payload({}, { lyrics: 'a'.repeat(2 << 20) }));
 		expect(big.length).toBeLessThan(10_000);
@@ -211,6 +292,10 @@ describe('parseSharedSong', () => {
 			{ ...b, selection: null },
 			{ ...b, selection: { ...b.selection, engine: 7 } },
 			{ ...b, selection: { ...b.selection, weights: '' } },
+			{ ...b, selection: { ...b.selection, model: 'Visit evil.example now' } },
+			{ ...b, selection: { ...b.selection, decoder: 'x'.repeat(65) } },
+			{ ...b, music: [1, 2] },
+			{ ...b, music: 'not base64!' },
 			{ ...b, request: 'x' },
 			{ ...b, remote: 'yes' },
 			{ ...b, remote: 1 }
@@ -235,6 +320,8 @@ describe('parseSharedSong', () => {
 			{ cfgScale: 11 },
 			{ style: 7 },
 			{ style: ' ', lyrics: '' },
+			// the separator the tag picker leaves is dropped before a run: nothing left
+			{ style: ' , ', lyrics: '' },
 			{ lmSeed: -1 },
 			{ seed: -1 },
 			{ seed: 1.5 },

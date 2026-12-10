@@ -15,13 +15,14 @@ interface Saved {
 	score: string;
 	abcIds?: number[];
 	tokens: number[];
+	music?: unknown;
 }
 
 /** What makes the newest take's song, as saved in IndexedDB. */
 function savedTake(page: Page) {
 	return page.evaluate(
 		() =>
-			new Promise<unknown>((resolve, reject) => {
+			new Promise<Omit<Saved, 'createdAt'> | undefined>((resolve, reject) => {
 				const open = indexedDB.open('yue2-web');
 				open.onerror = () => reject(open.error ?? new Error('IndexedDB'));
 				open.onsuccess = () => {
@@ -39,12 +40,53 @@ function savedTake(page: Page) {
 								seed: t.seed,
 								score: t.score,
 								abcIds: t.abcIds,
-								tokens: t.tokens
+								tokens: t.tokens,
+								music: t.music
 							}
 						);
 					};
 				};
 			})
+	);
+}
+
+/**
+ * `link` carrying `tokens` as its music (src/lib/ui/share.ts packMusic()), as a new take's link
+ * does when its own run would write other music.
+ */
+function withMusic(page: Page, link: string, tokens: number[]): Promise<string> {
+	return page.evaluate(
+		async ({ link, tokens }) => {
+			const b64 = (bytes: Uint8Array) =>
+				btoa(String.fromCharCode(...bytes))
+					.replaceAll('+', '-')
+					.replaceAll('/', '_')
+					.replace(/=+$/, '');
+			const bytesOf = (text: string) =>
+				Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (c) =>
+					c.charCodeAt(0)
+				);
+			const pipe = async (bytes: Uint8Array<ArrayBuffer>, stream: TransformStream) =>
+				new Uint8Array(
+					await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()
+				);
+			const url = new URL(link);
+			const json = await pipe(
+				bytesOf(url.hash.slice('#song='.length)),
+				new DecompressionStream('deflate-raw')
+			);
+			const song = JSON.parse(new TextDecoder().decode(json)) as Record<string, unknown>;
+			const packed = new Uint8Array(tokens.length * 2);
+			tokens.forEach((t, i) => {
+				packed[2 * i] = t & 0xff;
+				packed[2 * i + 1] = t >> 8;
+			});
+			song.music = b64(packed);
+			const text = new TextEncoder().encode(JSON.stringify(song));
+			url.hash = `song=${b64(await pipe(text, new CompressionStream('deflate-raw')))}`;
+			return url.href;
+		},
+		{ link, tokens }
 	);
 }
 
@@ -127,26 +169,47 @@ test('a shared take is made again, the same, from its link', async ({
 	expect(await wavHash(visitor, again)).toBe(wav);
 	await expect.poll(() => savedTake(visitor)).toEqual(made);
 
-	// A link pasted into an open page; a broken one says so and leaves the form as it is
-	await visitor.getByRole('textbox', { name: 'Lyrics' }).fill('[Verse]\nMy own words');
+	// A link pasted into an open page; Undo puts the form back as it was
+	const words = visitor.getByRole('textbox', { name: 'Lyrics' });
+	await words.fill('[Verse]\nMy own words');
 	await visitor.evaluate((hash) => (location.hash = hash), new URL(link).hash);
 	await expect(notice).toBeVisible();
-	await expect(visitor.getByRole('textbox', { name: 'Lyrics' })).toHaveValue(lyrics);
+	await expect(words).toHaveValue(lyrics);
 	await expect.poll(() => visitor.url()).toBe(`${origin}/?mock`);
-	await visitor.getByRole('button', { name: 'Dismiss' }).click();
+	await visitor.getByRole('button', { name: 'Undo' }).click();
 	await expect(notice).toHaveCount(0);
-	await visitor.getByRole('textbox', { name: 'Lyrics' }).fill('[Verse]\nMy own words');
+	await expect(words).toHaveValue('[Verse]\nMy own words');
+
+	// A link that carries its music: sung as it is while the form is as the link set it
+	const music = [...made!.tokens].reverse();
+	await visitor.evaluate(
+		(hash) => (location.hash = hash),
+		new URL(await withMusic(visitor, link, music)).hash
+	);
+	await expect(visitor.getByText('Its music comes with the link')).toBeVisible();
+	await visitor.getByRole('button', { name: 'Make the song' }).click();
+	await expect(visitor.getByRole('heading', { name: 'Done' })).toBeVisible({ timeout: 120_000 });
+	await expect.poll(() => savedTake(visitor).then((t) => t?.tokens)).toEqual(music);
+	// its link carries that music on (what wrote it isn't known here)
+	expect((await savedTake(visitor))!.music).toBeNull();
+
+	// A broken link says so and leaves the form as it is
+	await expect(visitor.getByText('Its music comes with the link')).toHaveCount(0);
+	await words.fill('[Verse]\nMy own words');
 	// saved (300 ms after a change), should the link reload the page
 	await expect
 		.poll(() => visitor.evaluate(() => localStorage.getItem('yue2.settings.v1')))
 		.toContain('My own words');
 	await visitor.goto('/?mock#song=c2hvcnQ');
 	await started(visitor);
-	await expect(visitor.getByText('This share link can’t be read.')).toBeVisible();
-	await expect(visitor.getByRole('textbox', { name: 'Lyrics' })).toHaveValue(
-		'[Verse]\nMy own words'
-	);
+	const broken = visitor.getByText('This share link can’t be read.');
+	await expect(broken).toBeVisible();
+	await expect(words).toHaveValue('[Verse]\nMy own words');
 	await expect.poll(() => visitor.url()).toBe(`${origin}/?mock`);
+	// dismissed, the focus goes on to the go button
+	await visitor.getByRole('button', { name: 'Dismiss' }).click();
+	await expect(broken).toHaveCount(0);
+	await expect(visitor.getByRole('button', { name: 'Make the song' })).toBeFocused();
 
 	await other.close();
 	expect(errors).toEqual([]);

@@ -39,7 +39,7 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
 	typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** JSON with every object's keys sorted: equal values give equal text, whatever their key order. */
-function canonicalJson(value: unknown): string | undefined {
+export function canonicalJson(value: unknown): string | undefined {
 	return JSON.stringify(value, (_key, v: unknown) =>
 		isObject(v)
 			? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))

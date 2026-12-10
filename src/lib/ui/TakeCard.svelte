@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { ENGINES } from '../engines';
 	import {
 		external,
@@ -48,11 +49,15 @@
 	const parent = $derived(take.parent ? app.takes.find((t) => t.id === take.parent) : undefined);
 
 	// The share link, made ahead: the clipboard takes it only within the click (Safari doesn't wait
-	// for a link still being deflated)
+	// for a link still being deflated). Made once, from the take as it is (and its first take's
+	// own, which a new take may need: share.ts), not kept in step with every token of it.
 	let link = $state('');
 	$effect(() => {
+		const parentTake = parent;
 		let current = true;
-		void shareLink(take, location.href).then((l) => current && (link = l));
+		untrack(() => shareLink(take, location.href, parentTake))
+			.then((l) => current && (link = l))
+			.catch((e: unknown) => console.warn('No share link:', e));
 		return () => (current = false);
 	});
 	/** Copied a moment ago: the key says so. */
@@ -60,11 +65,8 @@
 	let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 	/** The link to copy by hand, when the clipboard refused it. */
 	let manual = $state('');
+	let manualField = $state<HTMLInputElement>();
 	$effect(() => () => clearTimeout(copiedTimer));
-	/** For screen readers, the card's one status: the MP3's, then a link just copied. */
-	const status = $derived(
-		[mp3Status, copied ? t('take.linkCopied') : ''].filter(Boolean).join('. ')
-	);
 
 	function share() {
 		if (!link) return;
@@ -77,7 +79,14 @@
 				clearTimeout(copiedTimer);
 				copiedTimer = setTimeout(() => (copied = false), 2500);
 			},
-			() => (manual = url)
+			() => {
+				copied = false;
+				clearTimeout(copiedTimer);
+				manual = url;
+				// shown already: selected again
+				manualField?.focus();
+				manualField?.select();
+			}
 		);
 	}
 
@@ -236,13 +245,14 @@
 				{t(mp3?.state === 'ready' ? 'take.saveMp3' : 'take.downloadMp3')}
 			{/if}
 		</button>
-		<span class="sr-only" role="status">{status}</span>
+		<span class="sr-only" role="status">{mp3Status}</span>
+		<!-- not a status of the take, like the MP3's: said once, as the key says it -->
+		<span class="sr-only" aria-live="polite">{copied ? t('take.linkCopied') : ''}</span>
 		<button
 			type="button"
 			class="small share"
-			class:copied
 			aria-disabled={!link}
-			title={t('take.shareNote')}
+			title={t(pro ? 'take.shareNote' : 'take.shareNoteSimple')}
 			onclick={share}
 		>
 			<svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
@@ -307,7 +317,7 @@
 		{#if manual}
 			<label class="manual">
 				<span>{t('take.shareManual')}</span>
-				<input class="mono" readonly value={manual} use:selectOnMount />
+				<input class="mono" readonly value={manual} bind:this={manualField} use:selectOnMount />
 			</label>
 		{/if}
 		{#if mp3?.state === 'failed'}
@@ -564,11 +574,6 @@
 		font-family: var(--mono);
 		font-variant-numeric: tabular-nums;
 		text-align: right;
-	}
-	.share.copied,
-	.share.copied:hover {
-		color: var(--signal);
-		border-color: var(--signal-line);
 	}
 	.manual {
 		flex-basis: 100%;

@@ -65,9 +65,11 @@ redirects it).
 
 Share links: a take's **Share** button copies a link whose fragment (`#song=…`, deflated JSON,
 never sent to a server) holds the take's engine, model files, whole request and seeds, its fast
-mode, and for a score it was given, the score's exact token ids (`src/lib/ui/share.ts`). Opening
-it puts the song in the form (Pro mode, seeds kept), and making it runs the take again. The
-same GPU and browser give it back bit for bit; another GPU may round some float math
+mode, for a score it was given the score's exact token ids, and for a new take whose music its
+own run wouldn't write again (fast mode switched, another engine or machine) the music tokens
+(`src/lib/ui/share.ts`). Opening it puts the song in the form (Pro mode, seeds kept; Undo puts
+the form back), and making it runs the take again. The same GPU and browser give it back bit for
+bit, and so does the remote server for a take made there; another GPU may round some float math
 differently, and the sampler can drift from there.
 
 ## License

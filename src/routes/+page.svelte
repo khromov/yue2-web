@@ -16,6 +16,7 @@
 	import TakeCard from '../lib/ui/TakeCard.svelte';
 	import { keepAwake } from '../lib/ui/wake-lock';
 	import { ENGINES } from '../lib/engines';
+	import { remoteSelection } from '../lib/remote/client';
 	import { FRAME_RATE } from '../lib/yue2/constants';
 	import { DECODERS, MODELS } from '../lib/yue2/models';
 	import type { Selection } from '../lib/yue2/pipeline';
@@ -69,6 +70,23 @@
 	const pro = $derived(app.mode === 'pro');
 	/** The commit this build was made from, inlined by vite.config.ts: '' without git */
 	const build = __BUILD_COMMIT__;
+
+	/** What the remote server would run the form's selection with, once it has said. */
+	const serverRuns = $derived(
+		app.runsRemote && app.remoteInfo ? remoteSelection(app.selection, app.remoteInfo) : null
+	);
+	const sameSelection = (a: Selection, b: Selection) =>
+		a.engine === b.engine &&
+		a.model === b.model &&
+		a.weights === b.weights &&
+		a.decoder === b.decoder;
+
+	/** The notice goes, and the focus to the go button (its key no longer exists). */
+	function dismissShared() {
+		app.dismissShared();
+		go?.focus();
+	}
+	let go = $state<HTMLButtonElement>();
 
 	/** A shared song's model, engine and files, by name where this version knows them. */
 	const madeWith = (s: Selection) =>
@@ -180,25 +198,37 @@
 			<span class="led bad" aria-hidden="true"></span>
 			<span>
 				{t('notice.sharedBroken')}
-				<button type="button" class="ghost small" onclick={() => (app.shared = null)}>
+				<button type="button" class="ghost small" onclick={dismissShared}>
 					{t('notice.dismiss')}
 				</button>
 			</span>
 		</div>
 	{:else if app.shared?.status === 'loaded'}
+		{@const shared = app.shared}
 		<div class="notice" role="status">
 			<span>
-				<Rich parts={rich('notice.shared')} />
-				{#if app.shared.fast !== null}
-					{t(app.shared.fast ? 'notice.sharedFastOn' : 'notice.sharedFastOff')}
+				<!-- Simple mode draws new seeds, and names no engine or kernels -->
+				{#if !pro}
+					<Rich parts={rich('notice.sharedSimple')} />
+				{:else}
+					<Rich parts={rich('notice.shared')} />
+					{#if shared.music}{t('notice.sharedMusic')}{/if}
+					{#if shared.fast !== null}
+						{t(shared.fast ? 'notice.sharedFastOn' : 'notice.sharedFastOff')}
+					{/if}
+					{#if shared.other}
+						{t('notice.sharedOther', { made: madeWith(shared.made) })}
+					{:else if serverRuns && !sameSelection(serverRuns, shared.made)}
+						{t('notice.sharedServer', { made: madeWith(serverRuns) })}
+					{/if}
+					{#if shared.remote && app.remoteOffered && !app.runsRemote}
+						{t('notice.sharedRemote')}
+					{/if}
 				{/if}
-				{#if app.shared.other}
-					{t('notice.sharedOther', { made: madeWith(app.shared.other) })}
-				{/if}
-				{#if app.shared.remote && app.remoteOffered && !app.runsRemote}
-					{t('notice.sharedRemote')}
-				{/if}
-				<button type="button" class="ghost small" onclick={() => (app.shared = null)}>
+				<button type="button" class="ghost small" onclick={() => app.restoreForm()}>
+					{t('notice.sharedUndo')}
+				</button>
+				<button type="button" class="ghost small" onclick={dismissShared}>
 					{t('notice.dismiss')}
 				</button>
 			</span>
@@ -223,6 +253,7 @@
 				{/if}
 				<button
 					type="button"
+					bind:this={go}
 					class="primary go"
 					disabled={!canRun || app.busy || !ready}
 					onclick={() => app.generate()}
