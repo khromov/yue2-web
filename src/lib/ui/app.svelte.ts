@@ -1,5 +1,6 @@
 // App state and actions. One instance, shared by the page's components.
 
+import { goto } from '$app/navigation';
 import { DEFAULT_ENGINE, ENGINES } from '../engines';
 import { t, translate, type UiText } from '../i18n/i18n.svelte';
 import type { MessageKey } from '../i18n/messages';
@@ -15,9 +16,11 @@ import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '
 import { randomSeed } from '../yue2/rng';
 import { encodeWav, normalizeAudio, softStart } from '../yue2/wav';
 import { needsDownload } from './first-run';
+import { holdFor } from './hold';
 import { forgetPeaks } from './peaks';
 import {
 	SETTINGS_KEY,
+	canonicalJson,
 	defaultSelection,
 	defaultSettings,
 	mergeSettings,
@@ -27,7 +30,8 @@ import {
 	type Mode,
 	type Settings
 } from './settings';
-import { deleteTake, loadTakes, saveTake, type Take } from './takes-db';
+import { SHARE_KEY, decodeSharedSong, originOf, sharedFragment, type SharedSong } from './share';
+import { deleteTake, loadTakes, saveTake, type MusicOrigin, type Take } from './takes-db';
 import { loadVocabulary, type Vocabulary } from './vocabulary';
 
 export type { Mode };
@@ -90,8 +94,39 @@ interface GenerateJob extends JobBase {
 	abcIds?: number[];
 	/** The take whose music this run renders again (a new take of it). */
 	parent?: string;
+	/**
+	 * What wrote the music it replays (the take keeps it: src/lib/ui/share.ts); null: a share
+	 * link's music, written elsewhere.
+	 */
+	music?: MusicOrigin | null;
 }
 type Job = PlanJob | GenerateJob;
+
+/** What became of a share link opened in this visit (the page's notice says it). */
+export type SharedLink =
+	| { status: 'broken' }
+	| {
+			status: 'loaded';
+			/** What the song was made with. */
+			made: Selection;
+			/** This page can't run that: another song comes out. */
+			other: boolean;
+			/** Fast mode as the link turned it, when it changed the switch. */
+			fast: boolean | null;
+			/** Made on the remote server (where it comes out the same: the same GPU). */
+			remote: boolean;
+			/** The link carries the music tokens, sung again while the form stays as it was. */
+			music: boolean;
+	  };
+
+/** The form a share link replaced, to put back. */
+interface Form {
+	mode: Mode;
+	selection: Selection;
+	request: GenerateRequest;
+	keepSeeds: boolean;
+	planned: App['planned'];
+}
 
 /** An error the UI raises itself: the message is a dictionary key, translated when shown. */
 class UiError extends Error {
@@ -182,6 +217,8 @@ class App {
 	/** What the server last said about its queue and models; remoteUp false: it didn't answer. */
 	remoteInfo = $state.raw<RemoteInfo | null>(null);
 	remoteUp = $state<boolean | null>(null);
+	/** A share link opened in this visit, until its notice is dismissed or a song is made. */
+	shared = $state<SharedLink | null>(null);
 	wavUrls = new Map<string, string>();
 	/** Saves still writing to IndexedDB, by take id. */
 	private saving = new Map<string, Promise<void>>();
@@ -269,6 +306,9 @@ class App {
 		// fields this version no longer has or values it doesn't take (no key at all when the
 		// defaults are back). An override of the URL alone (?mock) writes nothing.
 		if (this.storedSettings() !== raw) this.persist();
+		// A share link's song goes over them; the page shows once it is in the form
+		holdFor(this.openSharedLink());
+		addEventListener('hashchange', () => void this.openSharedLink());
 		this.modelBase = getModelBaseOverride();
 		const remote = remoteServer(location.search, import.meta.env.VITE_REMOTE_SERVER);
 		if (remote) {
@@ -312,6 +352,130 @@ class App {
 		this.selection = validSelection(p.selection, d.selection);
 		this.request = validRequest(p.request, d.request);
 		if (typeof p.keepSeeds === 'boolean') this.keepSeeds = p.keepSeeds;
+	}
+
+	/** Share links read in this visit: the newest wins over one still being read. */
+	private linksRead = 0;
+	/** Bumped when a share link replaces the form: a score being written then stays out of it. */
+	private formVersion = 0;
+	/** The form as it was before a share link replaced it (the notice puts it back). */
+	private formBefore: Form | null = null;
+	/** A link's music tokens, sung again while the form is as the link set it (`key`). */
+	private sharedMusic: { tokens: number[]; key: string } | null = null;
+
+	/**
+	 * A share link in the address (#song=…, src/lib/ui/share.ts): its song into the form. The
+	 * link leaves the address once read, so that a reload keeps the form as saved instead of
+	 * putting the link's song back over later edits.
+	 */
+	private async openSharedLink() {
+		const read = ++this.linksRead;
+		const fragment = sharedFragment(location.hash);
+		if (fragment === null) return;
+		const song = await decodeSharedSong(fragment);
+		// another fragment came meanwhile: it is the one that counts
+		if (read !== this.linksRead) return;
+		// the link leaves, any other parameter of the fragment stays
+		const rest = [...new URLSearchParams(location.hash.replace(/^#/, ''))].filter(
+			([key]) => key !== SHARE_KEY
+		);
+		const url =
+			location.href.replace(/#.*$/s, '') + (rest.length ? `#${new URLSearchParams(rest)}` : '');
+		// after the await: SvelteKit's router has started by then (goto() before it throws)
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- this page, as it is
+		await goto(url, { replace: true, shallow: true }).catch(() =>
+			history.replaceState(history.state, '', url)
+		);
+		if (read !== this.linksRead) return;
+		if (song) this.applySharedSong(song);
+		else this.shared = { status: 'broken' };
+	}
+
+	/** The form as it is now, to put back. */
+	private form(): Form {
+		return {
+			mode: this.mode,
+			selection: $state.snapshot(this.selection),
+			request: $state.snapshot(this.request),
+			keepSeeds: this.keepSeeds,
+			planned: $state.snapshot(this.planned)
+		};
+	}
+
+	/** What a request makes, for telling whether the form still holds a shared song. */
+	private formKey(req: GenerateRequest): string {
+		const rest: Partial<GenerateRequest> = { ...req };
+		delete rest.fast;
+		delete rest.semanticTokens;
+		return JSON.stringify([canonicalJson(rest), $state.snapshot(this.selection)]);
+	}
+
+	/**
+	 * A shared song into the form, as reuse() puts a take's, so that making it makes the same song:
+	 * the seeds kept, the score's exact token ids, the music tokens the link carries, and the
+	 * kernels it ran (WebGPU · GGUF's fast mode; the switch stays as it is for the other engines,
+	 * which don't have it). Saved at once: the link has left the address.
+	 */
+	private applySharedSong(song: SharedSong) {
+		if (!this.formBefore || this.shared?.status !== 'loaded') this.formBefore = this.form();
+		this.formVersion++;
+		const fastBefore = this.request.fast !== false;
+		const gguf = song.selection.engine === 'webgpu-gguf';
+		this.request = {
+			...song.request,
+			fast: gguf ? song.request.fast !== false : this.request.fast
+		};
+		// ids this version doesn't have keep their defaults, as saved settings do
+		this.selection = validSelection(song.selection, defaultSelection());
+		this.fixSelection();
+		this.planned = song.abcIds
+			? { text: song.request.abc, ids: [...song.abcIds], lmSeed: song.request.lmSeed }
+			: null;
+		this.mode = 'pro';
+		this.keepSeeds = true;
+		this.sharedMusic = song.music
+			? { tokens: song.music, key: this.formKey(this.effectiveRequest().req) }
+			: null;
+		const s = this.selection;
+		const same =
+			s.engine === song.selection.engine &&
+			s.model === song.selection.model &&
+			s.weights === song.selection.weights &&
+			s.decoder === song.selection.decoder;
+		const fastAfter = this.request.fast !== false;
+		this.shared = {
+			status: 'loaded',
+			made: { ...song.selection },
+			other: !same,
+			fast: gguf && fastAfter !== fastBefore ? fastAfter : null,
+			// where it runs stays the visitor's choice (the server would read their words): the
+			// notice says where the take was made
+			remote: song.remote === true,
+			music: !!song.music
+		};
+		this.persist();
+	}
+
+	/** The notice's Undo: the form as it was before the share link. */
+	restoreForm() {
+		const before = this.formBefore;
+		if (!before) return;
+		this.formVersion++;
+		this.mode = before.mode;
+		this.selection = before.selection;
+		this.request = before.request;
+		this.keepSeeds = before.keepSeeds;
+		this.planned = before.planned;
+		this.sharedMusic = null;
+		this.fixSelection();
+		this.dismissShared();
+		this.persist();
+	}
+
+	/** The notice goes; the shared song stays in the form. */
+	dismissShared() {
+		this.shared = null;
+		this.formBefore = null;
 	}
 
 	/** Set by resetSettings: no save may write the old settings back before the reload. */
@@ -613,11 +777,17 @@ class App {
 		const run = this.startRun('plan', job.req, false, job.remote);
 		this.job = { job, run };
 		if (!job.remote) void this.requestPersistence();
+		const version = this.formVersion;
 		try {
 			const plan = job.remote
 				? (await this.runRemote(job, run)).plan!
 				: await this.ensureClient().plan(job.selection, { ...job.req, abc: '' }, this.onEvent);
 			if (run !== this.run) return; // superseded (engine restarted)
+			// a share link replaced the form meanwhile: the score stays in the run panel only
+			if (version !== this.formVersion) {
+				this.finish(null, run);
+				return;
+			}
 			this.planned = { text: plan.score, ids: plan.abcIds, lmSeed: plan.lmSeed };
 			this.request.abc = plan.score;
 			if (this.keepSeeds) this.request.lmSeed = plan.lmSeed;
@@ -634,6 +804,7 @@ class App {
 		let req: GenerateRequest;
 		let selection: Selection;
 		let drawn: SeedField[];
+		let music: null | undefined;
 		if (from) {
 			req = {
 				...structuredClone<GenerateRequest>($state.snapshot(from.request)),
@@ -654,6 +825,11 @@ class App {
 		} else {
 			({ req, drawn } = this.effectiveRequest());
 			selection = $state.snapshot(this.selection);
+			if (this.sharedMusic?.key === this.formKey(req)) {
+				req.semanticTokens = [...this.sharedMusic.tokens];
+				music = null;
+			}
+			this.dismissShared();
 		}
 		const problem = validateRequest(req);
 		if (problem) {
@@ -673,13 +849,15 @@ class App {
 			drawn,
 			abcIds,
 			parent: from?.id,
+			// what wrote the music it replays: its first take's own run
+			music: from ? $state.snapshot(from.music !== undefined ? from.music : originOf(from)) : music,
 			remote: this.runsRemote
 		});
 	}
 
 	private async runGenerate(job: GenerateJob) {
 		const { selection, req } = job;
-		const run = this.startRun('generate', req, job.parent !== undefined, job.remote);
+		const run = this.startRun('generate', req, !!req.semanticTokens?.length, job.remote);
 		this.job = { job, run };
 		if (!job.remote) void this.requestPersistence();
 		const t0 = performance.now();
@@ -707,6 +885,7 @@ class App {
 				if (run !== this.run) return; // superseded (engine restarted)
 				take = this.makeTake(result, selection, req, performance.now() - t0, job.parent);
 			}
+			if (job.music !== undefined) take.music = job.music;
 			this.takes = [take, ...this.takes];
 			this.finish(null, run);
 			const saving = saveTake(take)

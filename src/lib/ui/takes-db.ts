@@ -27,6 +27,21 @@ export interface Take {
 	parent?: string;
 	/** Made on the remote server, not on this device: its timings are the server's. */
 	remote?: boolean;
+	/**
+	 * A new take's: what wrote the music it replays (its first take's own run), which may differ
+	 * from what made its sound (src/lib/ui/share.ts); null: music a share link carried, written
+	 * elsewhere. Absent on other takes, and on new takes from before it was kept.
+	 */
+	music?: MusicOrigin | null;
+}
+
+/** What wrote a take's music tokens. */
+export interface MusicOrigin {
+	selection: Selection;
+	/** WebGPU · GGUF's fast mode (other engines: undefined). */
+	fast?: boolean;
+	/** On the remote server. */
+	remote: boolean;
 }
 
 const DB = 'yue2-web';

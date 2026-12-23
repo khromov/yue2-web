@@ -27,6 +27,23 @@ export const en = {
 	'notice.mirror': '<b>Model files come from a mirror:</b> <url/>, not Hugging Face.',
 	'notice.useHf': 'Use Hugging Face',
 	'notice.noGpuRemote': 'You can still make songs on the remote server: choose it under Model.',
+	'notice.shared':
+		'<b>A shared song is in the form,</b> with its seeds and settings. Make the song to hear it.',
+	'notice.sharedFastOn': 'Fast mode is on, as it was when the song was made.',
+	'notice.sharedFastOff': 'Fast mode is off, as it was when the song was made.',
+	'notice.sharedOther':
+		'It was made with {made}, which this page can’t run, so the song will come out different.',
+	'notice.sharedRemote':
+		'It was made on the remote server: choose it under Model to make it there again.',
+	'notice.sharedSimple':
+		'<b>A shared song is in the form.</b> Simple mode makes new takes: switch to Pro to make this one again.',
+	'notice.sharedMusic': 'Its music comes with the link: change the form and new music is written.',
+	'notice.sharedServer':
+		'The remote server would make it with {made}, so the song will come out different: choose This device under Model to make it as it was.',
+	'notice.sharedUndo': 'Undo',
+	'notice.sharedBroken':
+		'This share link can’t be read. It may be cut short, or come from a newer version of this page.',
+	'notice.dismiss': 'Dismiss',
 
 	// the go dock
 	'dock.working': 'Working…',
@@ -374,6 +391,11 @@ export const en = {
 	'take.mp3Saved': 'MP3 saved',
 	'take.mp3Failed': 'MP3 export failed.',
 	'take.mp3FailedDetail': 'MP3 export failed: <detail/>',
+	'take.share': 'Share',
+	'take.shareNote': 'Copy a link with this song’s seeds and settings, to make it again',
+	'take.shareNoteSimple': 'Copy a link that makes this song again',
+	'take.linkCopied': 'Link copied',
+	'take.shareManual': 'Copy this link to share the song:',
 	'take.newTake': 'New take',
 	'take.newTakeNote': 'Same music, new sound seed',
 	'take.newTakeNoteSimple': 'Keeps the music and changes the sound',
