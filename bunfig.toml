@@ -1,0 +1,4 @@
+# Bun runs everything: `bun run <script>` executes the tools (vite, svelte-check, eslint,
+# vitest, playwright, …) with the Bun runtime, not Node, as `bun --bun` would.
+[run]
+bun = true

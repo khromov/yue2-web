@@ -98,27 +98,38 @@ function same(c: Case, seed: number) {
 	if (b.length) expect(draw(a, seed, c.step)).toBe(draw(b, seed, c.step));
 }
 
-describe('distribution() equals the reference implementation', () => {
-	it('on 400 random cases (ties, penalties, temperatures 0-1.5, top-k 1-400, top-p, both phases)', () => {
-		for (let i = 0; i < 400; i++) same(randomCase(1000 + i), i);
-	});
+/** The two long checks: ~1-2 s on a laptop, past vitest's 5 s default on a shared CI runner. */
+const HEAVY_MS = 30_000;
 
-	it('on the edges: top-k above the candidate count, top-p 1, no history, every id penalized', () => {
-		for (let i = 0; i < 40; i++) {
-			const c = randomCase(5000 + i);
-			const ph = PHASES[c.phase];
-			const variants: Partial<SamplingParams>[] = [
-				{ topK: ph.hi - ph.lo + 5 },
-				{ topK: 1, topP: 1 },
-				{ topP: 1, temperature: 1 },
-				{ temperature: 0 },
-				{ repetitionPenalty: 1.3, penaltyWindow: 100 }
-			];
-			for (const v of variants) same({ ...c, s: { ...c.s, ...v } }, i);
-			same({ ...c, history: [] }, i);
-			same({ ...c, step: c.s.minTokens }, i);
-		}
-	});
+describe('distribution() equals the reference implementation', () => {
+	it(
+		'on 400 random cases (ties, penalties, temperatures 0-1.5, top-k 1-400, top-p, both phases)',
+		() => {
+			for (let i = 0; i < 400; i++) same(randomCase(1000 + i), i);
+		},
+		HEAVY_MS
+	);
+
+	it(
+		'on the edges: top-k above the candidate count, top-p 1, no history, every id penalized',
+		() => {
+			for (let i = 0; i < 40; i++) {
+				const c = randomCase(5000 + i);
+				const ph = PHASES[c.phase];
+				const variants: Partial<SamplingParams>[] = [
+					{ topK: ph.hi - ph.lo + 5 },
+					{ topK: 1, topP: 1 },
+					{ topP: 1, temperature: 1 },
+					{ temperature: 0 },
+					{ repetitionPenalty: 1.3, penaltyWindow: 100 }
+				];
+				for (const v of variants) same({ ...c, s: { ...c.s, ...v } }, i);
+				same({ ...c, history: [] }, i);
+				same({ ...c, step: c.s.minTokens }, i);
+			}
+		},
+		HEAVY_MS
+	);
 
 	it('with a NaN in the logits (the reference path)', () => {
 		for (let i = 0; i < 20; i++) same(randomCase(9000 + i, true), i);

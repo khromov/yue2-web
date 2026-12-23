@@ -1,5 +1,5 @@
 // One short song through the main UI with the onnx-webgpu engine (Playwright, Chrome).
-//   node tools/onnx/browser/ui-song.mjs [--url http://localhost:5180/] [--models http://localhost:8091]
+//   bun tools/onnx/browser/ui-song.mjs [--url http://localhost:5180/] [--models http://localhost:8091]
 //        [--model 'YuE2-3B (base)'] [--seconds 10] [--persistent]
 // --models hf: no override, the files come from Hugging Face at the revisions pinned in the app.
 // --persistent: a real on-disk Chrome profile (OPFS on disk, as for a user) in a temp folder,

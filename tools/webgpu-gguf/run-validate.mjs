@@ -1,20 +1,20 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Opens the webgpu-gguf dev page in Chrome (Playwright) against a local model mirror and prints
-// the results as JSON. Needs: the dev server (npm run dev -- --port 5199) or the --url of one,
-// and the model mirror on port 8090 (npx http-server ~/yue2-models --cors -p 8090).
+// the results as JSON. Needs: the dev server (bun run dev --port 5199) or the --url of one,
+// and the model mirror on port 8090 (bunx http-server ~/yue2-models --cors -p 8090).
 //
-//   node tools/webgpu-gguf/run-validate.mjs --run lm,nar,vae,rs --model yue2-3b --quant Q6_K
-//   node tools/webgpu-gguf/run-validate.mjs --run bench-ar,bench-nar,bench-vae --out bench.json
+//   bun tools/webgpu-gguf/run-validate.mjs --run lm,nar,vae,rs --model yue2-3b --quant Q6_K
+//   bun tools/webgpu-gguf/run-validate.mjs --run bench-ar,bench-nar,bench-vae --out bench.json
 //   [--headed] [--url http://localhost:5199] [--models http://localhost:8090] [--timeout 3600]
 //   [--quiet-gpu [50]] [--out results.json]
-//   node tools/webgpu-gguf/run-validate.mjs --run song --model yue2-3b --quant Q6_K --decoders map-vae \
+//   bun tools/webgpu-gguf/run-validate.mjs --run song --model yue2-3b --quant Q6_K --decoders map-vae \
 //        --duration 10 --preset ruach --lmSeed 42 --seed 42 --wav song.wav
 //
 // Bit-identity of a change that must not move a bit (validate.ts captureOutputs: prefill and
 // decode logits of both LM-head windows, NAR velocities, both decoders, sampler draws). Capture
 // on the old commit, compare on the new one; every value must be bit-equal (exit code 1 if not):
-//   git checkout <old> && node tools/webgpu-gguf/run-validate.mjs --run outputs --save-outputs base/
-//   git checkout <new> && node tools/webgpu-gguf/run-validate.mjs --run outputs --compare-outputs base/
+//   git checkout <old> && bun tools/webgpu-gguf/run-validate.mjs --run outputs --save-outputs base/
+//   git checkout <new> && bun tools/webgpu-gguf/run-validate.mjs --run outputs --compare-outputs base/
 // The other kernel variants the same way, each against its own capture: --flash f32,
 // --flash f16x32, --wgmem 24576 (small tiles); --decoders none skips the decoders, --vaeCore N
 // forces the decoder's tile core, --bindingLimit BYTES behaves like a GPU whose buffers are that

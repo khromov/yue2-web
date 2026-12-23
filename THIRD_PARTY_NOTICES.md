@@ -26,5 +26,5 @@ with a few [@swc/helpers](https://github.com/swc-project/swc) functions (Apache-
   (`src/lib/mp3/mp3.worker.ts`) loads it, and only when a take is exported.
 - **Using a modified LAME:** build wasm-media-encoders 0.7.0 from source with that LAME
   (`make`), install it in place of the `wasm-media-encoders` package and build the app again
-  (`npm run build`). The steps are in the notice. Swapping the chunk in a built site does not work:
+  (`bun run build`). The steps are in the notice. Swapping the chunk in a built site does not work:
   the bundler renames the chunk's exports.

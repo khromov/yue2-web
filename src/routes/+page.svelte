@@ -15,7 +15,11 @@
 	import StorageDialog from '../lib/ui/StorageDialog.svelte';
 	import TakeCard from '../lib/ui/TakeCard.svelte';
 	import { keepAwake } from '../lib/ui/wake-lock';
+	import { ENGINES } from '../lib/engines';
+	import { remoteSelection } from '../lib/remote/client';
 	import { FRAME_RATE } from '../lib/yue2/constants';
+	import { DECODERS, MODELS } from '../lib/yue2/models';
+	import type { Selection } from '../lib/yue2/pipeline';
 
 	let storageOpen = $state(false);
 	let ready = $state(false);
@@ -46,13 +50,52 @@
 		void app.checkDownloads();
 	});
 
-	const gpuOk = $derived((app.gpu?.ok ?? false) || app.selection.engine === 'mock');
+	// The queue of the remote server while it is the choice (a run reports its own place)
+	$effect(() => {
+		if (!ready || !app.runsRemote) return;
+		void app.refreshRemote();
+		const id = setInterval(() => {
+			if (!document.hidden && !app.busy) void app.refreshRemote();
+		}, 15_000);
+		return () => clearInterval(id);
+	});
+
+	/** A song can be made: on this GPU, with the stand-in engine, or on the remote server. */
+	const canRun = $derived(
+		(app.gpu?.ok ?? false) || app.selection.engine === 'mock' || app.runsRemote
+	);
 	const usesScore = $derived(
 		app.mode === 'pro' && app.request.cot !== 'off' && !!app.request.abc.trim()
 	);
 	const pro = $derived(app.mode === 'pro');
 	/** The commit this build was made from, inlined by vite.config.ts: '' without git */
 	const build = __BUILD_COMMIT__;
+
+	/** What the remote server would run the form's selection with, once it has said. */
+	const serverRuns = $derived(
+		app.runsRemote && app.remoteInfo ? remoteSelection(app.selection, app.remoteInfo) : null
+	);
+	const sameSelection = (a: Selection, b: Selection) =>
+		a.engine === b.engine &&
+		a.model === b.model &&
+		a.weights === b.weights &&
+		a.decoder === b.decoder;
+
+	/** The notice goes, and the focus to the go button (its key no longer exists). */
+	function dismissShared() {
+		app.dismissShared();
+		go?.focus();
+	}
+	let go = $state<HTMLButtonElement>();
+
+	/** A shared song's model, engine and files, by name where this version knows them. */
+	const madeWith = (s: Selection) =>
+		[
+			MODELS[s.model]?.label ?? s.model,
+			ENGINES[s.engine]?.label ?? s.engine,
+			s.weights,
+			DECODERS[s.decoder]?.label ?? s.decoder
+		].join(' · ');
 </script>
 
 {#snippet url()}<span class="mono">{app.modelBase}</span>{/snippet}
@@ -126,12 +169,14 @@
 		</div>
 	</section>
 
-	{#if app.gpu && !app.gpu.ok}
+	<!-- not while songs go to the remote server: this browser's GPU doesn't matter then -->
+	{#if app.gpu && !app.gpu.ok && !app.runsRemote}
 		<div class="notice error" role="status">
 			<span class="led bad" aria-hidden="true"></span>
 			<span>
 				<strong>{t('notice.noGpu')}</strong>
 				{app.gpu.reason ? external(app.gpu.reason) : ''}
+				{#if app.remoteOffered}{t('notice.noGpuRemote')}{/if}
 			</span>
 		</div>
 	{/if}
@@ -147,6 +192,49 @@
 		</div>
 	{/if}
 
+	<!-- a share link opened (src/lib/ui/share.ts): its song is in the form, or it couldn't be read -->
+	{#if app.shared?.status === 'broken'}
+		<div class="notice error" role="status">
+			<span class="led bad" aria-hidden="true"></span>
+			<span>
+				{t('notice.sharedBroken')}
+				<button type="button" class="ghost small" onclick={dismissShared}>
+					{t('notice.dismiss')}
+				</button>
+			</span>
+		</div>
+	{:else if app.shared?.status === 'loaded'}
+		{@const shared = app.shared}
+		<div class="notice" role="status">
+			<span>
+				<!-- Simple mode draws new seeds, and names no engine or kernels -->
+				{#if !pro}
+					<Rich parts={rich('notice.sharedSimple')} />
+				{:else}
+					<Rich parts={rich('notice.shared')} />
+					{#if shared.music}{t('notice.sharedMusic')}{/if}
+					{#if shared.fast !== null}
+						{t(shared.fast ? 'notice.sharedFastOn' : 'notice.sharedFastOff')}
+					{/if}
+					{#if shared.other}
+						{t('notice.sharedOther', { made: madeWith(shared.made) })}
+					{:else if serverRuns && !sameSelection(serverRuns, shared.made)}
+						{t('notice.sharedServer', { made: madeWith(serverRuns) })}
+					{/if}
+					{#if shared.remote && app.remoteOffered && !app.runsRemote}
+						{t('notice.sharedRemote')}
+					{/if}
+				{/if}
+				<button type="button" class="ghost small" onclick={() => app.restoreForm()}>
+					{t('notice.sharedUndo')}
+				</button>
+				<button type="button" class="ghost small" onclick={dismissShared}>
+					{t('notice.dismiss')}
+				</button>
+			</span>
+		</div>
+	{/if}
+
 	<main class="grid">
 		<div class="col left">
 			<Compose />
@@ -157,15 +245,17 @@
 			<ModelBar onStorage={() => (storageOpen = true)} />
 			<!-- data-downloads-first: the check's answer, once known (e2e/first-run.e2e.ts waits for it) -->
 			<div class="dock" class:sticky={pro} data-downloads-first={app.downloadsFirst}>
-				{#if gpuOk && !app.busy && app.downloadsFirst}
+				<!-- on the remote server nothing downloads here -->
+				{#if canRun && !app.runsRemote && !app.busy && app.downloadsFirst}
 					<p class="first-run">
 						<span class="led" aria-hidden="true"></span>{t('dock.firstRun')}
 					</p>
 				{/if}
 				<button
 					type="button"
+					bind:this={go}
 					class="primary go"
-					disabled={!gpuOk || app.busy || !ready}
+					disabled={!canRun || app.busy || !ready}
 					onclick={() => app.generate()}
 				>
 					<span class="go-icon" aria-hidden="true">

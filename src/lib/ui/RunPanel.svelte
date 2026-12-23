@@ -127,11 +127,19 @@
 		aria-busy={!run.finished}
 		tabindex="-1"
 	>
-		{#if !run.finished}
+		{#if !run.finished || run.remote}
 			<div class="top">
-				<button type="button" class="small danger" onclick={() => app.cancel()}>
-					{t('run.cancel')}
-				</button>
+				{#if run.remote}
+					<p class="remote">
+						<span class="led" class:on={!run.finished} aria-hidden="true"></span>
+						{t('run.remote')}
+					</p>
+				{/if}
+				{#if !run.finished}
+					<button type="button" class="small danger" onclick={() => app.cancel()}>
+						{t('run.cancel')}
+					</button>
+				{/if}
 			</div>
 		{/if}
 
@@ -153,6 +161,18 @@
 					{:else if stopped}
 						<span class="mono step">{stoppedIndex + 1}/{run.stages.length}</span>
 						{stageName(stopped.stage)}
+					{:else if run.remote && !run.finished}
+						<!-- before the server's GPU takes it: the place in its queue -->
+						{#if run.remote.phase === 'connecting'}
+							{t('run.remoteConnecting')}
+						{:else if run.remote.phase === 'running'}
+							<!-- taken, before its first stage (the server may still be starting its GPU) -->
+							{t('run.remoteStarting')}
+						{:else if run.remote.ahead > 0}
+							{t('run.remoteAhead', { count: run.remote.ahead })}
+						{:else}
+							{t('run.remoteNext')}
+						{/if}
 					{:else if phase === 'done'}
 						{t(run.kind === 'plan' ? 'run.scoreReady' : 'run.takeBelow')}
 					{:else}
@@ -282,8 +302,20 @@
 	}
 	.top {
 		display: flex;
-		justify-content: flex-end;
+		align-items: center;
+		gap: 12px;
 		margin-bottom: -8px;
+	}
+	.top button {
+		margin-left: auto;
+	}
+	.remote {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+		font-size: 0.82rem;
+		color: var(--muted);
 	}
 	.hero {
 		display: flex;

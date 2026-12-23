@@ -7,7 +7,7 @@ key=$1
 values=$2
 shift 2
 for v in $values; do
-	node tools/onnx/browser/run.mjs --gpumem --globals "{\"__onnxExtra\":{\"$key\":\"$v\"}}" bench '"http://localhost:8091"' "$@" 2>&1 |
+	bun tools/onnx/browser/run.mjs --gpumem --globals "{\"__onnxExtra\":{\"$key\":\"$v\"}}" bench '"http://localhost:8091"' "$@" 2>&1 |
 		grep -v '^\[page' |
 		python3 -c "import json,sys; t=sys.stdin.read(); d=json.loads(t[t.index('{'):]); print('$key=$v', json.dumps(d['value'] if d['ok'] else d['error'][:600]), 'gpuPeakMB', d.get('gpuProcessPeakMB'))"
 done

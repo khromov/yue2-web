@@ -25,6 +25,24 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'notice.noGpu': 'Den här webbläsaren kan inte köra modellen.',
 	'notice.mirror': '<b>Modellfilerna hämtas från en spegel:</b> <url/>, inte från Hugging Face.',
 	'notice.useHf': 'Använd Hugging Face',
+	'notice.noGpuRemote': 'Du kan ändå skapa låtar på fjärrservern: välj den under Modell.',
+	'notice.shared':
+		'<b>En delad låt finns i formuläret,</b> med sina seeds och inställningar. Skapa låten för att höra den.',
+	'notice.sharedFastOn': 'Snabbläget är på, som när låten skapades.',
+	'notice.sharedFastOff': 'Snabbläget är av, som när låten skapades.',
+	'notice.sharedOther':
+		'Den skapades med {made}, som den här sidan inte kan köra, så låten blir en annan.',
+	'notice.sharedRemote':
+		'Den skapades på fjärrservern: välj den under Modell för att skapa den där igen.',
+	'notice.sharedSimple':
+		'<b>En delad låt finns i formuläret.</b> Enkelt läge gör nya tagningar: byt till Pro för att skapa den här igen.',
+	'notice.sharedMusic': 'Musiken följer med länken: ändrar du formuläret skrivs ny musik.',
+	'notice.sharedServer':
+		'Fjärrservern skulle skapa den med {made}, så låten blir en annan: välj Den här enheten under Modell för att skapa den som den var.',
+	'notice.sharedUndo': 'Ångra',
+	'notice.sharedBroken':
+		'Delningslänken går inte att läsa. Den kan vara avklippt eller komma från en nyare version av sidan.',
+	'notice.dismiss': 'Stäng',
 
 	'dock.working': 'Arbetar…',
 	'dock.makeFromScore': 'Skapa låten från noterna',
@@ -246,6 +264,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'rig.betterNote': 'Högre kvalitet, tar längre tid',
 	'rig.faster': 'Snabbare',
 	'rig.fasterNote': 'Snabba utkast, mindre nedladdning',
+	'rig.fasterNoteRemote': 'Snabba utkast',
 	'rig.nonCommercial': 'Endast för icke-kommersiellt bruk',
 	'rig.layers': { one: '{count} lager', other: '{count} lager' },
 	'rig.engine': 'Motor',
@@ -256,6 +275,15 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'rig.decoder': 'Avkodare',
 	'rig.download': 'hämtas första gången och sparas sedan i webbläsaren',
 	'rig.downloadOnce': 'hämtas första gången och sparas sedan i den här webbläsaren',
+	'rig.runOn': 'Kör på',
+	'rig.thisDevice': 'Den här enheten',
+	'rig.remote': 'Fjärrserver',
+	'rig.remoteNote':
+		'Låten skapas på en fjärrserver, utan att använda din egen enhets resurser. Tjänsten erbjuds i mån av möjlighet.',
+	'rig.remoteQueue': 'Fjärrserverns kö: {count} väntar',
+	'rig.remoteQueueRunning': 'Fjärrserverns kö: {count} väntar, en låt skapas',
+	'rig.remoteDown': 'Servern går inte att nå just nu.',
+	'rig.remoteNoModel': 'Servern kör inte den här modellen: välj den andra.',
 
 	'run.region': 'Förlopp',
 	'run.stopped': 'Stoppad',
@@ -277,6 +305,11 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'run.upTo': 'upp till {total}',
 	'run.each': '{seconds} s styck',
 	'run.left': '~{time} kvar',
+	'run.remote': 'På fjärrservern',
+	'run.remoteConnecting': 'Ansluter till servern…',
+	'run.remoteAhead': { one: '{count} låt före din', other: '{count} låtar före din' },
+	'run.remoteNext': 'Din är näst på tur',
+	'run.remoteStarting': 'Startar på servern…',
 
 	'stage.engine': 'Startar motorn',
 	'stage.tokenizer': 'Laddar tokeniseraren',
@@ -316,6 +349,13 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'error.unknown': 'Okänt fel.',
 	'error.unknownEngine': 'Okänd motor ”{id}”.',
 	'error.deviceLost': 'Kontakten med GPU:n förlorades; motorn startas om vid nästa körning.',
+	'error.remoteUnreachable':
+		'Fjärrservern går inte att nå. Kontrollera anslutningen eller försök igen senare.',
+	'error.remoteBusy':
+		'Du har redan en låt på servern. Den skapar en i taget per besökare: vänta tills den är klar.',
+	'error.remoteFull': 'Serverns kö är full. Försök igen om några minuter.',
+	'error.remoteLost': 'Servern tappade bort låten (den kan ha startats om). Försök igen.',
+	'error.remoteNoModel': 'Fjärrservern kör inte den här modellen.',
 
 	'take.untitled': 'Namnlös',
 	'take.noStyle': 'Ingen stilrad',
@@ -334,10 +374,17 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'take.mp3Saved': 'MP3-filen är sparad',
 	'take.mp3Failed': 'MP3-exporten misslyckades.',
 	'take.mp3FailedDetail': 'MP3-exporten misslyckades: <detail/>',
+	'take.share': 'Dela',
+	'take.shareNote':
+		'Kopiera en länk med låtens seeds och inställningar, så att den kan skapas igen',
+	'take.shareNoteSimple': 'Kopiera en länk som skapar den här låten igen',
+	'take.linkCopied': 'Länken är kopierad',
+	'take.shareManual': 'Kopiera den här länken för att dela låten:',
 	'take.newTake': 'Ny tagning',
 	'take.newTakeNote': 'Samma musik, ny seed för ljudet',
 	'take.newTakeNoteSimple': 'Behåller musiken och byter ljudet',
 	'take.waitForRun': 'Den pågående körningen måste bli klar först',
+	'take.remote': 'Fjärrserver',
 	'take.reuse': 'Redigera och återanvänd',
 	'take.replayJson': 'Replay-JSON',
 	'take.delete': 'Ta bort',

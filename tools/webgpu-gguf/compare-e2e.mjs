@@ -1,10 +1,10 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Compare an end-to-end run of the app (run-validate.mjs --run song --out ours.json --wav ours.wav)
 // with yue2.cpp's yue-synth on the same request (tools/webgpu-gguf/e2e-request.json):
 //
 //   yue-synth --model <gguf> --vae <gguf> --request tools/webgpu-gguf/e2e-request.json \
 //     --out ref.wav --score ref.abc --tokens ref.tokens.csv --max-seq 8192
-//   node tools/webgpu-gguf/compare-e2e.mjs <dir with ref.* and ours.*>
+//   bun tools/webgpu-gguf/compare-e2e.mjs <dir with ref.* and ours.*>
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

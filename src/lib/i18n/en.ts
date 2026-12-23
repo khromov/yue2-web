@@ -26,6 +26,24 @@ export const en = {
 	'notice.noGpu': 'This browser can’t run the model.',
 	'notice.mirror': '<b>Model files come from a mirror:</b> <url/>, not Hugging Face.',
 	'notice.useHf': 'Use Hugging Face',
+	'notice.noGpuRemote': 'You can still make songs on the remote server: choose it under Model.',
+	'notice.shared':
+		'<b>A shared song is in the form,</b> with its seeds and settings. Make the song to hear it.',
+	'notice.sharedFastOn': 'Fast mode is on, as it was when the song was made.',
+	'notice.sharedFastOff': 'Fast mode is off, as it was when the song was made.',
+	'notice.sharedOther':
+		'It was made with {made}, which this page can’t run, so the song will come out different.',
+	'notice.sharedRemote':
+		'It was made on the remote server: choose it under Model to make it there again.',
+	'notice.sharedSimple':
+		'<b>A shared song is in the form.</b> Simple mode makes new takes: switch to Pro to make this one again.',
+	'notice.sharedMusic': 'Its music comes with the link: change the form and new music is written.',
+	'notice.sharedServer':
+		'The remote server would make it with {made}, so the song will come out different: choose This device under Model to make it as it was.',
+	'notice.sharedUndo': 'Undo',
+	'notice.sharedBroken':
+		'This share link can’t be read. It may be cut short, or come from a newer version of this page.',
+	'notice.dismiss': 'Dismiss',
 
 	// the go dock
 	'dock.working': 'Working…',
@@ -256,6 +274,7 @@ export const en = {
 	'rig.betterNote': 'Higher quality, takes longer',
 	'rig.faster': 'Faster',
 	'rig.fasterNote': 'Quicker drafts, smaller download',
+	'rig.fasterNoteRemote': 'Quicker drafts',
 	'rig.nonCommercial': 'Non-commercial use only',
 	'rig.layers': { one: '{count} layer', other: '{count} layers' },
 	'rig.engine': 'Engine',
@@ -266,6 +285,15 @@ export const en = {
 	'rig.decoder': 'Decoder',
 	'rig.download': 'first-run download, cached in your browser afterwards',
 	'rig.downloadOnce': 'download the first time, then saved in this browser',
+	'rig.runOn': 'Run on',
+	'rig.thisDevice': 'This device',
+	'rig.remote': 'Remote server',
+	'rig.remoteNote':
+		'Your song is made on a remote server, without using your own device’s resources. Offered on a best-effort basis.',
+	'rig.remoteQueue': 'Remote server queue: {count} waiting',
+	'rig.remoteQueueRunning': 'Remote server queue: {count} waiting, one song being made',
+	'rig.remoteDown': 'Can’t reach the server right now.',
+	'rig.remoteNoModel': 'The server doesn’t run this model: pick the other one.',
 
 	// the run
 	'run.region': 'Progress',
@@ -288,6 +316,11 @@ export const en = {
 	'run.upTo': 'up to {total}',
 	'run.each': '{seconds} s each',
 	'run.left': '~{time} left',
+	'run.remote': 'On the remote server',
+	'run.remoteConnecting': 'Connecting to the server…',
+	'run.remoteAhead': { one: '{count} song ahead of yours', other: '{count} songs ahead of yours' },
+	'run.remoteNext': 'Yours is next',
+	'run.remoteStarting': 'Starting on the server…',
 
 	// stages of a run
 	'stage.engine': 'Starting the engine',
@@ -330,6 +363,13 @@ export const en = {
 	'error.unknown': 'Unknown error.',
 	'error.unknownEngine': 'Unknown engine “{id}”.',
 	'error.deviceLost': 'The GPU device was lost; the engine restarts on the next run.',
+	'error.remoteUnreachable':
+		'Can’t reach the remote server. Check your connection, or try again later.',
+	'error.remoteBusy':
+		'You already have a song on the server. It makes one at a time per visitor: wait for that one to finish.',
+	'error.remoteFull': 'The server’s queue is full. Try again in a few minutes.',
+	'error.remoteLost': 'The server lost this song (it may have restarted). Try again.',
+	'error.remoteNoModel': 'The remote server doesn’t run this model.',
 
 	// a take
 	'take.untitled': 'Untitled',
@@ -351,10 +391,16 @@ export const en = {
 	'take.mp3Saved': 'MP3 saved',
 	'take.mp3Failed': 'MP3 export failed.',
 	'take.mp3FailedDetail': 'MP3 export failed: <detail/>',
+	'take.share': 'Share',
+	'take.shareNote': 'Copy a link with this song’s seeds and settings, to make it again',
+	'take.shareNoteSimple': 'Copy a link that makes this song again',
+	'take.linkCopied': 'Link copied',
+	'take.shareManual': 'Copy this link to share the song:',
 	'take.newTake': 'New take',
 	'take.newTakeNote': 'Same music, new sound seed',
 	'take.newTakeNoteSimple': 'Keeps the music and changes the sound',
 	'take.waitForRun': 'The current run needs to finish first',
+	'take.remote': 'Remote server',
 	'take.reuse': 'Edit & reuse',
 	'take.replayJson': 'Replay JSON',
 	'take.delete': 'Delete',

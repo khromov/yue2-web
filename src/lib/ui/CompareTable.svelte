@@ -8,6 +8,8 @@
 
 	const rows = $derived(app.takes.map((t) => ({ t, s: statsOf(t) })));
 	const fmt = (v: number | undefined, digits = 1) => (v === undefined ? '–' : fixed(v, digits));
+	// (inside the rows, `t` is the take)
+	const remoteLabel = $derived(t('take.remote'));
 </script>
 
 {#if rows.length > 1}
@@ -34,7 +36,10 @@
 					{#each rows as { t, s } (t.id)}
 						<tr>
 							<td class="name">{app.titleOf(t.request)}</td>
-							<td>{ENGINES[t.selection.engine]?.label ?? t.selection.engine}</td>
+							<td>
+								{ENGINES[t.selection.engine]?.label ?? t.selection.engine}{#if t.remote}
+									· {remoteLabel}{/if}
+							</td>
 							<td>
 								{MODELS[t.selection.model]?.params ?? t.selection.model} · {t.selection.weights}
 							</td>
