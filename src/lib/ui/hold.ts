@@ -13,6 +13,22 @@ export const HOLD_ATTRIBUTE = 'data-hold';
 /** Set once the app has started: hydrated, in the visitor's language, with their settings. */
 export const READY_ATTRIBUTE = 'data-ready';
 
+/** What the app still does before the page shows (holdFor()). */
+const holding: Promise<unknown>[] = [];
+
+/**
+ * Show the page only once `work` has settled too, for what the app changes after its first
+ * await (a share link, read asynchronously). app.html's 12 s fallback still applies.
+ */
+export function holdFor(work: Promise<unknown>) {
+	holding.push(work);
+}
+
+/** Settles once all the work held for has, failed or not. */
+export function heldWork(): Promise<unknown> {
+	return Promise.allSettled(holding);
+}
+
 /**
  * The app has started: show the page as it is now, in `lang`, the language it shows (a fallback
  * of app.html may have set English after the app had switched).

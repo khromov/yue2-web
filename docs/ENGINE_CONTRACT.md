@@ -107,6 +107,16 @@ Weights stay loaded across the switch. The first time fast mode is turned on, th
 test its fast kernels, so the method may return a promise; the pipeline awaits it, and a
 rejection is a run error. An engine without fast kernels omits the method; the ONNX engine does.
 
+### Paced mode (optional)
+
+`setPacing(pref)` lets an engine that schedules its own GPU work hand it to the GPU a piece at a
+time, waiting for each, so a display that shares the GPU keeps drawing (phones and tablets: many
+cannot pause a long compute job to draw a frame, and a song froze a Pixel 10 Pro's screen). `pref`
+is `true`, `false`, or `null` for the engine's choice for the device; the method returns whether
+pacing is on. It changes the scheduling only: results stay bit for bit the same. The session
+calls it once the engine is up, and again when the page asks (`?paced=1` or `?paced=0`). The
+WebGPU · GGUF engine paces phones and tablets by default (`pacing.ts`); the ONNX engine omits it.
+
 ## What the shared pipeline does (not the backend)
 
 - **Prompt** (`prompt.h`): `[EOD] + bpe(instruction + "\n[Tags]\n" + style + "\n[Lyrics]\n" + lyrics + "\n") + [ABC_START] + score + [ABC_END, MUSIC_START]`;

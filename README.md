@@ -42,6 +42,10 @@ bun run check && bun run lint && bun run test   # types, lint, unit and e2e test
 `?models=http://localhost:8090` points the app at a local mirror of the model files laid out as
 `<repo>/<path>` (served with CORS and Range support) instead of Hugging Face.
 
+`?paced=1` or `?paced=0` turns the WebGPU engine's paced mode on or off (by default it is on for
+phones and tablets only): the GPU gets a layer or a few hundred rows at a time, each waited for,
+so a display that shares the GPU keeps drawing. Slower, the same song.
+
 The cloud on this machine: the site and its backend, which connects to it.
 
 ```sh
@@ -84,6 +88,15 @@ and updates itself to the commit the site runs ([backend/](backend/README.md#on-
 Offline: after one visit the app loads without a network. A service worker
 (`src/service-worker`) caches the app itself; the model weights stay in the browser's private
 file system (OPFS). The cloud needs the network, of course: offline it is greyed out.
+
+Share links: a take's **Share** button copies a link whose fragment (`#song=…`, deflated JSON,
+never sent to a server) holds the take's engine, model files, whole request and seeds, its fast
+mode, for a score it was given the score's exact token ids, and for a new take whose music its
+own run wouldn't write again (fast mode switched, another engine or machine) the music tokens
+(`src/lib/ui/share.ts`). Opening it puts the song in the form (Pro mode, seeds kept; Undo puts
+the form back), and making it runs the take again. The same GPU and browser give it back bit for
+bit, and so does the cloud for a take made there; another GPU may round some float math
+differently, and the sampler can drift from there.
 
 ## License
 
