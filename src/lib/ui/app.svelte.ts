@@ -2,6 +2,7 @@
 
 import { goto } from '$app/navigation';
 import { DEFAULT_ENGINE, ENGINES } from '../engines';
+import { isIpad } from '../engines/webgpu-gguf/pacing';
 import { t, translate, type UiText } from '../i18n/i18n.svelte';
 import type { MessageKey } from '../i18n/messages';
 import { forgetMp3 } from '../mp3/downloads.svelte';
@@ -207,6 +208,8 @@ class App {
 	vocab = $state.raw<Vocabulary | null>(null);
 	/** ?mock in the URL offers the stand-in engine (UI development and tests). */
 	showMock = $state(false);
+	/** ?paced=1 or 0 in the URL: the WebGPU engine's paced mode (null: its choice). */
+	private paced: boolean | null = null;
 	/**
 	 * This site offers a remote server: songs can be made there instead. (Its address is never
 	 * shown: the page says "the remote server", nothing more.)
@@ -285,7 +288,11 @@ class App {
 	async init() {
 		if (this.initialized) return;
 		this.initialized = true;
-		this.showMock = new URLSearchParams(location.search).has('mock');
+		const query = new URLSearchParams(location.search);
+		this.showMock = query.has('mock');
+		// ?paced=1 or 0: the WebGPU engine's paced mode on or off (else on for phones and tablets)
+		const paced = query.get('paced');
+		this.paced = paced === '1' ? true : paced === '0' ? false : null;
 		let raw: string | null = null;
 		try {
 			raw = localStorage.getItem(SETTINGS_KEY);
@@ -569,7 +576,7 @@ class App {
 	setModelBase(base: string | null) {
 		setModelBaseOverride(base);
 		this.modelBase = base;
-		void this.client?.configure(base);
+		void this.client?.configure(base, this.paced, isIpad());
 	}
 
 	applyPreset(id: string) {
@@ -615,7 +622,7 @@ class App {
 		if (this.client?.dead) this.client = null;
 		if (!this.client) {
 			this.client = new EngineClient();
-			void this.client.configure(this.modelBase);
+			void this.client.configure(this.modelBase, this.paced, isIpad());
 		}
 		return this.client;
 	}

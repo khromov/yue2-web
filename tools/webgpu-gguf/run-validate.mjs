@@ -22,6 +22,7 @@
 // the Q8_0 weights (on the Q6_K reference's inputs), --replayCheck 1 checks every replayed decode
 // step against an immediate run of it (--replay 0: no recording). --fast 0 runs the exact kernels
 // (fast mode is on by default): a capture of the engine before fast mode compares equal to it.
+// --paced 1 runs paced mode (phones' default): its capture must compare equal to an unpaced one.
 // End to end through the main UI:
 // tools/webgpu-gguf/ui-song.mjs.
 
@@ -64,7 +65,8 @@ for (const k of [
 	'sections',
 	'replay',
 	'replayCheck',
-	'fast'
+	'fast',
+	'paced'
 ])
 	if (args[k]) q.set(k, args[k]);
 const timeout = Number(args.timeout ?? 3600) * 1000;

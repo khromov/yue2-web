@@ -40,6 +40,10 @@ bun run check && bun run lint && bun run test   # types, lint, unit and e2e test
 `?models=http://localhost:8090` points the app at a local mirror of the model files laid out as
 `<repo>/<path>` (served with CORS and Range support) instead of Hugging Face.
 
+`?paced=1` or `?paced=0` turns the WebGPU engine's paced mode on or off (by default it is on for
+phones and tablets only): the GPU gets a layer or a few hundred rows at a time, each waited for,
+so a display that shares the GPU keeps drawing. Slower, the same song.
+
 The remote server on this machine, and the app offering it:
 
 ```sh
