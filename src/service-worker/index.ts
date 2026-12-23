@@ -31,7 +31,7 @@ import {
 	type Scope
 } from './routing';
 
-/** The base path with its slash: `/yue2-web/` on GitHub Pages, `/` at the root. */
+/** The base path with its slash: `/` at the root, where the site is served. */
 const BASE = resolve('');
 const CACHES = cacheNames(BASE, version);
 /** A page load that hangs this long is answered from the cache (when the page is cached). */
@@ -138,8 +138,8 @@ async function otherBuild(request: Request): Promise<Response> {
 // older deployment's page back from the HTTP cache, which the revalidation below rules out
 async function networkFirst(request: Request): Promise<Response> {
 	const controller = new AbortController();
-	// Revalidated (a cheap conditional request): GitHub Pages lets the HTTP cache keep a page for
-	// 10 minutes, and an older deployment's page would load chunks the server no longer has
+	// Revalidated (a cheap conditional request): the HTTP cache (or a proxy) may keep a page for a
+	// while, and an older deployment's page would load chunks the server no longer has
 	const network = fetch(request, { cache: 'no-cache', signal: controller.signal });
 	network.catch(() => {}); // handled below; abandoning it after a timeout is not an error
 	let timer: ReturnType<typeof setTimeout> | undefined;

@@ -13,10 +13,10 @@
 	},
 	"scripts": {
 		"dev": "vite dev",
-		"dev:server": "VITE_REMOTE_SERVER=http://localhost:8787 vite dev",
 		"build": "vite build",
-		"preview": "vite preview",
-		"server": "cd backend && bun install && bun src/index.ts",
+		"preview": "PORT=4173 ORIGIN=http://localhost:4173 BACKEND_TOKEN=local bun ./build",
+		"start": "bun ./build",
+		"server": "cd backend && bun install && bun src/supervise.ts",
 		"server:models": "cd backend && bun install && bun src/fetch-models.ts",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && tsc -p src/service-worker",
@@ -30,7 +30,7 @@
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",
 		"@playwright/test": "^1.65.1",
-		"@sveltejs/adapter-static": "^4.0.1",
+		"@sveltejs/adapter-bun": "^1.0.3",
 		"@sveltejs/kit": "^3.2.0",
 		"@sveltejs/vite-plugin-svelte": "^7.3.1",
 		"@types/node": "^24",

@@ -5,8 +5,7 @@
 	"private": true,
 	"scripts": {
 		"dev": "bun --watch src/index.ts",
-		"build": "bun build.ts",
-		"start": "bun dist/index.js",
+		"start": "bun src/supervise.ts",
 		"selftest": "bun src/selftest.ts",
 		"fetch-models": "bun src/fetch-models.ts",
 		"test": "bun test",

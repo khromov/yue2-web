@@ -1,0 +1,12 @@
+# The site's build context: the app and its configuration, nothing of the backend, the tools, the
+# tests or any build output (BuildKit reads this file for ./Dockerfile)
+**
+!package.json
+!bun.lock
+!bunfig.toml
+!vite.config.ts
+!tsconfig.json
+!src/**
+!static/**
+src/**/*.spec.ts
+src/**/fixtures

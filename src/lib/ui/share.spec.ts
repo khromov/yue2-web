@@ -93,7 +93,7 @@ describe('sharedSongOf', () => {
 		expect(song.request.cot).toBe('off');
 	});
 
-	it('says when the take was made on the remote server, and only then', () => {
+	it('says when the take was made in the cloud, and only then', () => {
 		expect(sharedSongOf(takeOf({ remote: true })).remote).toBe(true);
 		expect(sharedSongOf(takeOf()).remote).toBeUndefined();
 		expect(sharedSongOf(takeOf({ remote: false })).remote).toBeUndefined();
@@ -304,7 +304,7 @@ describe('parseSharedSong', () => {
 		}
 	});
 
-	it('reads the remote server’s flag: true only when it says so', () => {
+	it('reads the cloud’s flag: true only when it says so', () => {
 		const b = base();
 		expect(parseSharedSong({ ...b, remote: true })?.remote).toBe(true);
 		expect(parseSharedSong({ ...b, remote: false })?.remote).toBeUndefined();

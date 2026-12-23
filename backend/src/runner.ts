@@ -122,7 +122,7 @@ async function prefetch() {
 }
 
 // Name the device the engine will get (it asks for it at the first job, the same way) for the
-// log, /healthz and /api/info, and say so loudly when it is the CPU
+// log and /api/info, and say so loudly when it is the CPU
 let name: string | null = null;
 let cpu = false;
 let error: string | undefined;

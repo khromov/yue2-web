@@ -1,4 +1,9 @@
-// The remote server's HTTP API (backend/), shared by the page and the server.
+// The cloud's HTTP API, shared by the page and the cloud backend (backend/). The page calls it on
+// the site's own origin; the site relays each request to the backend through the tunnel
+// (tunnel.ts), and answers 503 `offline` itself while no backend is connected.
+//
+//   GET    /api/status             Server-sent events of the site itself: {"online": boolean}, now
+//                                  and whenever a backend connects or goes (src/lib/server/relay.ts)
 //
 //   GET    /api/info               RemoteInfo: the queue and what the server runs
 //   GET    /api/challenge          Challenge: a proof-of-work puzzle (see pow.ts)
@@ -9,7 +14,7 @@
 //   DELETE /api/jobs/:id           Cancel (queued or running)
 //
 // A job id is a random UUID that only its creator learns: it is the key to its events, its audio
-// and its cancellation. One unfinished job per client IP.
+// and its cancellation. One unfinished job per visitor (IP address, as the site sees it).
 
 import type { DecoderId, ModelFamily } from '../yue2/backend';
 import type { GenerateResult, PipelineEvent, PlanResult, Selection } from '../yue2/pipeline';
@@ -59,9 +64,19 @@ export interface JobCreated {
 	ahead: number;
 }
 
-/** Why a request was refused. */
+/**
+ * Why a request was refused. offline: no backend is connected to the site (or it didn't answer);
+ * updating: the backend takes no new job while it finishes its queue to update itself.
+ */
 export type ApiErrorCode =
-	'bad-request' | 'pow' | 'ip-busy' | 'queue-full' | 'not-offered' | 'not-found' | 'forbidden';
+	| 'bad-request'
+	| 'pow'
+	| 'ip-busy'
+	| 'queue-full'
+	| 'not-offered'
+	| 'not-found'
+	| 'offline'
+	| 'updating';
 
 export interface ApiError {
 	error: string;

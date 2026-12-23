@@ -2,7 +2,7 @@
 // JSPI (JavaScript Promise Integration, Chrome 137+) and Asyncify (everywhere else); JSPI has much
 // less overhead per operator, which matters for an LLM decode step of ~1000 small kernels. The
 // wasm binaries are imported as Vite assets so they are bundled, hashed and served under the app's
-// base path (GitHub Pages: /yue2-web), from a page or a worker alike. No COOP/COEP on GitHub Pages,
+// base path, from a page or a worker alike. The site sends no COOP/COEP headers,
 // so no SharedArrayBuffer: one wasm thread (the WebGPU EP does the work).
 
 import type * as OrtNs from 'onnxruntime-web/webgpu';

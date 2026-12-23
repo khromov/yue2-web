@@ -26,7 +26,7 @@
 			.join(' · ')
 	);
 
-	// On the remote server: what it would run for this selection, and how busy it is
+	// In the cloud: what it would run for this selection, and how busy it is
 	const remoteSel = $derived(
 		app.remoteInfo ? remoteSelection($state.snapshot(app.selection), app.remoteInfo) : null
 	);
@@ -73,32 +73,35 @@
 		<div class="where">
 			<span class="label" id="where-label">{t('rig.runOn')}</span>
 			<div class="segmented" role="radiogroup" aria-labelledby="where-label">
-				<!-- the remote server first: it runs for any visitor, this device only on a strong GPU -->
+				<!-- the cloud first: it runs for any visitor, this device only on a strong GPU. Songs
+				     go where runsRemote says: here while the cloud is offline, which greys it out -->
 				{#each [true, false] as remote (remote)}
 					<button
 						type="button"
 						role="radio"
-						aria-checked={app.useRemote === remote}
-						class:on={app.useRemote === remote}
-						disabled={app.busy}
+						aria-checked={app.runsRemote === remote}
+						class:on={app.runsRemote === remote}
+						disabled={app.busy || (remote && app.remoteOnline === false)}
 						onclick={() => app.setUseRemote(remote)}
 					>
-						<span class="led" class:on={app.useRemote === remote} aria-hidden="true"></span>
+						<span class="led" class:on={app.runsRemote === remote} aria-hidden="true"></span>
 						{t(remote ? 'rig.remote' : 'rig.thisDevice')}
 					</button>
 				{/each}
 			</div>
-			{#if app.useRemote}
+			{#if app.remoteOnline === false}
+				<p class="hint offline">{t('rig.remoteOffline')}</p>
+			{:else if app.runsRemote}
 				<p class="remote-note">{t('rig.remoteNote')}</p>
 				{#if remoteStatus}
 					<p class="hint" class:warn={remoteStatus.warn} class:queue={!remoteStatus.warn}>
 						{remoteStatus.text}
 					</p>
 				{/if}
-				<!-- what the server runs for this choice: its engine, files and GPU are Pro mode's -->
+				<!-- what the cloud runs for this choice: its engine, files and GPU are Pro mode's -->
 				{#if pro && remoteSel}
 					<p class="hint mono">
-						<!-- a decoder this page doesn't know (a newer server): its id -->
+						<!-- a decoder this page doesn't know (a newer backend): its id -->
 						{ENGINES[remoteSel.engine]?.label ?? remoteSel.engine} · {remoteSel.weights} · {DECODERS[
 							remoteSel.decoder
 						]?.label ?? remoteSel.decoder}{app.remoteInfo?.gpu ? ` · ${app.remoteInfo.gpu}` : ''}
@@ -197,7 +200,7 @@
 		</div>
 		{#if notes}<p class="hint notes">{notes}</p>{/if}
 	{/if}
-	<!-- the download is this device's: a song made on the server downloads nothing here -->
+	<!-- the download is this device's: a song made in the cloud downloads nothing here -->
 	{#if !app.runsRemote}
 		<div class="foot">
 			<span class="dl">
@@ -297,7 +300,7 @@
 	.where .hint {
 		margin-top: 8px;
 	}
-	/* what the remote server is, in a box of its own: neutral (amber boxes are warnings) */
+	/* what the cloud is, in a box of its own: neutral (amber boxes are warnings) */
 	.remote-note {
 		margin-top: 10px;
 		padding: 10px 14px;
@@ -314,7 +317,11 @@
 	.hint.warn {
 		color: var(--warn);
 	}
-	/* the server's queue: bold, a soft yellow (the full amber is for the warnings above) */
+	/* why Cloud is greyed out: a fact, not a warning (nothing for the visitor to fix) */
+	.hint.offline {
+		color: var(--muted);
+	}
+	/* the cloud's queue: bold, a soft yellow (the full amber is for the warnings above) */
 	.hint.queue {
 		font-weight: 650;
 		color: color-mix(in oklab, var(--warn) 70%, var(--text));

@@ -50,7 +50,7 @@
 		void app.checkDownloads();
 	});
 
-	// The queue of the remote server while it is the choice (a run reports its own place)
+	// The cloud's queue while it is the choice (a run reports its own place)
 	$effect(() => {
 		if (!ready || !app.runsRemote) return;
 		void app.refreshRemote();
@@ -60,7 +60,7 @@
 		return () => clearInterval(id);
 	});
 
-	/** A song can be made: on this GPU, with the stand-in engine, or on the remote server. */
+	/** A song can be made: on this GPU, with the stand-in engine, or in the cloud. */
 	const canRun = $derived(
 		(app.gpu?.ok ?? false) || app.selection.engine === 'mock' || app.runsRemote
 	);
@@ -71,7 +71,7 @@
 	/** The commit this build was made from, inlined by vite.config.ts: '' without git */
 	const build = __BUILD_COMMIT__;
 
-	/** What the remote server would run the form's selection with, once it has said. */
+	/** What the cloud would run the form's selection with, once it has said. */
 	const serverRuns = $derived(
 		app.runsRemote && app.remoteInfo ? remoteSelection(app.selection, app.remoteInfo) : null
 	);
@@ -169,14 +169,14 @@
 		</div>
 	</section>
 
-	<!-- not while songs go to the remote server: this browser's GPU doesn't matter then -->
+	<!-- not while songs go to the cloud: this browser's GPU doesn't matter then -->
 	{#if app.gpu && !app.gpu.ok && !app.runsRemote}
 		<div class="notice error" role="status">
 			<span class="led bad" aria-hidden="true"></span>
 			<span>
 				<strong>{t('notice.noGpu')}</strong>
 				{app.gpu.reason ? external(app.gpu.reason) : ''}
-				{#if app.remoteOffered}{t('notice.noGpuRemote')}{/if}
+				{#if app.remoteOffered && app.remoteOnline !== false}{t('notice.noGpuRemote')}{/if}
 			</span>
 		</div>
 	{/if}
@@ -221,7 +221,7 @@
 					{:else if serverRuns && !sameSelection(serverRuns, shared.made)}
 						{t('notice.sharedServer', { made: madeWith(serverRuns) })}
 					{/if}
-					{#if shared.remote && app.remoteOffered && !app.runsRemote}
+					{#if shared.remote && app.remoteOffered && app.remoteOnline !== false && !app.runsRemote}
 						{t('notice.sharedRemote')}
 					{/if}
 				{/if}
@@ -245,7 +245,7 @@
 			<ModelBar onStorage={() => (storageOpen = true)} />
 			<!-- data-downloads-first: the check's answer, once known (e2e/first-run.e2e.ts waits for it) -->
 			<div class="dock" class:sticky={pro} data-downloads-first={app.downloadsFirst}>
-				<!-- on the remote server nothing downloads here -->
+				<!-- in the cloud nothing downloads here -->
 				{#if canRun && !app.runsRemote && !app.busy && app.downloadsFirst}
 					<p class="first-run">
 						<span class="led" aria-hidden="true"></span>{t('dock.firstRun')}

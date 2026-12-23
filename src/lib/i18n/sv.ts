@@ -25,20 +25,19 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'notice.noGpu': 'Den här webbläsaren kan inte köra modellen.',
 	'notice.mirror': '<b>Modellfilerna hämtas från en spegel:</b> <url/>, inte från Hugging Face.',
 	'notice.useHf': 'Använd Hugging Face',
-	'notice.noGpuRemote': 'Du kan ändå skapa låtar på fjärrservern: välj den under Modell.',
+	'notice.noGpuRemote': 'Du kan ändå skapa låtar i molnet: välj det under Modell.',
 	'notice.shared':
 		'<b>En delad låt finns i formuläret,</b> med sina seeds och inställningar. Skapa låten för att höra den.',
 	'notice.sharedFastOn': 'Snabbläget är på, som när låten skapades.',
 	'notice.sharedFastOff': 'Snabbläget är av, som när låten skapades.',
 	'notice.sharedOther':
 		'Den skapades med {made}, som den här sidan inte kan köra, så låten blir en annan.',
-	'notice.sharedRemote':
-		'Den skapades på fjärrservern: välj den under Modell för att skapa den där igen.',
+	'notice.sharedRemote': 'Den skapades i molnet: välj det under Modell för att skapa den där igen.',
 	'notice.sharedSimple':
 		'<b>En delad låt finns i formuläret.</b> Enkelt läge gör nya tagningar: byt till Pro för att skapa den här igen.',
 	'notice.sharedMusic': 'Musiken följer med länken: ändrar du formuläret skrivs ny musik.',
 	'notice.sharedServer':
-		'Fjärrservern skulle skapa den med {made}, så låten blir en annan: välj Den här enheten under Modell för att skapa den som den var.',
+		'Molnet skulle skapa den med {made}, så låten blir en annan: välj Den här enheten under Modell för att skapa den som den var.',
 	'notice.sharedUndo': 'Ångra',
 	'notice.sharedBroken':
 		'Delningslänken går inte att läsa. Den kan vara avklippt eller komma från en nyare version av sidan.',
@@ -277,13 +276,14 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'rig.downloadOnce': 'hämtas första gången och sparas sedan i den här webbläsaren',
 	'rig.runOn': 'Kör på',
 	'rig.thisDevice': 'Den här enheten',
-	'rig.remote': 'Fjärrserver',
+	'rig.remote': 'Molnet',
 	'rig.remoteNote':
-		'Låten skapas på en fjärrserver, utan att använda din egen enhets resurser. Tjänsten erbjuds i mån av möjlighet.',
-	'rig.remoteQueue': 'Fjärrserverns kö: {count} väntar',
-	'rig.remoteQueueRunning': 'Fjärrserverns kö: {count} väntar, en låt skapas',
-	'rig.remoteDown': 'Servern går inte att nå just nu.',
-	'rig.remoteNoModel': 'Servern kör inte den här modellen: välj den andra.',
+		'Låten skapas i molnet, utan att använda din egen enhets resurser. Tjänsten erbjuds i mån av möjlighet.',
+	'rig.remoteQueue': 'Kö i molnet: {count} väntar',
+	'rig.remoteQueueRunning': 'Kö i molnet: {count} väntar, en låt skapas',
+	'rig.remoteDown': 'Molnet går inte att nå just nu.',
+	'rig.remoteNoModel': 'Molnet kör inte den här modellen: välj den andra.',
+	'rig.remoteOffline': 'Molnet är inte tillgängligt just nu: låtar skapas på den här enheten.',
 
 	'run.region': 'Förlopp',
 	'run.stopped': 'Stoppad',
@@ -305,11 +305,11 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'run.upTo': 'upp till {total}',
 	'run.each': '{seconds} s styck',
 	'run.left': '~{time} kvar',
-	'run.remote': 'På fjärrservern',
-	'run.remoteConnecting': 'Ansluter till servern…',
+	'run.remote': 'I molnet',
+	'run.remoteConnecting': 'Ansluter till molnet…',
 	'run.remoteAhead': { one: '{count} låt före din', other: '{count} låtar före din' },
 	'run.remoteNext': 'Din är näst på tur',
-	'run.remoteStarting': 'Startar på servern…',
+	'run.remoteStarting': 'Startar i molnet…',
 
 	'stage.engine': 'Startar motorn',
 	'stage.tokenizer': 'Laddar tokeniseraren',
@@ -350,12 +350,15 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'error.unknownEngine': 'Okänd motor ”{id}”.',
 	'error.deviceLost': 'Kontakten med GPU:n förlorades; motorn startas om vid nästa körning.',
 	'error.remoteUnreachable':
-		'Fjärrservern går inte att nå. Kontrollera anslutningen eller försök igen senare.',
+		'Molnet går inte att nå. Kontrollera anslutningen eller försök igen senare.',
 	'error.remoteBusy':
-		'Du har redan en låt på servern. Den skapar en i taget per besökare: vänta tills den är klar.',
-	'error.remoteFull': 'Serverns kö är full. Försök igen om några minuter.',
-	'error.remoteLost': 'Servern tappade bort låten (den kan ha startats om). Försök igen.',
-	'error.remoteNoModel': 'Fjärrservern kör inte den här modellen.',
+		'Du har redan en låt i molnet. Det skapar en i taget per besökare: vänta tills den är klar.',
+	'error.remoteFull': 'Kön i molnet är full. Försök igen om några minuter.',
+	'error.remoteLost': 'Molnet tappade bort låten (det kan ha startats om). Försök igen.',
+	'error.remoteNoModel': 'Molnet kör inte den här modellen.',
+	'error.remoteOffline':
+		'Molnet är inte tillgängligt just nu. Skapa låten på den här enheten eller försök igen senare.',
+	'error.remoteUpdating': 'Molnet uppdateras. Försök igen om några minuter.',
 
 	'take.untitled': 'Namnlös',
 	'take.noStyle': 'Ingen stilrad',
@@ -384,7 +387,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'take.newTakeNote': 'Samma musik, ny seed för ljudet',
 	'take.newTakeNoteSimple': 'Behåller musiken och byter ljudet',
 	'take.waitForRun': 'Den pågående körningen måste bli klar först',
-	'take.remote': 'Fjärrserver',
+	'take.remote': 'Molnet',
 	'take.reuse': 'Redigera och återanvänd',
 	'take.replayJson': 'Replay-JSON',
 	'take.delete': 'Ta bort',

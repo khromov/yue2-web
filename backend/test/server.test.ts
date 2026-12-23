@@ -1,6 +1,8 @@
-// The server end to end with the mock engine (no GPU work, no model download but the 2.5 MB
-// tokenizer, cached in models/), driven by the page's own client (src/lib/remote/client.ts).
-// TRUST_PROXY lets one machine play several clients through X-Forwarded-For.
+// The backend end to end with the mock engine (no GPU work, no model download but the 2.5 MB
+// tokenizer, cached in models/), behind the site's own relay (src/lib/server/relay.ts) on a stand-in
+// site, driven by the page's own client (src/lib/remote/client.ts): the backend connects out, the
+// visitors' requests come in through the tunnel. X-Test-Client plays several visitors (the
+// address the site would see); without it, a visitor on this machine.
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -9,20 +11,59 @@ import { join } from 'node:path';
 import { RemoteClient, RemoteError } from '../../src/lib/remote/client';
 import { solvePow } from '../../src/lib/remote/pow';
 import type { Challenge, JobBody, RemoteInfo } from '../../src/lib/remote/protocol';
+import { Relay } from '../../src/lib/server/relay';
 import { CancelledError } from '../../src/lib/yue2/cancelled';
 import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
 import { defaultRequest } from '../../src/lib/yue2/request';
 
 // These tests wait for whole (mock) songs, and the first downloads the tokenizer: seconds on a
-// laptop, more on a CI runner. Past bun's 5 s default a timed-out test also takes the server
+// laptop, more on a CI runner. Past bun's 5 s default a timed-out test also takes the backend
 // down with it (bun kills the processes it left), failing every test after it.
 setDefaultTimeout(60_000);
 
-const port = 20000 + Math.floor(Math.random() * 20000);
-const base = `http://127.0.0.1:${port}`;
-const ORIGIN = 'https://app.example';
-let server: Bun.Subprocess;
+const TOKEN = 'test-token';
+let site: Bun.Server<undefined>;
+let base: string;
+let relay: Relay;
+/** Cuts the backend's current connection to the site (it connects again). */
+let cut: () => void = () => {};
+let backend: Bun.Subprocess;
 let results: string;
+
+/** The stand-in site: the routes of src/routes/api and src/routes/tunnel, on the relay. */
+function serveSite() {
+	relay = new Relay({ token: TOKEN, commit: '', log: () => {} });
+	site = Bun.serve({
+		port: 0,
+		hostname: '127.0.0.1',
+		fetch(req, server) {
+			const { pathname } = new URL(req.url);
+			let res: Response | Promise<Response>;
+			const answer = pathname.match(/^\/tunnel\/([^/]+)$/);
+			if (pathname === '/tunnel' && req.method === 'GET') {
+				const conn = relay.connect(req);
+				if (!conn.body) return conn;
+				// a connection the test can cut, as a network failure would
+				const stop = new AbortController();
+				const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+				void conn.body.pipeTo(writable, { signal: stop.signal }).catch(() => {});
+				cut = () => stop.abort();
+				res = new Response(readable, conn);
+			} else if (pathname === '/tunnel' && req.method === 'POST') res = relay.frames(req);
+			else if (answer && req.method === 'POST') res = relay.answer(req, answer[1]!);
+			else if (pathname === '/api/status') res = relay.status(req);
+			else if (pathname.startsWith('/api/'))
+				res = relay.forward(req, req.headers.get('x-test-client'));
+			else res = new Response('Not found', { status: 404 });
+			// as adapter-bun does: no idle timeout for event streams
+			return Promise.resolve(res).then((r) => {
+				if (r.headers.get('content-type')?.startsWith('text/event-stream')) server.timeout(req, 0);
+				return r;
+			});
+		}
+	});
+	base = `http://127.0.0.1:${site.port}`;
+}
 
 const job = (over: Partial<GenerateLike> = {}): Omit<JobBody, 'pow'> => ({
 	kind: 'generate',
@@ -31,12 +72,11 @@ const job = (over: Partial<GenerateLike> = {}): Omit<JobBody, 'pow'> => ({
 });
 type GenerateLike = ReturnType<typeof defaultRequest>;
 
-/** A client that claims the address `ip` (the server trusts one proxy hop). */
+/** A visitor at address `ip`, as the site would count them. */
 function clientAs(ip: string): RemoteClient {
 	return new RemoteClient(base, (input, init = {}) => {
 		const headers = new Headers(init.headers);
-		headers.set('X-Forwarded-For', ip);
-		headers.set('Origin', ORIGIN);
+		headers.set('X-Test-Client', ip);
 		return fetch(input, { ...init, headers });
 	});
 }
@@ -44,7 +84,7 @@ function clientAs(ip: string): RemoteClient {
 async function post(body: unknown, ip: string) {
 	return fetch(`${base}/api/jobs`, {
 		method: 'POST',
-		headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
+		headers: { 'Content-Type': 'application/json', 'X-Test-Client': ip },
 		body: JSON.stringify(body)
 	});
 }
@@ -54,63 +94,51 @@ async function solved(): Promise<JobBody['pow']> {
 	return { challenge: ch.challenge, nonce: await solvePow(ch.challenge, ch.bits) };
 }
 
+const info = async () => (await (await fetch(`${base}/api/info`)).json()) as RemoteInfo;
+
 beforeAll(async () => {
+	serveSite();
 	results = await mkdtemp(join(tmpdir(), 'yue2-test-'));
-	server = Bun.spawn({
+	backend = Bun.spawn({
 		cmd: [process.execPath, join(import.meta.dir, '../src/index.ts')],
 		env: {
 			...process.env,
-			PORT: String(port),
-			HOST: '127.0.0.1',
+			SITE_URL: base,
+			BACKEND_TOKEN: TOKEN,
 			ALLOW_MOCK: '1',
 			// one model and decoder: the 3B is refused below (the default runs every model)
 			ALLOW_MODELS: 'ftw-4.6b:Q6_K',
 			ALLOW_DECODERS: 'rs-x3-v1',
 			PREFETCH: '0',
 			POW_BITS: '8',
-			TRUST_PROXY: '1',
-			CORS_ORIGINS: ORIGIN,
+			AUTO_UPDATE: '0',
 			MODELS_DIR: join(import.meta.dir, '../models'),
 			RESULTS_DIR: results
 		},
 		stdout: 'ignore',
 		stderr: 'inherit'
 	});
-	for (let i = 0; i < 100; i++) {
-		const ok = await fetch(`${base}/healthz`).then(
-			(r) => r.ok,
-			() => false
-		);
-		if (ok) return;
-		await Bun.sleep(100);
-	}
-	throw new Error('The server did not start.');
+	for (let i = 0; i < 100 && !relay.online; i++) await Bun.sleep(100);
+	if (!relay.online) throw new Error('The backend did not connect.');
 });
 
 afterAll(async () => {
-	server.kill();
-	await server.exited;
+	backend.kill();
+	await backend.exited;
+	await site.stop(true);
 	await rm(results, { recursive: true, force: true });
 });
 
-describe('the remote server', () => {
+describe('the cloud backend, through the tunnel', () => {
 	test('describes itself', async () => {
-		const info = (await (await fetch(`${base}/api/info`)).json()) as RemoteInfo;
-		expect(info).toMatchObject({ waiting: 0, running: false, mock: true, maxQueue: 20 });
-		expect(info.models['ftw-4.6b']).toEqual(['Q6_K']);
+		expect(await info()).toMatchObject({ waiting: 0, running: false, mock: true, maxQueue: 20 });
+		expect((await info()).models['ftw-4.6b']).toEqual(['Q6_K']);
 	});
 
-	test('answers CORS for its origin only', async () => {
-		const pre = await fetch(`${base}/api/jobs`, {
-			method: 'OPTIONS',
-			headers: { Origin: ORIGIN, 'Access-Control-Request-Method': 'POST' }
-		});
-		expect(pre.status).toBe(204);
-		expect(pre.headers.get('access-control-allow-origin')).toBe(ORIGIN);
-		expect(pre.headers.get('access-control-allow-methods')).toContain('DELETE');
-		const other = await fetch(`${base}/api/info`, { headers: { Origin: 'https://evil.example' } });
-		expect(other.status).toBe(403);
-		expect(other.headers.get('access-control-allow-origin')).toBeNull();
+	test('the site refuses a backend with another key', async () => {
+		const res = await fetch(`${base}/tunnel`, { headers: { Authorization: 'Bearer nope' } });
+		expect(res.status).toBe(401);
+		expect(relay.online).toBe(true);
 	});
 
 	test('wants a proof of work', async () => {
@@ -119,7 +147,7 @@ describe('the remote server', () => {
 		expect(await res.json()).toMatchObject({ code: 'pow' });
 	});
 
-	test('makes a song with the progress of a local run', async () => {
+	test('makes a song with the progress of a local run, its WAV through the tunnel', async () => {
 		const events: PipelineEvent[] = [];
 		let started = false;
 		const { result, wav } = await clientAs('10.0.0.1').run(job(), {
@@ -158,7 +186,30 @@ describe('the remote server', () => {
 		expect(result.kind === 'plan' && result.plan.score).toContain('K:G');
 	});
 
-	test('queues a second client behind the first, one job per client, cancels', async () => {
+	test('a song survives the tunnel dropping while it is made', async () => {
+		let startedA!: () => void;
+		const started = new Promise<void>((r) => (startedA = r));
+		const stages: string[] = [];
+		const run = clientAs('10.0.3.1').run(job({ duration: 20 }), {
+			onQueue: () => {},
+			onStart: () => startedA(),
+			onEvent: (e) => {
+				if (e.type === 'stage') stages.push(e.stage);
+			}
+		});
+		await started;
+		cut();
+		// the page's stream ends with the connection; the backend connects again, the page follows
+		// the job again from where it was
+		const { result, wav } = await run;
+		expect(result.kind).toBe('generate');
+		expect(wav!.size).toBeGreaterThan(44);
+		expect(stages.at(-1)).toBe('decode');
+		expect(new Set(stages).size).toBe(stages.length);
+		expect(relay.online).toBe(true);
+	});
+
+	test('queues a second visitor behind the first, one job per visitor, cancels', async () => {
 		const a = new AbortController();
 		const b = new AbortController();
 		const placesB: number[] = [];
@@ -170,7 +221,7 @@ describe('the remote server', () => {
 			a.signal
 		);
 		await aStarted;
-		// the same client again: refused
+		// the same visitor again: refused
 		const again = await post({ ...job(), pow: await solved() }, '10.0.1.1');
 		expect(again.status).toBe(429);
 		expect(await again.json()).toMatchObject({ code: 'ip-busy' });
@@ -190,8 +241,7 @@ describe('the remote server', () => {
 		);
 		await bQueued;
 		expect(placesB[0]).toBe(1);
-		const info = (await (await fetch(`${base}/api/info`)).json()) as RemoteInfo;
-		expect(info).toMatchObject({ waiting: 1, running: true });
+		expect(await info()).toMatchObject({ waiting: 1, running: true });
 		b.abort();
 		expect(runB).rejects.toBeInstanceOf(CancelledError);
 		a.abort();
@@ -200,7 +250,7 @@ describe('the remote server', () => {
 		await runB.catch(() => {});
 		// both slots are free again
 		for (let i = 0; i < 50; i++) {
-			const s = (await (await fetch(`${base}/api/info`)).json()) as RemoteInfo;
+			const s = await info();
 			if (!s.running && s.waiting === 0) break;
 			await Bun.sleep(100);
 		}
@@ -224,8 +274,8 @@ describe('the remote server', () => {
 		await run.catch(() => {});
 	});
 
-	test('lets a client on this machine queue more than one song', async () => {
-		// no X-Forwarded-For: the peer, 127.0.0.1, is the client
+	test('lets a visitor on this machine queue more than one song', async () => {
+		// no X-Test-Client: the site found the visitor on its own machine
 		const local = (body: unknown) =>
 			fetch(`${base}/api/jobs`, {
 				method: 'POST',

@@ -30,7 +30,7 @@ export interface SharedSong {
 	request: GenerateRequest;
 	/** The score's exact token ids, when the take sang a score it was given. */
 	abcIds?: number[];
-	/** Made on the remote server: run there, on the same GPU, it comes out the same. */
+	/** Made in the cloud: run there, on the same GPU, it comes out the same. */
 	remote?: true;
 	/** The take's music tokens (codec values), when its request alone would write other music. */
 	music?: number[];
