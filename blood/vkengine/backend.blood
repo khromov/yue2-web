@@ -28,10 +28,10 @@ pub linear struct State {
 
 /// Opens the GPU and the model file, and checks that it has all of both towers and that the decoder's
 /// file is one: a song would otherwise find out after minutes of work. Without a decoder the state can
-/// write scores and music only.
-pub fn State.open(kernels: str, model: str, decoder: Option<str>) -> State needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+/// write scores and music only. `untested` is as for [[Gpu.open]].
+pub fn State.open(kernels: str, model: str, decoder: Option<str>, untested: bool) -> State needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     if decoder is .Some(path) { check_decoder(path)? }
-    let gpu = Gpu.open(kernels, false, false)?
+    let gpu = Gpu.open(kernels, false, false, untested)?
     errdefer Gpu.close(move gpu)
     let weights = Weights.open(model)?
     errdefer Weights.close(move weights)
@@ -40,6 +40,9 @@ pub fn State.open(kernels: str, model: str, decoder: Option<str>) -> State needs
     let cache = Cache.open(gpu, config)?
     State { gpu, weights, config, decoder_path: decoder.clone(), cache, ar: .None, nar: .None, decoder: .None, fast: false, told: [false; 2] }
 }
+
+/// See [[Gpu.warning]].
+pub fn State.warning(s: State) -> Option<str> { s.gpu.warning() }
 
 pub fn State.close(move s: State) needs { vulkan.Sys } {
     s.drop_towers()

@@ -2,9 +2,10 @@
 namespace vkcli
 
 /// The model of `--model` with its tokenizer.
-priv fn open_model(f: cli2.Flags, decoder: Option<str>) -> (vkengine.State, yue.Tokenizer) needs { vulkan.Sys, std.sys.Fs, std.sys.Env, std.sys.Process } fails { cli2.Error } {
+priv fn open_model(f: cli2.Flags, decoder: Option<str>) -> (vkengine.State, yue.Tokenizer) needs { vulkan.Sys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { cli2.Error } {
     let model = f.text("--model")?
-    let state = vkengine.State.open(kernels_dir(), model, decoder) catch { vkengine.Error { message } => fail cli2.Error { message } }
+    let state = vkengine.State.open(kernels_dir(), model, decoder, untested_gpus()) catch { vkengine.Error { message } => fail cli2.Error { message } }
+    warn(state.warning())
     let t = state.tokenizer() catch {
         vkengine.Error { message } => {
             vkengine.State.close(move state)

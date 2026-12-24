@@ -17,7 +17,7 @@ priv fn put_rows(mut c: Cache, byte: u8, n: u64) needs { vulkan.Sys } {
 
 test "a wrong guess leaves what was there, a rejected score leaves itself" {
     provide { std.sys.Host, vulkan.Sys } {
-        let g = Gpu.open("", false, false) catch { Error { .. } => return }
+        let g = Gpu.open("", false, false, false) catch { Error { .. } => return }
         defer Gpu.close(move g)
         let shape = engine.Config.parse("{\"num_hidden_layers\":1}")?
         let c = Cache.open(g, shape)?

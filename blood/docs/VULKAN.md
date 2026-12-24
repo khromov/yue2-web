@@ -19,8 +19,13 @@ latents, WAV. That depends on more than the GPU:
 Tested on one machine: Radeon 760M (RDNA 3), Mesa 26.2.4, Ryzen 5 7640HS. ggml picks other shaders on other
 GPUs, and the port follows its choices only for GPUs like this one: elsewhere it may run and give another
 song than the C++ engine does. It needs 16 x 16 x 16 cooperative matrices of 8-bit integers and of halves,
-8-bit dot products, and subgroups of 32 and 64. It turns down
-RDNA 4, whose matrix units lay out their results in another way than the shaders are told.
+8-bit dot products, and subgroups of 32 and 64.
+
+**RDNA 4 is not validated.** Its matrix units lay out their results in another way. ggml's product shader is
+told so, and those of our own that assume RDNA 3's layout should fail their trial and leave the work to ggml's.
+Nobody has run it on such a card: the program refuses unless `YUE2_UNTESTED_GPU=1` is set, and then says on
+stderr that support is not fully validated. To validate it, run `blood/parity/parity.ts` there with that variable
+set.
 
 ## The shaders
 

@@ -38,6 +38,8 @@ pub linear struct Device {
     pub cores: u64
     /// The most workgroups of a dispatch in its first direction.
     pub max_groups: u64
+    /// The driver knows floats of 8 bits. Among AMD's GPUs those of RDNA 4 have them first.
+    pub small_float_formats: bool
     // it has memory of its own
     priv apart: bool
 }
@@ -76,7 +78,7 @@ pub fn Device.open(index: u64) -> Device needs { Sys } fails { Error } {
     if ctx == 0 { fail Error { message: trouble() } }
     let name: Vec<u8> = Vec.filled(256, 0u8)
     Sys.vk_name(ctx, mut name)
-    let fact = [Sys.vk_fact(ctx, i.to_u32()) for i in 0..18]
+    let fact = [Sys.vk_fact(ctx, i.to_u32()) for i in 0..19]
     Device {
         ctx
         name: text_of(name)
@@ -95,6 +97,7 @@ pub fn Device.open(index: u64) -> Device needs { Sys } fails { Error } {
         align: fact[13]
         cores: fact[16]
         max_groups: fact[17]
+        small_float_formats: fact[18] != 0
         apart: fact[1] == 2
     }
 }

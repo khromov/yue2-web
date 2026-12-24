@@ -33,7 +33,7 @@ typedef struct {
 	char said[512];
 } Ctx;
 
-enum { F_VENDOR, F_TYPE, F_MAX_BUFFER, F_SHARED, F_INT8_MATRIX, F_F16_MATRIX, F_DOT8, F_SUBGROUP, F_SUB_MIN, F_SUB_MAX, F_RTE16, F_DENORM16, F_DENORM32, F_ALIGN, F_ROBUST, F_DRIVER, F_CORES, F_GROUPS };
+enum { F_VENDOR, F_TYPE, F_MAX_BUFFER, F_SHARED, F_INT8_MATRIX, F_F16_MATRIX, F_DOT8, F_SUBGROUP, F_SUB_MIN, F_SUB_MAX, F_RTE16, F_DENORM16, F_DENORM32, F_ALIGN, F_ROBUST, F_DRIVER, F_CORES, F_GROUPS, F_FLOAT8 };
 
 static __thread char trouble[512];
 
@@ -81,6 +81,7 @@ uint64_t yue_vk_open(uint32_t index) {
 	int rob = has(ext, ne, VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME);
 	int bf = has(ext, ne, VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME);
 	int push = has(ext, ne, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+	int float8 = has(ext, ne, VK_EXT_SHADER_FLOAT8_EXTENSION_NAME);
 	int amd = has(ext, ne, VK_AMD_SHADER_CORE_PROPERTIES_2_EXTENSION_NAME);
 	free(ext);
 	if (!push) { vkDestroyInstance(c->instance, NULL); free(c); return failed("the GPU's driver has no push descriptors", 0); }
@@ -106,6 +107,7 @@ uint64_t yue_vk_open(uint32_t index) {
 	c->facts[F_ALIGN] = c->properties.limits.minStorageBufferOffsetAlignment;
 	c->facts[F_DRIVER] = p12.driverID;
 	c->facts[F_CORES] = pamd.activeComputeUnitCount;
+	c->facts[F_FLOAT8] = float8;
 	c->facts[F_GROUPS] = c->properties.limits.maxComputeWorkGroupCount[0];
 
 	/* features: what the device has of what the shaders use */
