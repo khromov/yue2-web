@@ -17,7 +17,7 @@ Two inference engines can be compared side by side:
 
 - **WebGPU · GGUF**: hand-written WGSL kernels running the official GGUF quantizations.
 - **ONNX Runtime Web**: onnxruntime-web (WebGPU EP) running ONNX exports of the models
-  (the 4.6B's is still of [its v1](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B)).
+  (still of the 4.6B's [v1](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B), and of the RS x3 v1 decoder).
 
 Both share one pipeline (tokenizer, prompts, sampling, guidance, ODE solver), ported from
 [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp). See [docs/ENGINE_CONTRACT.md](docs/ENGINE_CONTRACT.md).

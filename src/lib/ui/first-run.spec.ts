@@ -26,7 +26,7 @@ const gguf: Selection = {
 	engine: 'webgpu-gguf',
 	model: 'ftw-4.6b',
 	weights: 'Q6_K',
-	decoder: 'rs-x3-v1'
+	decoder: 'rs-x3-v2'
 };
 
 describe('runFiles', () => {
@@ -87,7 +87,7 @@ describe('needsDownload', () => {
 	});
 
 	it('is true while a file is missing or partial, the tokenizer too', async () => {
-		expect(await needsDownload(gguf, cachedExcept('YuE2-VAE-RS-x3_v1-F32.gguf'))).toBe(true);
+		expect(await needsDownload(gguf, cachedExcept('YuE2-VAE-RS-x3_v2-F32.gguf'))).toBe(true);
 		expect(await needsDownload(gguf, cachedExcept('qwen.tiktoken'))).toBe(true);
 	});
 

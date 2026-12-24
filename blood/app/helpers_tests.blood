@@ -75,6 +75,16 @@ test "helpers are started, written to, read and stopped" {
     }
 }
 
+test "the decoder of before is not taken for the one of its size" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/m")?
+        for name in ["mine.gguf", "YuE2-VAE-RS-x3_v1-F32.gguf", "short.gguf"] { std.sys.write_text("/m/$name", if name == "short.gguf" { "x" } else { "xy" })? }
+        let f = model_file(4)
+        f.size = 2
+        assert is_file(f, "/m/mine.gguf") && !is_file(f, "/m/YuE2-VAE-RS-x3_v1-F32.gguf") && !is_file(f, "/m/short.gguf") && !is_file(f, "/m/none.gguf")
+    }
+}
+
 test "takes are kept, listed newest first and deleted" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.TestControl.set("YUE2_HOME", "/h")

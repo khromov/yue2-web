@@ -598,8 +598,8 @@ priv fn State.locate(mut s: State, i: u64) needs { ui.desktop.Host, std.sys.Env,
     let .Some(paths) = picked else { return }
     if paths.is_empty() { return }
     let f = model_file(i)
-    if size_of(paths[0]) != .Some(f.size) {
-        s.notice = "That file is not ${f.name}: it has another size."
+    if !is_file(f, paths[0]) {
+        s.notice = "That file is not ${f.name}."
         return
     }
     s.set.located.retain { l => l.file != i }

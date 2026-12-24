@@ -10,8 +10,8 @@ describe('the models and decoders the server runs', () => {
 		expect(allowedModels(undefined)).toEqual(all);
 		expect(allowedModels('')).toEqual(all);
 		expect(allowedModels('all')).toEqual(all);
-		expect(allowedDecoders(undefined)).toEqual(['rs-x3-v1', 'map-vae', 'rs-x3-v2']);
-		expect(allowedDecoders('all')).toEqual(['rs-x3-v1', 'map-vae', 'rs-x3-v2']);
+		expect(allowedDecoders(undefined)).toEqual(['rs-x3-v2', 'map-vae', 'rs-x3-v1']);
+		expect(allowedDecoders('all')).toEqual(['rs-x3-v2', 'map-vae', 'rs-x3-v1']);
 	});
 
 	test('a list narrows it, in its own order, each once', () => {

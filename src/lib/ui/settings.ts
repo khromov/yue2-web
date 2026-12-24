@@ -22,7 +22,7 @@ export interface Settings {
 }
 
 export function defaultSelection(): Selection {
-	return { engine: DEFAULT_ENGINE, model: 'ftw-4.6b', weights: 'Q6_K', decoder: 'rs-x3-v1' };
+	return { engine: DEFAULT_ENGINE, model: 'ftw-4.6b', weights: 'Q6_K', decoder: 'rs-x3-v2' };
 }
 
 /** A first visit's settings: the ones the page is prerendered with. */

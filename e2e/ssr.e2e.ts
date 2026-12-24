@@ -264,7 +264,7 @@ test.describe('hydration', () => {
 						engine: 'webgpu-gguf',
 						model: 'ftw-4.6b',
 						weights: 'Q6_K',
-						decoder: 'rs-x3-v1'
+						decoder: 'rs-x3-v2'
 					},
 					request: { duration: 30, fast: true, renamed: 1 },
 					gone: true

@@ -52,14 +52,14 @@ export const descriptor: BackendDescriptor = {
 			id: 'rs-x3-v1',
 			label: 'VAE RS x3 v1',
 			bytes: GGUF_DECODERS['rs-x3-v1'].size,
-			note: 'float32, ~0.77 GB of weights + ~0.62 GB of tile buffers',
-			default: true
+			note: 'float32, ~0.77 GB of weights + ~0.62 GB of tile buffers'
 		},
 		{
 			id: 'rs-x3-v2',
 			label: 'VAE RS x3 v2',
 			bytes: GGUF_DECODERS['rs-x3-v2'].size,
-			note: 'Ruach Studio’s pick of the x3 decoders; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers'
+			note: 'Ruach Studio’s pick of the x3 decoders; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers',
+			default: true
 		}
 	],
 	// one GGUF holds both towers; the decoder is its own
