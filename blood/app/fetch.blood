@@ -1,0 +1,42 @@
+/// The download's process: `yue2-app fetch FILE URL`. It runs curl, which goes on where the file ends,
+/// and stops it when the window is gone: two of them on one file would ruin it.
+namespace app
+
+/// How often it looks whether the window is there.
+priv const LOOK: u64 = 200_000_000
+
+/// curl's exit status; 1 when the window went first.
+priv fn run_curl(file: str, url: str) -> u8 needs { Wire, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    // -q: no settings of the person's own; -C -: go on where it stopped
+    let argv: Vec<str> = ["/usr/bin/curl", "-q", "-fL", "-sS", "--retry", "5", "--retry-delay", "2", "--connect-timeout", "30", "-C", "-", "-o", file.clone(), url.clone()]
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Inherit
+    options.stderr = .Inherit
+    // in this process's group, so that stopping this stops both
+    options.own_group = false
+    let curl = std.sys.spawn_io(std.sys.argv_command(argv), options)?
+    loop {
+        let exit = try curl.wait_within(LOOK)
+        if exit is .Ok(.Some(code)) {
+            std.sys.IoChild.abort(move curl)
+            return if code is .Code { code } { code } else { 1 }
+        }
+        let fds: [i32; 2] = [0, 1]
+        if Wire.poll(mut fds, 1, 0) > 0 {
+            let ignored = std.bytes.Bytes.new()
+            if (std.sys.Stdio.read_in(mut ignored) ?? 0) == 0 {
+                std.sys.IoChild.abort(move curl)
+                return 1
+            }
+        }
+    }
+}
+
+pub fn fetch(args: [str]) -> u8 needs { Wire, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if args.len() != 2 { return 2 }
+    let code: Result<u8, std.sys.IoError> = try { std.sys.Fs.with_lock(args[0], .ExclusiveNonBlocking) { run_curl(args[0], args[1])? }? }
+    if code is .Ok(n) { return n }
+    let _ = try std.sys.Stdio.write_out("another YuE2 window is downloading this file, or its folder can't be written to\n")
+    1
+}

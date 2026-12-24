@@ -1,0 +1,119 @@
+/// The style tags the 4.6B model was trained on, and the songs to start from.
+namespace app
+
+/// A style tag; `tracks` is how many training tracks had it, 0 when that is not known.
+@derive(Eq)
+pub struct Word { pub tag: str, pub group: str, pub tracks: u64 }
+
+@derive(std.Json)
+priv struct RawTag { pub tag: str, pub category: str = "", pub tracks: u64 = 0 }
+
+@derive(std.Json)
+priv struct RawVocabulary { pub tags: Vec<RawTag> }
+
+/// Reads `ftw-vocabulary.json`, the most used tags first.
+pub fn read_vocabulary(json: str) -> Option<Vec<Word>> {
+    let raw = std.json.decode<RawVocabulary>(json) catch { std.json.Bad { .. } => return .None }
+    let out: Vec<Word> = [Word { tag: t.tag.clone(), group: t.category.clone(), tracks: t.tracks } for t in raw.tags if !t.tag.is_empty()]
+    out.sort_by { a, b => if a.tracks != b.tracks { if a.tracks > b.tracks { .Less } else { .Greater } } else { std.text.cmp(a.tag, b.tag) } }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// The words to show before the vocabulary is there.
+pub fn starter_vocabulary() -> Vec<Word> {
+    let out: Vec<Word> = []
+    for g in 0..STARTER_GROUPS {
+        let (group, words) = starter_words(g)
+        for w in words { out.push(Word { tag: w.clone(), group: group.clone(), tracks: 0 }) }
+    }
+    out
+}
+
+/// The groups in the order they first come.
+pub fn groups_of(words: [Word]) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words {
+        if !out.contains(w.group) { out.push(w.group.clone()) }
+    }
+    out
+}
+
+/// A text as searching compares it: small letters, and the accents of Western languages gone.
+pub fn fold(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let c: u32 = c
+        let small: u32 = if (c >= 'A' && c <= 'Z') || (c >= 0xc0 && c <= 0xde && c != 0xd7) || (c >= 0x410 && c <= 0x42f) { c + 32 } else if c >= 0x400 && c <= 0x40f { c + 80 } else if c == 0x490 { 0x491 } else { c }
+        let plain: str = match small {
+            0xe0 | 0xe1 | 0xe2 | 0xe3 | 0xe4 | 0xe5 => "a"
+            0xe7 => "c"
+            0xe8 | 0xe9 | 0xea | 0xeb => "e"
+            0xec | 0xed | 0xee | 0xef => "i"
+            0xf1 => "n"
+            0xf2 | 0xf3 | 0xf4 | 0xf5 | 0xf6 | 0xf8 => "o"
+            0xf9 | 0xfa | 0xfb | 0xfc => "u"
+            0x2019 | 0x2bc => "'"
+            0x2d | 0x2013 | 0x2014 => " "
+            _ => ""
+        }
+        if plain.is_empty() { std.text.push_char(mut out, std.text.Char(small)) } else { out.push(plain) }
+    }
+    out
+}
+
+/// The part of a style line that is being typed: after the last comma before the caret.
+pub fn fragment(style: str, caret: u64) -> Span {
+    let from = caret
+    while from > 0 && style.byte(from - 1) != ',' && style.byte(from - 1) != '\n' { from -= 1 }
+    while from < caret && style.byte(from) == ' ' { from += 1 }
+    Span { from, to: caret }
+}
+
+/// The tags of a style line, folded.
+pub fn tags_in(style: str) -> Vec<str> { [fold(t.trim()) for t in style.split(",") if !t.trim().is_empty()] }
+
+/// Up to `most` tags for what is being typed: those that begin with it before those that hold it.
+pub fn suggest(words: [Word], style: str, caret: u64, most: u64) -> Vec<str> {
+    let span = fragment(style, caret)
+    let typed = fold(style[span.from..span.to].clone().trim())
+    let out: Vec<str> = []
+    if typed.is_empty() { return out }
+    let used = tags_in(style)
+    for beginning in [true, false] {
+        for w in words {
+            if out.len() == most { return out }
+            let f = fold(w.tag)
+            let fits = if beginning { f.starts_with(typed) } else { f.contains(typed) && !f.starts_with(typed) }
+            if fits && f != typed && !used.contains(f) && !out.contains(w.tag) { out.push(w.tag.clone()) }
+        }
+    }
+    out
+}
+
+/// A song to start from.
+@derive(std.Json)
+pub struct Song {
+    pub title: str
+    pub language: str
+    pub genre: str = ""
+    pub subgenre: str = ""
+    pub style: str
+    pub lyrics: str
+    pub duration: f64
+}
+
+/// The web app's list, which is in the repo beside this folder.
+pub fn load_songs() -> Vec<Song> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let path = std.path.join(resource("../src/lib/ui"), "inspiration-songs.json")
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return [] }
+    std.json.decode<Vec<Song>>(text) ?? []
+}
+
+/// What searching looks through for each song.
+pub fn index_songs(songs: [Song]) -> Vec<str> { [fold("${s.title}\n${s.genre} ${s.subgenre}\n${s.style}\n${s.lyrics}") for s in songs] }
+
+/// The songs of a language (empty for all) that have every word of `search`.
+pub fn find_songs(songs: [Song], index: [str], language: str, search: str) -> Vec<u64> {
+    let terms: Vec<str> = [t.clone() for t in fold(search).split(" ") if !t.is_empty()]
+    [i for i in 0..songs.len() if (language.is_empty() || songs[i].language == language) && !(terms.any { t => !index[i].contains(t) })]
+}

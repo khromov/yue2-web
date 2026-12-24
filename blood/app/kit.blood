@@ -1,0 +1,325 @@
+/// The look of the app: the web app's studio console, lit by blood instead of lime. Red means live,
+/// go or chosen, and nothing else; what went wrong is amber, so it can't be taken for that.
+/// docs/APP.md has the rules.
+namespace app
+
+pub const BG: u32 = 0x0c0707
+pub const PANEL: u32 = 0x150d0d
+pub const WELL: u32 = 0x0f0909
+pub const RAISED: u32 = 0x221515
+pub const RAISED_2: u32 = 0x2e1c1c
+pub const LINE: u32 = 0x2f1d1d
+pub const LINE_2: u32 = 0x4a2e2e
+pub const TEXT: u32 = 0xf6eeec
+pub const MUTED: u32 = 0xc3b0ad
+pub const FAINT: u32 = 0xa08b88
+/// Blood, for surfaces: white text on it is readable.
+pub const BLOOD: u32 = 0xb80f1c
+pub const BLOOD_2: u32 = 0xd3182a
+/// Blood for text and thin things on dark.
+pub const LIVE: u32 = 0xff6259
+pub const AMBER: u32 = 0xf2b65c
+
+/// The two faces the app brings: the web app's display face, and its dot-matrix clock.
+pub const DISPLAY: u8 = 16
+pub const CLOCK: u8 = 17
+
+pub fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn haze(rgb: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(rgb, alpha) }
+
+pub fn say(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, rgb: u32) {
+    let st = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(ink(rgb)) })
+    v.text(key, text, st)
+}
+
+/// Digits on the dot-matrix clock. The colon is drawn: the face's own looks like a dagger.
+pub fn lcd(mut v: ui.View<Msg>, key: str, text: str, size: f32, rgb: u32) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: size * 0.05 }) { mut v =>
+        v.describe(0, text)
+        let parts = text.split(":")
+        for i in 0..parts.len() {
+            if i > 0 {
+                v.stack("colon$i", ui.Box { w: .Fixed { pt: size * 0.22 }, h: .Fixed { pt: size } }) { mut v =>
+                    let dot = size * 0.13
+                    let x = size * 0.045
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, size * 0.33, dot, dot), fill: ink(rgb) })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, size * 0.60, dot, dot), fill: ink(rgb) })
+                }
+            }
+            say(mut v, "part$i", parts[i], size, CLOCK, rgb)
+        }
+    }
+}
+
+/// Text that wraps in the width there is.
+pub fn para(mut v: ui.View<Msg>, key: str, text: str, size: f32, rgb: u32) {
+    let st = v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_REGULAR), color: .Some(ink(rgb)) })
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+/// The smaller text under a control.
+pub fn hint(mut v: ui.View<Msg>, key: str, text: str) { para(mut v, key, text, 11.5, FAINT) }
+
+pub fn gap(mut v: ui.View<Msg>, key: str) { v.spacer(key, .Fill, .Fixed { pt: 0.0 }) }
+
+pub fn symbol(mut v: ui.View<Msg>, key: str, name: str, size: f32, rgb: u32) { v.system_symbol(key, name, size + 4.0, size, 1, .Color { color: ink(rgb) }) }
+
+/// A module of the console.
+@inline
+pub fn panel(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(ink(PANEL)), border_w: 1.0, border: .Some(ink(LINE)), radius: 14.0, pad: ui.Insets.all(PANEL_PAD) })
+    v.col(key, ui.Box { style: st, gap: 12.0 }) { mut v => body(mut v) }
+}
+
+pub const PANEL_PAD: f32 = 18.0
+
+@derive(Copy, Eq)
+pub enum Look { Go, Plain, Ghost, Danger }
+
+/// A button with an SF Symbol before its label; either may be empty.
+pub fn button(mut v: ui.View<Msg>, key: str, label: str, icon: str, look: Look, enabled: bool, msg: Msg) {
+    let small = look != .Go
+    let (bg, hover, pressed, fg) = match look {
+        .Go => (ink(BLOOD), ink(BLOOD_2), ink(0x930b16), 0xffffffu32)
+        .Plain => (ink(RAISED), ink(RAISED_2), ink(LINE), TEXT)
+        .Ghost => (ui.Color.clear(), ink(RAISED), ink(LINE), MUTED)
+        .Danger => (ui.Color.clear(), ink(RAISED), ink(LINE), AMBER)
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(if enabled { hover } else { bg })
+        pressed_bg: .Some(if enabled { pressed } else { bg })
+        border_w: if look == .Plain { 1.0 } else { 0.0 }
+        border: .Some(ink(LINE_2))
+        radius: if small { 8.0 } else { 12.0 }
+        pad: ui.Insets.xy(if label.is_empty() { 7.0 } else { 11.0 }, 0.0)
+        opacity: if enabled { 1.0 } else { 0.45 }
+    })
+    v.row(key, ui.Box { style: st, w: if small { .Hug } else { .Fill }, h: .Fixed { pt: if small { 30.0 } else { 50.0 } }, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+        if enabled { v.on_click(msg.clone()) } else { v.describe(ui.DISABLED, "") }
+        if !icon.is_empty() { symbol(mut v, "icon", icon, 12.0, fg) }
+        if !label.is_empty() { say(mut v, "label", label, if small { 12.5 } else { 15.0 }, if small { ui.FACE_MEDIUM } else { DISPLAY }, fg) }
+    }
+}
+
+/// Keys of which one is down.
+pub fn choice(mut v: ui.View<Msg>, key: str, labels: [str], chosen: Option<u64>, enabled: bool, pick: |u64| -> Msg) {
+    let st = v.style(ui.Style { bg: .Some(ink(WELL)), border_w: 1.0, border: .Some(ink(LINE)), radius: 9.0, pad: ui.Insets.all(3.0) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 32.0 }, gap: 2.0, align: .Center }) { mut v =>
+        for i in 0..labels.len() {
+            let on = chosen == .Some(i)
+            let key_st = v.style(ui.Style {
+                font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+                bg: .Some(if on { ink(BLOOD) } else { ui.Color.clear() })
+                hover_bg: .Some(ink(if on { BLOOD } else { RAISED }))
+                color: .Some(ink(if on { 0xffffff } else { MUTED }))
+                radius: 7.0
+                pad: ui.Insets.xy(11.0, 0.0)
+                opacity: if enabled || on { 1.0 } else { 0.5 }
+            })
+            if enabled {
+                v.button_box(labels[i], labels[i], .Hug, .Fill, key_st, pick(i))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            } else {
+                v.row(labels[i], ui.Box { style: key_st, w: .Hug, h: .Fill, align: .Center }) { mut v => say(mut v, "label", labels[i], 12.0, ui.FACE_MEDIUM, if on { 0xffffff } else { MUTED }) }
+            }
+        }
+    }
+}
+
+pub fn check(mut v: ui.View<Msg>, key: str, label: str, on: bool, msg: Msg) {
+    let st = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(4.0, 3.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(RAISED)) })
+    v.row(key, ui.Box { style: st, w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_switch(on)
+        let box_st = v.style(ui.Style { bg: .Some(ink(if on { BLOOD } else { WELL })), border_w: 1.0, border: .Some(ink(if on { BLOOD_2 } else { LINE_2 })), radius: 4.0 })
+        v.stack("box", ui.Box { style: box_st, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v => if on { v.system_symbol("tick", "checkmark", 16.0, 9.0, 3, .Color { color: ink(0xffffff) }) } }
+        say(mut v, "label", label, 12.5, ui.FACE_REGULAR, TEXT)
+    }
+}
+
+/// A one-line field with its label above it.
+pub fn field(mut v: ui.View<Msg>, key: str, label: str, value: str, id: FieldId, w: ui.Sizing, enabled: bool) {
+    v.col(key, ui.Box { w, gap: 5.0 }) { mut v =>
+        if !label.is_empty() { say(mut v, "label", label, 12.0, ui.FACE_REGULAR, MUTED) }
+        bare_field(mut v, "field", label, value, id, .Fill, enabled)
+    }
+}
+
+pub fn bare_field(mut v: ui.View<Msg>, key: str, label: str, value: str, id: FieldId, w: ui.Sizing, enabled: bool) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MONO)
+        bg: .Some(ink(WELL))
+        // an empty field shows its label
+        color: .Some(ink(if value.is_empty() { FAINT } else { TEXT }))
+        caret_ink: .Some(ink(LIVE))
+        border_w: 1.0
+        border: .Some(ink(LINE_2))
+        pressed_border: .Some(ink(LIVE))
+        radius: 7.0
+        pad: ui.Insets.xy(9.0, 5.0)
+        opacity: if enabled { 1.0 } else { 0.45 }
+    })
+    if enabled {
+        v.field(key, label, value, ui.FieldSpec { w, h: .Fixed { pt: 30.0 }, font: .Some(ui.Font.sized(12.5, ui.FACE_MONO)), style: st }) { move text => Msg.Edited { field: id, text } }
+    } else {
+        v.row(key, ui.Box { style: st, w, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => say(mut v, "value", value, 12.5, ui.FACE_MONO, MUTED) }
+    }
+}
+
+/// A fact beside others.
+pub fn chip(mut v: ui.View<Msg>, key: str, text: str, face: u8, rgb: u32) {
+    let st = v.style(ui.Style { border_w: 1.0, border: .Some(ink(LINE_2)), radius: 6.0, pad: ui.Insets.xy(7.0, 3.0) })
+    v.row(key, ui.Box { style: st, w: .Hug, align: .Center }) { mut v => say(mut v, "text", text, 11.0, face, rgb) }
+}
+
+/// Small keys in as many rows as they need. `notes` are numbers after the labels, `used` the keys
+/// that have nothing more to do, and `chosen` the one that is down.
+pub fn keys(mut v: ui.View<Msg>, key: str, labels: [str], notes: [str], used: [bool], chosen: Option<u64>, face: u8, w: f32, pick: |u64| -> Msg) {
+    let font = ui.Font.sized(11.5, face)
+    let small = ui.Font.sized(10.0, ui.FACE_MONO)
+    // where each row ends
+    let ends: Vec<u64> = []
+    let x: f32 = 0.0
+    for i in 0..labels.len() {
+        let wide = v.measure_text(labels[i], font) + 20.0 + (if notes.is_empty() || notes[i].is_empty() { 0.0 } else { v.measure_text(notes[i], small) + 6.0 })
+        if x > 0.0 && x + wide > w {
+            ends.push(i)
+            x = 0.0
+        }
+        x += wide + 6.0
+    }
+    ends.push(labels.len())
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        let from: u64 = 0
+        for r in 0..ends.len() {
+            v.row_ix(r, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                for i in from..ends[r] {
+                    let off = !used.is_empty() && used[i]
+                    let on = chosen == .Some(i)
+                    let st = v.style(ui.Style { bg: .Some(ink(if on { BLOOD } else { RAISED })), hover_bg: .Some(ink(if on { BLOOD } else if off { RAISED } else { RAISED_2 })), pressed_bg: .Some(ink(LINE)), radius: 7.0, pad: ui.Insets.xy(10.0, 5.0), opacity: if off { 0.45 } else { 1.0 } })
+                    v.row_ix(i, ui.Box { style: st, w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        if !off { v.on_click(pick(i)) }
+                        say(mut v, "label", labels[i], 11.5, face, TEXT)
+                        if !notes.is_empty() && !notes[i].is_empty() { say(mut v, "note", notes[i], 10.0, ui.FACE_MONO, FAINT) }
+                    }
+                }
+            }
+            from = ends[r]
+        }
+    }
+}
+
+/// A glass tube lying on its side, filled with blood as far as `level` (0 to 1). While something is
+/// being made, bubbles rise at the front of it.
+pub fn vial(mut v: ui.View<Msg>, key: str, w: f32, h: f32, level: f32, live: bool, broken: bool, now: u64) {
+    let glass = v.style(ui.Style { bg: .Some(ink(WELL)), border_w: 1.0, border: .Some(ink(LINE_2)), radius: h / 2.0, clip_children: true })
+    v.stack(key, ui.Box { style: glass, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.decorative()
+        let room = w - 6.0
+        let fill = std.num.clamp(level, 0.0, 1.0) * room
+        let deep = h - 6.0
+        if fill > 0.5 {
+            let wide = std.num.max(fill, std.num.min(deep, room))
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0, 3.0, wide, deep), fill: ink(if broken { 0x5c3a1e } else if live { BLOOD_2 } else { BLOOD }), radius: deep / 2.0 })
+            // the light on the glass
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0 + deep / 2.0, 3.0 + deep * 0.16, std.num.max(wide - deep, 0.0), std.num.max(deep * 0.12, 1.0)), fill: haze(0xffffff, 0.22), radius: deep * 0.06 })
+            if live && deep >= 12.0 {
+                for i in 0..5u64 {
+                    // each bubble has its own pace and place behind the front
+                    let period = 1_300_000_000 + i * 370_000_000
+                    let t = ((now + i * 510_000_000) % period).to_f32() / period.to_f32()
+                    let size = 2.0 + (i % 3).to_f32()
+                    let x = 3.0 + wide - deep * 0.55 - i.to_f32() * deep * 0.42
+                    if x > 3.0 + deep * 0.3 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 3.0 + (deep - size - 2.0) * (1.0 - t), size, size), fill: haze(0xffd9d4, 0.55 * (1.0 - t)), radius: size / 2.0 }) }
+                }
+            }
+        }
+    }
+}
+
+/// A slider that fills like the vial.
+pub fn fader(mut v: ui.View<Msg>, key: str, label: str, value: f32, low: f32, high: f32, step: f32, w: f32, set: |f32| -> Msg) {
+    let knob: f32 = 18.0
+    let ratio = (value - low) / (high - low)
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let clear = v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.button_box("action", label, .Fill, .Fill, clear, set(value))
+        v.describe_u64(0, value.to_u64())
+        v.on_drag { e =>
+            if e.kind is .Cancel { return .None }
+            let r = ui.clamp01((e.x - e.rect.x - knob / 2.0) / (e.rect.w - knob))
+            let to = std.num.clamp(low + std.f32.round(r * (high - low) / step) * step, low, high)
+            if to == value { .None } else { .Some(set(to)) }
+        }
+        v.on_key(.Left, ui.Mods {}, set(std.num.max(value - step, low)))
+        v.on_key(.Right, ui.Mods {}, set(std.num.min(value + step, high)))
+        v.on_key(.PageDown, ui.Mods {}, set(std.num.max(value - 6.0 * step, low)))
+        v.on_key(.PageUp, ui.Mods {}, set(std.num.min(value + 6.0 * step, high)))
+        v.on_key(.Home, ui.Mods {}, set(low))
+        v.on_key(.End, ui.Mods {}, set(high))
+        v.stack("shown", ui.Box { style: v.style(ui.Style { focus_for: owner }), w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            let x = ratio * (w - knob)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 8.0, w, 8.0), fill: ink(WELL), radius: 4.0, border_w: 1.0, border_color: ink(LINE_2) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 8.0, x + knob / 2.0, 8.0), fill: ink(BLOOD_2), radius: 4.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 3.0, knob, knob), fill: ink(TEXT), radius: knob / 2.0, border_w: 4.0, border_color: ink(BLOOD_2) })
+        }
+    }
+}
+
+/// A sheet over the window, closed by Escape, its cross or a click beside it.
+@inline
+pub fn sheet(mut v: ui.View<Msg>, key: str, title: str, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(haze(0x050202, 0.72)) })
+    v.stack(key, ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("beside", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_click(Msg.Open { sheet: .None })
+        v.decorative()
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ink(PANEL)), border_w: 1.0, border: .Some(ink(LINE_2)), radius: 16.0, pad: ui.Insets.all(22.0), clip_children: true })
+            v.col("panel", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: 14.0 }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, Msg.Open { sheet: .None })
+                v.row("head", ui.Box { align: .Center }) { mut v =>
+                    say(mut v, "title", title, 17.0, DISPLAY, TEXT)
+                    gap(mut v, "gap")
+                    button(mut v, "close", "", "xmark", .Ghost, true, Msg.Open { sheet: .None })
+                }
+                body(mut v)
+            }
+        }
+    }
+}
+
+/// Minutes and seconds.
+pub fn clock(seconds: f64) -> str {
+    let n = std.num.max(seconds, 0.0).to_u64()
+    let s = n % 60
+    "${n / 60}:${if s < 10 { "0" } else { "" }}$s"
+}
+
+/// A number with as many digits after the point.
+pub fn fixed(x: f64, digits: u64) -> str {
+    let scale: u64 = 1
+    for _ in 0..digits { scale *= 10 }
+    let n = std.f64.round(std.num.max(x, 0.0) * scale.to_f64()).to_u64()
+    if digits == 0 { return "$n" }
+    let rest = "${n % scale}"
+    "${n / scale}.${std.text.repeat("0", digits - rest.len())}$rest"
+}
+
+pub fn bytes_text(n: u64) -> str {
+    let x = n.to_f64()
+    if n >= 1_000_000_000 { "${fixed(x / 1000000000.0, 1)} GB" } else { "${fixed(x / 1000000.0, 0)} MB" }
+}
+
+/// Thousands apart: 12 345.
+pub fn grouped(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let rest = "${n % 1000}"
+    "${grouped(n / 1000)} ${std.text.repeat("0", 3 - rest.len())}$rest"
+}

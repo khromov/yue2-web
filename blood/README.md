@@ -1,6 +1,6 @@
 # YuE2 in Blood
 
-Lyrics to song on Apple GPUs, from the command line. A port of Ruach Studio's song engine from C++
+Lyrics to song on Apple GPUs, in a window or from the command line. A port of Ruach Studio's song engine from C++
 to Blood, which drives Metal directly.
 
 > Based on Ruach Studio by Viktor Zhuromskyy · https://github.com/igrbible/Ruach_Studio · GNU AGPL
@@ -25,6 +25,18 @@ out/yue2 plan     --model YuE2-3B-Q6_K.gguf --request song.json        # the sco
 - **Models:** YuE2-3B and YuE2-RS-FTW-4.6B in Q8_0 or Q6_K, with m-a-p's decoder or Ruach's RS x3.
 - **Shaders** are compiled when the program runs and looked for in `kernels/ggml` beside the
   executable, then in the current folder. `YUE2_KERNELS` names another place.
+
+## The app
+
+```sh
+cd blood
+blood build app.main -o out/yue2-app
+out/yue2-app
+```
+
+A window with the web app's features: write a song, watch it being made, and keep, play and export the
+takes. It downloads the models it needs. [docs/APP.md](docs/APP.md) has the rest. The first build fetches
+Blood's UI packages from GitHub.
 
 ## Two modes
 

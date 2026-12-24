@@ -62,6 +62,8 @@ renders it in joined pieces.
 | `metal/`  | `metal`   | Metal: device, buffers, shader libraries, pipelines, encoders, timing                                                             | yes         |
 | `engine/` | `engine`  | GGUF weights, KV cache, the AR and NAR towers, the decoder: implements `yue.Backend`                                              | yes         |
 | `cli/`    | `cli2`    | the `yue2` command: `generate`, `plan`, and the `probe` commands the parity suite drives                                          | no          |
+| `lame/`   | `lame`    | MP3 encoding: LAME's source and its wrapper                                                                                       | yes         |
+| `app/`    | `app`     | the Mac app, see APP.md                                                                                                           | yes         |
 | `parity/` |           | the parity and benchmark suite (Bun), which builds and runs the C++ reference                                                     |             |
 
 ## The reference, and how to see what it does

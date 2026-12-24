@@ -1,8 +1,12 @@
-# YuE2 in the browser
+# YuE2 in the browser + Blood
 
 Lyrics-to-song generation that runs entirely in your browser on WebGPU: style + lyrics in,
 a 48 kHz stereo song out. No server, no account: the model weights are downloaded once from
 Hugging Face and cached on your machine.
+
+There is also a native version for Apple silicon Macs in [blood/](blood/README.md), written in
+[Blood](https://github.com/anomalyco/blood): the same models on Metal, as a
+[Mac app](#the-mac-app) and a command-line tool.
 
 Models:
 
@@ -25,6 +29,28 @@ roughly 6 GB or more of free memory; several GB of disk for the cached weights.
 Without one, a site built with a remote server (`VITE_REMOTE_SERVER`) can make the song there:
 the same pipeline and engine run on the server's GPU, queued, with the run's stages shown as for
 a local one. The server, a small Bun service, is in [backend/](backend/README.md).
+
+## The Mac app
+
+![The Mac app: the song's style and lyrics on the left, a song being made and finished takes on the right](blood/docs/app.png)
+
+The web app's features in a native window: style tags and lyrics, the score with its chords, every Pro
+setting, the live run, and takes to play and save as WAV or MP3. It downloads the models itself, and
+songs are made on the Mac's own GPU. The app is in English, and has no sheet music view, share links or
+remote server.
+
+It needs an Apple silicon Mac with macOS 15 or later, Blood 0.0.19 and Clang, and is built from source:
+
+```sh
+cd blood
+blood build app.main -o out/yue2-app
+out/yue2-app
+```
+
+The engine is a port of [Ruach Studio](https://github.com/igrbible/Ruach_Studio)'s from C++. Unless its
+fast mode is on, it gives the same bytes as the original on the same Mac. More in
+[blood/README.md](blood/README.md) (the command line, how it is tested) and
+[blood/docs/APP.md](blood/docs/APP.md) (the app).
 
 ## Development
 
@@ -78,7 +104,10 @@ differently, and the sampler can drift from there.
 
 ## License
 
-The app's code is MIT. The model weights are not part of this repository and keep their own
+The web app's code is MIT. The model weights are not part of this repository and keep their own
 non-commercial licenses. The MP3 export uses the LAME encoder (LGPL), loaded as a separate
 module only when a take is exported; its notice, licenses and source ship with the site from
 `static/licenses/`: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The code in `blood/` is based on Ruach Studio, so it is under the GNU AGPL v3 or later with Ruach
+Studio's additional terms. [blood/NOTICE.md](blood/NOTICE.md) names what else it includes.

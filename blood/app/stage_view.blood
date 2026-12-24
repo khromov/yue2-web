@@ -1,0 +1,274 @@
+/// The right column: the song being made, then the takes.
+namespace app
+
+/// What a stage does, in simple mode to the song and in Pro mode in the engine.
+pub fn stage_name(g: Stage, pro: bool) -> str {
+    match g {
+        .Open => if pro { "Opening the model" } else { "Getting ready" }
+        .LoadMusic => if pro { "Loading the music tower" } else { "Loading the music model" }
+        .Score => "Writing the score"
+        .Music => if pro { "Writing the music tokens" } else { "Writing the music" }
+        .LoadSound => if pro { "Loading the sound tower" } else { "Loading the sound model" }
+        .Sound => if pro { "Painting the sound" } else { "Making the sound" }
+        .LoadDecoder => if pro { "Loading the decoder" } else { "Getting the finish ready" }
+        .Decode => if pro { "Decoding the audio" } else { "Finishing the audio" }
+    }
+}
+
+/// How much of a song's time a stage takes, about: for the vial.
+priv fn weight(g: Stage) -> f32 {
+    match g {
+        .Score => 20.0
+        .Music => 35.0
+        .Sound => 40.0
+        .Decode => 6.0
+        _ => 1.0
+    }
+}
+
+priv fn StageRun.level(g: StageRun) -> f32 { if g.phase == .Done { 1.0 } else if g.total > 0 { ui.clamp01(g.done.to_f32() / g.total.to_f32()) } else { 0.0 } }
+
+/// How much of a run is behind it.
+pub fn level_of(r: Run) -> f32 {
+    if r.ending == .Done { return 1.0 }
+    let all: f32 = 0.0
+    let done: f32 = 0.0
+    for g in r.stages {
+        all += weight(g.stage)
+        done += weight(g.stage) * g.level()
+    }
+    if all > 0.0 { done / all } else { 0.0 }
+}
+
+/// The numbers beside a stage.
+pub fn detail_of(g: StageRun, pro: bool, now: u64) -> str {
+    if g.phase == .Pending || g.phase == .Failed { return "" }
+    let end = if g.phase == .Done { g.ended } else { now }
+    let seconds = end.saturating_sub(g.began).to_f64() / 1000000000.0
+    let rate = g.done.to_f64() / std.num.max(seconds, 0.001)
+    let took = if g.phase == .Done && seconds >= 0.05 { "${fixed(seconds, 1)} s" } else { "" }
+    if g.done == 0 { return took }
+    let left = if g.phase == .Active && g.total > g.done && seconds > 1.0 { "about ${clock((g.total - g.done).to_f64() / std.num.max(rate, 0.001))} left" } else { "" }
+    match g.stage {
+        .Score | .Music => {
+            let music = "${fixed(g.done.to_f64() / 25.0, 0)} s of music"
+            if !pro { return if g.phase == .Done { took } else if g.stage == .Music { music } else { "" } }
+            let tokens = "${grouped(g.done)} tokens · ${fixed(rate, 0)}/s"
+            if g.stage == .Music { "$tokens · $music" } else { tokens }
+        }
+        .Sound => {
+            if !pro { return if g.phase == .Done { took } else { left } }
+            let count = "${g.done} of ${g.total}"
+            if left.is_empty() { if took.is_empty() { count } else { "$count · $took" } } else { "$count · $left" }
+        }
+        _ => took
+    }
+}
+
+pub fn run_panel(s: State, r: Run, mut v: ui.View<Msg>, w: f32) {
+    panel(mut v, "run") { mut v =>
+        let live = r.ending == .Live
+        let (title, color) = match r.ending {
+            .Live => (if r.job.plan { "Writing the score" } else { "Making the song" }, TEXT)
+            .Done => (if r.job.plan { "The score is ready" } else { "Done" }, TEXT)
+            .Stopped => ("Stopped", MUTED)
+            .Failed { .. } => ("Something went wrong", AMBER)
+        }
+        v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.col("what", ui.Box { gap: 4.0 }) { mut v =>
+                say(mut v, "title", title, 18.0, DISPLAY, color)
+                let at: u64 = 0
+                let name = ""
+                for i in 0..r.stages.len() {
+                    let g = r.stages[i]
+                    if g.phase == .Active || g.phase == .Failed {
+                        at = i + 1
+                        name = stage_name(g.stage, s.set.pro)
+                    }
+                }
+                let line = if !name.is_empty() { "$at of ${r.stages.len()} · $name" } else if live { "Starting" } else if r.ending == .Done { if r.job.plan { "It is in the form, to read and change." } else { "Your take is below." } } else { "" }
+                if !line.is_empty() { say(mut v, "stage", line, 12.5, ui.FACE_REGULAR, MUTED) }
+            }
+            let end = if live { std.num.max(s.now, r.began) } else { r.ended }
+            lcd(mut v, "clock", clock((end - r.began).to_f64() / 1000000000.0), 34.0, if live { LIVE } else { MUTED })
+            if live { button(mut v, "cancel", "Cancel", "", .Plain, true, .Cancel) }
+        }
+        vial(mut v, "vial", w, 26.0, level_of(r), live, r.ending is .Failed { .. } || r.ending is .Stopped, s.now)
+        if r.ending is .Failed { why } { notice(mut v, "failed", why, .Retry, "Try again") }
+        if live || s.set.pro || !(r.ending is .Done) {
+            v.col("stages", ui.Box { gap: 7.0 }) { mut v =>
+                for i in 0..r.stages.len() {
+                    let g = r.stages[i]
+                    let rgb = match g.phase {
+                        .Pending => FAINT
+                        .Active => TEXT
+                        .Done => MUTED
+                        .Failed => AMBER
+                    }
+                    v.row_ix(i, ui.Box { gap: 9.0, align: .Center }) { mut v =>
+                        // a drop for each stage: an outline until it falls
+                        symbol(mut v, "drop", if g.phase == .Pending { "drop" } else if g.phase == .Failed { "drop.triangle" } else { "drop.fill" }, 10.0, match g.phase {
+                            .Pending => LINE_2
+                            .Active => LIVE
+                            .Done => BLOOD_2
+                            .Failed => AMBER
+                        })
+                        say(mut v, "name", stage_name(g.stage, s.set.pro), 12.5, if g.phase == .Active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, rgb)
+                        gap(mut v, "gap")
+                        say(mut v, "detail", detail_of(g, s.set.pro, s.now), 11.5, ui.FACE_TABULAR_MONO, if g.phase == .Active { TEXT } else { FAINT })
+                    }
+                }
+            }
+        }
+        for i in 0..r.notes.len() { hint(mut v, "note$i", r.notes[i]) }
+        if live && !r.job.plan && !r.score.is_empty() {
+            let shown = Area { text: r.score.clone(), top: 1000000.0 }
+            area(mut v, "score", "The model's score", shown, .None, w, 5, "")
+        }
+    }
+}
+
+/// A number from a text, the same every time.
+priv fn mix(text: str) -> u64 {
+    let h: u64 = 0xcbf29ce4
+    for b in std.bytes.of_str(text) { h = ((h ^ b.to_u64()) * 0x01000193) % 0xffff_ffff }
+    h
+}
+
+/// A take's cover: blood cells under a lens. The colour comes from the music (style and music seed)
+/// and the cells from the sound seed, so new takes of one music are siblings.
+priv fn cover(mut v: ui.View<Msg>, t: Take, size: f32) {
+    let m = mix("${fold(t.style)}|${t.lm_seed}")
+    let c = mix("sound|${t.seed}")
+    let tones: [(u32, u32, u32); 6] = [(0xd3182a, 0x3a0710, 0xff8a7a), (0xe2482d, 0x45100a, 0xffb08a), (0xb01657, 0x32071f, 0xff86b0), (0xc9341a, 0x2a0a14, 0xff9e6b), (0x8f1d3f, 0x1d0813, 0xf07a93), (0xd8622b, 0x4a0f12, 0xffc38a)]
+    let (from, to, cell) = tones[m % 6]
+    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(from), to: ink(to), vertical: m % 2 == 0 }), radius: 10.0, clip_children: true })
+    v.stack("cover", ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size } }) { mut v =>
+        v.decorative()
+        let x = c
+        for i in 0..7u64 {
+            x = (x * 48271 + i * 7919 + 11) % 0x7fff_ffff
+            let d = 14.0 + (x % 30).to_f32()
+            let cx = (x / 31 % 100).to_f32() / 100.0 * size
+            let cy = (x / 3700 % 100).to_f32() / 100.0 * size
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(cx - d / 2.0, cy - d / 2.0, d, d), fill: haze(cell, 0.20), radius: d / 2.0, border_w: 1.5, border_color: haze(cell, 0.45) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(cx - d / 5.0, cy - d / 5.0, d / 2.5, d / 2.5), fill: haze(to, 0.35), radius: d / 5.0 })
+        }
+    }
+}
+
+priv fn wave(s: State, t: Take, mut v: ui.View<Msg>, w: f32) {
+    let here = s.loaded == t.id
+    let at: f32 = if here && t.seconds > 0.0 { (s.position / t.seconds).to_f32() } else { 0.0 }
+    v.stack("wave", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 44.0 } }) { mut v =>
+        let clear = v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.button_box("action", "Place in ${t.title}", .Fill, .Fill, clear, Msg.Play { id: t.id.clone() })
+        v.describe(0, "${clock(if here { s.position } else { 0.0 })} of ${clock(t.seconds)}")
+        v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(Msg.SeekTo { id: t.id.clone(), ratio: e.ratio_x() }) } }
+        v.on_key(.Left, ui.Mods {}, Msg.SeekBy { id: t.id.clone(), seconds: -5.0 })
+        v.on_key(.Right, ui.Mods {}, Msg.SeekBy { id: t.id.clone(), seconds: 5.0 })
+        v.on_key(.PageDown, ui.Mods {}, Msg.SeekBy { id: t.id.clone(), seconds: -30.0 })
+        v.on_key(.PageUp, ui.Mods {}, Msg.SeekBy { id: t.id.clone(), seconds: 30.0 })
+        v.stack("bars", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            let n = std.num.min((w / 4.0).to_u64(), 160)
+            if n > 0 && !t.peaks.is_empty() {
+                let step = w / n.to_f32()
+                for i in 0..n {
+                    let top: u8 = 0
+                    for p in i * t.peaks.len() / n..std.num.max((i + 1) * t.peaks.len() / n, i * t.peaks.len() / n + 1) { if p < t.peaks.len() { top = std.num.max(top, t.peaks[p]) } }
+                    let h = std.num.max(top.to_f32() / 100.0 * 40.0, 2.0)
+                    let played = here && (i.to_f32() + 0.5) / n.to_f32() <= at
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(i.to_f32() * step, 22.0 - h / 2.0, std.num.max(step - 1.5, 1.0), h), fill: ink(if played { LIVE } else { 0x5e4040 }), radius: 1.0 })
+                }
+            }
+        }
+    }
+}
+
+/// The keys that go on a row of their own in a narrow window.
+priv fn more_actions(s: State, t: Take, mut v: ui.View<Msg>) {
+    button(mut v, "reuse", "Edit & reuse", "", .Ghost, !s.busy(), Msg.Reuse { id: t.id.clone() })
+    if s.set.pro { button(mut v, "json", "Request", "", .Ghost, true, Msg.SaveJson { id: t.id.clone() }) }
+}
+
+priv fn take_card(s: State, t: Take, mut v: ui.View<Msg>, w: f32) {
+    panel(mut v, t.id) { mut v =>
+        let side: f32 = 92.0
+        let right = w - side - 14.0
+        let playing = s.loaded == t.id && s.playing
+        v.row("top", ui.Box { gap: 14.0 }) { mut v =>
+            cover(mut v, t, side)
+            v.col("text", ui.Box { w: .Fixed { pt: right }, gap: 4.0 }) { mut v =>
+                v.row("line", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.text_box("title", t.title, .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(ink(TEXT)) }))
+                    if s.loaded == t.id {
+                        lcd(mut v, "at", clock(s.position), 17.0, if playing { LIVE } else { MUTED })
+                        say(mut v, "of", "of", 11.5, ui.FACE_REGULAR, FAINT)
+                    }
+                    lcd(mut v, "length", clock(t.seconds), 17.0, MUTED)
+                }
+                v.text_box("style", if t.style.is_empty() { "No style" } else { t.style }, .Fill, .Fixed { pt: 17.0 }, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink(FAINT)) }))
+                v.row("player", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    let st = v.style(ui.Style { bg: .Some(ink(BLOOD)), hover_bg: .Some(ink(BLOOD_2)), radius: 19.0 })
+                    v.stack("play", ui.Box { style: st, w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 } }) { mut v =>
+                        v.on_click(Msg.Play { id: t.id.clone() })
+                        v.describe(0, "${if playing { "Pause" } else { "Play" }} ${t.title}")
+                        v.system_symbol("sign", if playing { "pause.fill" } else { "play.fill" }, 38.0, 14.0, 2, .Color { color: ink(0xffffff) })
+                    }
+                    wave(s, t, mut v, right - 48.0)
+                }
+            }
+        }
+        v.row("facts", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            if s.set.pro {
+                chip(mut v, "model", "${if t.model == .Better { "4.6B" } else { "3B" }} ${if t.weights == .Q6 { "Q6_K" } else { "Q8_0" }} · ${if t.decoder == .Ruach { "RS x3" } else { "m-a-p" }}${if t.fast { " · fast" } else { "" }}", ui.FACE_MONO, MUTED)
+                chip(mut v, "seeds", "${t.lm_seed} · ${t.seed}", ui.FACE_MONO, MUTED)
+            } else {
+                chip(mut v, "model", if t.model == .Better { "Better" } else { "Faster" }, ui.FACE_REGULAR, MUTED)
+            }
+            chip(mut v, "took", "made in ${clock(t.took)}", ui.FACE_REGULAR, MUTED)
+            if t.truncated { chip(mut v, "cut", "cut at the limit", ui.FACE_REGULAR, AMBER) }
+            if !t.parent.is_empty() { chip(mut v, "new", "new take", ui.FACE_REGULAR, MUTED) }
+        }
+        v.row("actions", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            button(mut v, "wav", "WAV", "square.and.arrow.down", .Plain, true, Msg.SaveWav { id: t.id.clone() })
+            let encoding: Option<u64> = if s.encoding is .Some(e) && e.id == t.id { .Some(e.percent) } else { .None }
+            button(mut v, "mp3", if encoding is .Some(p) { "MP3 $p%" } else { "MP3" }, "square.and.arrow.down", .Plain, s.encoding is .None, Msg.SaveMp3 { id: t.id.clone() })
+            button(mut v, "new-take", "New take", "arrow.triangle.2.circlepath", .Plain, !s.busy(), Msg.NewTake { id: t.id.clone() })
+            if w >= 500.0 { more_actions(s, t, mut v) }
+            gap(mut v, "gap")
+            button(mut v, "folder", "", "folder", .Ghost, true, Msg.Reveal { id: t.id.clone() })
+            button(mut v, "delete", "", "trash", .Ghost, true, Msg.AskDelete { id: t.id.clone() })
+        }
+        if w < 500.0 { v.row("more-actions", ui.Box { gap: 4.0, align: .Center }) { mut v => more_actions(s, t, mut v) } }
+        if s.asked_delete == t.id {
+            v.row("sure", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                gap(mut v, "gap")
+                say(mut v, "text", "Delete this take for good?", 12.5, ui.FACE_REGULAR, TEXT)
+                button(mut v, "yes", "Delete", "", .Danger, true, Msg.Delete { id: t.id.clone() })
+                button(mut v, "no", "Keep", "", .Plain, true, Msg.AskDelete { id: t.id.clone() })
+            }
+        }
+    }
+}
+
+pub fn stage(s: State, mut v: ui.View<Msg>, w: f32) {
+    if s.run is .Some(r) { run_panel(s, r, mut v, w) }
+    if s.takes.is_empty() && s.run is .None {
+        v.col("welcome", ui.Box { gap: 12.0, pad: ui.Insets { left: 6.0, top: 60.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+            say(mut v, "one", "Lyrics in.", 38.0, DISPLAY, TEXT)
+            say(mut v, "two", "A whole song out.", 38.0, DISPLAY, LIVE)
+            para(mut v, "how", "Write a style and some lyrics, and press the button. The song is made on this Mac's own GPU, and nothing you write leaves it. Your takes gather here.", 14.0, MUTED)
+        }
+    }
+    if !s.takes.is_empty() {
+        v.row("takes-head", ui.Box { align: .Center, pad: ui.Insets { left: 4.0, top: 6.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+            say(mut v, "title", "Takes", 16.0, DISPLAY, TEXT)
+            gap(mut v, "gap")
+            say(mut v, "count", "${s.takes.len()}", 12.0, ui.FACE_MONO, FAINT)
+        }
+        for i in 0..std.num.min(s.shown_takes, s.takes.len()) { take_card(s, s.takes[i], mut v, w) }
+        if s.takes.len() > s.shown_takes { button(mut v, "more", "Show more takes", "", .Plain, true, .MoreTakes) }
+    }
+}

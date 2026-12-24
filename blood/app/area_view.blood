@@ -1,0 +1,95 @@
+/// Draws an [[Area]] and gives it its keys and clicks.
+namespace app
+
+priv const LINE_HEIGHT: f32 = 20.0
+priv const AREA_PAD: f32 = 11.0
+priv const AREA_SIZE: f32 = 13.0
+
+pub fn area_height(rows: u64) -> f32 { rows.to_f32() * LINE_HEIGHT + 2.0 * AREA_PAD }
+
+/// Whether the mono face draws a letter in one cell: Latin, Greek and Cyrillic.
+priv fn in_face(c: u32) -> bool { c < 0x300 || (c >= 0x370 && c < 0x530) || (c >= 0x1e00 && c < 0x2000) || (c >= 0x2010 && c < 0x2070) }
+
+/// Draws a row of text. Letters the face lacks come from others, of any width: each gets its own
+/// cells, so the caret stays where it should be.
+priv fn row_text(mut v: ui.View<Msg>, text: str, row: Span, x: f32, y: f32, cell: f32, color: ui.Color) {
+    let font = ui.Font.sized(AREA_SIZE, ui.FACE_MONO)
+    let from = row.from
+    let column: u64 = 0
+    while from < row.to {
+        let to = from
+        let cells: u64 = 0
+        if in_face(std.text.decode_char(text, from).c) {
+            while to < row.to && in_face(std.text.decode_char(text, to).c) {
+                to = after(text, to)
+                cells += 1
+            }
+        } else {
+            to = after(text, from)
+            cells = width(text, from, to)
+        }
+        let at = ui.Rect.new(x + column.to_f32() * cell, y, (cells + 1).to_f32() * cell, LINE_HEIGHT)
+        let _ = v.paint_text(text[from..std.num.min(to, row.to)], ui.PaintText { at, color, font })
+        column += cells
+        from = to
+    }
+}
+
+/// `id` is whose keys and clicks it takes; one without it is only there to be read.
+pub fn area(mut v: ui.View<Msg>, key: str, label: str, a: Area, id: Option<AreaId>, w: f32, rows: u64, placeholder: str) {
+    let font = ui.Font.sized(AREA_SIZE, ui.FACE_MONO)
+    let measured = v.measure_text("00000000000000000000", font) / 20.0
+    let cell: f32 = if measured > 1.0 { measured } else { 8.0 }
+    let g = Grid { cols: std.num.max((w - 2.0 * AREA_PAD - 6.0) / cell, 4.0).to_u64(), rows, cell, line: LINE_HEIGHT, pad: AREA_PAD }
+    let st = v.style(ui.Style { bg: .Some(ink(WELL)), border_w: 1.0, border: .Some(ink(if a.focused { LIVE } else { LINE_2 })), radius: 10.0, clip_children: true })
+    v.stack(key, ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: area_height(rows) } }) { mut v =>
+        v.describe(0, label)
+        // what is being composed stands in the text while it is
+        let shown = if a.composing.is_empty() { a.text.clone() } else { "${a.text[0..a.caret]}${a.composing}${a.text[a.caret..a.text.len()]}" }
+        let caret = a.caret + a.composing.len()
+        let spans = wrap(shown, g.cols)
+        let top = std.num.min(a.top, std.num.max(spans.len().saturating_sub(rows).to_f32() * LINE_HEIGHT, 0.0))
+        if shown.is_empty() && !placeholder.is_empty() {
+            let r: u64 = 0
+            for row in wrap(placeholder, g.cols) {
+                row_text(mut v, placeholder, row, AREA_PAD, AREA_PAD + r.to_f32() * LINE_HEIGHT, cell, ink(FAINT))
+                r += 1
+            }
+        }
+        let first = (top / LINE_HEIGHT).to_u64()
+        let sel = a.selection()
+        for r in first..std.num.min(first + rows + 1, spans.len()) {
+            let row = spans[r]
+            let y = AREA_PAD + r.to_f32() * LINE_HEIGHT - top
+            if a.composing.is_empty() && sel.from < sel.to && sel.from <= row.to && sel.to > row.from {
+                let x0 = width(shown, row.from, std.num.max(sel.from, row.from))
+                let x1 = width(shown, row.from, std.num.min(sel.to, row.to))
+                // a selected line end shows as half a cell
+                let tail: f32 = if sel.to > row.to { 0.5 } else { 0.0 }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(AREA_PAD + x0.to_f32() * cell, y, ((x1 - x0).to_f32() + tail) * cell, LINE_HEIGHT), fill: haze(BLOOD, if a.focused { 0.55 } else { 0.3 }) })
+            }
+            // section tags stand out: they are for the model, not for singing
+            let line: view str = shown[row.from..row.to]
+            let tag = id == .Some(.Lyrics) && line.starts_with("[")
+            row_text(mut v, shown, row, AREA_PAD, y, cell, ink(if tag { LIVE } else { TEXT }))
+        }
+        if a.focused {
+            let r = if a.composing.is_empty() { a.row(spans) } else { row_of(spans, caret) }
+            let x = AREA_PAD + width(shown, spans[r].from, caret).to_f32() * cell
+            let y = AREA_PAD + r.to_f32() * LINE_HEIGHT - top
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 0.5, y + 2.0, 1.5, LINE_HEIGHT - 4.0), fill: ink(LIVE) })
+            if !a.composing.is_empty() {
+                let wide = width(a.composing, 0, a.composing.len()).to_f32() * cell
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - wide, y + LINE_HEIGHT - 2.0, wide, 1.0), fill: ink(TEXT) })
+            }
+        }
+        if spans.len() > rows {
+            let track = area_height(rows) - 8.0
+            let all = spans.len().to_f32() * LINE_HEIGHT
+            let long = std.num.max(track * rows.to_f32() * LINE_HEIGHT / all, 20.0)
+            let most = (spans.len() - rows).to_f32() * LINE_HEIGHT
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 7.0, 4.0 + (track - long) * top / most, 3.0, long), fill: ink(LINE_2), radius: 1.5 })
+        }
+    }
+    if id is .Some(which) { v.on_input { move e => if wants(a, e, g) { .Send(Msg.Typed { area: which, grid: g, event: e }) } else { .Pass } } }
+}

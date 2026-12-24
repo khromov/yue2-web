@@ -1,0 +1,107 @@
+/// The models, where their files come from, and the presets.
+namespace app
+
+/// The two models, by what choosing one means.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Model { Better, Faster }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Weights { Q6, Q8 }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Decoder { Ruach, Map }
+
+/// A file on Hugging Face, at a fixed revision, so what is downloaded can be checked.
+pub struct ModelFile {
+    pub name: str
+    pub repo: str
+    pub revision: str
+    pub path: str
+    pub size: u64
+    pub sha256: str
+}
+
+pub const FILES: u64 = 6
+
+/// The files: the weights of both models, then the decoders.
+pub fn model_file(i: u64) -> ModelFile requires i < FILES {
+    let goldhub = "32da3a2bec7c6316cdbc43b62129171420be7c43"
+    let serveur = "e630f2b8f6aedf8254c3186438633c1b5eeaf80a"
+    match i {
+        0 => ModelFile { name: "YuE2-RS-FTW-4.6B Q6_K", repo: "goldhub/YuE2-RS-FTW-4.6B", revision: goldhub, path: "YuE2-RS-FTW-4.6B-Q6_K.gguf", size: 3769449792, sha256: "45ace6c6c502cbb09347c5add901b7d078e9625ff9a5f37c00ee4a2bac752720" }
+        1 => ModelFile { name: "YuE2-RS-FTW-4.6B Q8_0", repo: "goldhub/YuE2-RS-FTW-4.6B", revision: goldhub, path: "YuE2-RS-FTW-4.6B-Q8_0.gguf", size: 4880144704, sha256: "58705d9cbb406b136275850a6a8d51a95c9d65f34941644b2f74573b13da1785" }
+        2 => ModelFile { name: "YuE2-3B Q6_K", repo: "Serveurperso/YuE2-GGUF", revision: serveur, path: "YuE2-3B-Q6_K.gguf", size: 2943331072, sha256: "42068d5e57713df11b9f6a5a3751072d9bbefe231d1d088f9c100e026ffa4ef9" }
+        3 => ModelFile { name: "YuE2-3B Q8_0", repo: "Serveurperso/YuE2-GGUF", revision: serveur, path: "YuE2-3B-Q8_0.gguf", size: 3810232064, sha256: "41121ce97786d7795a325bcf123ca196956c03bb252c9e75384cfc1f2fc19e6b" }
+        4 => ModelFile { name: "Decoder RS x3 v1", repo: "goldhub/YuE2-VAE-RS-x3", revision: "34fffc5d08d7f0595a0ec6b9405b4e1aded70803", path: "VAE-RS/YuE2-VAE-RS-x3_v1-F32.gguf", size: 803056768, sha256: "368a91278f0b25e67bc14b1a894f9e8c341c5fccb70afa880fbc1de6afdb4959" }
+        _ => ModelFile { name: "Decoder YuE2-Vae", repo: "Serveurperso/YuE2-GGUF", revision: serveur, path: "YuE2-Vae-F32.gguf", size: 530497344, sha256: "93e49dfb1970e89ad64cacb17cf13b5d05f6bb30ef7ed3adae3050bcb728638a" }
+    }
+}
+
+pub fn ModelFile.url(f: ModelFile) -> str { "https://huggingface.co/${f.repo}/resolve/${f.revision}/${f.path}" }
+
+pub fn weights_file(m: Model, w: Weights) -> u64 {
+    match (m, w) {
+        (.Better, .Q6) => 0
+        (.Better, .Q8) => 1
+        (.Faster, .Q6) => 2
+        (.Faster, .Q8) => 3
+    }
+}
+
+pub fn decoder_file(d: Decoder) -> u64 { if d == .Ruach { 4 } else { 5 } }
+
+/// The weights each model's songs were compared with the C++ engine's on, byte for byte.
+pub fn checked_weights(m: Model) -> Weights { if m == .Better { .Q8 } else { .Q6 } }
+
+/// The training vocabulary: style tags with how many tracks had them.
+pub const VOCABULARY_URL: str = "https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B/resolve/32da3a2bec7c6316cdbc43b62129171420be7c43/dictionary/ftw-vocabulary.json"
+
+/// Settings that go together.
+pub struct Preset {
+    pub name: str
+    pub note: str
+    pub cfg_music: str
+    /// Empty for the music's.
+    pub cfg_lyrics: str
+    pub score: yue.Sampling
+    pub music: yue.Sampling
+    pub steps: str
+    pub solver: yue.Solver
+}
+
+pub const PRESETS: u64 = 3
+
+pub fn preset(i: u64) -> Preset requires i < PRESETS {
+    match i {
+        0 => Preset { name: "Ruach Studio", note: "Songs up to 8:00: guidance 2.4 and 1.6, 48 steps.", cfg_music: "2.4", cfg_lyrics: "1.6", score: yue.SCORE_SAMPLING, music: yue.MUSIC_SAMPLING, steps: "48", solver: .Multistep }
+        1 => Preset { name: "Fast draft", note: "One guidance of 2, 24 steps.", cfg_music: "2", cfg_lyrics: "", score: yue.SCORE_SAMPLING, music: yue.MUSIC_SAMPLING, steps: "24", solver: .Multistep }
+        _ => Preset {
+            name: "m-a-p reference"
+            note: "The base model's own settings: no guidance with a score, 32 steps."
+            cfg_music: "-1"
+            cfg_lyrics: ""
+            score: yue.Sampling { temperature: 0.7, top_p: 0.9, top_k: 30, repetition_penalty: 1.005, penalty_window: 100, min_tokens: 32, max_tokens: 4096 }
+            music: yue.Sampling { temperature: 1.0, top_p: 0.95, top_k: 100, repetition_penalty: 1.2, penalty_window: 50, min_tokens: 200, max_tokens: 9000 }
+            steps: "32"
+            solver: .Midpoint
+        }
+    }
+}
+
+/// Style words by group, shown until the training vocabulary is there.
+pub fn starter_words(group: u64) -> (str, Vec<str>) {
+    let (name, words) = match group {
+        0 => ("Language", "English,Russian,Ukrainian,Chinese,Japanese,French,Italian,Greek,Portuguese,Spanish,German,Swedish,Instrumental")
+        1 => ("Genre", "pop,rock,folk,indie folk,synth-pop,electronic,house,drum and bass,hip hop,jazz,blues,soul,gospel,metal,ballad,bossa nova,chanson,ambient,cinematic,lo-fi")
+        2 => ("Voice", "male vocal,female vocal,warm male vocal,soft female vocal,low male voice,choir,duet")
+        3 => ("Instruments", "acoustic guitar,electric guitar,piano,synthesizer,strings,cello,violin,bass,drums,drum machine,accordion,saxophone,trumpet,harmonica,organ")
+        4 => ("Mood", "uplifting,melancholic,tender,energetic,dark,dreamy,nostalgic,romantic,epic,calm,happy,sad")
+        5 => ("Key", "C major,G major,D major,A minor,E minor,D minor,F major,B minor")
+        _ => ("Tempo", "70 BPM,84 BPM,100 BPM,120 BPM,128 BPM,150 BPM,174 BPM")
+    }
+    (name, words.split(","))
+}
+
+pub const STARTER_GROUPS: u64 = 7
+
+pub fn section_tags() -> Vec<str> { ["[Intro]", "[Verse]", "[Pre-Chorus]", "[Chorus]", "[Bridge]", "[Outro]", "[Instrumental]"] }

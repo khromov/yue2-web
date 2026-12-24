@@ -1,0 +1,112 @@
+/// What the window and its helper processes say to each other: one JSON value a line. The window
+/// writes [[Order]]s to the engine's stdin; the engine and the MP3 encoder write [[Report]]s to
+/// their stdout.
+namespace app
+
+/// What a run is busy with. The names are the run panel's.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Stage {
+    /// Opening the model's file and the GPU.
+    Open
+    LoadMusic
+    Score
+    Music
+    LoadSound
+    Sound
+    LoadDecoder
+    Decode
+}
+
+pub fn Stage.of(s: yue.Stage) -> Stage {
+    match s {
+        .LoadAr => .LoadMusic
+        .Score => .Score
+        .Music => .Music
+        .LoadNar => .LoadSound
+        .Sound => .Sound
+        .LoadVae => .LoadDecoder
+        .Decode => .Decode
+    }
+}
+
+/// A song or a score to make.
+@derive(Eq, std.Json)
+pub struct Job {
+    /// Paths of the weights and the decoder.
+    pub model: str
+    pub decoder: str
+    /// The request, as the engine's `--request` file holds it.
+    pub request: str
+    pub fast: bool
+    /// The score alone.
+    pub plan: bool
+    /// Where the song goes: `song.wav` and `song.json`.
+    pub folder: str
+}
+
+@derive(Eq, std.Json)
+pub enum Order {
+    Make { job: Job }
+    Cancel
+}
+
+/// A finished song.
+@derive(Eq, std.Json)
+pub struct Made {
+    pub seconds: f64
+    pub score: str
+    pub truncated: bool
+    pub lm_seed: i64
+    pub seed: i64
+    /// The waveform: the loudest sample of each of [[PEAKS]] equal parts, 0 to 100.
+    pub peaks: Vec<u8>
+}
+
+@derive(Eq, std.Json)
+pub enum Report {
+    Begin { stage: Stage }
+    Progress { stage: Stage, done: u64, total: u64 }
+    /// More of the score, or its beginning when it is `fresh`.
+    Score { text: str, fresh: bool }
+    Note { text: str }
+    Planned { score: str, truncated: bool }
+    Song { made: Made }
+    Failed { why: str }
+    Stopped
+}
+
+pub const PEAKS: u64 = 240
+
+pub fn peaks_of(audio: [f32]) -> Vec<u8> {
+    let n = audio.len() / 2
+    let out: Vec<u8> = []
+    for p in 0..PEAKS {
+        let top: f32 = 0.0
+        for i in n * p / PEAKS..n * (p + 1) / PEAKS {
+            top = std.num.max(top, std.num.max(audio[i].abs(), audio[n + i].abs()))
+        }
+        out.push(std.f32.round(std.num.min(top, 1.0) * 100.0).to_u8())
+    }
+    out
+}
+
+/// Takes the whole lines out of what has arrived; the start of the next one stays.
+pub fn take_lines(mut buffer: std.bytes.Bytes) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    {
+        let b = buffer.view_of()
+        for i in 0..b.len() {
+            if b[i] == '\n' {
+                out.push(std.text.from_utf8_slice(b[from..i]) ?? "")
+                from = i + 1
+            }
+        }
+    }
+    if from > 0 {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(buffer.view_of()[from..buffer.len()])
+        buffer = move rest
+    }
+    out
+}

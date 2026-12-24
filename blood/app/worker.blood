@@ -1,0 +1,222 @@
+/// The engine's process. It makes one song at a time, says how it goes, and keeps the model open
+/// for the next one. It ends when the window does.
+namespace app
+
+/// `poll` of the C library.
+pub shareable extern service Wire {
+    fn poll(@ptr mut fds: [i32], count: u32, timeout_ms: i32) -> i32 = "poll";
+}
+
+/// What has come on stdin.
+priv struct Inbox {
+    buffer: std.bytes.Bytes
+    orders: Vec<Order>
+    /// The window is gone.
+    closed: bool
+    /// When a progress report was last written, and of which stage.
+    told: u64
+    stage: Stage
+    /// What was not written yet of the score, and when some last was.
+    score: str
+    told_score: u64
+    /// The score begins with it.
+    fresh: bool
+}
+
+priv fn Inbox.new() -> Inbox { Inbox { buffer: std.bytes.Bytes.new(), orders: [], closed: false, told: 0, stage: .Open, score: "", told_score: 0, fresh: true } }
+
+/// Reads what is there. It waits for something unless `at_once`.
+priv fn Inbox.read(mut b: Inbox, at_once: bool) needs { Wire, std.sys.Stdio } {
+    if b.closed { return }
+    if at_once {
+        // struct pollfd { int fd; short events, revents } with POLLIN
+        let fds: [i32; 2] = [0, 1]
+        if Wire.poll(mut fds, 1, 0) <= 0 { return }
+    }
+    let n = std.sys.Stdio.read_in(mut b.buffer) catch { std.sys.IoError { .. } => 0 }
+    if n == 0 { b.closed = true }
+    for line in take_lines(mut b.buffer) {
+        // a line that is no order comes from a program other than the window
+        if (try std.json.decode<Order>(line)) is .Ok(o) { b.orders.push(o.clone()) }
+    }
+}
+
+/// The piece of the score to write when it is time to, or `now` if there is any.
+priv fn Inbox.score_due(mut b: Inbox, now: bool) -> Option<Report> {
+    let at = std.perf.now_ns()
+    if b.score.is_empty() || !(now || at - b.told_score >= 4 * PACE) { return .None }
+    b.told_score = at
+    let r = Report.Score { text: b.score.clone(), fresh: b.fresh }
+    b.score = ""
+    b.fresh = false
+    .Some(r)
+}
+
+/// Whether the window is reading. It does not while a Save panel is open, and the song must not wait
+/// for that: what can be left out is.
+priv fn room() -> bool needs { Wire } {
+    // struct pollfd for stdout, with POLLOUT
+    let fds: [i32; 2] = [1, 4]
+    Wire.poll(mut fds, 1, 0) > 0
+}
+
+priv fn report(r: Report) needs { std.sys.Stdio } {
+    // without a reader the process is about to end anyway
+    let _ = try std.sys.Stdio.write_out("${std.json.encode(r)}\n")
+}
+
+/// Nanoseconds between two reports of the same stage.
+priv const PACE: u64 = 50_000_000
+
+/// Passes the pipeline's events on, and stops a run for a [[Order.Cancel]] or when the window is gone.
+priv layer Reporter(cell: Shared<Mutex<Inbox>>): yue.Monitor needs { std.sys.Stdio, Wire } {
+    fn event(e: yue.Event) {
+        match e {
+            .Begin(stage) => {
+                let rest = Shared.with_mutex(cell) { mut b => b.score_due(true) }
+                if move rest is .Some(r) { report(r) }
+                if stage == .Score { Shared.with_mutex(cell) { mut b => b.fresh = true } }
+                report(.Begin { stage: Stage.of(stage) })
+            }
+            .Progress { stage, done, total } => {
+                let now = std.perf.now_ns()
+                let s = Stage.of(stage)
+                let due = Shared.with_mutex(cell) { mut b =>
+                    let yes = b.stage != s || done == total || now - b.told >= PACE
+                    if yes {
+                        b.stage = s
+                        b.told = now
+                    }
+                    yes
+                }
+                if due && room() { report(.Progress { stage: s, done, total }) }
+            }
+            .ScoreText { text } => {
+                let due = Shared.with_mutex(cell) { mut b =>
+                    b.score.push(text)
+                    if room() { b.score_due(false) } else { Option<Report>.None }
+                }
+                if move due is .Some(r) { report(r) }
+            }
+            .ScoreAgain { attempt, why } => {
+                Shared.with_mutex(cell) { mut b =>
+                    b.score = ""
+                    b.fresh = true
+                }
+                report(.Note { text: "The score came out broken ($why), so it is written again: try ${attempt}." })
+            }
+            .Note { text } => report(.Note { text: text.clone() })
+        }
+    }
+    fn cancelled() -> bool {
+        Shared.with_mutex(cell) { mut b =>
+            b.read(true)
+            b.closed || b.orders.any { o => o is .Cancel }
+        }
+    }
+}
+
+/// The next song to make; none when the window is gone. A cancel that came too late is dropped.
+priv fn wait(cell: Shared<Mutex<Inbox>>) -> Option<Job> needs { Wire, std.sys.Stdio } {
+    loop {
+        let (order, closed) = Shared.with_mutex(cell) { mut b =>
+            if b.orders.is_empty() { b.read(false) }
+            let first: Option<Order> = if b.orders.is_empty() { .None } else {
+                let got = try b.orders.remove(0)
+                Result.ok(move got)
+            }
+            (move first, b.closed)
+        }
+        if move order is .Some(o) {
+            if move o is .Make { job } {
+                // nothing of the last song's score belongs to this one
+                Shared.with_mutex(cell) { mut b =>
+                    b.score = ""
+                    b.fresh = true
+                    b.stage = .Open
+                }
+                return .Some(job)
+            }
+        } else if closed {
+            return .None
+        }
+    }
+}
+
+/// `song.wav` and `song.json` in the job's folder.
+priv fn keep_song(job: Job, r: yue.Request, song: yue.Song) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(job.folder)?
+    std.sys.Fs.write_atomic(std.path.join(job.folder, "song.wav"), yue.encode_wav(song.audio, r.format))?
+    let kept = r.replay_json(song.score, song.codes)
+    std.sys.Fs.write_atomic(std.path.join(job.folder, "song.json"), std.bytes.of_str(kept))?
+}
+
+/// Makes what the job asks for and reports how it ended.
+priv fn make(job: Job, t: yue.Tokenizer) needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Stdio } {
+    let r = yue.Request.parse(std.bytes.of_str(job.request)) catch { e => {
+        report(.Failed { why: e.message() })
+        return
+    } }
+    let options = yue.RunOptions { fast_math: job.fast }
+    let ended: Report = if job.plan {
+        let made = try yue.plan(r, t, options)
+        match move made {
+            .Ok(p) => Report.Planned { score: std.text.from_utf8_lossy(p.score), truncated: p.truncated }
+            .Err(e) => failure(e)
+        }
+    } else {
+        let made = try yue.generate(r, t, options)
+        match move made {
+            .Ok(song) => {
+                let kept = try keep_song(job, r, song)
+                if kept is .Err(_) {
+                    Report.Failed { why: "The song is made but could not be saved in ${job.folder}." }
+                } else {
+                    Report.Song {
+                        made: Made { seconds: song.codes.len().to_f64() / 25.0, score: std.text.from_utf8_lossy(song.score), truncated: song.truncated, lm_seed: r.lm_seed, seed: r.seed, peaks: peaks_of(song.audio) }
+                    }
+                }
+            }
+            .Err(e) => failure(e)
+        }
+    }
+    report(ended)
+}
+
+priv fn failure(e: yue.Error) -> Report { if e is .Cancelled { Report.Stopped } else { Report.Failed { why: e.message() } } }
+
+/// Opens a job's model, makes its song, and goes on while the next jobs use the same files. The job
+/// that needs others.
+priv fn with_model(first: Job, cell: Shared<Mutex<Inbox>>) -> Option<Job> needs { Wire, metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    report(.Begin { stage: .Open })
+    let state = engine.State.open(resource("kernels/ggml"), first.model, .Some(first.decoder.clone())) catch { engine.Error { message } => {
+        report(.Failed { why: message })
+        return wait(cell)
+    } }
+    let t = state.tokenizer() catch { engine.Error { message } => {
+        engine.State.close(move state)
+        report(.Failed { why: message })
+        return wait(cell)
+    } }
+    provide { Reporter(cell) } {
+        provide { engine.OnGpu(move state), engine.SystemLibm } {
+            let job = Job { model: first.model.clone(), decoder: first.decoder.clone(), request: first.request.clone(), folder: first.folder.clone(), ..first }
+            loop {
+                make(job, t)
+                let .Some(next) = wait(cell) else { return .None }
+                if next.model != first.model || next.decoder != first.decoder { return .Some(next) }
+                report(.Begin { stage: .Open })
+                job = move next
+            }
+        }
+    }
+}
+
+/// Runs the engine's process: `yue2-app engine`.
+pub fn work() -> u8 needs { Wire, metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let cell: Shared<Mutex<Inbox>> = Shared.new_mutex(Inbox.new())
+    let next = wait(cell)
+    while next is .Some(job) { next = with_model(job, cell) }
+    Shared.release_mutex(move cell)
+    0
+}

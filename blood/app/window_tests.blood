@@ -1,0 +1,122 @@
+/// The window itself, on the Mac's own shell but never shown: real clicks and keys, through the
+/// toolkit, to the form.
+namespace app
+
+priv struct Rig { r: ui.app.Runner<Win, Msg>, s: State }
+
+/// One turn of the loop, with scripted messages left out: only what the window does to the form.
+priv fn turn(mut g: Rig, w: f32, h: f32) needs { ui.WindowHost, Children, Speaker, Clipboard, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let _ = g.r.next(mut g.s, { _s, mut sh => sh.window_with(Win.Main, "YuE2", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w, h } }, capacity: 4096 }) }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => update(mut s, move m, mut c) })
+}
+
+priv fn rect_of(mut g: Rig, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = g.r.find_slot(Win.Main) else { return ui.Rect.zero() }
+    let leased = g.r.take_slot(ix)
+    if move leased is .Some(lw) {
+        let at = lw.session.scene.rect_of(id) ?? ui.Rect.zero()
+        g.r.restore_slot(ix, move lw)
+        return at
+    }
+    ui.Rect.zero()
+}
+
+priv fn post(mut g: Rig, kind: u32, mods: u32, a: i32, b: i32) needs { ui.WindowHost } { let _ = g.r.with_window(Win.Main) { mut w => let _ = w.post_event(kind, mods, a, b) } }
+
+/// Presses at a point of a control, in points from its corner.
+priv fn click(mut g: Rig, id: ui.Id, dx: f32, dy: f32) needs { ui.WindowHost, Children, Speaker, Clipboard, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let at = rect_of(mut g, id)
+    // the shell counts in sixteenths of a point
+    let (x, y) = (((at.x + dx) * 16.0).to_i32(), ((at.y + dy) * 16.0).to_i32())
+    for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        post(mut g, kind, 0, x, y)
+        turn(mut g, 1240.0, 860.0)
+    }
+    turn(mut g, 1240.0, 860.0)
+}
+
+priv fn type_text(mut g: Rig, text: str) needs { ui.WindowHost, Children, Speaker, Clipboard, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    for c in text.chars() {
+        let c: u32 = c
+        post(mut g, ui.engine.EV_TEXT, 0, 0, c.to_i32())
+        turn(mut g, 1240.0, 860.0)
+    }
+}
+
+test "a suggestion can be clicked, and macOS is told where text goes" {
+    provide { std.sys.Host, ui.WindowHost, Mac } {
+        let dir = std.r#test.TempDir.with_prefix("yue2-window")?
+        defer std.r#test.TempDir.close(move dir)?
+        let patch = std.sys.EnvPatch.new().set("YUE2_HOME", dir.path())?
+        provide { std.sys.Env.Overlay(move patch) } {
+            provide { Processes, MacSpeaker, MacClipboard, ui.desktop.Host.Memory } {
+                let g = Rig { r: ui.app.Runner.open_headless<Win, Msg>(), s: State.open() }
+                g.r.set_idle_wait_ms(1)
+                g.s.style = Area.of("")
+                g.s.lyrics = Area.of("")
+                let song = ui.key("root").child("page").child("body").child("left").child("form").child("song")
+                for _ in 0..3 { turn(mut g, 1240.0, 860.0) }
+                let typing = false
+                text_input(mut g.r, g.s, mut typing)
+                assert !typing
+                let before = rect_of(mut g, song.child("tags")).y
+                click(mut g, song.child("style-text"), 20.0, 20.0)
+                text_input(mut g.r, g.s, mut typing)
+                assert typing
+                type_text(mut g, "folk, cel")
+                assert g.s.suggestions == ["cello"]
+                // nothing below has moved from under the pointer
+                assert rect_of(mut g, song.child("tags")).y == before
+                click(mut g, song.child("under-style").child("suggestions"), 15.0, 10.0)
+                assert g.s.style.text == "folk, cello, "
+                click(mut g, song.child("tags"), 15.0, 10.0)
+                assert g.s.lyrics.text == "[Intro]\n"
+                // the search field is the toolkit's own
+                g.s.style.focused = false
+                g.s.lyrics.focused = false
+                text_input(mut g.r, g.s, mut typing)
+                assert !typing
+                g.r.close()
+            }
+        }
+    }
+}
+
+test "the lyrics are clicked into, typed in and undone with the keyboard" {
+    provide { std.sys.Host, ui.WindowHost, Mac } {
+        let dir = std.r#test.TempDir.with_prefix("yue2-window")?
+        defer std.r#test.TempDir.close(move dir)?
+        let patch = std.sys.EnvPatch.new().set("YUE2_HOME", dir.path())?
+        provide { std.sys.Env.Overlay(move patch) } {
+            provide { Processes, MacSpeaker, MacClipboard, ui.desktop.Host.Memory } {
+                let g = Rig { r: ui.app.Runner.open_headless<Win, Msg>(), s: State.open() }
+                g.r.set_idle_wait_ms(1)
+                g.s.lyrics = Area.of("[Verse]\nla la")
+                for _ in 0..3 { turn(mut g, 1240.0, 860.0) }
+                assert rect_of(mut g, lyrics_id()).w > 400.0
+                // the end of the second line
+                click(mut g, lyrics_id(), 300.0, 11.0 + 30.0)
+                assert g.s.lyrics.focused
+                assert g.s.lyrics.caret == 13
+                type_text(mut g, " о é日!")
+                assert g.s.lyrics.text == "[Verse]\nla la о é日!"
+                // Command and an arrow or a letter; the clipboard is the person's, so it is not touched
+                post(mut g, ui.engine.EV_KEY, ui.engine.mac_mod_bits(ui.Mods { cmd: true }), 122, 0)
+                turn(mut g, 1240.0, 860.0)
+                // the letters since the last space go together
+                assert g.s.lyrics.text == "[Verse]\nla la о "
+                // Command and Return make the song, from inside the lyrics too
+                g.s.files = [Found.Here { path: "/" } for _ in 0..FILES]
+                g.s.lyrics.text = ""
+                g.s.lyrics.caret = 0
+                g.s.lyrics.anchor = 0
+                g.s.style = Area.of("")
+                g.r.invalidate_all()
+                turn(mut g, 1240.0, 860.0)
+                post(mut g, ui.engine.EV_KEY, ui.engine.mac_mod_bits(ui.Mods { cmd: true }), 13, 0)
+                turn(mut g, 1240.0, 860.0)
+                assert g.s.notice == "Write a style, lyrics, or both." && g.s.lyrics.text.is_empty()
+                g.r.close()
+            }
+        }
+    }
+}

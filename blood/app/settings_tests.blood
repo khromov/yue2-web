@@ -1,0 +1,103 @@
+namespace app
+
+priv fn problem(s: Settings) -> str { if (try s.request([1, 2])) is .Err(p) { p.message.clone() } else { "" } }
+
+test "simple mode takes the song and leaves the rest to the preset" {
+    let s = Settings.new()
+    s.style = " English, folk ,, "
+    s.steps = "nonsense"
+    s.score = "X:1"
+    let r = s.request([5, 6])?
+    assert r.style == "English, folk" && r.steps == 48 && r.solver == .Multistep && r.abc == "" && r.mode == .Full
+    assert r.lm_seed == 5 && r.seed == 6 && r.cfg_scale == 2.4 && r.cfg_lyrics == 1.6 && r.plan_retries == 2
+    assert r.notes.title == "I left the lamp burning by the open door"
+}
+
+test "pro mode reads every field, with a comma for a point too" {
+    let s = Settings.new()
+    s.pro = true
+    s.cfg_music = "2,5"
+    s.same_lyrics = true
+    s.steps = " 24 "
+    s.solver = "euler"
+    s.mode = "melody"
+    s.score = "X:1\nK:C\n"
+    s.keep_seeds = true
+    s.lm_seed = "77"
+    s.seed = "-1"
+    s.music_sampling[0] = "1.1"
+    let r = s.request([5, 6])?
+    assert r.cfg_scale == 2.5 && r.cfg_lyrics == -1.0 && r.steps == 24 && r.solver == .Euler && r.mode == .Melody
+    assert r.abc == "X:1\nK:C\n" && r.lm_seed == 77 && r.seed == 6 && r.music_sampling.temperature == 1.1
+    r.validate()?
+    s.mode = "off"
+    assert s.request([5, 6])?.abc == ""
+}
+
+test "a wrong field is named" {
+    let s = Settings.new()
+    s.pro = true
+    s.steps = "0"
+    assert problem(s) == "Steps must be a whole number from 1 to 200."
+    s.steps = "4.5"
+    assert problem(s) == "Steps must be a whole number from 1 to 200."
+    s.steps = "4"
+    s.score_sampling[1] = "x"
+    assert problem(s) == "Top-p (score) must be a number from 0.01 to 1."
+    s.score_sampling[1] = "0.9"
+    s.cfg_music = "0"
+    assert problem(s).starts_with("Guidance of the music must be above 0")
+    s.cfg_music = "-1"
+    s.keep_seeds = true
+    s.seed = "1.5"
+    assert problem(s).starts_with("The sound seed must be")
+    s.seed = ""
+    assert problem(s) == ""
+    s.style = ","
+    s.lyrics = "\n"
+    assert problem(s) == "Write a style, lyrics, or both."
+}
+
+test "every preset is a request the engine takes, and reads back the same" {
+    for i in 0..PRESETS {
+        let s = Settings.new()
+        s.pro = true
+        s.apply(preset(i))
+        let r = s.request([1, 2])?
+        r.validate()?
+        assert r.score_sampling == preset(i).score && r.music_sampling == preset(i).music && r.solver == preset(i).solver
+        let again = Settings.new()
+        again.reuse(yue.Request.parse(r.replay_json(b"", []))?)
+        let r2 = again.request([9, 9])?
+        assert r2.replay_json(b"", []) == r.replay_json(b"", [])
+    }
+}
+
+test "saved settings come back, and damage does no harm" {
+    let s = Settings.new()
+    s.pro = true
+    s.lyrics = "Привіт \"you\"\n"
+    s.model = .Faster
+    s.located.push(Located { file: 2, path: "/a b.gguf" })
+    assert Settings.load(std.json.encode(s)) == s
+    assert Settings.load("{oops") == Settings.new()
+    let odd = Settings.load("{\"solver\": \"rk4\", \"mode\": \"x\", \"duration\": 9999, \"score_sampling\": [\"1\"]}")
+    assert odd.solver == "multistep" && odd.mode == "full" && odd.duration == LONGEST && odd.score_sampling.len() == FIELDS
+}
+
+test "titles and file names" {
+    assert title_of("folk", "[Verse]\n\n  Hello there \n") == "Hello there"
+    assert title_of("folk, 84 BPM", "[Instrumental]\n") == "folk, 84 BPM"
+    assert title_of("", "") == "Untitled"
+    assert shorten("abcdef", 3) == "abc…" && shorten("abc", 3) == "abc"
+    assert slug("Breathe on me, breathe…") == "Breathe-on-me-breathe" && slug("Тиша / ніч") == "Тиша-ніч" && slug("?!") == "song"
+}
+
+test "the model files are told apart and none is missing its checksum" {
+    let seen: Set<str> = Set.new()
+    for i in 0..FILES {
+        let f = model_file(i)
+        assert f.sha256.len() == 64 && f.size > 500000000 && f.url().starts_with("https://huggingface.co/")
+        assert seen.insert(f.sha256.clone())
+    }
+}

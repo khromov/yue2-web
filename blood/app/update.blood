@@ -1,0 +1,920 @@
+/// What each thing that happens does.
+namespace app
+
+/// What a key pressed in an area asks for.
+@derive(Copy, Eq)
+pub enum Stroke { Go { step: Move }, Erase { step: Move }, NewLine, All, Copy, Cut, Paste, Undo, Redo }
+
+/// The usual keys of a Mac text field; none for a key that is not the area's.
+pub fn stroke_of(key: ui.KeyIn, m: ui.Mods) -> Option<Stroke> {
+    match key {
+        .Left => .Some(.Go { step: if m.cmd { .LineStart } else if m.opt { .WordLeft } else { .Left } })
+        .Right => .Some(.Go { step: if m.cmd { .LineEnd } else if m.opt { .WordRight } else { .Right } })
+        .Up => .Some(.Go { step: if m.cmd { .TextStart } else { .Up } })
+        .Down => .Some(.Go { step: if m.cmd { .TextEnd } else { .Down } })
+        .Home => .Some(.Go { step: .LineStart })
+        .End => .Some(.Go { step: .LineEnd })
+        .PageUp => .Some(.Go { step: .PageUp })
+        .PageDown => .Some(.Go { step: .PageDown })
+        .Backspace => .Some(.Erase { step: if m.cmd { .LineStart } else if m.opt { .WordLeft } else { .Left } })
+        .Delete => .Some(.Erase { step: if m.opt { .WordRight } else { .Right } })
+        .Enter => if m.cmd || m.ctrl { .None } else { .Some(.NewLine) }
+        .Char { ch } => {
+            if !m.cmd || m.ctrl || m.opt { return .None }
+            let c: u32 = if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }
+            if c == 'a' { .Some(.All) } else if c == 'c' { .Some(.Copy) } else if c == 'x' { .Some(.Cut) } else if c == 'v' { .Some(.Paste) } else if c == 'z' { .Some(if m.shift { .Redo } else { .Undo }) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+/// Whether an event is the area's; others go on to the window (Tab, shortcuts, scrolling the page).
+pub fn wants(a: Area, e: ui.InputEvent, g: Grid) -> bool {
+    match e.kind {
+        .Down { button, .. } => button is .Left
+        .Move | .Up { .. } | .Cancel => a.dragging
+        .Wheel { dy, .. } => (dy < 0.0 && a.top > 0.0) || (dy > 0.0 && a.top < a.most_top(g))
+        .Key { key, .. } => stroke_of(key, e.mods).is_some()
+        .Text { .. } | .Composing { .. } | .Focus | .Blur => true
+        _ => false
+    }
+}
+
+/// Does what an event asks of an area. Whether the text is another one now.
+pub fn area_event(mut a: Area, e: ui.InputEvent, g: Grid, read_only: bool) -> bool needs { Clipboard } {
+    let before = a.text.clone()
+    let follow = true
+    match e.kind {
+        .Down { clicks, .. } => a.press(e.x, e.y, clicks.to_u64(), e.mods.shift, g)
+        .Move => {
+            if a.dragging {
+                let (to, hangs) = a.hit(e.x, e.y, g)
+                a.caret = to
+                a.hangs = hangs
+            }
+        }
+        .Up { .. } | .Cancel => {
+            a.dragging = false
+            follow = false
+        }
+        .Wheel { dy, .. } => {
+            a.top = std.num.clamp(a.top + dy, 0.0, a.most_top(g))
+            follow = false
+        }
+        .Focus => {
+            a.focused = true
+            follow = false
+        }
+        .Blur => {
+            a.focused = false
+            a.dragging = false
+            a.composing = ""
+            follow = false
+        }
+        .Composing { text, .. } => { if !read_only { a.composing = text.clone() } }
+        .Text { text } => {
+            a.composing = ""
+            if !read_only { a.insert(text) }
+        }
+        .Key { key, .. } => {
+            if stroke_of(key, e.mods) is .Some(stroke) {
+                match stroke {
+                    .Go { step } => a.travel(step, e.mods.shift, g)
+                    .All => {
+                        a.select_all()
+                        follow = false
+                    }
+                    .Copy => {
+                        if a.caret != a.anchor { Clipboard.copy(a.selected()) }
+                        follow = false
+                    }
+                    _ => { if !read_only { edit(mut a, stroke, g) } }
+                }
+            }
+        }
+        _ => { follow = false }
+    }
+    if follow { a.follow(g) }
+    a.text != before
+}
+
+priv fn edit(mut a: Area, stroke: Stroke, g: Grid) needs { Clipboard } {
+    match stroke {
+        .Erase { step } => a.erase(step, g)
+        .NewLine => a.insert("\n")
+        .Cut => {
+            if a.caret != a.anchor {
+                Clipboard.copy(a.selected())
+                a.erase(.Left, g)
+            }
+        }
+        .Paste => { if Clipboard.paste() is .Some(text) { a.insert(text) } }
+        .Undo => a.step_back()
+        .Redo => a.step_forward()
+        _ => {}
+    }
+}
+
+/// Two seeds as the web app draws them: 31 bits.
+priv fn seeds() -> [i64; 2] needs { std.sys.Random } {
+    let b = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => return [(std.perf.now_ns() % 0x7fff_ffff).to_i64(), 1] }
+    [(std.bytes.load_u32_le(b, 0) >> 1).to_i64(), (std.bytes.load_u32_le(b, 4) >> 1).to_i64()]
+}
+
+priv fn State.touch(mut s: State) { s.changed = std.num.max(s.now, 1) }
+
+/// Writes the settings if they changed.
+pub fn State.save(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    if s.changed == 0 { return }
+    s.changed = 0
+    s.set.style = s.style.text.clone()
+    s.set.lyrics = s.lyrics.text.clone()
+    s.set.score = s.score.text.clone()
+    let saved = try {
+        std.sys.Fs.make_dir_all(home())?
+        std.sys.Fs.write_atomic(std.path.join(home(), "settings.json"), std.bytes.of_str(std.json.encode(s.set)))?
+    }
+    if saved is .Err(_) { s.notice = "Your settings can't be saved in ${home()}." }
+}
+
+/// They stay when the style loses the keyboard, or a press on one would find it gone.
+priv fn State.suggest_again(mut s: State) { if s.style.focused { s.suggestions = suggest(s.words, s.style.text, s.style.caret, 6) } }
+
+/// Puts the texts of the form where the request is read from.
+priv fn State.gather(mut s: State) {
+    s.set.style = s.style.text.clone()
+    s.set.lyrics = s.lyrics.text.clone()
+    s.set.score = s.score.text.clone()
+}
+
+/// The program itself, to start as a helper.
+priv fn me() -> str needs { std.sys.Process } { std.sys.Process.self_path() ?? "yue2-app" }
+
+/// The stages a run goes through, as far as is known before it.
+priv fn stages_of(r: yue.Request, plan: bool) -> Vec<Stage> {
+    if plan { return [.Open, .LoadMusic, .Score] }
+    if r.tokens.len() > 0 { return [.Open, .LoadMusic, .Music, .LoadSound, .Sound, .LoadDecoder, .Decode] }
+    if r.mode == .Off || r.abc.len() > 0 { return [.Open, .LoadMusic, .Music, .LoadSound, .Sound, .LoadDecoder, .Decode] }
+    [.Open, .LoadMusic, .Score, .Music, .LoadSound, .Sound, .LoadDecoder, .Decode]
+}
+
+/// Sends a request to the engine, which is started if it is not there.
+priv fn State.launch(mut s: State, r: yue.Request, plan: bool, move draft: Take, files: [u64; 2]) needs { Children, std.sys.Process, std.sys.Env } {
+    let job = Job { model: s.path_of(files[0]), decoder: s.path_of(files[1]), request: r.replay_json(b"", r.tokens), fast: draft.fast, plan, folder: std.path.join(takes_dir(), draft.id) }
+    let now = std.perf.now_ns()
+    s.now = now
+    s.notice = ""
+    s.engine_output.clear()
+    let line = std.json.encode(Order.Make { job: Job { model: job.model.clone(), decoder: job.decoder.clone(), request: job.request.clone(), folder: job.folder.clone(), ..job } })
+    let stages: Vec<StageRun> = [StageRun { stage, phase: .Pending, done: 0, total: 0, began: 0, ended: 0 } for stage in stages_of(r, plan)]
+    s.run = .Some(Run { stages, began: now, ended: now, ending: .Live, score: "", notes: [], job: move job, draft: move draft })
+    s.idle = 0
+    if Children.send(.Engine, line) { return }
+    let started = try Children.start(.Engine, [me(), "engine"])
+    if started is .Err(e) {
+        s.finish(.Failed { why: "The engine did not start: ${e.why}." })
+        return
+    }
+    if !Children.send(.Engine, line) { s.finish(.Failed { why: "The engine did not start." }) }
+}
+
+/// Changes the run, if there is one.
+priv fn State.with_run(mut s: State, change: |mut Run| -> ()) {
+    let held = std.mem.replace(mut s.run, .None)
+    if move held is .Some(r) {
+        let run = move r
+        change(mut run)
+        s.run = .Some(move run)
+    }
+}
+
+/// Changes the download, if there is one.
+priv fn State.with_fetch(mut s: State, change: |mut Fetch| -> ()) {
+    let held = std.mem.replace(mut s.fetch, .None)
+    if move held is .Some(f) {
+        let fetch = move f
+        change(mut fetch)
+        s.fetch = .Some(move fetch)
+    }
+}
+
+priv fn State.finish(mut s: State, move ending: Ending) {
+    s.now = std.perf.now_ns()
+    let now = s.now
+    s.with_run() { mut r =>
+        let failed = ending is .Failed { .. } || ending is .Stopped
+        for g in mut r.stages {
+            if g.phase == .Active {
+                g.phase = if failed { .Failed } else { .Done }
+                g.ended = now
+            }
+        }
+        r.ended = now
+        r.ending = ending.clone()
+    }
+    s.idle = now
+}
+
+/// An id no take has: when it was made and something random.
+priv fn new_id() -> str needs { std.sys.Clock, std.sys.Random } {
+    let seconds = std.sys.Clock.wall().ns / 1_000_000_000
+    "$seconds-${seeds()[0]}"
+}
+
+priv fn State.draft(s: State, r: yue.Request) -> Take needs { std.sys.Clock, std.sys.Random } {
+    Take {
+        id: new_id()
+        title: title_of(r.style, r.lyrics)
+        style: r.style.clone()
+        made: std.sys.Clock.wall().ns / 1_000_000_000
+        took: 0.0
+        model: s.set.model
+        weights: s.weights()
+        decoder: s.decoder()
+        fast: s.set.fast
+        seconds: 0.0
+        lm_seed: r.lm_seed
+        seed: r.seed
+    }
+}
+
+/// Whether these model files are here now: one may have been moved or deleted since it was found. If
+/// not, the sheet to get them opens.
+priv fn State.have(mut s: State, files: [u64]) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for i in files { if s.files[i] is .Here { path } && !(std.sys.Fs.exists(path) ?? false) { s.look_for_files() } }
+    for i in files {
+        if !(s.files[i] is .Here { .. }) {
+            s.sheet = .Models
+            return false
+        }
+    }
+    true
+}
+
+/// Makes the form's song, or only its score.
+priv fn State.start(mut s: State, plan: bool) needs { Children, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if s.busy() { return }
+    if !s.have(s.needed()) { return }
+    s.gather()
+    let r = s.set.request(seeds()) catch { Problem { message } => {
+        s.notice = message
+        return
+    } }
+    if plan {
+        r.abc = ""
+        r.plan_only = true
+        if r.mode == .Off { return }
+    }
+    let draft = s.draft(r)
+    let files = s.needed()
+    s.launch(r, plan, move draft, files)
+}
+
+/// Another sound for a take's music, with the model that made it.
+priv fn State.vary(mut s: State, id: str) needs { Children, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if s.busy() { return }
+    let .Some(t) = s.take(id) else { return }
+    let .Some(r) = read_request_of(id) else {
+        s.notice = "This take's request is gone, so it can't be made again."
+        return
+    }
+    let files: [u64; 2] = [weights_file(t.model, t.weights), decoder_file(t.decoder)]
+    if !s.have(files) {
+        s.notice = "This take was made with ${model_file(files[0]).name} and ${model_file(files[1]).name}, which are not both on this Mac."
+        return
+    }
+    r.seed = seeds()[1]
+    let draft = s.draft(r)
+    draft.model = t.model
+    draft.weights = t.weights
+    draft.decoder = t.decoder
+    draft.parent = t.id.clone()
+    s.launch(r, false, move draft, files)
+}
+
+/// Goes on to a stage. Stages before it that never began are not part of this run.
+priv fn Run.begin(mut r: Run, stage: Stage, now: u64) {
+    let stages: Vec<StageRun> = []
+    let known = false
+    for g in r.stages {
+        let was = g
+        if was.phase == .Active {
+            was.phase = .Done
+            was.ended = now
+        }
+        if was.stage == stage {
+            known = true
+            was.phase = .Active
+            was.began = now
+        }
+        if known || was.phase != .Pending { stages.push(was) }
+    }
+    if !known { stages.push(StageRun { stage, phase: .Active, done: 0, total: 0, began: now, ended: 0 }) }
+    r.stages = move stages
+}
+
+/// Takes in what the engine says.
+pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
+    let now = std.perf.now_ns()
+    match r {
+        .Begin { stage } => {
+            s.with_run() { mut run => run.begin(stage, now) }
+        }
+        .Progress { stage, done, total } => {
+            s.with_run() { mut run =>
+                for g in mut run.stages {
+                    if g.stage == stage {
+                        g.done = done
+                        g.total = total
+                    }
+                }
+            }
+        }
+        .Score { text, fresh } => s.with_run() { mut run =>
+            if fresh { run.score = "" }
+            run.score.push(text)
+        }
+        .Note { text } => s.with_run() { mut run => run.notes.push(text.clone()) }
+        .Planned { score, truncated } => {
+            let unwanted = if s.run is .Some(run) { run.unwanted } else { false }
+            if unwanted {
+                s.finish(.Stopped)
+                return
+            }
+            s.chord = ""
+            s.score.replace_all(score)
+            s.set.planned = score.clone()
+            s.with_run() { mut run =>
+                run.score = score.clone()
+                if truncated { run.notes.push("The score was cut at its token limit.") }
+            }
+            s.touch()
+            s.finish(.Done)
+        }
+        .Song { made } => {
+            s.finish(.Done)
+            let fresh: Vec<Take> = []
+            s.with_run() { mut run =>
+                run.score = made.score.clone()
+                run.draft.took = (run.ended - run.began).to_f64() / 1000000000.0
+                run.draft.seconds = made.seconds
+                run.draft.truncated = made.truncated
+                run.draft.lm_seed = made.lm_seed
+                run.draft.seed = made.seed
+                run.draft.peaks = made.peaks.clone()
+                let saved = try save_take(run.draft)
+                if saved is .Err(_) { run.notes.push("The take could not be saved: it is gone when the window closes.") }
+                fresh.push(run.draft.clone())
+            }
+            for t in s.takes { fresh.push(t.clone()) }
+            s.takes = move fresh
+        }
+        .Failed { why } => s.finish(.Failed { why: why.clone() })
+        .Stopped => s.finish(.Stopped)
+    }
+}
+
+/// Reads what the engine has said since the last time.
+priv fn State.poll_engine(mut s: State) needs { Children, std.sys.Env, std.sys.Fs } {
+    if !s.busy() { return }
+    let health = Children.read(.Engine, mut s.engine_output)
+    for line in take_lines(mut s.engine_output) {
+        let r = std.json.decode<Report>(line) catch { std.json.Bad { .. } => continue }
+        s.hear(r)
+    }
+    if health != .Running && s.busy() { s.finish(.Failed { why: "The engine stopped unexpectedly. If this Mac is short of memory, close other apps and try again." }) }
+}
+
+// --- Downloads ---
+
+priv fn State.fetch_files(mut s: State, files: [u64]) needs { Children, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.fetching() {
+        s.with_fetch() { mut f => for i in files { if !f.queue.contains(i) { f.queue.push(i) } } }
+        return
+    }
+    // after a failure the rest of the queue still waits
+    let queue = if s.fetch is .Some(f) { f.queue.clone() } else { [] }
+    for i in files { if !queue.contains(i) { queue.push(i) } }
+    s.fetch = .Some(Fetch { queue, bytes: 0, checking: false, from: 0, began: s.now, why: "", output: std.bytes.Bytes.new() })
+    s.fetch_next()
+}
+
+priv fn State.fetch_failed(mut s: State, why: str) {
+    s.with_fetch() { mut f =>
+        f.why = why.clone()
+        f.checking = false
+    }
+}
+
+/// Goes on with the first file of the queue, or ends when there is none.
+priv fn State.fetch_next(mut s: State) needs { Children, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let first: Option<u64> = if s.fetch is .Some(f) && !f.queue.is_empty() { .Some(f.queue[0]) } else { .None }
+    let .Some(i) = first else {
+        s.fetch = .None
+        return
+    }
+    let file = model_file(i)
+    let path = download_path(file)
+    let part = "$path.part"
+    let there = size_of(part) ?? 0
+    // more than all of it is no download of this file
+    if there > file.size {
+        let _ = try std.sys.Fs.remove(part)
+        there = 0
+    }
+    s.with_fetch() { mut f =>
+        f.bytes = there
+        f.from = there
+        f.began = std.perf.now_ns()
+        f.checking = false
+        f.output.clear()
+    }
+    let made = try std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")
+    if made is .Err(_) {
+        s.fetch_failed("The folder for the models could not be made: ${std.path.parent(path) ?? path}.")
+        return
+    }
+    if there == file.size {
+        s.check_file(part)
+        return
+    }
+    let started = try Children.start(.Download, [me(), "fetch", part, file.url()])
+    if started is .Err(e) { s.fetch_failed("The download did not start: ${e.why}.") }
+}
+
+priv fn State.check_file(mut s: State, part: str) needs { Children } {
+    s.with_fetch() { mut f =>
+        f.checking = true
+        f.output.clear()
+    }
+    let started = try Children.start(.Check, ["/usr/bin/shasum", "-a", "256", part.clone()])
+    if started is .Err(e) { s.fetch_failed("The download could not be checked: ${e.why}.") }
+}
+
+priv fn State.poll_fetch(mut s: State) needs { Children, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let (i, checking) = if s.fetch is .Some(f) && f.why.is_empty() && !f.queue.is_empty() { (f.queue[0], f.checking) } else { return }
+    let file = model_file(i)
+    let path = download_path(file)
+    let part = "$path.part"
+    let health: Health = .Absent
+    let said = ""
+    s.with_fetch() { mut f =>
+        health = Children.read(if checking { .Check } else { .Download }, mut f.output)
+        if !checking { f.bytes = size_of(part) ?? 0 }
+        said = f.output.to_str() ?? ""
+    }
+    if health == .Running { return }
+    let well = health.went_well()
+    if !checking {
+        if well && size_of(part) == .Some(file.size) {
+            s.check_file(part)
+        } else {
+            let detail = if said.trim().is_empty() { "the connection was lost" } else { said.trim() }
+            s.fetch_failed("The download stopped: $detail. What is here is kept.")
+            s.look_for_files()
+        }
+        return
+    }
+    if !well {
+        // that says nothing about the file: it is kept, and checked again next time
+        s.fetch_failed("${file.name} is here but could not be checked: ${if said.trim().is_empty() { "the check was stopped" } else { said.trim() }}.")
+        s.look_for_files()
+        return
+    }
+    if !said.starts_with(file.sha256) {
+        let _ = try std.sys.Fs.remove(part)
+        s.fetch_failed("${file.name} arrived damaged and was thrown away. Download it again.")
+        s.look_for_files()
+        return
+    }
+    let moved = try std.sys.Fs.rename(part, path)
+    if moved is .Err(_) {
+        s.fetch_failed("The finished download could not be put in $path.")
+        return
+    }
+    s.with_fetch() { mut f => let _ = try f.queue.remove(0) }
+    s.look_for_files()
+    s.fetch_next()
+}
+
+/// Gets the full list of style tags, quietly: the starter words do until then.
+priv fn State.fetch_words(mut s: State) needs { Children, std.sys.Env, std.sys.Fs } {
+    // it may have come while the browser was closed
+    s.poll_words()
+    let output = std.bytes.Bytes.new()
+    if s.full_words || Children.read(.Words, mut output) == .Running { return }
+    let _ = try std.sys.Fs.make_dir_all(home())
+    let _ = try Children.start(.Words, ["/usr/bin/curl", "-q", "-fL", "-sS", "--connect-timeout", "30", "--max-time", "300", "-o", "${words_path()}.part", VOCABULARY_URL])
+    s.words_coming = true
+}
+
+priv fn State.poll_words(mut s: State) needs { Children, std.sys.Env, std.sys.Fs } {
+    if s.full_words { return }
+    let output = std.bytes.Bytes.new()
+    let health = Children.read(.Words, mut output)
+    if health != .Running { s.words_coming = false }
+    if health.went_well() {
+        let _ = try std.sys.Fs.rename("${words_path()}.part", words_path())
+        s.load_words()
+        s.group = ""
+    }
+}
+
+// --- Takes ---
+
+/// Whether anything needs looking after many times a second.
+pub fn State.restless(s: State) -> bool { s.busy() || s.playing || s.encoding.is_some() || s.words_coming || s.fetching() }
+
+pub fn State.load_take(mut s: State, id: str) -> bool needs { Speaker, std.sys.Env } {
+    if s.loaded == id { return true }
+    s.playing = false
+    s.position = 0.0
+    if !Speaker.open(take_file(id, "song.wav")) {
+        s.loaded = ""
+        s.notice = "This take's sound file can't be played."
+        return false
+    }
+    s.loaded = id.clone()
+    true
+}
+
+priv fn State.seek(mut s: State, id: str, seconds: f64) needs { Speaker, std.sys.Env } {
+    let .Some(t) = s.take(id) else { return }
+    if !s.load_take(id) { return }
+    s.position = std.num.clamp(seconds, 0.0, std.num.max(t.seconds - 0.05, 0.0))
+    Speaker.seek(s.position)
+}
+
+priv fn State.poll_player(mut s: State) needs { Speaker } {
+    if !s.playing { return }
+    if Speaker.playing() {
+        s.position = Speaker.position()
+    } else {
+        s.playing = false
+        s.position = 0.0
+    }
+}
+
+priv fn State.poll_encoding(mut s: State) needs { Children } {
+    let ended: Health = .Running
+    let said = ""
+    let held = std.mem.replace(mut s.encoding, .None)
+    if move held is .Some(was) {
+        let e = move was
+        ended = Children.read(.Mp3, mut e.output)
+        for line in take_lines(mut e.output) {
+            let n = std.num.parse_u64(line) catch { std.Malformed { .. } | std.Overflow { .. } => {
+                said = line.clone()
+                continue
+            } }
+            e.percent = n
+        }
+        if ended == .Running { s.encoding = .Some(move e) }
+    }
+    if ended == .Running { return }
+    if !ended.went_well() { s.notice = if said.is_empty() { "The MP3 could not be made." } else { said } }
+}
+
+/// Asks where a copy of a take should go.
+priv fn ask_place(t: Take, ending: str) -> Option<str> needs { ui.desktop.Host } {
+    let options = ui.desktop.SaveFileOptions { default_name: .Some("${slug(t.title)}-${t.lm_seed}-${t.seed}.$ending"), allowed_extensions: [ending.clone()] }
+    ui.desktop.save_file(options) ?? .None
+}
+
+priv fn State.copy_out(mut s: State, id: str, name: str, ending: str) needs { ui.desktop.Host, std.sys.Env, std.sys.Fs } {
+    let .Some(t) = s.take(id) else { return }
+    let .Some(to) = ask_place(t, ending) else { return }
+    let bytes = std.sys.Fs.read(take_file(id, name)) catch { std.sys.IoError { .. } => {
+        s.notice = "This take's file is gone."
+        return
+    } }
+    let done = try std.sys.Fs.write_atomic(to, bytes)
+    if done is .Err(_) { s.notice = "The file could not be written to $to." }
+}
+
+/// Lets the person point to a model file they have.
+priv fn State.locate(mut s: State, i: u64) needs { ui.desktop.Host, std.sys.Env, std.sys.Fs } {
+    let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose ${model_file(i).name}"), allowed_extensions: ["gguf"] }) ?? .None
+    let .Some(paths) = picked else { return }
+    if paths.is_empty() { return }
+    let f = model_file(i)
+    if size_of(paths[0]) != .Some(f.size) {
+        s.notice = "That file is not ${f.name}: it has another size."
+        return
+    }
+    s.set.located.retain { l => l.file != i }
+    s.set.located.push(Located { file: i, path: paths[0].clone() })
+    s.notice = ""
+    s.look_for_files()
+    // a download of it that failed is not wanted any more
+    if !s.fetching() {
+        s.with_fetch() { mut d => d.queue = [q for q in d.queue if q != i] }
+        if (if s.fetch is .Some(d) { d.queue.is_empty() } else { false }) { s.fetch = .None }
+    }
+    s.touch()
+}
+
+/// Puts a tag at the end of the style.
+priv fn State.add_word(mut s: State, tag: str) {
+    if tags_in(s.style.text).contains(fold(tag)) { return }
+    let t = tidy_style(s.style.text)
+    s.style.replace_all(if t.is_empty() { tag.clone() } else { "$t, $tag" })
+    s.suggestions = []
+    s.touch()
+}
+
+/// Puts a suggested tag in place of what is being typed.
+priv fn State.take_word(mut s: State, tag: str) {
+    let span = fragment(s.style.text, s.style.caret)
+    // the rest of the tag goes too when the caret is inside it
+    let end = span.to
+    while end < s.style.text.len() && s.style.text.byte(end) != ',' && s.style.text.byte(end) != '\n' { end += 1 }
+    s.style.anchor = span.from
+    s.style.caret = end
+    s.style.insert(if end < s.style.text.len() { tag.clone() } else { "$tag, " })
+    s.suggestions = []
+    s.touch()
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Children, Speaker, Clipboard, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    s.now = std.perf.now_ns()
+    match move msg {
+        .Tick => {
+            s.poll_engine()
+            s.poll_fetch()
+            s.poll_words()
+            s.poll_encoding()
+            s.poll_player()
+        }
+        .Resized { w, h } => {
+            s.w = w
+            s.h = h
+        }
+        .Typed { area, grid, event } => {
+            match area {
+                .Style => { s.style.grid = .Some(grid) }
+                .Lyrics => { s.lyrics.grid = .Some(grid) }
+                .Score => { s.score.grid = .Some(grid) }
+            }
+            if event.kind is .Focus && area != .Style { s.suggestions = [] }
+            let changed = match area {
+                .Style => {
+                    // Return takes the first suggestion; a style has no lines
+                    if event.kind is .Key { key: .Enter, .. } {
+                        if !s.suggestions.is_empty() { s.take_word(s.suggestions[0].clone()) }
+                        return
+                    }
+                    let c = area_event(mut s.style, event, grid, false)
+                    s.suggest_again()
+                    c
+                }
+                .Lyrics => area_event(mut s.lyrics, event, grid, false)
+                .Score => area_event(mut s.score, event, grid, s.busy())
+            }
+            if changed { s.touch() }
+        }
+        .Edited { field, text } => {
+            match field {
+                .CfgMusic => { s.set.cfg_music = text }
+                .CfgLyrics => { s.set.cfg_lyrics = text }
+                .ScoreSampling { i } => { s.set.score_sampling[i] = text }
+                .MusicSampling { i } => { s.set.music_sampling[i] = text }
+                .Steps => { s.set.steps = text }
+                .Retries => { s.set.retries = text }
+                .LmSeed => { s.set.lm_seed = text }
+                .Seed => { s.set.seed = text }
+                .Search => {
+                    s.search = text
+                    s.found_songs = find_songs(s.songs, s.song_index, s.language, s.search)
+                }
+                .Chord => { s.chord_text = text }
+            }
+            s.touch()
+        }
+        .Pro { on } => {
+            s.set.pro = on
+            s.touch()
+        }
+        .PickModel { model } => {
+            // the weights and the decoder that go with it
+            s.set.model = model
+            s.set.weights = checked_weights(model)
+            s.set.decoder = if model == .Better { .Ruach } else { .Map }
+            s.touch()
+        }
+        .PickWeights { weights } => {
+            s.set.weights = weights
+            s.touch()
+        }
+        .PickDecoder { decoder } => {
+            s.set.decoder = decoder
+            s.touch()
+        }
+        .PickSolver { name } => {
+            s.set.solver = name
+            s.touch()
+        }
+        .PickMode { name } => {
+            s.set.mode = name
+            s.touch()
+        }
+        .ApplyPreset { i } => {
+            s.set.apply(preset(i))
+            s.touch()
+        }
+        .Flip { what } => {
+            match what {
+                .SameLyrics => {
+                    s.set.same_lyrics = !s.set.same_lyrics
+                    // -1, the model's own setting, is the music's alone
+                    if !s.set.same_lyrics { s.set.cfg_lyrics = if (read_number(s.set.cfg_music) ?? 0.0) >= 0.0 { s.set.cfg_music.clone() } else { preset(0).cfg_lyrics } }
+                }
+                .KeepSeeds => { s.set.keep_seeds = !s.set.keep_seeds }
+                .Guard => { s.set.guard = !s.set.guard }
+                .Fast => { s.set.fast = !s.set.fast }
+            }
+            s.touch()
+        }
+        .NewSeed { sound } => {
+            let n = "${seeds()[0]}"
+            if sound { s.set.seed = n } else { s.set.lm_seed = n }
+            s.set.keep_seeds = true
+            s.touch()
+        }
+        .SetDuration { seconds } => {
+            s.set.duration = std.num.clamp(std.f32.round(seconds), SHORTEST, LONGEST)
+            s.touch()
+        }
+        .InsertTag { tag } => {
+            s.lyrics.insert_tag(tag)
+            cmds.focus(lyrics_id())
+            s.touch()
+        }
+        .ShowWords => {
+            s.words_open = !s.words_open
+            if s.words_open { s.fetch_words() }
+        }
+        .ShowGroup { group } => { s.group = group }
+        .AddWord { tag } => s.add_word(tag)
+        .TakeWord { tag } => s.take_word(tag)
+        .Open { sheet } => {
+            s.sheet = sheet
+            if sheet == .Models { s.look_for_files() }
+            if sheet == .Songs && s.songs.is_empty() {
+                s.songs = load_songs()
+                s.song_index = index_songs(s.songs)
+                s.found_songs = find_songs(s.songs, s.song_index, s.language, s.search)
+            }
+        }
+        .PickLanguage { language } => {
+            s.language = if s.language == language { "" } else { language }
+            s.found_songs = find_songs(s.songs, s.song_index, s.language, s.search)
+        }
+        .PickSong { i } => {
+            if i < s.songs.len() {
+                // a score that is being written is for the words that go now
+                if s.planning() {
+                    s.with_run() { mut run => run.unwanted = true }
+                    let _ = Children.send(.Engine, std.json.encode(Order.Cancel))
+                }
+                s.chord = ""
+                s.style.replace_all(s.songs[i].style)
+                s.suggestions = []
+                s.lyrics.replace_all(s.songs[i].lyrics)
+                s.lyrics.caret = 0
+                s.lyrics.anchor = 0
+                s.set.duration = std.num.clamp(s.songs[i].duration.to_f32(), SHORTEST, LONGEST)
+                s.score.replace_all("")
+                s.set.planned = ""
+            }
+            s.sheet = .None
+            s.touch()
+        }
+        .WriteScore => s.start(true)
+        .MakeSong => s.start(false)
+        .Cancel => { if s.busy() && !Children.send(.Engine, std.json.encode(Order.Cancel)) { s.finish(.Stopped) } }
+        .Retry => {
+            let again: Option<(yue.Request, bool, Take)> = if s.run is .Some(r) && r.ending != .Live {
+                let q = try yue.Request.parse(std.bytes.of_str(r.job.request))
+                if move q is .Ok(q) { .Some((q, r.job.plan, r.draft.clone())) } else { .None }
+            } else { .None }
+            if move again is .Some((q, plan, draft)) {
+                draft.id = new_id()
+                let files: [u64; 2] = [weights_file(draft.model, draft.weights), decoder_file(draft.decoder)]
+                if !s.have(files) { return }
+                s.launch(q, plan, move draft, files)
+            }
+        }
+        .Transpose { by } => {
+            if s.busy() { return }
+            s.score.replace_all(transpose(s.score.text, by))
+            s.chord = ""
+            s.touch()
+        }
+        .UndoScore => {
+            s.score.replace_all(s.set.planned)
+            s.chord = ""
+            s.touch()
+        }
+        .ClearScore => {
+            s.chord = ""
+            s.score.replace_all("")
+            s.set.planned = ""
+            s.touch()
+        }
+        .EditChord { name } => {
+            s.chord_text = name.clone()
+            s.chord = name
+        }
+        .KeepChord => {
+            let to = s.chord_text.trim().replace("\"", "")
+            if !to.is_empty() && to != s.chord { s.score.replace_all(replace_chord(s.score.text, s.chord, to)) }
+            s.chord = ""
+            s.touch()
+        }
+        .DropChord => { s.chord = "" }
+        .Play { id } => {
+            if s.loaded == id && s.playing {
+                Speaker.pause()
+                s.playing = false
+            } else if s.load_take(id) {
+                Speaker.play()
+                s.playing = Speaker.playing()
+            }
+        }
+        .SeekTo { id, ratio } => {
+            let length = if s.take(id) is .Some(t) { t.seconds } else { 0.0 }
+            s.seek(id, length * ratio.to_f64())
+        }
+        .SeekBy { id, seconds } => {
+            let from = if s.loaded == id { s.position } else { 0.0 }
+            s.seek(id, from + seconds)
+        }
+        .SaveWav { id } => s.copy_out(id, "song.wav", "wav")
+        .SaveJson { id } => s.copy_out(id, "song.json", "json")
+        .SaveMp3 { id } => {
+            if s.encoding.is_some() { return }
+            let .Some(t) = s.take(id) else { return }
+            let .Some(to) = ask_place(t, "mp3") else { return }
+            let started = try Children.start(.Mp3, [me(), "mp3", take_file(id, "song.wav"), to, t.title.clone(), t.style.clone()])
+            if started is .Err(e) { s.notice = "The MP3 encoder did not start: ${e.why}." } else { s.encoding = .Some(Encoding { id, percent: 0, output: std.bytes.Bytes.new() }) }
+        }
+        .NewTake { id } => s.vary(id)
+        .Reuse { id } => {
+            let .Some(t) = s.take(id) else { return }
+            let .Some(r) = read_request_of(id) else {
+                s.notice = "This take's request is gone."
+                return
+            }
+            s.set.reuse(r)
+            s.set.model = t.model
+            s.set.weights = t.weights
+            s.set.decoder = t.decoder
+            s.style.replace_all(s.set.style)
+            s.suggestions = []
+            s.lyrics.replace_all(s.set.lyrics)
+            s.score.replace_all(s.set.score)
+            s.chord = ""
+            s.touch()
+        }
+        .Reveal { id } => { let _ = try ui.desktop.reveal_file(take_file(id, "song.wav")) }
+        .AskDelete { id } => { s.asked_delete = if s.asked_delete == id { "" } else { id } }
+        .Delete { id } => {
+            if s.loaded == id {
+                Speaker.close()
+                s.loaded = ""
+                s.playing = false
+            }
+            if delete_take(id) { s.takes.retain { t => t.id != id } } else { s.notice = "The take could not be deleted." }
+            s.asked_delete = ""
+        }
+        .MoreTakes => { s.shown_takes += TAKES_AT_ONCE }
+        .Download { file } => s.fetch_files([file])
+        .DownloadMissing => {
+            let files = s.missing()
+            s.fetch_files(files)
+        }
+        .StopDownload => {
+            Children.stop(.Download)
+            Children.stop(.Check)
+            s.fetch = .None
+            s.look_for_files()
+        }
+        .Locate { file } => s.locate(file)
+        .Reset => {
+            s.gather()
+            s.set.reset()
+            s.score.replace_all("")
+            s.chord = ""
+            s.touch()
+        }
+        .Hush => { s.notice = "" }
+        .Save => s.save()
+        .Rest => {
+            if !s.busy() {
+                Children.stop(.Engine)
+                s.idle = 0
+            }
+        }
+    }
+}

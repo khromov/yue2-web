@@ -1,0 +1,37 @@
+namespace app
+
+priv fn some_words() -> Vec<Word> {
+    [Word { tag: "folk", group: "genre", tracks: 90 }, Word { tag: "indie folk", group: "genre", tracks: 50 }, Word { tag: "Folktronica", group: "genre", tracks: 5 }, Word { tag: "cello", group: "instrument", tracks: 3 }]
+}
+
+test "the vocabulary comes sorted by use, and a broken file is none" {
+    let v = read_vocabulary("{\"meta\": {\"tracks\": 3}, \"tags\": [{\"tag\": \"a\", \"category\": \"mood\", \"tracks\": 1, \"with\": []}, {\"tag\": \"b\", \"category\": \"key\", \"tracks\": 7}]}") ?? []
+    assert v.len() == 2 && v[0].tag == "b" && groups_of(v) == ["key", "mood"]
+    assert read_vocabulary("{\"tags\": []}") is .None && read_vocabulary("nope") is .None
+    assert groups_of(starter_vocabulary()).len() == STARTER_GROUPS
+}
+
+test "tags are suggested for the word at the caret and not twice" {
+    assert suggest(some_words(), "English, fol", 12, 5) == ["folk", "Folktronica", "indie folk"]
+    assert suggest(some_words(), "folk, fol", 9, 5) == ["Folktronica", "indie folk"]
+    assert suggest(some_words(), "fol, cello", 3, 1) == ["folk"]
+    assert suggest(some_words(), "English, ", 9, 5).is_empty() && suggest(some_words(), "cello", 5, 5).is_empty()
+}
+
+test "searching does not mind capitals and accents" {
+    assert fold("Änglar É Ґанок ЇЖАК lo-fi") == "anglar e ґанок їжак lo fi"
+    let songs: Vec<Song> = [
+        Song { title: "Över havet", language: "Swedish", style: "folk", lyrics: "la", duration: 60.0 }, Song { title: "Sea", language: "English", style: "pop", lyrics: "over the sea", duration: 60.0 }
+    ]
+    let index = index_songs(songs)
+    assert find_songs(songs, index, "", "OVER") == [0, 1] && find_songs(songs, index, "English", "over") == [1]
+    assert find_songs(songs, index, "", "over pop") == [1] && find_songs(songs, index, "", "") == [0, 1]
+}
+
+test "the web app's songs can be read" {
+    provide { std.sys.Host } {
+        let songs = load_songs()
+        assert songs.len() > 100
+        for s in songs { assert !s.title.is_empty() && !s.style.is_empty() && s.duration >= 10.0 }
+    }
+}

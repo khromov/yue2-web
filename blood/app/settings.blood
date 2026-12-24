@@ -1,0 +1,261 @@
+/// The form: what the song should be and how it is made. Saved between visits.
+namespace app
+
+/// A model file the person pointed to.
+@derive(Eq, std.Json)
+pub struct Located { pub file: u64, pub path: str }
+
+/// Numbers are kept as they are typed, and read when a song is made.
+@derive(Eq, std.Json)
+pub struct Settings {
+    pub pro: bool = false
+    pub model: Model = .Better
+    pub weights: Weights = .Q8
+    pub decoder: Decoder = .Ruach
+    pub style: str = "English, indie folk, warm male vocal, acoustic guitar, cello, soft frame drum, 84 BPM"
+    pub lyrics: str = "[Verse]\nI left the lamp burning by the open door\nThe wind came in and read the letters on the floor\n\n[Chorus]\nBreathe on me, breathe on me\nLike the morning on the sea\n"
+    pub score: str = ""
+    /// The score as the model wrote it, to undo edits.
+    pub planned: str = ""
+    /// Seconds.
+    pub duration: f32 = 30.0
+    /// `full`, `melody` or `off`.
+    pub mode: str = "full"
+    pub cfg_music: str = "2.4"
+    pub cfg_lyrics: str = "1.6"
+    pub same_lyrics: bool = false
+    /// In the order of [[FIELDS]].
+    pub score_sampling: Vec<str> = []
+    pub music_sampling: Vec<str> = []
+    pub steps: str = "48"
+    pub solver: str = "multistep"
+    pub lm_seed: str = ""
+    pub seed: str = ""
+    pub keep_seeds: bool = false
+    pub guard: bool = true
+    pub retries: str = "2"
+    pub fast: bool = false
+    pub located: Vec<Located> = []
+}
+
+/// What is wrong with the form, for the person.
+@derive(Eq, Show)
+pub struct Problem { pub message: str }
+
+/// A sampling setting: its name, its bounds, and whether it is a whole number.
+pub struct FieldRule { pub name: str, pub low: f64, pub high: f64, pub whole: bool }
+
+pub const FIELDS: u64 = 7
+
+pub fn field_rule(i: u64) -> FieldRule {
+    match i {
+        0 => FieldRule { name: "Temperature", low: 0.0, high: 5.0, whole: false }
+        1 => FieldRule { name: "Top-p", low: 0.01, high: 1.0, whole: false }
+        2 => FieldRule { name: "Top-k", low: 1.0, high: 1000.0, whole: true }
+        3 => FieldRule { name: "Repetition", low: 0.5, high: 3.0, whole: false }
+        4 => FieldRule { name: "Window", low: 1.0, high: 100.0, whole: true }
+        5 => FieldRule { name: "Min tokens", low: 0.0, high: 24000.0, whole: true }
+        _ => FieldRule { name: "Max tokens", low: 1.0, high: 24000.0, whole: true }
+    }
+}
+
+/// A number as a person writes it: a comma may be the decimal point.
+pub fn read_number(text: str) -> Option<f64> {
+    let t = text.trim().replace(",", ".").replace("−", "-")
+    let x = std.num.parse_f64(t) catch { std.Malformed { .. } => return .None }
+    if std.f64.is_finite(x) { .Some(x) } else { .None }
+}
+
+/// The shortest text of a number: `2.4`, and `48` for a whole one.
+pub fn show_number(x: f32) -> str {
+    let s = std.text.show(x)
+    if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s }
+}
+
+priv fn bounded(name: str, text: str, low: f64, high: f64, whole: bool) -> f64 fails { Problem } {
+    let kind = if whole { "a whole number" } else { "a number" }
+    let range = "from ${show_number(low.to_f32())} to ${show_number(high.to_f32())}"
+    let .Some(x) = read_number(text) else { fail Problem { message: "$name must be $kind $range." } }
+    if x < low || x > high || (whole && x != std.f64.floor(x)) { fail Problem { message: "$name must be $kind $range." } }
+    x
+}
+
+priv fn sampling_text(s: yue.Sampling) -> Vec<str> {
+    [
+        show_number(s.temperature), show_number(s.top_p), "${s.top_k}", show_number(s.repetition_penalty), "${s.penalty_window}", "${s.min_tokens}", "${s.max_tokens}"
+    ]
+}
+
+priv fn read_sampling(stage: str, fields: [str]) -> yue.Sampling fails { Problem } {
+    let v: Vec<f64> = []
+    for i in 0..FIELDS {
+        let rule = field_rule(i)
+        v.push(bounded("${rule.name} ($stage)", fields[i], rule.low, rule.high, rule.whole)?)
+    }
+    if v[5] > v[6] { fail Problem { message: "Min tokens ($stage) must not be above Max tokens." } }
+    yue.Sampling { temperature: v[0].to_f32(), top_p: v[1].to_f32(), top_k: v[2].to_i32(), repetition_penalty: v[3].to_f32(), penalty_window: v[4].to_i32(), min_tokens: v[5].to_i32(), max_tokens: v[6].to_i32() }
+}
+
+pub fn Settings.new() -> Settings {
+    let s = Settings {}
+    s.apply(preset(0))
+    s
+}
+
+pub fn Settings.apply(mut s: Settings, p: Preset) {
+    s.cfg_music = p.cfg_music.clone()
+    s.same_lyrics = p.cfg_lyrics.is_empty()
+    s.cfg_lyrics = if s.same_lyrics { p.cfg_music.clone() } else { p.cfg_lyrics.clone() }
+    s.score_sampling = sampling_text(p.score)
+    s.music_sampling = sampling_text(p.music)
+    s.steps = p.steps.clone()
+    s.solver = p.solver.name()
+}
+
+/// Everything but the song itself and where the files are goes back to how it was at first.
+pub fn Settings.reset(mut s: Settings) {
+    let fresh = Settings.new()
+    fresh.pro = s.pro
+    fresh.style = s.style.clone()
+    fresh.lyrics = s.lyrics.clone()
+    fresh.duration = s.duration
+    fresh.located = [Located { file: l.file, path: l.path.clone() } for l in s.located]
+    s = move fresh
+}
+
+/// The settings as they were saved; anything missing or damaged is as at first.
+pub fn Settings.load(json: str) -> Settings {
+    let s = std.json.decode<Settings>(json) catch { std.json.Bad { .. } => return Settings.new() }
+    let fresh = Settings.new()
+    if s.score_sampling.len() != FIELDS { s.score_sampling = move fresh.score_sampling }
+    if s.music_sampling.len() != FIELDS { s.music_sampling = move fresh.music_sampling }
+    if yue.ScoreMode.from_name(s.mode) is .None { s.mode = "full" }
+    if yue.Solver.from_name(s.solver) is .None { s.solver = "multistep" }
+    if !std.f32.is_finite(s.duration) { s.duration = 30.0 }
+    s.duration = std.num.clamp(s.duration, SHORTEST, LONGEST)
+    s
+}
+
+pub const SHORTEST: f32 = 10.0
+pub const LONGEST: f32 = 480.0
+
+/// A seed as typed; empty and -1 ask for a new one.
+priv fn read_seed(name: str, text: str) -> Option<i64> fails { Problem } {
+    let t = text.trim()
+    if t.is_empty() || t == "-1" { return .None }
+    let x = std.num.parse_i64(t) catch { _ => fail Problem { message: "$name must be a whole number, or empty for a new one." } }
+    if x < 0 { fail Problem { message: "$name must be a whole number, or empty for a new one." } }
+    .Some(x)
+}
+
+/// The style without the comma the tag picker leaves at its end, on one line.
+pub fn tidy_style(style: str) -> str {
+    let t = style.replace("\n", " ").trim()
+    while t.ends_with(",") { t = t[0..t.len() - 1].trim() }
+    t
+}
+
+/// The request the form asks for. Simple mode uses the style, the lyrics and the length, and the
+/// first preset for the rest. `fresh` are seeds to use where the form has none.
+pub fn Settings.request(s: Settings, fresh: [i64; 2]) -> yue.Request fails { Problem } {
+    let r = yue.Request.new()
+    r.style = tidy_style(s.style)
+    r.lyrics = s.lyrics.clone()
+    r.duration = s.duration
+    r.lm_seed = fresh[0]
+    r.seed = fresh[1]
+    r.plan_retries = 2
+    if r.style.is_empty() && r.lyrics.trim().is_empty() { fail Problem { message: "Write a style, lyrics, or both." } }
+    if !s.pro {
+        let p = preset(0)
+        r.cfg_scale = 2.4
+        r.cfg_lyrics = 1.6
+        r.score_sampling = p.score
+        r.music_sampling = p.music
+        r.steps = 48
+        r.solver = p.solver
+        r.notes.title = title_of(r.style, r.lyrics)
+        return r
+    }
+    r.mode = yue.ScoreMode.from_name(s.mode) ?? .Full
+    if r.mode != .Off && !s.score.trim().is_empty() { r.abc = s.score.clone() }
+    let music = bounded("Guidance of the music", s.cfg_music, -1.0, 10.0, false)?
+    if music <= 0.0 && music != -1.0 { fail Problem { message: "Guidance of the music must be above 0, or -1 for the model's own." } }
+    r.cfg_scale = music.to_f32()
+    r.cfg_lyrics = if s.same_lyrics { -1.0 } else { bounded("Guidance of the lyrics", s.cfg_lyrics, 0.0, 10.0, false)?.to_f32() }
+    r.score_sampling = read_sampling("score", s.score_sampling)?
+    r.music_sampling = read_sampling("music", s.music_sampling)?
+    r.steps = bounded("Steps", s.steps, 1.0, 200.0, true)?.to_i32()
+    r.solver = yue.Solver.from_name(s.solver) ?? .Multistep
+    if s.keep_seeds {
+        r.lm_seed = read_seed("The music seed", s.lm_seed)? ?? fresh[0]
+        r.seed = read_seed("The sound seed", s.seed)? ?? fresh[1]
+    }
+    r.score_guard = s.guard
+    r.plan_retries = if s.guard { bounded("Retries", s.retries, 0.0, 8.0, true)?.to_i32() } else { 0 }
+    r.notes.title = title_of(r.style, r.lyrics)
+    r
+}
+
+/// Puts a take's settings back into the form, seeds included.
+pub fn Settings.reuse(mut s: Settings, r: yue.Request) {
+    s.pro = true
+    s.style = r.style.clone()
+    s.lyrics = r.lyrics.clone()
+    s.score = r.abc.clone()
+    s.planned = ""
+    s.duration = std.num.clamp(r.duration, SHORTEST, LONGEST)
+    s.mode = r.mode.name()
+    s.cfg_music = show_number(r.cfg_scale)
+    s.same_lyrics = r.cfg_lyrics < 0.0
+    s.cfg_lyrics = if s.same_lyrics { s.cfg_music.clone() } else { show_number(r.cfg_lyrics) }
+    s.score_sampling = sampling_text(r.score_sampling)
+    s.music_sampling = sampling_text(r.music_sampling)
+    s.steps = "${r.steps}"
+    s.solver = r.solver.name()
+    s.lm_seed = "${r.lm_seed}"
+    s.seed = "${r.seed}"
+    s.keep_seeds = true
+    s.guard = r.score_guard
+    s.retries = "${r.plan_retries}"
+}
+
+/// What a song is called: its first sung line, else the start of its style.
+pub fn title_of(style: str, lyrics: str) -> str {
+    for line in lyrics.lines() {
+        let t = line.trim()
+        if !t.is_empty() && !(t.starts_with("[") && t.ends_with("]")) { return shorten(t, 60) }
+    }
+    let t = style.trim()
+    if t.is_empty() { "Untitled" } else { shorten(t, 60) }
+}
+
+/// At most `most` characters of a text, with an ellipsis for what is cut.
+pub fn shorten(text: str, most: u64) -> str {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        n += 1
+        if n > most { return "${text[0..i].trim()}…" }
+        i = after(text, i)
+    }
+    text.clone()
+}
+
+/// A name for a file: letters and digits, with dashes between the words.
+pub fn slug(title: str) -> str {
+    let out = ""
+    let gap = false
+    for c in title.chars() {
+        let good = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0xc0
+        if !good || c == 0x2026 || (c >= 0x2000 && c <= 0x206f) {
+            gap = !out.is_empty()
+            continue
+        }
+        if gap { out.push("-") }
+        gap = false
+        std.text.push_char(mut out, c)
+        if out.len() >= 48 { break }
+    }
+    if out.is_empty() { "song" } else { out }
+}

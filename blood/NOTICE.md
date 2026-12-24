@@ -17,3 +17,9 @@ It includes or is derived from:
   (https://github.com/ServeurpersoCom/yue2.cpp).
 - **ggml**, copyright (c) 2023-2026 The ggml authors, MIT: the Metal shaders in
   [kernels/ggml](kernels/ggml), unmodified, with their [licence](kernels/ggml/LICENSE).
+- **LAME** 3.100, copyright (c) 1999-2017 Mark Taylor and the others its files name, GNU Library General Public License v2 or
+  later (https://lame.sourceforge.io): the encoder's source in [lame/csrc](lame/csrc), unmodified, with
+  its [licence](lame/csrc/COPYING). `config.h` there is ours.
+- **Unbounded**, copyright 2022 The Unbounded Project Authors, and **Doto**, copyright 2024 The Doto
+  Project Authors, both SIL Open Font License 1.1: one weight of each in
+  [app/assets/fonts](app/assets/fonts), with their licences.

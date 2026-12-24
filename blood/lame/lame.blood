@@ -1,0 +1,64 @@
+/// MP3 encoding: samples in, a file's bytes out.
+namespace lame
+
+/// LAME's own functions. An encoder is the address of its `lame_global_flags`.
+pub shareable extern service Sys {
+    fn init() -> u64 = "lame_init";
+    fn close(flags: u64) -> i32 = "lame_close";
+    fn set_rate(flags: u64, hz: i32) -> i32 = "lame_set_in_samplerate";
+    fn set_channels(flags: u64, n: i32) -> i32 = "lame_set_num_channels";
+    fn set_vbr(flags: u64, mode: i32) -> i32 = "lame_set_VBR";
+    fn set_vbr_quality(flags: u64, q: i32) -> i32 = "lame_set_VBR_q";
+    fn set_auto_id3(flags: u64, on: i32) = "lame_set_write_id3tag_automatic";
+    fn init_params(flags: u64) -> i32 = "lame_init_params";
+    fn encode(flags: u64, @ptr left: [f32], @ptr right: [f32], samples: i32, @ptr mut out: [u8], size: i32) -> i32 = "lame_encode_buffer_ieee_float";
+    fn flush(flags: u64, @ptr mut out: [u8], size: i32) -> i32 = "lame_encode_flush";
+    fn tag_frame(flags: u64, @ptr mut out: [u8], size: u64) -> u64 = "lame_get_lametag_frame";
+}
+
+@derive(Eq, Show)
+pub struct Error { pub message: str }
+
+/// `vbr_default` of lame.h.
+priv const VBR: i32 = 4
+/// Samples of a channel to a call.
+priv const PIECE: u64 = 115200
+/// What lame.h asks for: 1.25 times the samples, and 7200.
+priv const ROOM: u64 = 151200
+
+/// Encodes stereo at LAME's best variable bitrate (`-V 0`), which is 220 to 260 kbit/s on music.
+/// `on_progress` gets the samples done so far and may end the work by failing.
+pub fn encode(left: [f32], right: [f32], rate: u64, on_progress: |u64| -> () from { on_progress } fails E) -> std.bytes.Bytes needs { Sys } fails { Error, E } requires left.len() == right.len() {
+    let flags = Sys.init()
+    if flags == 0 { fail Error { message: "the MP3 encoder did not start" } }
+    defer { let _ = Sys.close(flags) }
+    let _ = Sys.set_rate(flags, rate.to_i32())
+    let _ = Sys.set_channels(flags, 2)
+    let _ = Sys.set_vbr(flags, VBR)
+    let _ = Sys.set_vbr_quality(flags, 0)
+    Sys.set_auto_id3(flags, 0)
+    if Sys.init_params(flags) < 0 { fail Error { message: "the MP3 encoder refused $rate Hz" } }
+
+    let out = std.bytes.Bytes.with_capacity(left.len() / 8)
+    let piece: Vec<u8> = std.Vec.filled(ROOM, 0)
+    let at: u64 = 0
+    while at < left.len() {
+        let end = std.num.min(at + PIECE, left.len())
+        let n = Sys.encode(flags, left[at..end], right[at..end], (end - at).to_i32(), mut piece.view_of_mut(), ROOM.to_i32())
+        if n < 0 { fail Error { message: "the MP3 encoder failed (${n})" } }
+        out.push_bytes(piece.view_of()[0..n.to_u64()])
+        at = end
+        on_progress(at)?
+    }
+    let n = Sys.flush(flags, mut piece.view_of_mut(), ROOM.to_i32())
+    if n < 0 { fail Error { message: "the MP3 encoder failed (${n})" } }
+    out.push_bytes(piece.view_of()[0..n.to_u64()])
+
+    // the first frame holds the length and the seek table, which are only known now
+    let size = Sys.tag_frame(flags, mut piece.view_of_mut(), ROOM)
+    if size > 0 && size <= ROOM && size <= out.len() {
+        let first = out.slice_mut(0, size)
+        for i in 0..size { first[i] = piece[i] }
+    }
+    out
+}

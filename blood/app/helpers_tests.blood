@@ -1,0 +1,96 @@
+namespace app
+
+
+test "lines are taken whole, however they arrive" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("one\ntw")
+    assert take_lines(mut b) == ["one"]
+    b.push_str("o\n\nthree")
+    assert take_lines(mut b) == ["two", ""]
+    assert take_lines(mut b).is_empty()
+    b.push_str("\n")
+    assert take_lines(mut b) == ["three"]
+}
+
+test "orders and reports survive the pipe" {
+    let o = Order.Make { job: Job { model: "/a", decoder: "/b", request: "{\"style\": \"x\\ny\"}", fast: true, plan: false, folder: "/c" } }
+    let line = std.json.encode(o)
+    assert !line.contains("\n") && std.json.decode<Order>(line)? == o
+    assert std.json.decode<Order>(std.json.encode(Order.Cancel))? == Order.Cancel
+    let r = Report.Song { made: Made { seconds: 1.5, score: "X:1\n", truncated: false, lm_seed: 9007199254740993, seed: 2, peaks: [0, 100] } }
+    assert std.json.decode<Report>(std.json.encode(r))? == r
+}
+
+test "the waveform has the loudest sample of both channels" {
+    let audio: Vec<f32> = std.Vec.filled(PEAKS * 20, 0.0)
+    audio[5] = -0.5
+    audio[PEAKS * 10 + 25] = 0.25
+    audio[PEAKS * 10 - 1] = 3.0
+    let p = peaks_of(audio)
+    assert p.len() == PEAKS && p[0] == 50 && p[1] == 0 && p[2] == 25 && p[PEAKS - 1] == 100
+    assert peaks_of([]).len() == PEAKS
+}
+
+test "every WAV the engine writes reads back" {
+    let audio: Vec<f32> = [0.5, -0.25, 1.0, 0.0, -1.0, 0.125]
+    for format in [yue.WavFormat.S16, .S24, .F32] {
+        let (left, right, rate) = read_wav(yue.encode_wav(audio, format))?
+        assert rate == 48000 && left.len() == 3 && right.len() == 3
+        for i in 0..3 {
+            assert (left[i] - audio[i]).abs() < 0.0001 && (right[i] - audio[3 + i]).abs() < 0.0001
+        }
+    }
+    assert (try read_wav(b"RIFF")).is_err() && (try read_wav(b"RIFF....WAVEdata\x04\x00\x00\x00abcd")).is_err()
+}
+
+priv fn read_until_end(h: Helper) -> (str, Health) needs { Children, std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..2000 {
+        let health = Children.read(h, mut out)
+        if health != .Running { return (out.to_str() ?? "", health) }
+        std.time.sleep(std.time.millis(1))
+    }
+    (out.to_str() ?? "", .Running)
+}
+
+test "helpers are started, written to, read and stopped" {
+    provide { std.sys.Host, Processes } {
+        Children.start(.Check, ["/bin/echo", "a b", "c"])?
+        assert read_until_end(.Check) == ("a b c\n", Health.Ended { ok: true })
+        assert Children.read(.Check, mut std.bytes.Bytes.new()) == .Absent
+        Children.start(.Mp3, ["/bin/sh", "-c", "echo oops >&2; exit 3"])?
+        assert read_until_end(.Mp3) == ("oops\n", Health.Ended { ok: false })
+        Children.start(.Engine, ["/bin/cat"])?
+        assert Children.send(.Engine, "hello")
+        let out = std.bytes.Bytes.new()
+        for _ in 0..2000 {
+            assert Children.read(.Engine, mut out) == .Running
+            if !out.is_empty() { break }
+            std.time.sleep(std.time.millis(1))
+        }
+        assert out.to_str()? == "hello\n"
+        Children.stop(.Engine)
+        assert Children.read(.Engine, mut out) == .Absent && !Children.send(.Engine, "x")
+        assert (try Children.start(.Download, ["/no/such/program"])).is_err()
+    }
+}
+
+test "takes are kept, listed newest first and deleted" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("YUE2_HOME", "/h")
+        let t = Take { id: "a", title: "A", style: "s", made: 5, took: 1.0, model: .Better, weights: .Q8, decoder: .Ruach, seconds: 3.0, lm_seed: 1, seed: 2 }
+        for (id, made) in [("a", 5i64), ("b", 9), ("c", 7)] {
+            std.sys.Fs.make_dir_all("/h/takes/$id")?
+            t.id = id.clone()
+            t.made = made
+            save_take(t)?
+        }
+        std.sys.Fs.make_dir_all("/h/takes/broken")?
+        std.sys.write_text("/h/takes/broken/take.json", "{")?
+        assert [x.id.clone() for x in load_takes()] == ["b", "c", "a"]
+        assert !delete_take("") && !delete_take("../takes") && delete_take("c")
+        assert [x.id.clone() for x in load_takes()] == ["b", "a"]
+        std.sys.write_text("/h/takes/b/song.json", "{\"style\": \"q\", \"seed\": 4}")?
+        assert (read_request_of("b") ?? yue.Request.new()).style == "q" && read_request_of("a") is .None
+    }
+}
