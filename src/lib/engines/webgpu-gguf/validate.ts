@@ -211,7 +211,7 @@ export async function validateVAE(b: WebGpuGgufBackend, ref: string, log: Log) {
 	return out;
 }
 
-/** Ruach Studio's reference excerpts (exact halo, float32): RS x3 v1 and Standard. */
+/** Ruach Studio's reference excerpts (exact halo, float32): RS x3 v1, v2 and Standard. */
 export async function validateRS(b: WebGpuGgufBackend, ref: string, decoder: DecoderId, log: Log) {
 	const man = await manifest(ref);
 	const c = man.rs[0];

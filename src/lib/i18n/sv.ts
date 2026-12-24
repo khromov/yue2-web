@@ -445,6 +445,7 @@ export const sv: Dictionary<'one' | 'other'> = {
 		'Modellfilerna laddas ned en gång och sparas i webbläsarens privata lagring för den här webbplatsen.',
 	'storage.usage': 'Använder {usage} av {quota} tillgängligt.',
 	'storage.evict': 'Webbläsaren kan rensa bort dem om lagringsutrymmet tar slut.',
+	'storage.old': 'gammal version',
 	'storage.partial': 'ofullständig',
 	'storage.delete': 'Ta bort',
 	'storage.total': { one: '<size/> i {count} fil', other: '<size/> i {count} filer' },
@@ -505,8 +506,10 @@ export const svExternal: ExternalCatalog = {
 		'GGUF från Serveurperso, upp till 2,4 GB per torn; Q8_0-vägen är bara validerad på syntetiska tensorer',
 	'float32, ~0.25 GB of weights + ~0.55 GB of tile buffers':
 		'float32, ~0,25 GB vikter + ~0,55 GB tile-buffertar',
-	'Ruach Studio default; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers':
-		'Ruach Studios standard; float32, ~0,77 GB vikter + ~0,62 GB tile-buffertar',
+	'float32, ~0.77 GB of weights + ~0.62 GB of tile buffers':
+		'float32, ~0,77 GB vikter + ~0,62 GB tile-buffertar',
+	'Ruach Studio’s pick of the x3 decoders; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers':
+		'Ruach Studios val bland x3-avkodarna; float32, ~0,77 GB vikter + ~0,62 GB tile-buffertar',
 	'8-bit weights in blocks of 32 (as GGUF Q8_0); recommended':
 		'8-bitarsvikter i block om 32 (som GGUF Q8_0); rekommenderas',
 	'4-bit weights: smaller and lower quality, not recommended for the 4.6B':

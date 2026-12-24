@@ -464,6 +464,7 @@ export const en = {
 		'Model files are downloaded once and kept in this browser’s private storage for this site.',
 	'storage.usage': 'Using {usage} of {quota} available.',
 	'storage.evict': 'The browser may delete them if it runs low on space.',
+	'storage.old': 'old version',
 	'storage.partial': 'partial',
 	'storage.delete': 'Delete',
 	'storage.total': { one: '<size/> in {count} file', other: '<size/> in {count} files' },

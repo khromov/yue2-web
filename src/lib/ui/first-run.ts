@@ -2,14 +2,29 @@
 // nothing after (src/lib/yue2/storage.ts caches them). The dock says so while they are missing.
 
 import { ENGINES } from '../engines';
-import { TOKENIZER, hfUrl, isOverridden, type HFFile } from '../yue2/models';
+import type { ModelFamily } from '../yue2/backend';
+import { TOKENIZER, hfUrl, hubUrl, isOverridden, type HFFile } from '../yue2/models';
 import type { Selection } from '../yue2/pipeline';
-import { isCached } from '../yue2/storage';
+import { cacheKey, isCached } from '../yue2/storage';
 
 /** The files a run of `selection` downloads: the tokenizer, then the engine's. */
 export function runFiles(selection: Selection): HFFile[] {
 	const { engine, model, weights, decoder } = selection;
 	return [TOKENIZER, ...ENGINES[engine].files(model, weights, decoder)];
+}
+
+/**
+ * The cache names of every file this version of the app can ask for, in any engine. A cached file
+ * by another name was an earlier version's: nothing reads it any more.
+ */
+export async function currentCacheNames(): Promise<Set<string>> {
+	const urls = new Set([hubUrl(TOKENIZER)]);
+	for (const d of Object.values(ENGINES))
+		for (const model of Object.keys(d.models) as ModelFamily[])
+			for (const w of d.models[model] ?? [])
+				for (const dec of d.decoders)
+					for (const f of d.files(model, w.id, dec.id)) urls.add(hubUrl(f));
+	return new Set(await Promise.all([...urls].map(cacheKey)));
 }
 
 /**

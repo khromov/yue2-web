@@ -36,8 +36,8 @@ const MODEL_FILES = {
 		Q8_0: 'Serveurperso/YuE2-GGUF/YuE2-3B-Q8_0.gguf'
 	},
 	'ftw-4.6b': {
-		Q6_K: 'goldhub/YuE2-RS-FTW-4.6B/YuE2-RS-FTW-4.6B-Q6_K.gguf',
-		Q8_0: 'goldhub/YuE2-RS-FTW-4.6B/YuE2-RS-FTW-4.6B-Q8_0.gguf'
+		Q6_K: 'goldhub/YuE2-RS-FTW-4.6B_v2/YuE2-RS-FTW-4.6B-Q6_K.gguf',
+		Q8_0: 'goldhub/YuE2-RS-FTW-4.6B_v2/YuE2-RS-FTW-4.6B-Q8_0.gguf'
 	}
 };
 const MAP_VAE = 'Serveurperso/YuE2-GGUF/YuE2-Vae-F32.gguf';
@@ -248,7 +248,7 @@ function rsCases() {
 		T,
 		offsets,
 		win: 4096,
-		decoders: { 'rs-x3-v1': 'v1', 'map-vae': 'standard' }
+		decoders: { 'rs-x3-v1': 'v1', 'rs-x3-v2': 'v2', 'map-vae': 'standard' }
 	});
 }
 

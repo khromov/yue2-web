@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { allowedDecoders, allowedModels } from '../src/config';
 
 describe('the models and decoders the server runs', () => {
-	test('by default: every model in every quantization and both decoders, defaults first', () => {
+	test('by default: every model in every quantization and every decoder, defaults first', () => {
 		const all = {
 			'ftw-4.6b': ['Q6_K', 'Q8_0'],
 			'yue2-3b': ['Q6_K', 'Q8_0']
@@ -10,8 +10,8 @@ describe('the models and decoders the server runs', () => {
 		expect(allowedModels(undefined)).toEqual(all);
 		expect(allowedModels('')).toEqual(all);
 		expect(allowedModels('all')).toEqual(all);
-		expect(allowedDecoders(undefined)).toEqual(['rs-x3-v1', 'map-vae']);
-		expect(allowedDecoders('all')).toEqual(['rs-x3-v1', 'map-vae']);
+		expect(allowedDecoders(undefined)).toEqual(['rs-x3-v1', 'map-vae', 'rs-x3-v2']);
+		expect(allowedDecoders('all')).toEqual(['rs-x3-v1', 'map-vae', 'rs-x3-v2']);
 	});
 
 	test('a list narrows it, in its own order, each once', () => {

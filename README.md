@@ -10,13 +10,14 @@ There is also a native version for Apple silicon Macs in [blood/](blood/README.m
 
 Models:
 
-- [goldhub/YuE2-RS-FTW-4.6B](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B) (CC BY-NC-SA 4.0)
+- [goldhub/YuE2-RS-FTW-4.6B_v2](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B_v2) (CC BY-NC-SA 4.0)
 - [m-a-p/YuE2-3B](https://huggingface.co/m-a-p/YuE2-3B), the base model (CC BY-NC 4.0)
 
 Two inference engines can be compared side by side:
 
 - **WebGPU · GGUF**: hand-written WGSL kernels running the official GGUF quantizations.
-- **ONNX Runtime Web**: onnxruntime-web (WebGPU EP) running ONNX exports of the models.
+- **ONNX Runtime Web**: onnxruntime-web (WebGPU EP) running ONNX exports of the models
+  (the 4.6B's is still of [its v1](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B)).
 
 Both share one pipeline (tokenizer, prompts, sampling, guidance, ODE solver), ported from
 [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp). See [docs/ENGINE_CONTRACT.md](docs/ENGINE_CONTRACT.md).
@@ -75,7 +76,7 @@ so a display that shares the GPU keeps drawing. Slower, the same song.
 The remote server on this machine, and the app offering it:
 
 ```sh
-bun run server:models   # download the server's model files (all of them: 16.7 GB, into backend/models/)
+bun run server:models   # download the server's model files (all of them: 17.5 GB, into backend/models/)
 bun run server          # backend/ on http://localhost:8787, on this machine's GPU
 bun run dev:server      # the app, with "Remote server" in the Model section pointing there
 ```

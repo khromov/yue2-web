@@ -46,7 +46,8 @@ function weightOptions(model: ModelFamily): WeightOption[] {
 		.sort(([a], [b]) => (a === 'q8' ? -1 : b === 'q8' ? 1 : a.localeCompare(b)))
 		.map(([id, v]) => ({
 			id,
-			label: VARIANT_NOTES[id]?.label ?? id,
+			// the exports of the 4.6B are still of its v1 (webgpu-gguf runs v2)
+			label: `${VARIANT_NOTES[id]?.label ?? id}${model === 'ftw-4.6b' ? ' (v1)' : ''}`,
 			bytes: v.ar.bytes + v.nar.bytes,
 			note: VARIANT_NOTES[id]?.note,
 			default: VARIANT_NOTES[id]?.default
@@ -55,7 +56,7 @@ function weightOptions(model: ModelFamily): WeightOption[] {
 
 const DECODER_INFO = {
 	'map-vae': { label: 'YuE2-Vae (m-a-p)', default: false, note: undefined },
-	'rs-x3-v1': { label: 'VAE RS x3 v1', default: true, note: 'Ruach Studio default' }
+	'rs-x3-v1': { label: 'VAE RS x3 v1', default: true, note: undefined }
 } as const;
 
 function decoderOptions(): DecoderOption[] {

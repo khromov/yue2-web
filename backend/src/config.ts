@@ -66,7 +66,7 @@ export function allowedModels(raw: string | undefined): Partial<Record<ModelFami
 	return out;
 }
 
-/** ALLOW_DECODERS: decoder ids, the first is the default; unset or "all": both, the app's first. */
+/** ALLOW_DECODERS: decoder ids, the first is the default; unset or "all": all, the app's first. */
 export function allowedDecoders(raw: string | undefined): DecoderId[] {
 	const ids = split(raw ?? '');
 	if (!ids.length || ids.includes('all')) return [...ALL_DECODERS];
