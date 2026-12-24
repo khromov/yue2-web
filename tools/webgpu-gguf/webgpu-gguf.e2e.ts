@@ -85,7 +85,7 @@ test('weight formats, split weights, LM, NAR and both decoders match the referen
 	for (const [k, m] of Object.entries(r.formats)) expect(m.relRms, k).toBeLessThan(1e-5);
 	checkLM(r.lm);
 	for (const [k, m] of Object.entries(r.nar)) expect(m.cos, k).toBeGreaterThan(0.9999);
-	for (const d of ['rs-map-vae', 'rs-rs-x3-v1', 'rs128-map-vae', 'rs128-rs-x3-v1'])
+	for (const d of ['rs-map-vae', 'rs-rs-x3-v2', 'rs128-map-vae', 'rs128-rs-x3-v2'])
 		for (const [k, m] of Object.entries(r[d])) expect(m.maxAbs, k).toBeLessThan(1e-4);
 });
 

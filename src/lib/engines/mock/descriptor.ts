@@ -10,7 +10,8 @@ export const descriptor: BackendDescriptor = {
 	},
 	decoders: [
 		{ id: 'map-vae', label: 'Mock decoder', bytes: 0, default: true },
-		{ id: 'rs-x3-v2', label: 'Mock decoder (RS)', bytes: 0 }
+		{ id: 'rs-x3-v1', label: 'Mock decoder (RS)', bytes: 0 },
+		{ id: 'rs-x3-v2', label: 'Mock decoder (RS v2)', bytes: 0 }
 	],
 	// it reads the tokenizer only
 	files: () => [],
