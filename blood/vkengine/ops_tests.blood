@@ -1,0 +1,6 @@
+namespace vkengine
+
+test "the tile of a product is ggml's" {
+    assert tile_of(2048, 32) == 0 && tile_of(64, 1502) == 1 && tile_of(4096, 299) == 2
+    assert parts_of(8, 64, 12, 2048, 32, 32) == 8 && parts_of(8, 4096, 299, 2048, 128, 128) == 1
+}

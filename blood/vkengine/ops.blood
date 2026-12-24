@@ -1,0 +1,664 @@
+/// ggml's graph operations as recorded dispatches. Which shader an operation gets, with which constants and
+/// arguments, follows ggml-vulkan.cpp rule by rule for GPUs like the one it was tested on (AMD's RDNA 3 with
+/// Mesa's driver), because the choice decides how the result is rounded.
+namespace vkengine
+
+/// Why a stage could not run, in words for the user.
+@derive(Eq, Show)
+pub struct Error { pub message: str }
+
+/// The device with its shaders, and optionally a text dump of everything it was given to do.
+pub linear struct Gpu {
+    pub device: vulkan.Device
+    pub shaders: vulkan.Shaders
+    // the last version given to a cache's memory
+    priv versions: Atomic<u64>
+    priv tracing: bool
+    priv trace: std.bytes.Bytes
+    // nanoseconds and runs of each pipeline, when every dispatch is timed
+    priv timing: bool
+    priv times: Map<str, (u64, u64)>
+    /// Whether products may run in panels (product.blood).
+    pub panels: Proof
+    /// Whether many queries may go through the attention of our own (attention.blood).
+    pub wide: Proof
+}
+
+/// What a GPU must have for the engine's shaders.
+priv fn check_device(d: vulkan.Device) fails { Error } {
+    // ggml's shaders are told how the matrix units lay out their results, and RDNA 4's do it in another way
+    if d.name.contains("NAVI4") { fail Error { message: "the GPU ${d.name} is of a generation the engine's shaders are not made for: they would give a wrong song" } }
+    let lacks = if !d.int8_matrices {
+        "products of 16 by 16 matrices of 8-bit integers"
+    } else if !d.half_matrices {
+        "products of 16 by 16 matrices of halves"
+    } else if !d.dot8 {
+        "8-bit dot products"
+    } else if d.least_subgroup > 32 || d.most_subgroup < 64 {
+        "subgroups of 32 and of 64"
+    } else if d.max_shared < 49152 {
+        "48 KB of memory shared in a workgroup"
+    } else {
+        return
+    }
+    fail Error { message: "the GPU ${d.name} lacks $lacks, which the engine needs" }
+}
+
+/// The GPU and the shader folder `dir`. With `trace` on, the dispatches of every run are also written down
+/// as the traced reference writes them; with `timing`, each is timed by itself, which takes longer.
+pub fn Gpu.open(dir: str, trace: bool, timing: bool) -> Gpu needs { vulkan.Sys } fails { Error } {
+    let device = vulkan.Device.open(0) catch { vulkan.Error { message } => fail Error { message } }
+    errdefer vulkan.Device.close(move device)
+    check_device(device)?
+    Gpu {
+        device
+        shaders: vulkan.Shaders.open(dir)
+        versions: Atomic.new(0)
+        tracing: trace
+        trace: std.bytes.Bytes.new()
+        timing
+        times: Map.new()
+        panels: .Unknown
+        wide: .Unknown
+    }
+}
+
+pub fn Gpu.close(move g: Gpu) needs { vulkan.Sys } {
+    let Gpu { device, shaders, .. } = g
+    shaders.close(device)
+    vulkan.Device.close(move device)
+}
+
+/// The dispatches run so far, or nothing when tracing is off.
+pub fn Gpu.traced(g: Gpu) -> [u8] { g.trace.view_of() }
+
+/// A number no caller had before.
+priv fn next_version(g: Gpu) -> u64 { g.versions.fetch_add(1, .Relaxed) + 1 }
+
+pub fn Gpu.buffer(g: Gpu, len: u64) -> vulkan.Buffer needs { vulkan.Sys } fails { Error } {
+    g.device.buffer(len) catch { vulkan.Error { message } => fail Error { message } }
+}
+
+/// A program's dispatches in words, for [[Gpu.note]]: nothing when tracing is off.
+pub fn Gpu.words(g: Gpu, p: vulkan.Program) -> str { if g.tracing { p.describe(g.shaders) } else { "" } }
+
+/// Writes down a program that is about to run.
+pub fn Gpu.note(mut g: Gpu, words: str) { if g.tracing { g.trace.push_str(words) } }
+
+pub fn Gpu.record(g: Gpu, p: vulkan.Program) -> vulkan.Recorded needs { vulkan.Sys } fails { Error } {
+    g.device.record(p, g.timing) catch { vulkan.Error { message } => fail Error { message } }
+}
+
+/// Runs a recorded forward and waits for it. Gives the seconds the GPU spent.
+pub fn Gpu.run(mut g: Gpu, r: vulkan.Recorded) -> f64 needs { vulkan.Sys } fails { Error } {
+    try {
+        g.device.wait(g.device.submit(r)?, 0, 0)?
+        g.add_times(r)
+        g.device.seconds(r)
+    } catch { vulkan.Error { message } => fail Error { message } }
+}
+
+/// Adds the times of a program that has just run.
+pub fn Gpu.add_times(mut g: Gpu, r: vulkan.Recorded) needs { vulkan.Sys } {
+    if !g.timing { return }
+    let fresh = g.device.times(r, g.shaders)
+    for name in fresh.keys_view() {
+        let (ns, runs) = fresh.lookup(name) ?? (0, 0)
+        let (was, before) = g.times.lookup(name) ?? (0, 0)
+        g.times.insert(name.clone(), (was + ns, before + runs))
+    }
+}
+
+/// The time each pipeline took since the last call, the longest first, a line each.
+pub fn Gpu.take_times(mut g: Gpu) -> str {
+    let all: Vec<(u64, u64, str)> = []
+    let total: u64 = 0
+    for name in g.times.keys_view() {
+        let (ns, runs) = g.times.lookup(name) ?? (0, 0)
+        all.push((ns, runs, name.clone()))
+        total += ns
+    }
+    all.sort_by { a, b => b.0.cmp(a.0) }
+    let out = "total ${total / 1000} us\n"
+    for (ns, runs, name) in all { out.push("${ns / 1000} us, $runs x ${ns / 1000 / std.num.max(runs, 1)} us: $name\n") }
+    g.times = Map.new()
+    out
+}
+
+pub fn Gpu.pipeline(mut g: Gpu, shader: str, b: vulkan.Build) -> vulkan.Pipeline needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    g.shaders.get(g.device, shader, b) catch { vulkan.Error { message } => fail Error { message } }
+}
+
+@inline priv fn up(n: u64, by: u64) -> u64 { (n + by - 1) / by }
+@inline priv fn pad_to(n: u64, by: u64) -> u64 { (n + by - 1) / by * by }
+@inline priv fn grid(x: u64, y: u64, z: u64) -> vulkan.Groups { vulkan.Groups { x, y, z } }
+
+/// A tensor as a shader reads it: extents and strides in bytes from the fastest-varying dimension on (ggml's
+/// `ne` and `nb`).
+@derive(Copy)
+pub struct View {
+    pub at: vulkan.Region
+    pub ty: engine.Type
+    pub ne: [u64; 4]
+    pub nb: [u64; 4]
+}
+
+/// A contiguous tensor.
+pub fn View.of(at: vulkan.Region, ty: engine.Type, ne: [u64; 4]) -> View {
+    let row = ty.row_bytes(ne[0])
+    let (_, unit) = ty.block()
+    View { at, ty, ne, nb: [unit, row, row * ne[1], row * ne[1] * ne[2]] }
+}
+
+/// A contiguous float32 tensor of one or two dimensions.
+pub fn View.floats(at: vulkan.Region, ne0: u64, ne1: u64) -> View { View.of(at, .F32, [ne0, ne1, 1, 1]) }
+
+/// A tensor with given strides.
+pub fn View.strided(at: vulkan.Region, ty: engine.Type, ne: [u64; 4], nb: [u64; 4]) -> View { View { at, ty, ne, nb } }
+
+/// The view with dimensions 1 and 2 exchanged.
+pub fn View.swap12(v: View) -> View {
+    View { ne: [v.ne[0], v.ne[2], v.ne[1], v.ne[3]], nb: [v.nb[0], v.nb[2], v.nb[1], v.nb[3]], ..v }
+}
+
+/// Rows `from .. from + n` of a matrix.
+pub fn View.rows(v: View, from: u64, n: u64) -> View requires from + n <= v.ne[1] {
+    View { at: v.at.at(from * v.nb[1]), ne: [v.ne[0], n, v.ne[2], v.ne[3]], ..v }
+}
+
+pub fn View.count(v: View) -> u64 { v.ne[0] * v.ne[1] * v.ne[2] * v.ne[3] }
+
+/// Bytes from the first element to the end of the last one.
+pub fn View.span(v: View) -> u64 {
+    let (n, unit) = v.ty.block()
+    (v.ne[0] / n - 1) * v.nb[0] + (v.ne[1] - 1) * v.nb[1] + (v.ne[2] - 1) * v.nb[2] + (v.ne[3] - 1) * v.nb[3] + unit
+}
+
+@inline priv fn reads(v: View) -> vulkan.Arg { .read(v.at, v.span()) }
+@inline priv fn writes(v: View) -> vulkan.Arg { .write(v.at, v.span()) }
+
+/// What ggml's shaders are named by for the type.
+priv fn shader_name(t: engine.Type) -> str { std.text.ascii_lower_str(t.name()) }
+
+/// Extents, and strides counted in the type's units.
+priv fn put_view(mut a: vulkan.Args, v: View) {
+    let (_, unit) = v.ty.block()
+    for n in v.ne { a.u32(n) }
+    for n in v.nb { a.u32(n / unit) }
+}
+
+/// The arguments of ggml's shaders for two operands: how much there is to do, the operands and the result,
+/// where they are misaligned (never here), and the shader's own three.
+priv fn binary_args(n: u64, a: View, b: View, out: View, one: f32) -> vulkan.Args {
+    let args = vulkan.Args.new()
+    args.u32(n)
+    put_view(mut args, a)
+    put_view(mut args, b)
+    put_view(mut args, out)
+    args.u32(0)
+    args.f32(one)
+    args.u32(0)
+    args.u32(0)
+    args
+}
+
+/// A multiplier and a shift that divide by `d` (init_fastdiv_values).
+priv fn fast_division(d: u64) -> (u64, u64) {
+    let shift: u64 = 0
+    while shift < 32 && (1u64 << shift) < d { shift += 1 }
+    ((((1u64 << 32) * ((1u64 << shift) - d)) / d + 1) & 4294967295, shift)
+}
+
+/// The arguments of ggml's shaders for one operand.
+priv fn unary_args(x: View, out: View) -> vulkan.Args {
+    let a = vulkan.Args.new()
+    a.u32(x.count())
+    put_view(mut a, x)
+    put_view(mut a, out)
+    for _ in 0..5 { a.u32(0) }
+    for v in [x, out] {
+        let shifts: u64 = 0
+        let products = [v.ne[2] * v.ne[1] * v.ne[0], v.ne[1] * v.ne[0], v.ne[0]]
+        for i in 0..3 {
+            let (by, shift) = fast_division(products[i])
+            a.u32(by)
+            shifts |= shift << (8 * i)
+        }
+        a.u32(shifts)
+    }
+    a
+}
+
+/// Workgroups for `n` values one by one, 512 a workgroup.
+priv fn spread(n: u64) -> vulkan.Groups {
+    if n > 262144 { grid(1, 512, up(n, 262144)) } else if n > 512 { grid(1, up(n, 512), 1) } else { grid(1, 1, 1) }
+}
+
+/// GGML_OP_GET_ROWS: rows `ids` (`n` int32) of `table`, as float32.
+pub fn get_rows(mut g: Gpu, mut p: vulkan.Program, table: View, ids: vulkan.Region, n: u64, out: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let pipe = g.pipeline("get_rows_${shader_name(table.ty)}_f32", vulkan.Build {})?
+    let picks = View.of(ids, .F32, [n, 1, 1, 1])
+    p.dispatch(pipe, binary_args(table.count(), table, picks, out, 0.0), [reads(table), reads(picks), writes(out)], grid(up(table.ne[0], 1024), n, 1))
+}
+
+/// GGML_OP_RMS_NORM and the GGML_OP_MUL by `weight` after it, fused. `out` may be `x`.
+pub fn rms_norm(mut g: Gpu, mut p: vulkan.Program, x: View, weight: vulkan.Region, eps: f32, out: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let pipe = g.pipeline("rms_norm_f32_subgroup", vulkan.Build { constants: [0, 1, 0, if x.ne[0] > 128 { 512 } else { 128 }], full: true, unchecked: true })?
+    let w = View.floats(weight, x.ne[0], 1)
+    p.dispatch(pipe, binary_args(x.count(), x, w, out, eps), [reads(x), reads(w), writes(out), reads(x)], grid(x.ne[1], x.ne[2], x.ne[3]))
+}
+
+/// The same, and the GGML_OP_ROPE (NEOX) after it: position `positions[i]` (int32) turns `x[.., .., i]`.
+/// `turn` is the base to the power of -2 over the row's length.
+pub fn rms_norm_rope(
+    mut g: Gpu,
+    mut p: vulkan.Program,
+    x: View,
+    weight: vulkan.Region,
+    eps: f32,
+    positions: vulkan.Region,
+    base: f32,
+    turn: f32,
+    out: View,
+) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let pipe = g.pipeline("rms_norm_mul_rope_f32_f32_subgroup", vulkan.Build { constants: [0, 1, 0, 128], full: true, unchecked: true })?
+    let w = View.floats(weight, x.ne[0], 1)
+    let a = binary_args(x.count(), x, w, out, eps)
+    a.u32(2)
+    a.u32(x.ne[1] * x.ne[2] * x.ne[3])
+    a.u32(x.ne[0])
+    a.u32(0)
+    a.f32(1.0)
+    a.f32(base)
+    a.f32(0.0)
+    a.f32(1.0)
+    // the bounds of a correction that is not asked for
+    a.f32(0.0)
+    a.f32(0.0)
+    a.f32(turn)
+    for _ in 0..8 { a.u32(0) }
+    for i in 0..3 { a.u32(out.ne[i]) }
+    for _ in 0..2 {
+        for i in 1..4 { a.u32(out.nb[i] / 4) }
+    }
+    a.u32(0)
+    a.u32(0)
+    p.dispatch(pipe, a, [
+        reads(x)
+        reads(w)
+        writes(out)
+        vulkan.Arg.read(positions, 4 * x.ne[2])
+        reads(x)
+        writes(out)
+        reads(x)
+    ], grid(x.ne[1], x.ne[2], x.ne[3]))
+}
+
+/// The most columns the matrix-vector shaders take.
+priv const FEW: u64 = 8
+
+/// Bytes of the 8-bit copy of `n` floats, 128 in 144 bytes.
+priv fn narrow_bytes(n: u64) -> u64 { up(n, 128) * 144 }
+
+/// Memory a product of `m` rows of weights with `n` columns of `k` values needs beside its result: the
+/// columns in 8 bits, or in bfloat16 and padded; and the parts of a product done in parts.
+pub fn product_scratch(cores: u64, ty: engine.Type, m: u64, n: u64, k: u64) -> u64 {
+    let narrow = if ty == .Bf16 { 2 * k * pad_to(n, 128) } else { narrow_bytes(n * k) }
+    if n <= FEW { return pad_to(narrow, 256) }
+    // the narrower tiles of Q6_K make more of them, and so no more parts
+    let (bm, bn) = tile_sides(.Q8, m, n)
+    let parts = parts_of(cores, m, n, k, bm, bn)
+    pad_to(narrow, 256) + if parts > 1 { 4 * m * n * parts } else { 0 }
+}
+
+/// The columns `x` in 8-bit integers with a factor for each 32 (GGML_TYPE_Q8_1), at `to`.
+pub fn quantize(mut g: Gpu, mut p: vulkan.Program, x: View, to: vulkan.Region) -> vulkan.Arg needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let n = x.count()
+    let pipe = g.pipeline("quantize_q8_1_x4_subgroup", vulkan.Build { constants: [64], subgroup: 64, full: true, unchecked: true })?
+    let a = vulkan.Args.new()
+    a.u32(n)
+    a.u32(up(n, 256))
+    p.dispatch(pipe, a, [reads(x), .write(to, narrow_bytes(n))], grid(std.num.min(up(n, 256), g.device.max_groups), 1, 1))
+    vulkan.Arg.read(to, narrow_bytes(n))
+}
+
+/// GGML_OP_MUL_MAT: `w · x`, one row of `out` per row of `x`, plus `residual` (which may be `out`) if there is
+/// one: ggml adds it in the same shader for a single row, and in one more otherwise. `scratch` has room for
+/// [[product_scratch]].
+pub fn mul_mat(
+    mut g: Gpu,
+    mut p: vulkan.Program,
+    w: View,
+    x: View,
+    out: View,
+    scratch: vulkan.Region,
+) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    if x.ne[1] <= FEW { return mul_mat_few(mut g, mut p, w, x, out, .None, scratch, false)? }
+    mul_mat_many(mut g, mut p, w, x, out, scratch)?
+}
+
+/// `out = residual + w · x`. `product` holds the product where it is added later.
+pub fn mul_mat_add(
+    mut g: Gpu,
+    mut p: vulkan.Program,
+    w: View,
+    x: View,
+    residual: View,
+    product: View,
+    out: View,
+    scratch: vulkan.Region,
+) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    if x.ne[1] == 1 { return mul_mat_few(mut g, mut p, w, x, out, .Some(residual), scratch, false)? }
+    mul_mat(mut g, mut p, w, x, product, scratch)?
+    add(mut g, mut p, residual, product, out)?
+}
+
+/// Up to [[FEW]] rows of `x`: every weight is read once. ggml's choice for several rows of `x` and 8-bit
+/// weights is to round `x` to 8 bits too, unless `alike`: then each row is rounded as if it were alone.
+pub fn mul_mat_few(
+    mut g: Gpu,
+    mut p: vulkan.Program,
+    w: View,
+    x: View,
+    out: View,
+    residual: Option<View>,
+    scratch: vulkan.Region,
+    alike: bool,
+) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let (k, m, n) = (w.ne[0], w.ne[1], x.ne[1])
+    let narrow = w.ty == .Q8 && n > 1 && !alike
+    let rows: u64 = match w.ty {
+        // the sums are the same however many rows of weights a workgroup does. More of them load `x` once
+        .Q8 => if alike || n > 4 { 4 } else { 1 }
+        _ => 2
+    }
+    let input = if narrow { quantize(mut g, mut p, x, scratch)? } else { reads(x) }
+    let name = "mul_mat_vec_${shader_name(w.ty)}_${if narrow { "q8_1" } else { "f32" }}_f32_subgroup_no_shmem"
+    let pipe = g.pipeline(name, vulkan.Build {
+        constants: [64, rows.to_u32(), n.to_u32()]
+        subgroup: 64
+        full: true
+        unchecked: w.ty != .Bf16
+    })?
+    let a = vulkan.Args.new()
+    for v in [k, k, k, m, if n > 1 { 0 } else { k * m }, k, m, if residual.is_some() { 1 } else { 0 }, 0, 1, 1, 1, 1] { a.u32(v) }
+    let first = if residual is .Some(r) { reads(r) } else { reads(out) }
+    p.dispatch(pipe, a, [reads(w), input, writes(out), first, reads(out)], {
+        let groups = up(m, rows)
+        if groups > g.device.max_groups { grid(up(groups, 64), 1, 64) } else { grid(groups, 1, 1) }
+    })
+}
+
+/// The tile of a product by its number of weight rows and columns: 0 the small one, 2 the large one.
+priv fn tile_of(m: u64, n: u64) -> u64 { if m <= 32 || n <= 32 { 0 } else if m <= 64 || n <= 64 { 1 } else { 2 } }
+
+/// Its sides.
+priv fn tile_sides(ty: engine.Type, m: u64, n: u64) -> (u64, u64) {
+    match tile_of(m, n) {
+        0 => (32, 32)
+        1 => (64, 64)
+        _ => if ty == .Q6 { (64, 128) } else { (128, 128) }
+    }
+}
+
+/// In how many parts of the sum ggml does a product, for tiles of `bm` by `bn` (ggml_vk_guess_split_k).
+priv fn parts_of(cores: u64, m: u64, n: u64, k: u64, bm: u64, bn: u64) -> u64 {
+    if cores == 0 || k < 2048 { return 1 }
+    let parts: u64 = 1
+    let tiles = up(m, bm) * up(n, bn)
+    if n <= 32 && tiles < 4 * cores { parts = std.num.min(8, up(8 * cores, tiles)) }
+    if parts == 1 && (n >= bn || n <= 64) {
+        if tiles <= cores / 2 {
+            parts = cores / tiles
+        } else if tiles <= cores * 2 / 3 {
+            parts = 3
+        }
+        parts = std.num.min(parts, 8)
+    }
+    // parts are whole 256s, and the last must not be empty
+    while parts > 1 && pad_to(up(k, parts), 256) * (parts - 1) >= k { parts -= 1 }
+    parts
+}
+
+/// More rows of `x`, on the matrix units.
+priv fn mul_mat_many(mut g: Gpu, mut p: vulkan.Program, w: View, x: View, out: View, scratch: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let (k, m, n) = (w.ne[0], w.ne[1], x.ne[1])
+    let size = tile_of(m, n)
+    let (bm, bn) = tile_sides(w.ty, m, n)
+    let parts = parts_of(g.device.cores, m, n, k, bm, bn)
+    let padded = if w.ty == .Bf16 { pad_to(n, bn) } else { n }
+    let (pipe, input) = if w.ty == .Bf16 {
+        let narrow = View.of(scratch, .Bf16, x.ne)
+        let convert = g.pipeline("contig_cpy_f32_bf16", vulkan.Build {})?
+        p.dispatch(convert, unary_args(x, narrow), [reads(x), writes(narrow)], spread(x.count()))
+        let constants: Vec<u32> = match size {
+            0 => [64, 32, 32, 16, 32, 32, 2, 2, 2, 1, 64, 1]
+            1 => [128, 64, 64, 16, 64, 32, 2, 4, 2, 1, 64, 1]
+            _ => [128, 128, 128, 16, 128, 64, 2, 4, 4, 1, 64, 0]
+        }
+        (g.pipeline("matmul_bf16_fp32", vulkan.Build { constants })?, vulkan.Arg.read(scratch, 2 * k * padded))
+    } else {
+        let input = quantize(mut g, mut p, x, scratch)?
+        let build = vulkan.Build {
+            constants: [(bm * bn / 32).to_u32(), bm.to_u32(), bn.to_u32(), 32, 32, 32, 2, 16, 16, 16, 32, 4]
+            subgroup: 32
+            full: true
+        }
+        (g.pipeline("matmul_${shader_name(w.ty)}_q8_1_cm1", build)?, input)
+    }
+    let split = if parts > 1 { pad_to(up(k, parts), 256) } else { k }
+    let a = vulkan.Args.new()
+    for v in [m, n, k, k, k, m, k * m, k * n, m * n, 0, 1, split, 1, 1, 1, 1, padded] { a.u32(v) }
+    if parts == 1 {
+        p.dispatch(pipe, a, [reads(w), input, writes(out)], grid(up(m, bm), up(n, bn), 1))
+        return
+    }
+    let sums = scratch.at(pad_to(input.bytes, 256))
+    p.dispatch(pipe, a, [reads(w), input, .write(sums, 4 * m * n * parts)], grid(up(m, bm) * parts, up(n, bn), 1))
+    let join = vulkan.Args.new()
+    join.u32(m * n)
+    join.u32(parts)
+    p.dispatch(g.pipeline("split_k_reduce", vulkan.Build {})?, join, [.read(sums, 4 * m * n * parts), writes(out)], grid(up(m * n, 1024), 1, 1))
+}
+
+/// GGML_OP_ADD: `a + b`, where `b` is as large as `a` or repeats over its rows. `out` may be either.
+pub fn add(mut g: Gpu, mut p: vulkan.Program, a: View, b: View, out: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let same = a.ne == b.ne
+    let pipe = g.pipeline("add_f32_f32_f32", vulkan.Build { constants: [if same { 1 } else { 0 }] })?
+    p.dispatch(pipe, binary_args(a.count(), a, b, out, 0.0), [reads(a), reads(b), writes(out), reads(a)], spread(a.count()))
+}
+
+/// GGML_OP_UNARY with GGML_UNARY_OP_SILU.
+pub fn silu(mut g: Gpu, mut p: vulkan.Program, x: View, out: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    p.dispatch(g.pipeline("silu_f32", vulkan.Build {})?, unary_args(x, out), [reads(x), writes(out)], spread(x.count()))
+}
+
+/// GGML_OP_CPY from float32 to float16.
+pub fn copy_halves(mut g: Gpu, mut p: vulkan.Program, x: View, out: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    p.dispatch(g.pipeline("cpy_f32_f16", vulkan.Build {})?, unary_args(x, out), [reads(x), writes(out)], spread(x.count()))
+}
+
+/// GGML_OP_GLU with GGML_GLU_OP_SWIGLU: the first half of each row gates the second.
+pub fn swiglu(mut g: Gpu, mut p: vulkan.Program, x: View, out: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let a = vulkan.Args.new()
+    for v in [out.count(), x.ne[0], out.ne[0], 0, 0, 0] { a.u32(v) }
+    for v in [x, x, out] {
+        for n in v.nb { a.u32(n / 4) }
+    }
+    a.u32(out.ne[1])
+    a.u32(out.ne[2])
+    a.u32(0)
+    for d in [out.ne[2] * out.ne[1] * out.ne[0], out.ne[1] * out.ne[0], out.ne[0]] {
+        let (by, shift) = fast_division(d)
+        a.u32(by)
+        a.u32(shift)
+    }
+    p.dispatch(g.pipeline("swiglu_f32", vulkan.Build { unchecked: true })?, a, [reads(x), reads(x), writes(out)], spread(out.count()))
+}
+
+/// GGML_OP_SET_ROWS from float32 to float16: row `i` of `x` goes to row `rows[i, 0, stream]` (int64) of
+/// `table`, for every head. `rows` holds `n` rows for each of `streams` streams.
+pub fn set_rows(mut g: Gpu, mut p: vulkan.Program, x: View, rows: vulkan.Region, n: u64, streams: u64, table: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let pipe = g.pipeline("set_rows_f32_f16_i64", vulkan.Build { constants: [1], unchecked: true })?
+    // counted in whole int64
+    let picks = View.of(rows, .F32, [n, 1, streams, 1])
+    let groups = up(x.count(), 512)
+    p.dispatch(
+        pipe
+        binary_args(x.count(), x, picks, table, 0.0)
+        [reads(x), .read(rows, 8 * n * streams), writes(table)]
+        if groups > 512 { grid(512, up(groups, 512), 1) } else { grid(groups, 1, 1) }
+    )
+}
+
+/// What GGML_OP_FLASH_ATTN_EXT reads. `q` is float32 `[128, queries, heads, streams]`; `k` and `v` are float16
+/// `[128, keys, kv heads, streams]`; `mask` is float16 `[keys, queries or more, 1, streams]` and is added to
+/// the scores.
+pub struct Attention {
+    pub q: View
+    pub k: View
+    pub v: View
+    pub mask: View
+    /// Each query is rounded as if it were alone: its keys are done in as many parts.
+    pub alike: bool = false
+}
+
+// queries by keys that a workgroup of ggml's attention shader does at a time
+priv const QUERIES: u64 = 16
+priv const KEYS: u64 = 64
+
+/// The heads that share their keys, if these are done together: with up to 8 queries.
+priv fn Attention.group(a: Attention) -> u64 { if a.q.ne[1] <= 8 { a.q.ne[2] / a.k.ne[2] } else { 1 } }
+
+/// In how many parts of the keys ggml does it.
+pub fn Attention.parts(a: Attention, cores: u64) -> u64 {
+    let c = if cores == 0 { 16 } else { cores }
+    if a.group() > 1 { return c * 2 / (if a.alike { 1 } else { a.q.ne[1] } * (a.q.ne[2] / a.group()) * a.q.ne[3]) }
+    let groups = up(a.q.ne[1], QUERIES) * a.q.ne[2] * a.q.ne[3]
+    if groups < 2 * c { 2 * c / groups } else { 1 }
+}
+
+/// Whether the mask is looked through first for blocks that hide nothing or everything.
+priv fn Attention.scans(a: Attention) -> bool {
+    let (keys, rows) = (a.mask.ne[0], a.mask.ne[1])
+    rows >= 32 && keys * rows > 32768 && keys >= 16 * KEYS
+}
+
+/// Bytes of scratch memory [[flash_attention]] needs: for the scanned mask and the results of the parts.
+pub fn Attention.scratch(a: Attention, cores: u64) -> u64 {
+    let (heads, parts) = (a.q.ne[2], a.parts(cores))
+    a.scanned_bytes() + (4 * a.v.ne[0] + 8) * heads * parts * a.q.ne[1] * a.q.ne[3]
+}
+
+/// Bytes the scanned mask takes, padded: the parts' results lie after it.
+priv fn Attention.scanned_bytes(a: Attention) -> u64 {
+    if !a.scans() { return 0 }
+    pad_to(4 * up(a.mask.ne[0], 16 * KEYS) * up(a.mask.ne[1], QUERIES) * a.mask.ne[2] * a.mask.ne[3], 256)
+}
+
+/// GGML_OP_FLASH_ATTN_EXT: softmax(q · k × scale + mask) · v. Writes float32 `[128, heads, queries, streams]`
+/// to `out` and uses `scratch` in between.
+pub fn flash_attention(mut g: Gpu, mut p: vulkan.Program, a: Attention, scale: f32, scratch: vulkan.Region, out: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let (queries, heads, streams) = (a.q.ne[1], a.q.ne[2], a.q.ne[3])
+    let (keys, group) = (a.k.ne[1], a.group())
+    let parts = a.parts(g.device.cores)
+    let part = keys
+    if parts > 1 {
+        part = pad_to(std.num.max(1, keys / parts), KEYS)
+        parts = up(keys, part)
+    }
+    let scans = a.scans()
+    if scans {
+        let words = up(a.mask.ne[0], 16 * KEYS)
+        let tiles = up(a.mask.ne[1], QUERIES)
+        let s = vulkan.Args.new()
+        for v in [a.mask.ne[0], a.mask.ne[1], a.mask.ne[2], a.mask.nb[1] / 2, a.mask.nb[2] / 2, a.mask.nb[3] / 2, words, words * tiles, words * tiles * a.mask.ne[2]] { s.u32(v) }
+        let scan = g.pipeline("fa_mask_opt", vulkan.Build { constants: [128, 2, QUERIES.to_u32(), KEYS.to_u32()], subgroup: 64, full: true, unchecked: true })?
+        p.dispatch(scan, s, [reads(a.mask), .write(scratch, 4 * words * tiles * a.mask.ne[2] * a.mask.ne[3])], grid(words, tiles, a.mask.ne[2] * a.mask.ne[3]))
+    }
+    let pipe = g.pipeline("flash_attn_f32_f16_cm1", vulkan.Build {
+        constants: [256, QUERIES.to_u32(), KEYS.to_u32(), 128, 128, if keys % KEYS != 0 { 1 } else { 0 }, 8, 4, 64, 0, if scans { 3 } else { 2 }, 0, 1, 1, 2, 2]
+        subgroup: 64
+        full: true
+        unchecked: true
+    })?
+    let args = attention_args(a, scale, group, part, parts)
+    let answer: vulkan.Arg = .write(out, 4 * a.v.ne[0] * queries * heads * streams)
+    let split: vulkan.Arg = .write(scratch.at(a.scanned_bytes()), (4 * a.v.ne[0] + 8) * heads * parts * queries * streams)
+    let scanned: vulkan.Arg = if scans { .read(scratch, a.scanned_bytes()) } else { reads(a.q) }
+    let across = if group > 1 { queries } else { up(queries, QUERIES) }
+    p.dispatch(pipe, args, [
+        reads(a.q)
+        reads(a.k)
+        reads(a.v)
+        reads(a.mask)
+        reads(a.q)
+        if parts > 1 { split } else { answer }
+        scanned
+        reads(a.q)
+    ], grid(across * std.num.max(parts, 1), heads / group, streams))
+    if parts > 1 {
+        let join = vulkan.Args.new()
+        for v in [a.v.ne[0], heads, queries, streams, parts, 0] { join.u32(v) }
+        let reduce = g.pipeline("fa_split_k_reduce", vulkan.Build { constants: [64], unchecked: true })?
+        p.dispatch(reduce, join, [.read(split.at, split.bytes), reads(a.q), answer], grid(heads, up(a.v.ne[0], 64), queries * streams))
+    }
+}
+
+/// The attention of a decode step with a shader of our own, which gives the bits of ggml's: 1 to 8 tokens of a
+/// stream, each rounded as if it were alone, or one for each of several streams. `positions` has the row of
+/// the first token of each stream, and `before` the values the tokens' rows held before ([[Cache.remember]]).
+/// `scratch` and `out` are as for [[flash_attention]].
+pub fn step_attention(mut g: Gpu, mut p: vulkan.Program, a: Attention, scale: f32, positions: vulkan.Region, before: vulkan.Arg, scratch: vulkan.Region, out: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let (tokens, heads, streams, keys) = (a.q.ne[1], a.q.ne[2], a.q.ne[3], a.k.ne[1])
+    let parts = std.num.max(a.parts(g.device.cores), 1)
+    let part = keys
+    if parts > 1 {
+        part = pad_to(std.num.max(1, keys / parts), KEYS)
+        parts = up(keys, part)
+    }
+    let split: vulkan.Arg = .write(scratch, (4 * a.v.ne[0] + 8) * heads * parts * tokens * streams)
+    let args = vulkan.Args.new()
+    for v in [tokens, keys, part, parts, a.k.nb[2] / 2, a.k.nb[3] / 2, heads, streams] { args.u32(v) }
+    args.f32(scale)
+    let pipe = g.pipeline("step_attention", vulkan.Build { subgroup: 64, full: true, unchecked: true })?
+    let answer: vulkan.Arg = .write(out, 4 * a.v.ne[0] * tokens * heads * streams)
+    p.dispatch(pipe, args, [reads(a.q), reads(a.k), reads(a.v), reads(a.mask), if parts > 1 { split } else { answer }, .read(positions, 4 * streams), before], grid(parts, a.k.ne[2], streams))
+    if parts == 1 { return }
+    let join = vulkan.Args.new()
+    for v in [a.v.ne[0], heads, tokens, streams, parts, 0] { join.u32(v) }
+    let reduce = g.pipeline("fa_split_k_reduce", vulkan.Build { constants: [64], unchecked: true })?
+    p.dispatch(reduce, join, [.read(split.at, split.bytes), reads(a.q), answer], grid(heads, up(a.v.ne[0], 64), tokens * streams))
+}
+
+/// The arguments of ggml's attention shader, for `parts` parts of `part` keys with `group` heads together.
+priv fn attention_args(a: Attention, scale: f32, group: u64, part: u64, parts: u64) -> vulkan.Args {
+    let args = vulkan.Args.new()
+    let heads = a.q.ne[2]
+    for v in [if group > 1 { group } else { a.q.ne[1] }, a.k.ne[1], heads, a.q.ne[1], a.q.ne[3], heads, a.q.ne[3]] { args.u32(v) }
+    for v in [a.k, a.v] {
+        args.u32(v.ne[2])
+        args.u32(v.ne[3])
+    }
+    for i in 1..4 { args.u32(a.mask.ne[i]) }
+    args.u32(a.q.nb[1] / 4)
+    args.u32(a.q.nb[2])
+    args.u32(a.q.nb[3])
+    for v in [a.k, a.v] {
+        args.u32(v.nb[1] / 2)
+        args.u32(v.nb[2])
+        args.u32(v.nb[3])
+    }
+    args.f32(scale)
+    args.f32(0.0)
+    args.f32(0.0)
+    let power: u64 = 1
+    while power * 2 <= heads { power *= 2 }
+    args.u32(power)
+    args.f32(1.0)
+    args.f32(1.0)
+    args.u32(group)
+    args.u32(part)
+    args.u32(parts)
+    args
+}

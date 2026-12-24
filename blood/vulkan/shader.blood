@@ -1,0 +1,127 @@
+/// Shaders: SPIR-V files, and pipelines specialised by constants.
+namespace vulkan;
+
+/// A shader ready to dispatch. Valid while the `Shaders` that made it is open.
+@derive(Copy)
+pub struct Pipeline { priv handle: u64 }
+
+/// How a pipeline is built from its shader.
+pub struct Build {
+    /// The values of the specialization constants 0, 1, 2, ...
+    pub constants: Vec<u32> = []
+    /// The size its subgroups must have, or 0 for the driver's choice.
+    pub subgroup: u64 = 0
+    /// Every subgroup is full.
+    pub full: bool = false
+    /// Reads and writes are not held to the bound range. Faster, but nothing outside may be touched.
+    pub unchecked: bool = false
+    /// Floats keep their smallest values, as the processor's do.
+    pub small_floats: bool = false
+}
+
+/// The shaders of one folder. Each pipeline is kept once per shader and way to build it.
+pub linear struct Shaders {
+    priv dir: str
+    priv made: Map<str, Pipeline>
+    // the key of each, for traces and timings
+    priv names: Map<u64, str>
+}
+
+pub fn Shaders.open(dir: str) -> Shaders { Shaders { dir: dir.clone(), made: Map.new(), names: Map.new() } }
+
+pub fn Shaders.close(move s: Shaders, d: Device) needs { Sys } {
+    let Shaders { made, .. } = s
+    made.for_each { _, p => Sys.vk_pipeline_free(d.ctx, p.handle) }
+}
+
+priv fn key_of(shader: str, b: Build) -> str {
+    let key = "$shader spec="
+    for i in 0..b.constants.len() {
+        if i > 0 { key.push(",") }
+        key.push("${b.constants[i]}")
+    }
+    key.push(" subgroup=${b.subgroup}")
+    if b.full { key.push(" full") }
+    if b.unchecked { key.push(" unchecked") }
+    if b.small_floats { key.push(" small") }
+    key
+}
+
+/// What a pipeline was built from: `NAME spec=1,2 subgroup=64 full`.
+pub fn Shaders.name(s: Shaders, p: Pipeline) -> str { s.names.lookup(p.handle) ?? "unknown" }
+
+/// The pipeline of the shader `NAME.spv`, built as `b` says.
+pub fn Shaders.get(mut s: Shaders, d: Device, shader: str, b: Build) -> Pipeline needs { Sys, std.sys.Fs } fails { Error } {
+    let key = key_of(shader, b)
+    if s.made.lookup(key) is .Some(p) { return p }
+    let raw = std.sys.Fs.read(std.path.join(s.dir, "$shader.spv")) catch { std.sys.IoError { .. } => fail Error { message: "cannot read the shader $shader.spv in ${s.dir}" } }
+    let words = with_modes(raw, d.nearest_halves, d.small_halves, b.small_floats && d.small_floats) catch { Error { message } => fail Error { message: "$shader.spv cannot be used: $message" } }
+    let flags = (if b.full { 1u32 } else { 0 }) + if b.unchecked { 2u32 } else { 0 }
+    let handle = Sys.vk_pipeline(d.ctx, words, b.constants, b.subgroup.to_u32(), flags)
+    if handle == 0 { fail Error { message: "$shader: ${trouble()}" } }
+    let p = Pipeline { handle }
+    s.names.insert(handle, key.clone())
+    s.made.insert(move key, p)
+    p
+}
+
+priv const OP_EXTENSION: u32 = 10
+priv const OP_ENTRY_POINT: u32 = 15
+priv const OP_EXECUTION_MODE: u32 = 16
+priv const OP_CAPABILITY: u32 = 17
+priv const OP_EXECUTION_MODE_ID: u32 = 331
+
+/// One instruction: its length and number, then its words.
+priv fn put_op(mut out: std.bytes.Bytes, op: u32, words: [u32]) {
+    out.push_u32_le(((words.len() + 1).to_u32() << 16) | op)
+    for w in words { out.push_u32_le(w) }
+}
+
+/// The shader with execution modes added as ggml adds them, which decide how it rounds: halves to nearest,
+/// and small halves (and floats, on request) kept instead of made zero.
+priv fn with_modes(code: [u8], nearest: bool, small: bool, floats: bool) -> std.bytes.Bytes fails { Error } {
+    if code.len() < 20 || code.len() % 4 != 0 || std.bytes.load_u32_le(code, 0) != 119734787 { fail Error { message: "it is not a shader" } }
+    let out = std.bytes.Bytes.with_capacity(code.len() + 96)
+    if !nearest && !small && !floats {
+        out.push_bytes(code)
+        return out
+    }
+    // the header, the capabilities, the extensions, and so on up to the entry point's modes
+    let at: u64 = 20
+    let (caps, exts, modes, entry): (u64, u64, u64, u32) = (20, 20, 20, 0)
+    while at < code.len() {
+        let word = std.bytes.load_u32_le(code, at)
+        let op = word & 65535
+        let next = at + (word >> 16).to_u64() * 4
+        if next == at || next > code.len() { fail Error { message: "it is not a shader" } }
+        if op == OP_CAPABILITY {
+            caps = next
+            exts = next
+        } else if op == OP_EXTENSION {
+            exts = next
+        } else if op == OP_ENTRY_POINT {
+            entry = std.bytes.load_u32_le(code, at + 8)
+            modes = next
+        } else if op == OP_EXECUTION_MODE || op == OP_EXECUTION_MODE_ID {
+            modes = next
+        } else if entry != 0 {
+            break
+        }
+        at = next
+    }
+    if entry == 0 { fail Error { message: "it is not a shader" } }
+    out.push_bytes(code[0..caps])
+    if small || floats { put_op(mut out, OP_CAPABILITY, [4464]) }
+    if nearest { put_op(mut out, OP_CAPABILITY, [4467]) }
+    out.push_bytes(code[caps..exts])
+    // "SPV_KHR_float_controls"
+    out.push_u32_le((7u32 << 16) | OP_EXTENSION)
+    out.push_str("SPV_KHR_float_controls")
+    out.push_u16_le(0)
+    out.push_bytes(code[exts..modes])
+    if small { put_op(mut out, OP_EXECUTION_MODE, [entry, 4459, 16]) }
+    if floats { put_op(mut out, OP_EXECUTION_MODE, [entry, 4459, 32]) }
+    if nearest { put_op(mut out, OP_EXECUTION_MODE, [entry, 4462, 16]) }
+    out.push_bytes(code[modes..code.len()])
+    out
+}

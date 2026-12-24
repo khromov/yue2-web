@@ -1,0 +1,243 @@
+/// Probes of the two transformer towers, which write what the reference's `test-lm` and `test-nar` write.
+namespace vkcli
+
+/// Everything a probe opens. Unlike in a song, the music tower stays loaded beside the sound tower.
+priv linear struct Bench {
+    gpu: vkengine.Gpu
+    weights: vkengine.Weights
+    cache: vkengine.Cache
+    ar: vkengine.Ar
+}
+
+/// Opens `model`. For debugging, `$YUE2_TRACE_FILE` names a file for the dispatches (in the format of the
+/// reference's traces), `$YUE2_KV_ROWS` the rows the cache gets, and with `$YUE2_GPU_TIMES` every dispatch is
+/// timed by itself and the times are told at the end.
+/// `$YUE2_GGML_STEP` has ggml's shaders alone do the decode steps.
+pub fn open_bench(model: str) -> Bench needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
+    let trace = std.sys.Env.var("YUE2_TRACE_FILE").is_some()
+    let timing = std.sys.Env.var("YUE2_GPU_TIMES").is_some()
+    try {
+        let gpu = vkengine.Gpu.open(kernels_dir(), trace, timing)?
+        errdefer vkengine.Gpu.close(move gpu)
+        let weights = vkengine.Weights.open(model)?
+        errdefer vkengine.Weights.close(move weights)
+        let config = vkengine.read_config(weights)?
+        let cache = vkengine.Cache.open(gpu, config)?
+        errdefer vkengine.Cache.close(move cache, gpu)
+        let ar = vkengine.Ar.load(mut gpu, weights)?
+        if ar.note() is .Some(text) { std.sys.Stdio.eprintln("Note: $text") }
+        if std.sys.Env.var("YUE2_GGML_STEP").is_some() { ar.use_own(false) }
+        Bench { gpu, weights, cache, ar }
+    } catch { vkengine.Error { message } => fail cli2.Error { message } }
+}
+
+priv fn close_bench(move b: Bench) needs { vulkan.Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { cli2.Error } {
+    let Bench { gpu, weights, cache, ar } = b
+    let traced = try {
+        if std.sys.Env.var("YUE2_TRACE_FILE") is .Some(path) { std.sys.Fs.write(path, gpu.traced().to_vec())? }
+    }
+    if std.sys.Env.var("YUE2_GPU_TIMES").is_some() { std.sys.Stdio.eprintln(gpu.take_times()) }
+    ar.free(gpu)
+    cache.close(gpu)
+    weights.close()
+    vkengine.Gpu.close(move gpu)
+    if traced is .Err(_) { fail cli2.Error { message: "cannot write the trace" } }
+}
+
+/// Prefills all ids but the last of each sequence, each into a set of its own, then decodes the last ids in
+/// one step. Writes the logits of every forward over the whole vocabulary.
+pub fn probe_lm(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
+    f.expect(["--model", "--ids", "--out"])?
+    let sequences = cli2.read_sequences(f.text("--ids")?)?
+    let out = f.text("--out")?
+    let b = open_bench(f.text("--model")?)?
+    let ran: Option<str> = try {
+        run_lm(mut b, sequences, out)?
+        .None
+    } catch {
+        cli2.Error { message } => .Some(message)
+        vkengine.Error { message } => .Some(message)
+    }
+    close_bench(move b)?
+    if ran is .Some(message) { fail cli2.Error { message } }
+}
+
+priv fn run_lm(mut b: Bench, sequences: Vec<Vec<i32>>, out: str) needs { vulkan.Sys, std.sys.Fs, std.sys.Env } fails { cli2.Error, vkengine.Error } {
+    let longest: u64 = 0
+    for ids in sequences {
+        if ids.len() < 2 { fail cli2.Error { message: "every sequence needs two ids or more" } }
+        longest = std.num.max(longest, ids.len())
+    }
+    let n = sequences.len()
+    let vocab = b.ar.config.vocab
+    b.cache.configure(b.gpu, n, cli2.cache_rows(longest)?)?
+    let logits: Vec<f32> = Vec.filled(vocab * n, 0.0f32)
+    let last: Vec<i32> = []
+    for s in 0..n {
+        let ids: [i32] = sequences[s]
+        let _ = b.ar.forward(mut b.gpu, mut b.cache, s, ids[0..ids.len() - 1], 0, vocab, mut logits)?
+        cli2.save_floats("${out}_prefill_${s}_logits.bin", logits[0..vocab])?
+        last.push(ids[ids.len() - 1])
+    }
+    let _ = b.ar.decode(mut b.gpu, mut b.cache, 0, last, 0, vocab, mut logits)?
+    for s in 0..n { cli2.save_floats("${out}_decode_${s}_logits.bin", logits[s * vocab..(s + 1) * vocab])? }
+}
+
+/// Prefills the ids, then evaluates the sound tower's velocity once, or solves the whole flow from `--x`.
+pub fn probe_nar(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
+    f.expect(["--model", "--ids", "--x", "--frames", "--raw-t", "--solve", "--solver", "--out"])?
+    let ids = cli2.load_ids(f.text("--ids")?)?
+    let x = cli2.load_floats(f.text("--x")?)?
+    let frames = f.count("--frames")?
+    let task = cli2.SoundTask.from(f)?
+    let out = f.text("--out")?
+    if ids.is_empty() || ids.len() > engine.CONTEXT { fail cli2.Error { message: "--ids holds ${ids.len()} tokens" } }
+    if frames == 0 || frames > engine.CONTEXT || x.len() < 64 * frames { fail cli2.Error { message: "--x holds ${x.len()} values, which are not $frames frames of 64" } }
+    let b = open_bench(f.text("--model")?)?
+    let ran: Option<str> = try {
+        provide { vkengine.SystemLibm } { run_nar(mut b, ids, x[0..64 * frames], frames, task, out)? }
+        .None
+    } catch {
+        cli2.Error { message } => .Some(message)
+        vkengine.Error { message } => .Some(message)
+    }
+    close_bench(move b)?
+    if ran is .Some(message) { fail cli2.Error { message } }
+}
+
+priv fn run_nar(mut b: Bench, ids: [i32], x: [f32], frames: u64, task: cli2.SoundTask, out: str) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, yue.Libm, std.tasks.Tasks } fails { cli2.Error, vkengine.Error } {
+    b.cache.configure(b.gpu, 1, cli2.cache_rows(ids.len() + frames + 2)?)?
+    let none: [f32; 1] = [0.0]
+    let _ = b.ar.forward(mut b.gpu, mut b.cache, 0, ids, 0, 0, mut none)?
+    let nar = vkengine.Nar.load(b.gpu, b.weights)?
+    defer vkengine.Nar.free(move nar, b.gpu)
+    let v: Vec<f32> = Vec.filled(x.len(), 0.0f32)
+    match task {
+        .Velocity { raw } => { let _ = nar.velocity(mut b.gpu, mut b.cache, x, frames, ids.len(), 0, vkengine.flow_time(nar.config, raw), mut v)? }
+        .Solve { steps, solver } => {
+            let _ = std.slice.copy_from(mut v, x)
+            yue.solve(mut v, solver, steps, { _ => () }) { state, raw, mut out =>
+                let _ = nar.velocity(mut b.gpu, mut b.cache, state, frames, ids.len(), 0, vkengine.flow_time(nar.config, raw), mut out)?
+            }?
+        }
+    }
+    cli2.save_floats(out, v)?
+}
+
+/// Runs a script of tower calls, one a line, and writes every result to `--out` one after the other: for
+/// tests and timings. See `cli2.probe_script`; there is no `fast` and no `ways` here, and `times` tells what
+/// every shader took since the last one, with `$YUE2_GPU_TIMES`.
+pub fn probe_script(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
+    f.expect(["--model", "--script", "--out"])?
+    let path = f.text("--script")?
+    let script = std.sys.Fs.read_text(path) catch { _ => fail cli2.Error { message: "cannot read $path" } }
+    let out = f.text("--out")?
+    let b = open_bench(f.text("--model")?)?
+    let ran: Option<str> = try {
+        run_script(mut b, script, out)?
+        .None
+    } catch {
+        cli2.Error { message } => .Some(message)
+        vkengine.Error { message } => .Some(message)
+    }
+    close_bench(move b)?
+    if ran is .Some(message) { fail cli2.Error { message } }
+}
+
+priv fn run_script(mut b: Bench, script: str, out: str) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error, vkengine.Error } {
+    let nar = vkengine.Nar.load(b.gpu, b.weights)?
+    defer vkengine.Nar.free(move nar, b.gpu)
+    let results = std.bytes.Bytes.new()
+    for line in script.lines() {
+        let words = cli2.words_of(line)
+        if words.is_empty() || words[0].starts_with("#") { continue }
+        let w = cli2.Words { all: move words, at: 1 }
+        let times = cli2.Times { wall: [], gpu: [] }
+        {
+            match w.all[0] {
+                "cache" => {
+                    let shape = w.counts(2)?
+                    b.cache.configure(b.gpu, shape[0], shape[1])?
+                }
+                "copy" => {
+                    let sets = w.counts(2)?
+                    for set in sets { check_set(b, set)? }
+                    b.cache.copy_set(sets[0], sets[1])
+                }
+                "trim" => {
+                    let to = w.counts(2)?
+                    check_set(b, to[0])?
+                    b.cache.trim(to[0], to[1])
+                }
+                "prefill" => {
+                    let head = w.counts(3)?
+                    let all = cli2.load_ids(w.text()?)?
+                    let part = w.counts(2)?
+                    check_set(b, head[0])?
+                    let logits: Vec<f32> = Vec.filled(head[2], 0.0f32)
+                    let began = std.perf.now_ns()
+                    let gpu = b.ar.forward(mut b.gpu, mut b.cache, head[0], cli2.some_ids(all, part[0], part[1])?, head[1], head[2], mut logits)?
+                    times.note(began, gpu)
+                    cli2.push_floats(mut results, logits)
+                }
+                "decode" => {
+                    let head = w.counts(5)?
+                    let all = cli2.load_ids(w.text()?)?
+                    let from = w.count()?
+                    let (first, streams, steps) = (head[0], head[1], head[4])
+                    check_set(b, first)?
+                    let logits: Vec<f32> = Vec.filled(streams * head[3], 0.0f32)
+                    let ids = cli2.some_ids(all, from, steps * streams)?
+                    for t in 0..steps {
+                        let began = std.perf.now_ns()
+                        let gpu = b.ar.decode(mut b.gpu, mut b.cache, first, ids[t * streams..(t + 1) * streams], head[2], head[3], mut logits)?
+                        times.note(began, gpu)
+                        cli2.push_floats(mut results, logits)
+                    }
+                }
+                // several tokens a forward: SET TOKENS ROW0 ROWS STEPS IDS FROM
+                "each" => {
+                    let head = w.counts(5)?
+                    let all = cli2.load_ids(w.text()?)?
+                    let from = w.count()?
+                    let (set, n, steps) = (head[0], head[1], head[4])
+                    check_set(b, set)?
+                    let logits: Vec<f32> = Vec.filled(n * head[3], 0.0f32)
+                    let ids = cli2.some_ids(all, from, steps * n)?
+                    for t in 0..steps {
+                        let began = std.perf.now_ns()
+                        let gpu = b.ar.extend(mut b.gpu, mut b.cache, set, ids[t * n..(t + 1) * n], head[2], head[3], mut logits)?
+                        times.note(began, gpu)
+                        cli2.push_floats(mut results, logits)
+                    }
+                }
+                "velocity" => {
+                    let head = w.counts(3)?
+                    let raw = w.text()?
+                    let raw_t = std.num.parse_f64(raw) catch { _ => fail cli2.Error { message: "the script has $raw where a number belongs" } }
+                    let x = cli2.load_floats(w.text()?)?
+                    let repeat = w.count()?
+                    let v: Vec<f32> = Vec.filled(64 * head[2], 0.0f32)
+                    for _ in 0..repeat {
+                        let began = std.perf.now_ns()
+                        let gpu = nar.velocity(mut b.gpu, mut b.cache, x[0..64 * head[2]], head[2], head[1], head[0], vkengine.flow_time(nar.config, raw_t.to_f32()), mut v)?
+                        times.note(began, gpu)
+                    }
+                    cli2.push_floats(mut results, v)
+                }
+                "times" => std.sys.Stdio.eprintln(b.gpu.take_times())
+                other => fail cli2.Error { message: "the script asks for \"$other\"" }
+            }
+            w.end()?
+        }
+        if times.wall.len() > 0 {
+            std.sys.Stdio.eprintln("@ $line: n ${times.wall.len()}, ${cli2.spread(times.wall)}; GPU ${cli2.spread(times.gpu)}")
+        }
+    }
+    std.sys.Fs.write(out, std.bytes.Bytes.into_vec(move results)) catch { std.sys.IoError { .. } => fail cli2.Error { message: "cannot write $out" } }
+}
+
+/// Fails unless the cache has the set.
+priv fn check_set(b: Bench, set: u64) fails { cli2.Error } {
+    if set >= b.cache.sets { fail cli2.Error { message: "the script names set $set of ${b.cache.sets}" } }
+}

@@ -1,0 +1,62 @@
+/// What the engine relies on from this machine's Vulkan. The tests that need a GPU pass without one.
+namespace vulkan;
+
+priv const SHADERS: str = "kernels/vulkan/spirv"
+
+test "a cut starts a part, and what touches written memory waits" {
+    let p = Program.new()
+    let at = Region { handle: 1, base: 4096, gpu: 0, offset: 0 }
+    let one = Groups { x: 1, y: 1, z: 1 }
+    let run = Pipeline { handle: 7 }
+    p.dispatch(run, Args.new(), [.write(at, 64)], one)
+    p.dispatch(run, Args.new(), [.write(at.at(64), 64)], one)
+    p.dispatch(run, Args.new(), [.read(at.at(32), 64), .write(at.at(256), 4)], one)
+    p.cut()
+    p.dispatch(run, Args.new(), [.write(at.at(512), 4)], one)
+    assert [op.barrier for op in p.ops] == [true, false, true, true]
+    assert [op.first for op in p.ops] == [true, false, false, true]
+}
+
+test "execution modes go where SPIR-V wants them" {
+    // a header, a capability, an entry point called "m" and something after it
+    let code = std.bytes.Bytes.new()
+    for w in [119734787u32, 66048, 0, 9, 0] { code.push_u32_le(w) }
+    put_op(mut code, OP_CAPABILITY, [1])
+    put_op(mut code, OP_ENTRY_POINT, [5, 4, 109])
+    put_op(mut code, 71, [1, 2])
+    let out = with_modes(code, true, true, false)?
+    let ops: Vec<u32> = []
+    let at: u64 = 20
+    while at < out.len() {
+        let w = std.bytes.load_u32_le(out, at)
+        ops.push(w & 65535)
+        at += (w >> 16).to_u64() * 4
+    }
+    assert ops == [17, 17, 17, 10, 15, 16, 16, 71]
+    assert with_modes(code, false, false, false)?.view_of() == code.view_of()
+}
+
+test "a shader runs, keeps small numbers on request, and is timed" {
+    provide { std.sys.Host, Sys } {
+        let d = Device.open(0) catch { Error { .. } => return }
+        defer d.close()
+        let s = Shaders.open(SHADERS)
+        defer s.close(d)
+        let b = d.buffer(1024)?
+        defer d.free(move b)
+        let a = Args.new()
+        a.f32(1.2e-38)
+        a.f32(6.0e-8)
+        for small in [false, true] {
+            let p = Program.new()
+            p.dispatch(s.get(d, "probe", Build { constants: [42], small_floats: small })?, a, [.write(b.region(0), 12)], Groups { x: 1, y: 1, z: 1 })
+            let spent = d.run(p)?
+            assert spent > 0.0 && spent < 1.0
+            let out: [f32; 3] = [0.0; 3]
+            b.read_f32(0, mut out)
+            assert out[0] == 42.0
+            assert !small || !d.small_floats || out[1] == 6.0e-39
+            assert !d.small_halves || out[2] == 1.0
+        }
+    }
+}

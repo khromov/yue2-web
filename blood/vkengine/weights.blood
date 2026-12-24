@@ -1,0 +1,143 @@
+/// A GGUF file whose tensors are read into GPU memory when a tower needs them.
+namespace vkengine
+
+/// One tensor of the file. `dims` runs from the fastest-varying extent, as ggml's `ne`.
+@derive(Copy)
+pub struct Tensor {
+    pub ty: engine.Type
+    pub dims: [u64; 4]
+    pub bytes: u64
+    /// Where it starts in the file.
+    pub offset: u64
+}
+
+pub linear struct Weights {
+    priv fd: i32
+    priv path: str
+    priv header: engine.Header
+}
+
+/// Opens the model file at `path` and reads its header. A file that is damaged or cut short is refused here,
+/// so that no work is done for nothing.
+pub fn Weights.open(path: str) -> Weights needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let size = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => fail Error { message: "cannot open $path" } }
+    let fd = vulkan.open_file(path) catch { vulkan.Error { message } => fail Error { message } }
+    errdefer vulkan.close_file(fd)
+    let most = std.num.min(size.len, engine.LONGEST_HEADER)
+    let n = std.num.min(most, 8 * 1048576)
+    loop {
+        let start: Vec<u8> = Vec.filled(n, 0u8)
+        if !vulkan.read_file(fd, 0, mut start) { fail Error { message: "cannot read $path" } }
+        let got = engine.read_header(start, size.len) catch { engine.Error { message } => fail Error { message: "the model file $path cannot be used: $message" } }
+        if move got is .Some(header) { return Weights { fd, path: path.clone(), header } }
+        if n == most { fail Error { message: "the model file $path cannot be used: its header is longer than ${engine.LONGEST_HEADER / 1048576} MB" } }
+        n = std.num.min(most, n * 4)
+    }
+}
+
+pub fn Weights.close(move w: Weights) needs { vulkan.Sys } {
+    let Weights { fd, .. } = w
+    vulkan.close_file(fd)
+}
+
+/// The tensor called `name`, if the file has it.
+pub fn Weights.find(w: Weights, name: str) -> Option<Tensor> {
+    let .Some(p) = w.header.tensors.lookup(name) else { return .None }
+    .Some(Tensor { ty: p.ty, dims: p.dims, bytes: p.bytes, offset: p.offset })
+}
+
+/// The tensor called `name`, which the model must have.
+pub fn Weights.tensor(w: Weights, name: str) -> Tensor fails { Error } {
+    if w.find(name) is .Some(t) { return t }
+    if w.header.foreign.lookup(name) is .Some(raw) {
+        fail Error { message: "the model's tensor $name has a type the engine cannot use (ggml's number $raw): it needs a Q8_0 or Q6_K file" }
+    }
+    fail Error { message: "the model file has no tensor $name" }
+}
+
+/// `n` bytes of the file from `from` on.
+priv fn Weights.bytes(w: Weights, from: u64, n: u64) -> Vec<u8> needs { vulkan.Sys } fails { Error } {
+    let out: Vec<u8> = Vec.filled(n, 0u8)
+    if !vulkan.read_file(w.fd, from, mut out) { fail Error { message: "cannot read ${w.path}" } }
+    out
+}
+
+/// The metadata string called `key`, if the file has it.
+pub fn Weights.text(w: Weights, key: str) -> Option<str> { w.header.texts.lookup(key) }
+
+/// The metadata array of strings called `key`, as it lies in the file (each a little-endian u64 length and
+/// its bytes), and how many it holds.
+pub fn Weights.text_list(w: Weights, key: str) -> Option<(Vec<u8>, u64)> needs { vulkan.Sys } fails { Error } {
+    let .Some(list) = w.header.lists.lookup(key) else { return .None }
+    .Some((w.bytes(list.offset, list.bytes)?, list.count))
+}
+
+/// The backbone's config, with YuE2-3B's values for what the file leaves out.
+pub fn read_config(w: Weights) -> engine.Config fails { Error } {
+    engine.Config.parse(w.text("yue2.config_json") ?? "") catch { engine.Error { message } => fail Error { message } }
+}
+
+// ---------------------------------------------------------------- a tower's memory
+
+/// Tensors on their way to one buffer: where each piece of the file goes.
+pub struct Plan { pieces: Vec<Piece>, vectors: Vec<Piece>, bytes: u64 }
+
+@derive(Copy)
+pub struct Piece { from: u64, to: u64, bytes: u64 }
+
+pub fn Plan.new() -> Plan { Plan { pieces: [], vectors: [], bytes: 0 } }
+
+/// The rows of `parts`, one tensor after the other, as one matrix. Gives its place in the buffer.
+pub fn Plan.matrix(mut p: Plan, parts: [Tensor]) -> u64 {
+    let start = p.bytes
+    let at = start
+    for t in parts {
+        p.pieces.push(Piece { from: t.offset, to: at, bytes: t.bytes })
+        at += t.bytes
+    }
+    p.bytes = pad_to(at, 256)
+    start
+}
+
+/// A vector, as float32 whatever the file has it as.
+pub fn Plan.vector(mut p: Plan, t: Tensor) -> u64 {
+    let start = p.bytes
+    let wide = t.ty != .F32
+    let piece = Piece { from: t.offset, to: start, bytes: t.bytes }
+    if wide { p.vectors.push(piece) } else { p.pieces.push(piece) }
+    p.bytes = pad_to(start + if wide { 2 * t.bytes } else { t.bytes }, 256)
+    start
+}
+
+/// Bytes read from the file in one go: small enough to share out among the processor's cores.
+priv const SHARE: u64 = 16777216
+
+/// Reads all of it into a buffer.
+pub fn Plan.load(p: Plan, g: Gpu, w: Weights) -> vulkan.Buffer needs { vulkan.Sys, std.tasks.Tasks } fails { Error } {
+    let b = g.buffer(p.bytes)?
+    errdefer g.device.free(move b)
+    let shares: Vec<Piece> = []
+    for x in p.pieces {
+        let done: u64 = 0
+        while done < x.bytes {
+            let n = std.num.min(SHARE, x.bytes - done)
+            shares.push(Piece { from: x.from + done, to: x.to + done, bytes: n })
+            done += n
+        }
+    }
+    let fd = w.fd
+    let read = std.tasks.par_map_dynamic(shares, 1) { s => b.load(s.to, fd, s.from, s.bytes) }
+    if read.contains(false) { fail Error { message: "cannot read ${w.path}" } }
+    for x in p.vectors {
+        // bfloat16 is the upper half of a float
+        let raw = w.bytes(x.from, x.bytes)?
+        let wide = std.bytes.Bytes.with_capacity(2 * x.bytes)
+        for i in 0..x.bytes / 2 {
+            wide.push_u16_le(0)
+            wide.push_byte(raw[2 * i])
+            wide.push_byte(raw[2 * i + 1])
+        }
+        b.write(x.to, wide)
+    }
+    b
+}

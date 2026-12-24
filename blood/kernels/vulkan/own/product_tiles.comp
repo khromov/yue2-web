@@ -1,0 +1,76 @@
+//! product_tiles
+//! product_norm NORM=1
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_clustered : require
+// Rows of floats as the activations of product.comp, with the bits of ggml's quantize_q8_1.comp. With NORM they
+// go through ggml's rms_norm.comp and its weights first: a row is then a workgroup, as there, because the order
+// of its sum decides the bits.
+layout(constant_id = 0) const uint WIDE = 2;
+#ifdef NORM
+layout(local_size_x = 512) in;
+#else
+layout(local_size_x = 64) in;
+#endif
+layout(push_constant) uniform Args { uint n, k; float eps; } p;
+layout(binding = 0) readonly buffer X { vec4 x[]; };
+layout(binding = 0) readonly buffer X1 { float x1[]; };
+layout(binding = 1) writeonly buffer Y { uint y[]; };
+layout(binding = 1) writeonly buffer Y1 { int8_t y1[]; };
+layout(binding = 2) readonly buffer W { float w[]; };
+
+const uint GROUP = WIDE * 144;
+
+/// Where the 32 values from `kb` * 32 on of a row go, in words.
+uint part(uint row, uint kb) { return (row / (WIDE * 16) * (p.k / 32) + kb) * GROUP; }
+
+#ifdef NORM
+shared float parts[512];
+
+void main() {
+	const uint row = gl_WorkGroupID.x, tid = gl_LocalInvocationID.x;
+	const uint c = row % (WIDE * 16);
+	const uint from = row * p.k;
+	float sum = 0.0f;
+	if (row < p.n) [[unroll]] for (uint col = tid, i = 0; i < 4; col += 512, i++) {
+		const float xi = col < p.k ? x1[from + col] : 0.0f;
+		sum += xi * xi;
+	}
+	sum = subgroupAdd(sum);
+	if (subgroupElect()) parts[gl_SubgroupID] = sum;
+	barrier();
+	sum = 0.0f;
+	for (uint i = gl_SubgroupInvocationID; i < gl_NumSubgroups; i += gl_SubgroupSize) sum += parts[i];
+	sum = subgroupAdd(sum);
+	const float mean = sum / float(p.k);
+	const float scale = inversesqrt(mean + p.eps);
+	[[unroll]] for (uint col = tid, i = 0; i < 4; col += 512, i++) {
+		if (col >= p.k) continue;
+		const float v = row < p.n ? scale * x1[from + col] * w[col] : 0.0f;
+		const float most = subgroupClusteredMax(abs(v), 32);
+		const float d = most / 127.0;
+		const float d_inv = d != 0.0 ? 127.0 / most : 0.0; // as the optimizer leaves ggml's 1 / (most / 127)
+		const uint at = part(row, col / 32), j = col % 32;
+		y1[at * 4 + (c / 16) * 512 + (j / 16) * 256 + (c % 16) * 16 + j % 16] = int8_t(round(v * d_inv));
+		if (j == 0) y[at + WIDE * 128 + c] = uint(float16BitsToUint16(float16_t(d)));
+	}
+}
+#else
+void main() {
+	const uint row = gl_WorkGroupID.y, kb = gl_WorkGroupID.x * 8 + gl_SubgroupInvocationID / 8, i = gl_SubgroupInvocationID % 8;
+	if (kb * 32 >= p.k) return;
+	const uint c = row % (WIDE * 16);
+	vec4 v = row < p.n ? x[row * (p.k / 4) + kb * 8 + i] : vec4(0.0f);
+	const vec4 size = abs(v);
+	const float most = subgroupClusteredMax(max(max(size.x, size.y), max(size.z, size.w)), 8);
+	const float d = most / 127.0;
+	const float d_inv = d != 0.0 ? 127.0 / most : 0.0; // as the optimizer leaves ggml's 1 / (most / 127)
+	v = round(v * d_inv);
+	const uint at = part(row, kb);
+	y[at + (c / 16) * 128 + (i / 4) * 64 + (c % 16) * 4 + i % 4] = pack32(i8vec4(v));
+	if (i == 0) y[at + WIDE * 128 + c] = uint(float16BitsToUint16(float16_t(d)));
+}
+#endif

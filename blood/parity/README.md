@@ -22,8 +22,27 @@ every case that writes a file.
 Outputs of the reference ("goldens") are made on first use and kept in `.cache/`, which git ignores.
 They hold for one machine: ggml picks other kernels on other GPUs, and rounds differently there. A
 golden is made again when its case, the reference's commit, the model file (size and time), the GPU
-or the macOS build changes. `goldens.ts --prune` deletes the ones nothing asks for any more, and what
-failed runs left behind.
+or the macOS build changes; on Linux, instead of the last, the GPU's driver or the processor.
+`goldens.ts --prune` deletes the ones nothing asks for any more, and what failed runs left behind.
+
+## Linux
+
+The same scripts run on Linux, where the reference is ggml's Vulkan backend on the first GPU:
+
+- **Needs** what ggml needs to build for Vulkan (cmake, ninja, `libvulkan-dev`, `glslc`,
+  `spirv-headers`), and `vulkaninfo`, which names the GPU and its driver.
+- **The decoder** runs partly on the processor: the reference asks for its matrix products in float32,
+  which ggml's Vulkan backend turns down. So the processor counts for the goldens, and whether it has
+  AVX-512, which decides the order of the sums.
+- **Cases:** 34 more, where the Vulkan backend changes its kernel and Metal does not (`VULKAN_CASES` in
+  `lib/cases.ts`).
+- **The CPU side** (`cpu.ts`) is built by the C++ compiler here. For x86-64 it fuses no products and
+  sums, and GNU's library sorts equals into another order than Apple's: `core/platform.blood` picks.
+  `YUE2_BLOOD` names the Blood compiler, for when several are installed.
+- **Idle check:** the GPU's own `gpu_busy_percent`, which an AMD GPU has. Which programs use it is only
+  known of your own ones. The clock under the times is in MHz.
+- **`--candidate reference --fast-math`** turns ggml's cooperative matrices and integer dot products off
+  (`GGML_VK_DISABLE_COOPMAT`, `GGML_VK_DISABLE_INTEGER_DOT_PRODUCT`).
 
 ## The candidate's command line
 
@@ -186,6 +205,21 @@ barrier                          a memory barrier over buffers
   dispatch X Y Z / X Y Z         threadgroups / threads in each
 ```
 
+With Vulkan the arguments are the push constants of ggml-vulkan-push-constants.h, an encoder is a graph,
+a binding has its length, and the shader knows its threads:
+
+```
+  pipeline NAME spv=HASH spec=A,B,... denoms=X,Y,Z subgroup=N [full] [unchecked]
+  bytes 0 SIZE HEX
+  buffer INDEX ADDRESS+OFFSET:LENGTH
+  dispatch X Y Z                 workgroups
+```
+
+`spv` is the FNV-1a hash of the shader's SPIR-V file, `spec` its specialization constants from 0 on,
+`denoms` what ggml divides the elements by to get workgroups, `subgroup` the size asked for (0: any),
+`full` whether subgroups must be full, `unchecked` that robust buffer access is off. A program's first
+encoder is ggml's self-test.
+
 ## Benchmark
 
 ### Work, on any machine
@@ -239,6 +273,7 @@ names `WindowServer`.
 | `YUE2_3B`, `YUE2_3B_VAE`                    | Q6_K in `../yue2-models/Serveurperso/YuE2-GGUF/` |
 | `YUE2_46B`, `YUE2_46B_VAE`                  | Q8_0 in `vendor/Ruach_Studio/build/models/`      |
 | `YUE2_REFERENCE_BUILD`, `YUE2_TRACED_BUILD` | the suite's own builds, in `.cache/`             |
+| `YUE2_BLOOD`                                | `blood`: the compiler `cpu.ts` uses              |
 | `YUE2_PARITY_CACHE`                         | `blood/parity/.cache`                            |
 | `YUE2_PARITY_BASELINES`                     | `blood/parity/baselines`                         |
 

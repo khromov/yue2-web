@@ -17,9 +17,8 @@ import { parseArgs } from 'node:util';
 import { buildCandidate, buildReferencePrograms, WORK } from './cpu/build.ts';
 import { makeParts, MISTAKES, type Part } from './cpu/parts.ts';
 import { compareRecords, parseRecords, type Comparison, type Records } from './cpu/records.ts';
-import { main, UserError } from './lib/config.ts';
+import { cleanEnv, main, UserError } from './lib/config.ts';
 import { howItEnded, run, tail } from './lib/process.ts';
-import { cleanEnv } from './lib/reference.ts';
 
 /** Runs jobs, at most `size` at once, the first come first. */
 class Pool {

@@ -1,0 +1,421 @@
+/* Vulkan's calls take nested structs of pointers, which Blood cannot build. This file turns the few the
+   port needs into calls with plain numbers. It decides nothing: which device, shader, barrier or
+   submission is Blood's business (device.blood, program.blood). Elsewhere there is no GPU to
+   open: the calls are there so that the packages link, and their tests find nothing to test. */
+#ifdef __linux__
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <vulkan/vulkan.h>
+
+#define SLOTS 12
+#define PUSH_BYTES 256
+#define FACTS 20
+
+typedef struct {
+	VkInstance instance;
+	VkPhysicalDevice physical;
+	VkDevice device;
+	VkQueue queue;
+	uint32_t family;
+	VkCommandPool pool;
+	VkDescriptorSetLayout slots;
+	VkPipelineLayout layout;
+	VkPipelineCache cache;
+	VkSemaphore timeline;
+	uint64_t submitted;
+	VkPhysicalDeviceMemoryProperties memory;
+	VkPhysicalDeviceProperties properties;
+	uint64_t facts[FACTS];
+	PFN_vkCmdPushDescriptorSetKHR push;
+	char said[512];
+} Ctx;
+
+enum { F_VENDOR, F_TYPE, F_MAX_BUFFER, F_SHARED, F_INT8_MATRIX, F_F16_MATRIX, F_DOT8, F_SUBGROUP, F_SUB_MIN, F_SUB_MAX, F_RTE16, F_DENORM16, F_DENORM32, F_ALIGN, F_ROBUST, F_DRIVER, F_CORES, F_GROUPS };
+
+static __thread char trouble[512];
+
+static uint64_t failed(const char *what, VkResult r) {
+	snprintf(trouble, sizeof trouble, "%s%s (Vulkan error %d)", r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY ? "out of GPU memory: " : "", what, (int) r);
+	return 0;
+}
+
+/* What the last call that failed on this thread said. */
+void yue_vk_trouble(uint8_t *out, uint64_t n) { snprintf((char *) out, n, "%s", trouble); }
+
+static int has(const VkExtensionProperties *list, uint32_t n, const char *name) {
+	for (uint32_t i = 0; i < n; i++) if (!strcmp(list[i].extensionName, name)) return 1;
+	return 0;
+}
+
+void yue_vk_close(uint64_t ctx);
+
+/* Opens GPU number `index` of those that are not a processor. */
+uint64_t yue_vk_open(uint32_t index) {
+	Ctx *c = calloc(1, sizeof *c);
+	VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "yue2", 1, "yue2", 1, VK_API_VERSION_1_3 };
+	VkInstanceCreateInfo ici = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, 0, NULL, 0, NULL };
+	VkResult r = vkCreateInstance(&ici, NULL, &c->instance);
+	if (r) { free(c); return failed("Vulkan does not start here", r); }
+	uint32_t n = 0;
+	vkEnumeratePhysicalDevices(c->instance, &n, NULL);
+	VkPhysicalDevice *all = calloc(n + 1, sizeof *all);
+	vkEnumeratePhysicalDevices(c->instance, &n, all);
+	for (uint32_t i = 0, k = 0; i < n; i++) {
+		vkGetPhysicalDeviceProperties(all[i], &c->properties);
+		if (c->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
+		if (k++ == index) { c->physical = all[i]; break; }
+	}
+	free(all);
+	if (!c->physical) { vkDestroyInstance(c->instance, NULL); free(c); return failed("this machine has no such Vulkan GPU", 0); }
+	if (c->properties.apiVersion < VK_API_VERSION_1_3) { vkDestroyInstance(c->instance, NULL); free(c); return failed("the GPU's driver is older than Vulkan 1.3", 0); }
+	vkGetPhysicalDeviceMemoryProperties(c->physical, &c->memory);
+
+	uint32_t ne = 0;
+	vkEnumerateDeviceExtensionProperties(c->physical, NULL, &ne, NULL);
+	VkExtensionProperties *ext = calloc(ne + 1, sizeof *ext);
+	vkEnumerateDeviceExtensionProperties(c->physical, NULL, &ne, ext);
+	int cm = has(ext, ne, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+	int rob = has(ext, ne, VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME);
+	int bf = has(ext, ne, VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME);
+	int push = has(ext, ne, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+	int amd = has(ext, ne, VK_AMD_SHADER_CORE_PROPERTIES_2_EXTENSION_NAME);
+	free(ext);
+	if (!push) { vkDestroyInstance(c->instance, NULL); free(c); return failed("the GPU's driver has no push descriptors", 0); }
+
+	/* properties */
+	VkPhysicalDeviceShaderCoreProperties2AMD pamd = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CORE_PROPERTIES_2_AMD };
+	VkPhysicalDeviceVulkan13Properties p13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES, amd ? &pamd : NULL };
+	VkPhysicalDeviceVulkan12Properties p12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES, &p13 };
+	VkPhysicalDeviceVulkan11Properties p11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES, &p12 };
+	VkPhysicalDeviceProperties2 p2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p11 };
+	vkGetPhysicalDeviceProperties2(c->physical, &p2);
+	c->facts[F_VENDOR] = c->properties.vendorID;
+	c->facts[F_TYPE] = c->properties.deviceType;
+	c->facts[F_MAX_BUFFER] = c->properties.limits.maxStorageBufferRange < p11.maxMemoryAllocationSize ? c->properties.limits.maxStorageBufferRange : p11.maxMemoryAllocationSize;
+	c->facts[F_SHARED] = c->properties.limits.maxComputeSharedMemorySize;
+	c->facts[F_DOT8] = p13.integerDotProduct4x8BitPackedSignedAccelerated;
+	c->facts[F_SUBGROUP] = p11.subgroupSize;
+	c->facts[F_SUB_MIN] = p13.minSubgroupSize;
+	c->facts[F_SUB_MAX] = p13.maxSubgroupSize;
+	c->facts[F_RTE16] = p12.shaderRoundingModeRTEFloat16;
+	c->facts[F_DENORM16] = p12.shaderDenormPreserveFloat16;
+	c->facts[F_DENORM32] = p12.shaderDenormPreserveFloat32;
+	c->facts[F_ALIGN] = c->properties.limits.minStorageBufferOffsetAlignment;
+	c->facts[F_DRIVER] = p12.driverID;
+	c->facts[F_CORES] = pamd.activeComputeUnitCount;
+	c->facts[F_GROUPS] = c->properties.limits.maxComputeWorkGroupCount[0];
+
+	/* features: what the device has of what the shaders use */
+	VkPhysicalDeviceShaderBfloat16FeaturesKHR fbf = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_BFLOAT16_FEATURES_KHR };
+	VkPhysicalDeviceCooperativeMatrixFeaturesKHR fcm = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR };
+	VkPhysicalDevicePipelineRobustnessFeaturesEXT frob = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_ROBUSTNESS_FEATURES_EXT };
+	VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+	VkPhysicalDeviceVulkan12Features f12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13 };
+	VkPhysicalDeviceVulkan11Features f11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12 };
+	VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11 };
+	void **end = &f13.pNext;
+	const char *want[8];
+	uint32_t nw = 0;
+	want[nw++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+	if (cm) { *end = &fcm; end = &fcm.pNext; want[nw++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME; }
+	if (rob) { *end = &frob; end = &frob.pNext; want[nw++] = VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME; }
+	if (bf) { *end = &fbf; end = &fbf.pNext; want[nw++] = VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME; }
+	vkGetPhysicalDeviceFeatures2(c->physical, &f2);
+	fcm.cooperativeMatrixRobustBufferAccess = 0;
+	c->facts[F_ROBUST] = frob.pipelineRobustness;
+	if (!f12.timelineSemaphore || !f12.shaderFloat16 || !f12.shaderInt8 || !f11.storageBuffer16BitAccess || !f12.storageBuffer8BitAccess || !f13.computeFullSubgroups || !f13.subgroupSizeControl || !f12.bufferDeviceAddress || !f2.features.shaderInt64 || !f2.features.shaderInt16) {
+		vkDestroyInstance(c->instance, NULL); free(c);
+		return failed("the GPU lacks something the shaders need: 8 and 16 bit values or subgroups of a chosen size", 0);
+	}
+	if (fcm.cooperativeMatrix) {
+		PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR get = (PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR) vkGetInstanceProcAddr(c->instance, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
+		uint32_t m = 0;
+		get(c->physical, &m, NULL);
+		VkCooperativeMatrixPropertiesKHR *k = calloc(m + 1, sizeof *k);
+		for (uint32_t i = 0; i < m; i++) k[i].sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
+		get(c->physical, &m, k);
+		for (uint32_t i = 0; i < m; i++) {
+			if (k[i].MSize != 16 || k[i].NSize != 16 || k[i].KSize != 16 || k[i].scope != VK_SCOPE_SUBGROUP_KHR || k[i].saturatingAccumulation) continue;
+			if (k[i].AType == VK_COMPONENT_TYPE_SINT8_KHR && k[i].BType == VK_COMPONENT_TYPE_SINT8_KHR && k[i].CType == VK_COMPONENT_TYPE_SINT32_KHR && k[i].ResultType == k[i].CType) c->facts[F_INT8_MATRIX] = 1;
+			if (k[i].AType == VK_COMPONENT_TYPE_FLOAT16_KHR && k[i].BType == VK_COMPONENT_TYPE_FLOAT16_KHR && k[i].CType == VK_COMPONENT_TYPE_FLOAT32_KHR && k[i].ResultType == k[i].CType) c->facts[F_F16_MATRIX] = 1;
+		}
+		free(k);
+	}
+
+	/* a queue that only computes: the desktop's work has its own */
+	uint32_t nq = 0;
+	vkGetPhysicalDeviceQueueFamilyProperties(c->physical, &nq, NULL);
+	VkQueueFamilyProperties *q = calloc(nq + 1, sizeof *q);
+	vkGetPhysicalDeviceQueueFamilyProperties(c->physical, &nq, q);
+	c->family = UINT32_MAX;
+	for (uint32_t i = 0; i < nq; i++) if ((q[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(q[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) { c->family = i; break; }
+	for (uint32_t i = 0; i < nq && c->family == UINT32_MAX; i++) if (q[i].queueFlags & VK_QUEUE_COMPUTE_BIT) c->family = i;
+	free(q);
+
+	if (c->family == UINT32_MAX || c->properties.limits.maxPushConstantsSize < PUSH_BYTES) {
+		vkDestroyInstance(c->instance, NULL); free(c);
+		return failed("the GPU cannot compute, or takes too few arguments", 0);
+	}
+
+	float one = 1.0f;
+	VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, c->family, 1, &one };
+	VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qci, 0, NULL, nw, want, NULL };
+	r = vkCreateDevice(c->physical, &dci, NULL, &c->device);
+	if (r) { vkDestroyInstance(c->instance, NULL); free(c); return failed("the GPU cannot be opened", r); }
+	vkGetDeviceQueue(c->device, c->family, 0, &c->queue);
+	c->push = (PFN_vkCmdPushDescriptorSetKHR) vkGetDeviceProcAddr(c->device, "vkCmdPushDescriptorSetKHR");
+
+	VkCommandPoolCreateInfo pci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, c->family };
+	r = vkCreateCommandPool(c->device, &pci, NULL, &c->pool);
+	VkDescriptorSetLayoutBinding b[SLOTS];
+	for (uint32_t i = 0; i < SLOTS; i++) b[i] = (VkDescriptorSetLayoutBinding) { i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL };
+	VkDescriptorSetLayoutCreateInfo sci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, SLOTS, b };
+	if (!r) r = vkCreateDescriptorSetLayout(c->device, &sci, NULL, &c->slots);
+	VkPushConstantRange range = { VK_SHADER_STAGE_COMPUTE_BIT, 0, PUSH_BYTES };
+	VkPipelineLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &c->slots, 1, &range };
+	if (!r) r = vkCreatePipelineLayout(c->device, &lci, NULL, &c->layout);
+	VkPipelineCacheCreateInfo cci = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+	if (!r) r = vkCreatePipelineCache(c->device, &cci, NULL, &c->cache);
+	VkSemaphoreTypeCreateInfo tci = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, NULL, VK_SEMAPHORE_TYPE_TIMELINE, 0 };
+	VkSemaphoreCreateInfo seci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tci, 0 };
+	if (!r) r = vkCreateSemaphore(c->device, &seci, NULL, &c->timeline);
+	if (r) {
+		/* destroying what was never made does nothing */
+		yue_vk_close((uint64_t) (uintptr_t) c);
+		return failed("the GPU cannot be opened", r);
+	}
+	return (uint64_t) (uintptr_t) c;
+}
+
+void yue_vk_close(uint64_t ctx) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	vkDeviceWaitIdle(c->device);
+	vkDestroySemaphore(c->device, c->timeline, NULL);
+	vkDestroyPipelineCache(c->device, c->cache, NULL);
+	vkDestroyPipelineLayout(c->device, c->layout, NULL);
+	vkDestroyDescriptorSetLayout(c->device, c->slots, NULL);
+	vkDestroyCommandPool(c->device, c->pool, NULL);
+	vkDestroyDevice(c->device, NULL);
+	vkDestroyInstance(c->instance, NULL);
+	free(c);
+}
+
+void yue_vk_name(uint64_t ctx, uint8_t *out, uint64_t n) { snprintf((char *) out, n, "%s", ((Ctx *) (uintptr_t) ctx)->properties.deviceName); }
+
+uint64_t yue_vk_fact(uint64_t ctx, uint32_t which) { return which < FACTS ? ((Ctx *) (uintptr_t) ctx)->facts[which] : 0; }
+
+/* Memory both sides reach. The GPU reads its own fastest; with `reads` the processor reads it at full speed
+   too, from its cache. `out` gets the buffer, its memory, and where the processor and the GPU see it. */
+uint64_t yue_vk_buffer(uint64_t ctx, uint64_t len, uint32_t reads, uint64_t *out) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, len, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
+	VkBuffer b;
+	VkResult r = vkCreateBuffer(c->device, &bci, NULL, &b);
+	if (r) return failed("no buffer", r);
+	VkMemoryRequirements need;
+	vkGetBufferMemoryRequirements(c->device, b, &need);
+	const VkMemoryPropertyFlags see = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	const VkMemoryPropertyFlags own = see | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cached = see | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+	const VkMemoryPropertyFlags order[3] = { reads ? cached : own, reads ? own : cached, see };
+	VkDeviceMemory m = VK_NULL_HANDLE;
+	r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	for (int k = 0; k < 3 && !m; k++) {
+		for (uint32_t i = 0; i < c->memory.memoryTypeCount && !m; i++) {
+			if (!(need.memoryTypeBits >> i & 1) || (c->memory.memoryTypes[i].propertyFlags & order[k]) != order[k]) continue;
+			VkMemoryAllocateFlagsInfo fi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
+			VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fi, need.size, i };
+			r = vkAllocateMemory(c->device, &ai, NULL, &m);
+			if (r) m = VK_NULL_HANDLE;
+		}
+	}
+	void *at = NULL;
+	if (m) r = vkBindBufferMemory(c->device, b, m, 0);
+	if (m && !r) r = vkMapMemory(c->device, m, 0, VK_WHOLE_SIZE, 0, &at);
+	if (r) {
+		vkDestroyBuffer(c->device, b, NULL);
+		if (m) vkFreeMemory(c->device, m, NULL);
+		return failed("no memory", r);
+	}
+	VkBufferDeviceAddressInfo dai = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, b };
+	out[0] = (uint64_t) b;
+	out[1] = (uint64_t) m;
+	out[2] = (uint64_t) (uintptr_t) at;
+	out[3] = vkGetBufferDeviceAddress(c->device, &dai);
+	return 1;
+}
+
+void yue_vk_free(uint64_t ctx, uint64_t buffer, uint64_t memory) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	vkDestroyBuffer(c->device, (VkBuffer) buffer, NULL);
+	vkFreeMemory(c->device, (VkDeviceMemory) memory, NULL);
+}
+
+/* A shader's words, its specialization constants (numbered from 0), the subgroup size it must have or 0,
+   and flags: 1 full subgroups, 2 no bounds checks. */
+uint64_t yue_vk_pipeline(uint64_t ctx, const uint8_t *code, uint64_t bytes, const uint32_t *spec, uint64_t nspec, uint32_t subgroup, uint32_t flags) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	if (nspec > 64) return failed("a shader has too many constants", 0);
+	uint32_t *words = malloc(bytes);
+	if (!words) return failed("a shader was refused", VK_ERROR_OUT_OF_HOST_MEMORY);
+	memcpy(words, code, bytes);
+	VkShaderModuleCreateInfo mci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, bytes, words };
+	VkShaderModule module;
+	VkResult r = vkCreateShaderModule(c->device, &mci, NULL, &module);
+	free(words);
+	if (r) return failed("a shader was refused", r);
+	VkSpecializationMapEntry e[64];
+	for (uint32_t i = 0; i < nspec; i++) e[i] = (VkSpecializationMapEntry) { i, i * 4, 4 };
+	VkSpecializationInfo si = { (uint32_t) nspec, e, nspec * 4, spec };
+	VkPipelineShaderStageRequiredSubgroupSizeCreateInfo sub = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, NULL, subgroup };
+	VkPipelineRobustnessCreateInfoEXT rob = { VK_STRUCTURE_TYPE_PIPELINE_ROBUSTNESS_CREATE_INFO_EXT, NULL, VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT, VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT, VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DEVICE_DEFAULT_EXT, VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DEVICE_DEFAULT_EXT };
+	VkComputePipelineCreateInfo pci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, (flags & 2) && c->facts[F_ROBUST] ? &rob : NULL, 0,
+		{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, subgroup ? &sub : NULL, flags & 1 ? VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT : 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", &si },
+		c->layout, VK_NULL_HANDLE, 0 };
+	VkPipeline p;
+	r = vkCreateComputePipelines(c->device, c->cache, 1, &pci, NULL, &p);
+	vkDestroyShaderModule(c->device, module, NULL);
+	if (r) return failed("a shader did not build", r);
+	return (uint64_t) p;
+}
+
+void yue_vk_pipeline_free(uint64_t ctx, uint64_t p) { vkDestroyPipeline(((Ctx *) (uintptr_t) ctx)->device, (VkPipeline) p, NULL); }
+
+/* Commands recorded once, to run as often as wanted. */
+typedef struct {
+	VkCommandBuffer cb;
+	VkQueryPool stamps;
+	uint32_t count;
+} Commands;
+
+uint64_t yue_vk_begin(uint64_t ctx, uint32_t stamps) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	Commands *k = calloc(1, sizeof *k);
+	VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, c->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
+	VkResult r = vkAllocateCommandBuffers(c->device, &ai, &k->cb);
+	if (r) { free(k); return failed("no command buffer", r); }
+	VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, stamps, 0 };
+	r = vkCreateQueryPool(c->device, &qi, NULL, &k->stamps);
+	if (r) { vkFreeCommandBuffers(c->device, c->pool, 1, &k->cb); free(k); return failed("no query pool", r); }
+	k->count = stamps;
+	VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL };
+	vkBeginCommandBuffer(k->cb, &bi);
+	vkCmdResetQueryPool(k->cb, k->stamps, 0, stamps);
+	return (uint64_t) (uintptr_t) k;
+}
+
+void yue_vk_stamp(uint64_t commands, uint32_t at) {
+	Commands *k = (Commands *) (uintptr_t) commands;
+	vkCmdWriteTimestamp(k->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, k->stamps, at);
+}
+
+/* All shader writes before it are seen by all shader reads and writes after it, and by the processor. */
+void yue_vk_barrier(uint64_t commands, uint32_t host) {
+	Commands *k = (Commands *) (uintptr_t) commands;
+	VkMemoryBarrier b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, host ? VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT : VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
+	vkCmdPipelineBarrier(k->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, host ? VK_PIPELINE_STAGE_HOST_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, NULL, 0, NULL);
+}
+
+/* `binds` holds buffer, offset and range for each of `nbinds` slots. */
+void yue_vk_dispatch(uint64_t ctx, uint64_t commands, uint64_t pipeline, const uint8_t *push, uint64_t push_bytes, const uint64_t *binds, uint64_t nbinds, uint32_t x, uint32_t y, uint32_t z) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	Commands *k = (Commands *) (uintptr_t) commands;
+	VkDescriptorBufferInfo info[SLOTS];
+	VkWriteDescriptorSet w[SLOTS];
+	uint32_t n = nbinds < SLOTS ? (uint32_t) nbinds : SLOTS;
+	for (uint32_t i = 0; i < n; i++) {
+		info[i] = (VkDescriptorBufferInfo) { (VkBuffer) binds[3 * i], binds[3 * i + 1], binds[3 * i + 2] };
+		w[i] = (VkWriteDescriptorSet) { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, i, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &info[i], NULL };
+	}
+	vkCmdBindPipeline(k->cb, VK_PIPELINE_BIND_POINT_COMPUTE, (VkPipeline) pipeline);
+	if (n) c->push(k->cb, VK_PIPELINE_BIND_POINT_COMPUTE, c->layout, 0, n, w);
+	if (push_bytes) vkCmdPushConstants(k->cb, c->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t) push_bytes, push);
+	vkCmdDispatch(k->cb, x, y, z);
+}
+
+uint64_t yue_vk_end(uint64_t commands) {
+	VkResult r = vkEndCommandBuffer(((Commands *) (uintptr_t) commands)->cb);
+	return r ? failed("the commands could not be recorded", r) : 1;
+}
+
+void yue_vk_forget(uint64_t ctx, uint64_t commands) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	Commands *k = (Commands *) (uintptr_t) commands;
+	vkDestroyQueryPool(c->device, k->stamps, NULL);
+	vkFreeCommandBuffers(c->device, c->pool, 1, &k->cb);
+	free(k);
+}
+
+/* Hands commands over. They start in order, and wait for what was handed over before at their first barrier. Gives the count the timeline has when
+   they are done, or 0. */
+uint64_t yue_vk_submit(uint64_t ctx, uint64_t commands) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	Commands *k = (Commands *) (uintptr_t) commands;
+	uint64_t after = c->submitted + 1;
+	VkTimelineSemaphoreSubmitInfo ti = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, NULL, 0, NULL, 1, &after };
+	VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, &ti, 0, NULL, NULL, 1, &k->cb, 1, &c->timeline };
+	VkResult r = vkQueueSubmit(c->queue, 1, &si, VK_NULL_HANDLE);
+	if (r) return failed("the GPU took no work", r);
+	c->submitted = after;
+	return after;
+}
+
+/* Waits for a count of the timeline: asks all the time for `spin` microseconds, then sleeps. */
+uint64_t yue_vk_wait(uint64_t ctx, uint64_t value, uint64_t spin) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	VkResult r;
+	if (spin) {
+		struct timespec a, b;
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		for (;;) {
+			uint64_t now = 0;
+			r = vkGetSemaphoreCounterValue(c->device, c->timeline, &now);
+			if (r) return failed("the GPU stopped", r);
+			if (now >= value) return 1;
+			clock_gettime(CLOCK_MONOTONIC, &b);
+			if ((uint64_t) (b.tv_sec - a.tv_sec) * 1000000 + (b.tv_nsec - a.tv_nsec) / 1000 > spin) break;
+		}
+	}
+	VkSemaphoreWaitInfo wi = { VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, NULL, 0, 1, &c->timeline, &value };
+	r = vkWaitSemaphores(c->device, &wi, UINT64_MAX);
+	return r ? failed(r == VK_ERROR_DEVICE_LOST ? "the GPU stopped: the driver gave it up, or it worked too long on one piece" : "the GPU stopped", r) : 1;
+}
+
+/* The nanoseconds at which each stamp was passed, for commands that are done. */
+uint64_t yue_vk_stamps(uint64_t ctx, uint64_t commands, uint64_t *out, uint64_t n) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	Commands *k = (Commands *) (uintptr_t) commands;
+	if (n > k->count) n = k->count;
+	VkResult r = vkGetQueryPoolResults(c->device, k->stamps, 0, (uint32_t) n, n * 8, out, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+	if (r) return failed("no times", r);
+	/* counted from the first: the GPU's own count can be past what a double holds */
+	uint64_t zero = n ? out[0] : 0;
+	for (uint64_t i = 0; i < n; i++) out[i] = out[i] > zero ? (uint64_t) ((double) (out[i] - zero) * c->properties.limits.timestampPeriod) : 0;
+	return 1;
+}
+
+#else
+#include <stdint.h>
+#include <string.h>
+void yue_vk_trouble(uint8_t *out, uint64_t n) { strncpy((char *) out, "the Vulkan engine is for Linux", n); }
+uint64_t yue_vk_open(uint32_t index) { (void) index; return 0; }
+#define NOTHING(name, ...) uint64_t name(__VA_ARGS__) { return 0; }
+NOTHING(yue_vk_close, uint64_t a)
+NOTHING(yue_vk_name, uint64_t a, uint8_t *b, uint64_t c)
+NOTHING(yue_vk_fact, uint64_t a, uint32_t b)
+NOTHING(yue_vk_buffer, uint64_t a, uint64_t b, uint32_t c, uint64_t *d)
+NOTHING(yue_vk_free, uint64_t a, uint64_t b, uint64_t c)
+NOTHING(yue_vk_pipeline, uint64_t a, const uint8_t *b, uint64_t c, const uint32_t *d, uint64_t e, uint32_t f, uint32_t g)
+NOTHING(yue_vk_pipeline_free, uint64_t a, uint64_t b)
+NOTHING(yue_vk_begin, uint64_t a, uint32_t b)
+NOTHING(yue_vk_stamp, uint64_t a, uint32_t b)
+NOTHING(yue_vk_barrier, uint64_t a, uint32_t b)
+NOTHING(yue_vk_dispatch, uint64_t a, uint64_t b, uint64_t c, const uint8_t *d, uint64_t e, const uint64_t *f, uint64_t g, uint32_t h, uint32_t i, uint32_t j)
+NOTHING(yue_vk_end, uint64_t a)
+NOTHING(yue_vk_forget, uint64_t a, uint64_t b)
+NOTHING(yue_vk_submit, uint64_t a, uint64_t b)
+NOTHING(yue_vk_wait, uint64_t a, uint64_t b, uint64_t c)
+NOTHING(yue_vk_stamps, uint64_t a, uint64_t b, uint64_t *c, uint64_t d)
+#endif

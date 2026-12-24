@@ -9,7 +9,10 @@ pub shareable extern service CMath {
     fn c_logf(x: f32) -> f32 = "logf";
     fn c_powf(x: f32, y: f32) -> f32 = "powf";
     fn c_exp(x: f64) -> f64 = "exp";
-    fn c_sincosf(x: f32) -> SinCos = "__sincosf_stret";
+    @target(os = "macos")
+    fn c_sincosf_stret(x: f32) -> SinCos = "__sincosf_stret";
+    @target(os = "linux")
+    fn c_sincosf(x: f32, mut sine: f32, mut cosine: f32) = "sincosf";
 }
 
 /// What the reference calls.
@@ -19,7 +22,12 @@ pub layer System: yue.Libm needs { CMath } {
     fn powf(x: f32, y: f32) -> f32 { CMath.c_powf(x, y) }
     fn exp(x: f64) -> f64 { CMath.c_exp(x) }
     fn sincosf(x: f32) -> (f32, f32) {
-        let r = CMath.c_sincosf(x)
+        if std.os.target() is .Linux {
+            let r: (f32, f32) = (0.0, 0.0)
+            CMath.c_sincosf(x, mut r.0, mut r.1)
+            return r
+        }
+        let r = CMath.c_sincosf_stret(x)
         (r.sine, r.cosine)
     }
 }

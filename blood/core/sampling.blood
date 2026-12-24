@@ -248,6 +248,7 @@ priv fn Sampler.keep_top(mut s: Sampler, n: u64, top_k: u64, w: PhaseWindow) {
             i += 1
         }
     }
+    // any sort will do unless two tie, and this one is quick over equals
     sort_candidates(mut s.kept.view_of_mut())
     let tied = for j in 1..s.kept.len() {
         if s.kept[j].score == s.kept[j - 1].score { break true }
@@ -262,12 +263,12 @@ priv fn Sampler.reorder_ties(mut s: Sampler, n: u64, k: u64, threshold: f32, w: 
     s.all.clear()
     s.all.reserve(n)
     for i in 0..n { s.all.push(Candidate { id: id_at(i, w), score: s.scores[i] }) }
-    partial_sort(mut s.all.view_of_mut(), 0, k, n)
+    reference_partial_sort(mut s.all.view_of_mut(), 0, k, n)
     s.kept.clear()
     for c in s.all {
         if c.score >= threshold { s.kept.push(c) }
     }
-    sort_candidates(mut s.kept.view_of_mut())
+    reference_sort(mut s.kept.view_of_mut())
 }
 
 /// The `heap.len()`-th largest of `xs`, counting equals. `heap` is scratch.

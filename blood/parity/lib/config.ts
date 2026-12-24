@@ -18,6 +18,10 @@ export const REFERENCE_SOURCE = join(VENDOR, 'build');
 export const REFERENCE_BUILD = env.YUE2_REFERENCE_BUILD;
 export const TRACED_BUILD = env.YUE2_TRACED_BUILD;
 export const KERNEL_HEADER = join(ROOT, 'blood/kernels/ggml/ggml-metal-impl.h');
+export const PUSH_CONSTANTS_HEADER = join(
+	REFERENCE_SOURCE,
+	'ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h'
+);
 export const DEFAULT_CANDIDATE = env.YUE2_CANDIDATE ?? join(ROOT, 'blood/out/yue2');
 
 export type ModelId = '3b' | '4.6b';
@@ -55,6 +59,14 @@ export function fileStamp(path: string): string {
 
 export function missingFiles(paths: string[]): string[] {
 	return paths.filter((p) => !existsSync(p));
+}
+
+/** The environment without the switches that change what ggml and the engine compute. */
+export function cleanEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+	const kept = Object.entries(process.env).filter(
+		([name]) => !/^(GGML|YUE2|MTL|METAL|RADV|MESA|VK)_/.test(name)
+	);
+	return { ...Object.fromEntries(kept), ...extra };
 }
 
 /** An error whose message is all the user needs: printed without a stack. */

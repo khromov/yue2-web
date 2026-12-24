@@ -1,0 +1,32 @@
+/// `yue2 probe vae`: decodes a file of latents, for comparison with the reference's `test-vae`. The command
+/// line and the files are those of `cli2`'s probe. `$YUE2_TRACE_FILE` names a file for the dispatches.
+namespace vkcli
+
+pub fn probe_vae(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
+    f.expect(["--vae", "--latents", "--frames", "--out", "--core"])?
+    let frames = f.count("--frames")?
+    let core = if f.find("--core").is_some() { f.count("--core")? } else { vkengine.TILE_FRAMES }
+    if frames == 0 || core == 0 { fail cli2.Error { message: "--frames and --core count from 1" } }
+    let latents = cli2.read_latents(f.text("--latents")?, frames)?
+    let path = f.text("--vae")?
+    let out = f.text("--out")?
+    let trace = std.sys.Env.var("YUE2_TRACE_FILE")
+    try {
+        let g = vkengine.Gpu.open(kernels_dir(), false, false)?
+        defer vkengine.Gpu.close(move g)
+        let began = std.perf.now_ns()
+        let v = vkengine.Decoder.open(g.device, mut g.shaders, path)?
+        defer vkengine.Decoder.close(move v, g.device)
+        if v.note() is .Some(text) { std.sys.Stdio.eprintln("Note: $text") }
+        if trace.is_some() { v.start_trace() }
+        let loaded = std.perf.now_ns()
+        let song = v.decode(g.device, mut g.shaders, latents, frames, core) { _, _ => true }?
+        let decoded = std.perf.now_ns()
+        if song is .Some(audio) { cli2.write_floats(out, audio)? }
+        if trace is .Some(file) { std.sys.write_text(file, v.traced()) catch { std.sys.IoError { .. } => fail cli2.Error { message: "cannot write $file" } } }
+        std.sys.Stdio.eprintln("[vae] load ${cli2.milliseconds(loaded - began)}, decode ${cli2.milliseconds(decoded - loaded)}: $frames frames")
+    } catch {
+        cli2.Error { message } => fail cli2.Error { message }
+        vkengine.Error { message } => fail cli2.Error { message }
+    }
+}

@@ -1,0 +1,22 @@
+namespace vkengine
+
+test "products in panels give ggml's bytes" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let g = Gpu.open("kernels/vulkan/spirv", false, false) catch { Error { .. } => return }
+        defer Gpu.close(move g)
+        assert prove_products(mut g) == .None
+    }
+}
+
+test "so do those as wide as the models" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let g = Gpu.open("kernels/vulkan/spirv", false, false) catch { Error { .. } => return }
+        defer Gpu.close(move g)
+        assert try_products(mut g, .Q8, 48, 2048)?
+        assert try_products(mut g, .Q6, 130, 2048)?
+    }
+}
+
+test "tiles hold whole groups of rows" {
+    assert tile_bytes(2048, 1502) == 1504 * 2304 && tile_bytes(6144, 33) == 64 * 6912
+}

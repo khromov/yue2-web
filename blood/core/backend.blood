@@ -57,9 +57,13 @@ pub service Backend {
     /// logits of every one of them: `logits` gets as many rows for each, one token after another, or
     /// is empty.
     ///
-    /// Several tokens in one forward round differently than one after another do, so this is for
-    /// fast mode only.
+    /// Unless [[Backend.each_is_exact]], several tokens in one forward round differently than one after
+    /// another do, and this is for fast mode only.
     fn ar_forward_each(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) fails { Error };
+
+    /// Whether [[Backend.ar_forward_each]] gives to the bit what [[Backend.ar_forward_batch]] gives for one
+    /// token after another, also after tokens were read and dropped again.
+    fn each_is_exact() -> bool;
 
     /// The `timestep_shift` of the model's configuration.
     fn timestep_shift() -> f32;

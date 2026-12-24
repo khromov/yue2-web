@@ -22,7 +22,7 @@ pub fn sample(mut out: Shard, cases: u64) needs { yue.Libm } {
             let v = Vec.with_capacity<f32>(w.rows)
             for _ in 0..w.rows {
                 let x = (g.next() >> 32).to_u32() % levels
-                v.push(std.f32.fma(x.to_f32() / levels.to_f32(), span, - (span * 0.5)))
+                v.push(yue.mul_add(x.to_f32() / levels.to_f32(), span, - (span * 0.5)))
             }
             streams.push(move v)
         }

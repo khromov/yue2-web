@@ -1,0 +1,699 @@
+/// The music tower: the backbone's causal half, which writes the score and the music tokens. The graph of
+/// qwen3-lm.h with the shaders ggml picks for it on Vulkan (ops.blood).
+namespace vkengine
+
+/// The C library's functions the reference's processor code calls.
+pub shareable extern service Math {
+    fn c_expf(x: f32) -> f32 = "expf";
+    fn c_logf(x: f32) -> f32 = "logf";
+    fn c_powf(x: f32, y: f32) -> f32 = "powf";
+    fn c_exp(x: f64) -> f64 = "exp";
+    fn c_sincosf(x: f32, mut s: f32, mut c: f32) = "yue_sincosf";
+}
+
+/// Sine and cosine of one angle: the C++ compiler turns such a pair of calls into this one.
+pub fn sin_cos(x: f32) -> (f32, f32) needs { Math } {
+    let s: f32 = 0.0
+    let c: f32 = 0.0
+    Math.c_sincosf(x, mut s, mut c)
+    (s, c)
+}
+
+/// One layer's weights. The two towers have the same layers under different names.
+pub struct Layer {
+    input_norm: vulkan.Region
+    post_norm: vulkan.Region
+    /// Queries, keys and values as one matrix, one after the other.
+    qkv: View
+    out: View
+    q_norm: vulkan.Region
+    k_norm: vulkan.Region
+    /// Gate and up projections as one matrix.
+    gate_up: View
+    down: View
+}
+
+/// Fails unless `t`, called `name`, has `columns` by `rows` values.
+priv fn check_shape(name: str, t: Tensor, columns: u64, rows: u64) fails { Error } {
+    if t.dims != [columns, rows, 1, 1] {
+        fail Error { message: "the model's tensor $name is ${t.dims[0]} by ${t.dims[1]}, and its config asks for $columns by $rows" }
+    }
+}
+
+/// The tensor called `name`, which must have `columns` by `rows` values.
+priv fn shaped(w: Weights, name: str, columns: u64, rows: u64) -> Tensor fails { Error } {
+    let t = w.tensor(name)?
+    check_shape(name, t, columns, rows)?
+    t
+}
+
+/// A matrix of the backbone.
+priv fn projection(w: Weights, name: str, columns: u64, rows: u64) -> Tensor fails { Error } {
+    let t = shaped(w, name, columns, rows)?
+    if t.ty != .Q8 && t.ty != .Q6 {
+        fail Error { message: "the model's weights are ${t.ty.name()} ($name): the engine runs Q8_0 and Q6_K files" }
+    }
+    t
+}
+
+/// A norm or a bias of `n` values.
+priv fn vector(w: Weights, name: str, n: u64) -> Tensor fails { Error } {
+    let t = shaped(w, name, n, 1)?
+    if t.ty != .F32 && t.ty != .Bf16 { fail Error { message: "the model's tensor $name is ${t.ty.name()}, not f32 or bf16" } }
+    t
+}
+
+/// Where a layer's weights go in a tower's buffer, and what they are.
+@derive(Copy)
+pub struct LayerPlan { norms: [u64; 4], qkv: Slab, gate_up: Slab, out: Slab, down: Slab }
+
+/// A matrix at a place of the buffer.
+@derive(Copy)
+pub struct Slab { at: u64, ty: engine.Type, columns: u64, rows: u64 }
+
+pub fn Slab.view(s: Slab, b: vulkan.Buffer) -> View { View.of(b.region(s.at), s.ty, [s.columns, s.rows, 1, 1]) }
+
+/// Puts tensors of the same type and width into the plan as one matrix.
+pub fn Plan.slab(mut p: Plan, parts: [Tensor]) -> Slab {
+    let rows: u64 = 0
+    for t in parts { rows += t.dims[1] }
+    Slab { at: p.matrix(parts), ty: parts[0].ty, columns: parts[0].dims[0], rows }
+}
+
+/// Layer `i` of the music tower, or of the sound tower.
+priv fn plan_layer(mut p: Plan, w: Weights, c: engine.Config, i: u64, sound: bool) -> LayerPlan fails { Error } {
+    let nar = if sound { "nar_" } else { "" }
+    let at = "model.layers.$i.$nar"
+    let post = if sound { "pre_mlp_layernorm" } else { "post_attention_layernorm" }
+    let q = c.heads * c.head_dim
+    let k = c.kv_heads * c.head_dim
+    let qkv: [Tensor; 3] = [
+        projection(w, "${at}self_attn.q_proj.weight", c.hidden, q)?
+        projection(w, "${at}self_attn.k_proj.weight", c.hidden, k)?
+        projection(w, "${at}self_attn.v_proj.weight", c.hidden, k)?
+    ]
+    let gate_up: [Tensor; 2] = [
+        projection(w, "${at}mlp.gate_proj.weight", c.hidden, c.inner)?
+        projection(w, "${at}mlp.up_proj.weight", c.hidden, c.inner)?
+    ]
+    if qkv[1].ty != qkv[0].ty || qkv[2].ty != qkv[0].ty || gate_up[1].ty != gate_up[0].ty {
+        fail Error { message: "the model's layer $i mixes weight types, which the engine cannot run" }
+    }
+    LayerPlan {
+        norms: [
+            p.vector(vector(w, "${at}input_layernorm.weight", c.hidden)?)
+            p.vector(vector(w, "$at$post.weight", c.hidden)?)
+            p.vector(vector(w, "${at}self_attn.q_norm.weight", c.head_dim)?)
+            p.vector(vector(w, "${at}self_attn.k_norm.weight", c.head_dim)?)
+        ]
+        qkv: p.slab(qkv)
+        gate_up: p.slab(gate_up)
+        out: p.slab([projection(w, "${at}self_attn.o_proj.weight", q, c.hidden)?])
+        down: p.slab([projection(w, "${at}mlp.down_proj.weight", c.inner, c.hidden)?])
+    }
+}
+
+pub fn LayerPlan.placed(l: LayerPlan, b: vulkan.Buffer) -> Layer {
+    Layer {
+        input_norm: b.region(l.norms[0])
+        post_norm: b.region(l.norms[1])
+        q_norm: b.region(l.norms[2])
+        k_norm: b.region(l.norms[3])
+        qkv: l.qkv.view(b)
+        gate_up: l.gate_up.view(b)
+        out: l.out.view(b)
+        down: l.down.view(b)
+    }
+}
+
+/// Where the tensors of one layer's forward lie. The feed-forward half reuses the attention half's memory.
+@derive(Copy)
+priv struct Block {
+    hidden: vulkan.Region
+    norm: vulkan.Region
+    product: vulkan.Region
+    qkv: vulkan.Region
+    q: vulkan.Region
+    k: vulkan.Region
+    attended: vulkan.Region
+    gate_up: vulkan.Region
+    gated: vulkan.Region
+    /// For whatever a single operation needs in between.
+    scratch: vulkan.Region
+}
+
+/// Bytes of `n` columns of `width` floats, padded so that the next tensor starts aligned.
+@inline priv fn column(width: u64, n: u64) -> u64 { pad_to(4 * width * n, 256) }
+
+/// Bytes of a [[Block]]'s scratch memory for `n` columns, with `attention` for the attention.
+priv fn scratch_bytes(c: engine.Config, cores: u64, n: u64, attention: u64) -> u64 {
+    let most = std.num.max(attention, product_scratch(cores, .Q8, 2 * c.inner, n, c.hidden))
+    // few weight rows can need more than many: ggml does these in parts
+    let others = [
+        product_scratch(cores, .Q8, c.hidden, n, c.inner)
+        product_scratch(cores, .Q8, c.hidden, n, c.heads * c.head_dim)
+        product_scratch(cores, .Q8, (c.heads + 2 * c.kv_heads) * c.head_dim, n, c.hidden)
+        product_scratch(cores, .Q8, c.latent_dim, n, c.hidden)
+        product_scratch(cores, .Bf16, c.hidden, n, c.latent_dim)
+    ]
+    for bytes in others { most = std.num.max(most, bytes) }
+    pad_to(most, 256)
+}
+
+/// Bytes a [[Block]] takes for `n` columns.
+priv fn block_bytes(c: engine.Config, cores: u64, n: u64, attention: u64) -> u64 {
+    let first = (3 * c.heads + 3 * c.kv_heads) * c.head_dim
+    3 * column(c.hidden, n) + std.num.max(column(first, n) + 1024, column(3 * c.inner, n) + 256) + scratch_bytes(c, cores, n, attention)
+}
+
+/// Lays a block out from `at` on.
+priv fn new_block(c: engine.Config, at: vulkan.Region, n: u64) -> Block {
+    let q = c.heads * c.head_dim
+    let k = c.kv_heads * c.head_dim
+    let shared = at.at(3 * column(c.hidden, n))
+    let q_at = column(q + 2 * k, n)
+    let k_at = q_at + column(q, n)
+    let first = (3 * c.heads + 3 * c.kv_heads) * c.head_dim
+    Block {
+        hidden: at
+        norm: at.at(column(c.hidden, n))
+        product: at.at(2 * column(c.hidden, n))
+        qkv: shared
+        q: shared.at(q_at)
+        k: shared.at(k_at)
+        attended: shared.at(k_at + column(k, n))
+        gate_up: shared
+        gated: shared.at(column(2 * c.inner, n))
+        scratch: shared.at(std.num.max(column(first, n) + 1024, column(3 * c.inner, n) + 256))
+    }
+}
+
+/// What turns with the position: the base, and its power for one step along a head.
+@derive(Copy)
+priv struct Turn { base: f32, step: f32 }
+
+priv fn turn_of(c: engine.Config) -> Turn needs { Math } { Turn { base: c.rope_base, step: Math.c_powf(c.rope_base, -2.0f32 / c.head_dim.to_f32()) } }
+
+/// The queries, keys and values of `n` columns: normed, projected and turned by their positions. All three
+/// are `[head_dim, heads, n]`.
+@derive(Copy)
+priv struct Projected { q: View, k: View, v: View }
+
+priv fn project(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, turn: Turn, ly: Layer, b: Block, n: u64, positions: vulkan.Region, alike: bool, panels: Option<PanelLayer>) -> Projected needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let norm = View.floats(b.norm, c.hidden, n)
+    if panels.is_none() { rms_norm(mut g, mut p, View.floats(b.hidden, c.hidden, n), ly.input_norm, c.eps, norm)? }
+    let qkv = View.floats(b.qkv, ly.qkv.ne[1], n)
+    if panels is .Some(w) { panel_heads(mut g, mut p, c, ly, w, b, n, qkv)? } else if alike { mul_mat_few(mut g, mut p, ly.qkv, norm, qkv, .None, b.scratch, true)? } else { mul_mat(mut g, mut p, ly.qkv, norm, qkv, b.scratch)? }
+    // the heads are read where the fused projection wrote them
+    let d = c.head_dim
+    let row = qkv.nb[1]
+    let nb: [u64; 4] = [4, 4 * d, row, row * n]
+    let q_in = View.strided(qkv.at, .F32, [d, c.heads, n, 1], nb)
+    let k_in = View.strided(qkv.at.at(4 * d * c.heads), .F32, [d, c.kv_heads, n, 1], nb)
+    let v = View.strided(qkv.at.at(4 * d * (c.heads + c.kv_heads)), .F32, [d, c.kv_heads, n, 1], nb)
+    let q = View.of(b.q, .F32, [d, c.heads, n, 1])
+    let k = View.of(b.k, .F32, [d, c.kv_heads, n, 1])
+    rms_norm_rope(mut g, mut p, q_in, ly.q_norm, c.eps, positions, turn.base, turn.step, q)?
+    rms_norm_rope(mut g, mut p, k_in, ly.k_norm, c.eps, positions, turn.base, turn.step, k)?
+    Projected { q, k, v }
+}
+
+/// Writes the keys and values of `x` to the rows of `keys` and `values` that `rows` names: `tokens` for one
+/// stream, or one for each of `streams`.
+priv fn store_rows(mut g: Gpu, mut p: vulkan.Program, x: Projected, rows: vulkan.Region, tokens: u64, streams: u64, keys: View, values: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    if streams == 1 {
+        set_rows(mut g, mut p, x.k.swap12(), rows, tokens, 1, keys)?
+        set_rows(mut g, mut p, x.v.swap12(), rows, tokens, 1, values)?
+    } else {
+        // one row per stream: the streams are the fourth dimension
+        let (d, heads) = (x.k.ne[0], x.k.ne[1])
+        let k = View.of(x.k.at, .F32, [d, 1, heads, streams])
+        let v = View.strided(x.v.at, .F32, [d, 1, heads, streams], [4, 4 * d, 4 * d, x.v.nb[2]])
+        set_rows(mut g, mut p, k, rows, 1, streams, keys)?
+        set_rows(mut g, mut p, v, rows, 1, streams, values)?
+    }
+}
+
+/// Adds the attention's result to the hidden state, then the feed-forward block's.
+priv fn finish_layer(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, ly: Layer, b: Block, n: u64, alike: bool, panels: Option<PanelLayer>) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    if panels is .Some(w) { return panel_finish(mut g, mut p, c, ly, w, b, n)? }
+    let hidden = View.floats(b.hidden, c.hidden, n)
+    let product = View.floats(b.product, c.hidden, n)
+    let norm = View.floats(b.norm, c.hidden, n)
+    let attended = View.floats(b.attended, c.heads * c.head_dim, n)
+    if alike { mul_mat_few(mut g, mut p, ly.out, attended, hidden, .Some(hidden), b.scratch, true)? } else { mul_mat_add(mut g, mut p, ly.out, attended, hidden, product, hidden, b.scratch)? }
+    rms_norm(mut g, mut p, hidden, ly.post_norm, c.eps, norm)?
+    let gate_up = View.floats(b.gate_up, 2 * c.inner, n)
+    if alike { mul_mat_few(mut g, mut p, ly.gate_up, norm, gate_up, .None, b.scratch, true)? } else { mul_mat(mut g, mut p, ly.gate_up, norm, gate_up, b.scratch)? }
+    let gated = View.floats(b.gated, c.inner, n)
+    swiglu(mut g, mut p, gate_up, gated)?
+    if alike { mul_mat_few(mut g, mut p, ly.down, gated, hidden, .Some(hidden), b.scratch, true)? } else { mul_mat_add(mut g, mut p, ly.down, gated, hidden, product, hidden, b.scratch)? }
+}
+
+/// What a recorded forward is good for.
+@derive(Copy, Eq)
+priv struct Shape {
+    /// Tokens per stream, and streams: a prefill has one stream, a decode step one token each.
+    tokens: u64
+    streams: u64
+    first: u64
+    window: u64
+    row0: u64
+    rows: u64
+    /// Of how many tokens, from the last back, the logits are wanted.
+    answers: u64
+    version: u64
+    /// Several tokens of one stream, each rounded as if it were read by itself.
+    alike: bool = false
+    /// Its products run in panels, which each layer's weights are laid out in just before.
+    paneled: bool = false
+    /// The attention is done by the shader of our own.
+    own: bool = false
+    /// The attention is our own for many queries, which takes no mask: how many keys the first token sees.
+    wide: Option<u64> = .None
+}
+
+/// The most tokens a step reads, over all its streams.
+priv const STEP_MOST: u64 = 8
+
+/// The steps kept recorded: every number of tokens, for the window of keys now and the one before.
+priv const STEPS: u64 = 16
+
+/// A step recorded for one shape.
+priv linear struct Step { shape: Shape, recorded: vulkan.Recorded, words: str, used: u64 }
+
+/// Where a forward's inputs, work memory and logits lie in its buffer.
+@derive(Copy)
+priv struct Slots {
+    ids: u64
+    positions: u64
+    rows: u64
+    mask: u64
+    block: u64
+    logits: u64
+    panels: u64
+    bytes: u64
+}
+
+pub linear struct Ar {
+    pub config: engine.Config
+    priv turn: Turn
+    priv weights: vulkan.Buffer
+    priv layers: Vec<Layer>
+    priv embed: View
+    priv head: View
+    priv norm: vulkan.Region
+    // steps are recorded once per shape and their inputs written in place. They share one memory: those with
+    // the same window have their masks in the same place
+    priv steps: Vec<Step>
+    priv step_memory: vulkan.Buffer
+    // steps run so far
+    priv clock: u64
+    // the window the mask in the memory is laid out for, and the keys each of its rows shows now
+    priv mask_window: u64
+    priv shown: [u64; 8]
+    priv prefill_memory: vulkan.Buffer
+    // microseconds the processor may sleep before it listens for a step's end
+    priv nap: u64
+    // whether decode steps use the shaders of our own
+    priv own: bool
+    // why not
+    priv missing: Option<str>
+}
+
+/// Loads the music tower into GPU memory.
+pub fn Ar.load(mut g: Gpu, w: Weights) -> Ar needs { vulkan.Sys, Math, std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let c = read_config(w)?
+    let p = Plan.new()
+    let embed = p.slab([projection(w, "model.embed_tokens.weight", c.hidden, c.vocab)?])
+    let head = if c.tied { embed } else { p.slab([projection(w, "lm_head.weight", c.hidden, c.vocab)?]) }
+    let norm = p.vector(vector(w, "model.norm.weight", c.hidden)?)
+    let plans: Vec<LayerPlan> = []
+    for i in 0..c.layers { plans.push(plan_layer(mut p, w, c, i, false)?) }
+    let weights = p.load(g, w)?
+    errdefer g.device.free(move weights)
+    let step_memory = g.buffer(16)?
+    errdefer g.device.free(move step_memory)
+    let prefill_memory = g.buffer(16)?
+    let missing = (try prove_step(mut g)).err().map { move e => e.message }
+    Ar {
+        config: c
+        turn: turn_of(c)
+        layers: [l.placed(weights) for l in plans]
+        embed: embed.view(weights)
+        head: head.view(weights)
+        norm: weights.region(norm)
+        weights
+        steps: Vec.new_linear()
+        step_memory
+        clock: 0
+        mask_window: 0
+        shown: [0; 8]
+        prefill_memory
+        nap: 0
+        own: missing.is_none()
+        missing
+    }
+}
+
+pub fn Ar.free(move a: Ar, g: Gpu) needs { vulkan.Sys } {
+    let Ar { weights, steps, step_memory, prefill_memory, .. } = a
+    steps.drain_with { move s => s.forget() }
+    g.device.free(move weights)
+    g.device.free(move step_memory)
+    g.device.free(move prefill_memory)
+}
+
+priv fn Step.forget(move s: Step) needs { vulkan.Sys } {
+    let Step { recorded, .. } = s
+    recorded.forget()
+}
+
+/// What the attention of `s` reads, for the layer `layer`.
+priv fn attention_of(c: engine.Config, kv: Cache, s: Shape, layer: u64, q: View, mask: vulkan.Region) -> Attention {
+    let k = kv.keys(layer, s.first, s.streams, s.window)
+    let v = kv.values(layer, s.first, s.streams, s.window)
+    if s.streams == 1 {
+        Attention { q: q.swap12(), k, v, mask: View.of(mask, .F16, [s.window, s.tokens, 1, 1]), alike: s.alike }
+    } else {
+        Attention {
+            q: View.of(q.at, .F32, [c.head_dim, 1, c.heads, s.streams])
+            k
+            v
+            mask: View.of(mask, .F16, [s.window, 1, 1, s.streams])
+        }
+    }
+}
+
+priv fn slots_of(g: Gpu, c: engine.Config, kv: Cache, s: Shape) -> Slots {
+    let n = s.tokens * s.streams
+    let any = View.of(kv.keys(0, 0, 1, 1).at, .F32, [c.head_dim, c.heads, n, 1])
+    let asked = attention_of(c, kv, s, 0, any, any.at)
+    let attention = if s.wide.is_some() { asked.own_scratch() } else { asked.scratch(g.device.cores) }
+    // the inputs of a step lie where those of the longest one would
+    let most = std.num.max(n, STEP_MOST)
+    let positions = pad_to(4 * most, 256)
+    let rows = positions + pad_to(4 * most, 256)
+    let mask = rows + pad_to(8 * most, 256)
+    let block = mask + if s.wide.is_some() { 0 } else { pad_to(2 * s.window * most, 256) }
+    let logits = block + block_bytes(c, g.device.cores, n, attention)
+    let panels = pad_to(logits + 4 * s.rows * s.answers + product_scratch(g.device.cores, .Q8, s.rows, s.answers, c.hidden) + 256, 256)
+    let weights = c.hidden * (3 * c.inner + 2 * (c.heads + c.kv_heads) * c.head_dim)
+    Slots { ids: 0, positions, rows, mask, block, logits, panels, bytes: panels + if s.paneled { weights / 32 * PANEL_MOST + 1024 } else { 0 } }
+}
+
+/// The fewest tokens for which laying the weights out pays, and the most bytes 32 of these take then.
+priv const PANELED: u64 = 256
+priv const PANEL_MOST: u64 = 40
+
+/// Tokens times layers of a prefill that are handed to the GPU together: a tenth of a second or so.
+priv const PIECE: u64 = 4096
+
+/// The forward of shape `s`.
+priv fn Ar.program(a: Ar, mut g: Gpu, kv: Cache, s: Shape, memory: vulkan.Buffer) -> vulkan.Program needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let c = a.config
+    let at = slots_of(g, c, kv, s)
+    let n = s.tokens * s.streams
+    let b = new_block(c, memory.region(at.block), n)
+    let positions = memory.region(at.positions)
+    let rows = memory.region(at.rows)
+    let mask = memory.region(at.mask)
+    let hidden = View.floats(b.hidden, c.hidden, n)
+    let p = vulkan.Program.new()
+    get_rows(mut g, mut p, a.embed, memory.region(at.ids), n, hidden)?
+    let since: u64 = 0
+    for l in 0..c.layers {
+        let ly: view Layer = a.layers[l]
+        let panels: Option<PanelLayer> = if s.paneled { .Some(pack_layer(mut g, mut p, ly, memory.region(at.panels))?) } else { .None }
+        let x = project(mut g, mut p, c, a.turn, ly, b, n, positions, s.alike, panels)?
+        store_rows(mut g, mut p, x, rows, s.tokens, s.streams, kv.keys(l, s.first, s.streams, kv.rows), kv.values(l, s.first, s.streams, kv.rows))?
+        let asked = attention_of(c, kv, s, l, x.q, mask)
+        if s.wide is .Some(first) {
+            own_attention(mut g, mut p, asked, .Causal { first }, c.scale(), b.scratch, b.attended)?
+        } else if s.own { step_attention(mut g, mut p, asked, c.scale(), positions, kv.kept_values(l), b.scratch, b.attended)? } else { flash_attention(mut g, mut p, asked, c.scale(), b.scratch, b.attended)? }
+        finish_layer(mut g, mut p, c, ly, b, n, s.alike, panels)?
+        since += n
+        if since >= PIECE {
+            p.cut()
+            since = 0
+        }
+    }
+    if s.rows == 0 { return p }
+    rms_norm(mut g, mut p, hidden, a.norm, c.eps, hidden)?
+    let head = a.head.rows(s.row0, s.rows)
+    let logits = View.floats(memory.region(at.logits), s.rows, s.answers)
+    // the head reads the rows of the tokens it is wanted for where they lie
+    let last = hidden.rows(n - s.answers, s.answers)
+    let scratch = memory.region(pad_to(at.logits + 4 * s.rows * s.answers, 256))
+    if s.alike { mul_mat_few(mut g, mut p, head, last, logits, .None, scratch, true)? } else { mul_mat(mut g, mut p, head, last, logits, scratch)? }
+    p
+}
+
+/// A buffer of at least `len` bytes in `memory`'s place, whose contents are lost.
+priv fn grow(g: Gpu, mut memory: vulkan.Buffer, len: u64) needs { vulkan.Sys } fails { Error } {
+    if len <= memory.len { return }
+    // the old one goes first
+    g.device.free(move std.mem.replace(mut memory, g.buffer(16)?))
+    g.device.free(move std.mem.replace(mut memory, g.buffer(len)?))
+}
+
+/// Two halves of minus infinity.
+priv const HIDDEN: u32 = 4227922944
+
+/// Checks what a forward is asked to do: tokens for the sets from `first` on, one sequence for one set or one
+/// token for each of several, and `rows` logits from vocabulary row `row0` on for each.
+priv fn Ar.check(a: Ar, kv: Cache, first: u64, sets: u64, tokens: [i32], row0: u64, rows: u64, room: u64) fails { Error } {
+    let vocab = a.config.vocab
+    check_fit(kv, a.config)?
+    if tokens.len() == 0 { fail Error { message: "there are no tokens to read" } }
+    if sets > kv.sets || first > kv.sets - sets { fail Error { message: "the cache holds ${kv.sets} sequences: there are no $sets from number $first on" } }
+    if row0 > vocab || rows > vocab - row0 { fail Error { message: "the vocabulary has $vocab entries: there are no $rows from $row0 on" } }
+    if room / sets < rows { fail Error { message: "there is no room for the logits" } }
+    for t in tokens {
+        if t < 0 || t.to_u64() >= vocab { fail Error { message: "token $t is outside the vocabulary of $vocab" } }
+    }
+}
+
+/// Makes sure every set can hold `n` rows, growing the cache if it must, and gives the keys an attention over
+/// that many reads.
+priv fn make_room(g: Gpu, mut kv: Cache, n: u64) -> u64 needs { vulkan.Sys } fails { Error } {
+    if n > engine.CONTEXT { fail Error { message: "the music needs $n rows of a context of ${engine.CONTEXT}" } }
+    if n > kv.rows { kv.configure(g, kv.sets, n)? }
+    kv.window(n)
+}
+
+/// Appends `tokens` to `set` and runs them causally, then writes to `out` the logits of the last one for the
+/// vocabulary rows `row0 .. row0 + rows`. With `rows` = 0 it only fills the cache. Gives the seconds the GPU
+/// spent. On failure the set is as it was.
+pub fn Ar.forward(mut a: Ar, mut g: Gpu, mut kv: Cache, set: u64, tokens: [i32], row0: u64, rows: u64, mut out: [f32]) -> f64 needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    if tokens.len() == 1 { return a.decode(mut g, mut kv, set, tokens, row0, rows, mut out)? }
+    a.check(kv, set, 1, tokens, row0, rows, out.len())?
+    let n = tokens.len()
+    let window = make_room(g, mut kv, kv.length(set) + n)?
+    let wide: Option<u64> = if suits_wide(g.device.cores, a.config, n) && wide_proven(mut g) { .Some(kv.length(set) + 1) } else { .None }
+    let s = Shape { tokens: n, streams: 1, first: set, window, row0, rows, answers: 1, version: kv.version, paneled: n >= PANELED && (a.layers.all { ly => suits_panels(g.device.cores, a.config, ly, n) }) && proven(mut g), wide }
+    let spent = a.run_prefill(mut g, kv, s, tokens, mut out) catch {
+        Error { message } => {
+            kv.spoiled(set)
+            fail Error { message }
+        }
+    }
+    kv.wrote(set, n, window)
+    spent
+}
+
+/// Records and runs the prefill of shape `s`, whose rows go after those of the set.
+priv fn Ar.run_prefill(mut a: Ar, mut g: Gpu, kv: Cache, s: Shape, tokens: [i32], mut out: [f32]) -> f64 needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let from = kv.length(s.first)
+    let at = slots_of(g, a.config, kv, s)
+    grow(g, mut a.prefill_memory, at.bytes)?
+    let memory: view vulkan.Buffer = a.prefill_memory
+    memory.write_i32(at.ids, tokens)
+    write_positions(memory, at, from, s.tokens)
+    // token i sees the keys up to its own position
+    if s.wide.is_none() {
+        memory.fill(at.mask, HIDDEN, 2 * s.window * s.tokens)
+        for i in 0..s.tokens { memory.zero(at.mask + 2 * s.window * i, 2 * (from + i + 1)) }
+    }
+    let program = a.program(mut g, kv, s, a.prefill_memory)?
+    g.note(g.words(program))
+    kv.clear_tail(s.first, from + s.tokens, s.window)
+    let recorded = g.record(program)?
+    defer recorded.forget()
+    let spent = g.run(recorded)?
+    a.prefill_memory.read_f32(at.logits, mut out[0..s.rows])
+    spent
+}
+
+/// Rows and positions `from ..` for `n` tokens.
+priv fn write_positions(memory: vulkan.Buffer, at: Slots, from: u64, n: u64) needs { vulkan.Sys } {
+    let positions: Vec<i32> = Vec.with_capacity(n)
+    let rows: Vec<i32> = Vec.with_capacity(2 * n)
+    for i in from..from + n {
+        positions.push(i.to_i32())
+        rows.push(i.to_i32())
+        rows.push(0)
+    }
+    memory.write_i32(at.positions, positions)
+    memory.write_i32(at.rows, rows)
+}
+
+/// One decode step for the sets `first .. first + tokens.len()`: token `i` goes to set `first + i` at that
+/// set's own position. Writes `rows` logits per stream to `out`, stream after stream. Gives the seconds the
+/// GPU spent. On failure the sets are as they were.
+pub fn Ar.decode(mut a: Ar, mut g: Gpu, mut kv: Cache, first: u64, tokens: [i32], row0: u64, rows: u64, mut out: [f32]) -> f64 needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let n = tokens.len()
+    a.check(kv, first, std.num.max(n, 1), tokens, row0, rows, out.len())?
+    let longest: u64 = 0
+    for i in 0..n { longest = std.num.max(longest, kv.length(first + i) + 1) }
+    let window = make_room(g, mut kv, longest)?
+    let s = Shape { tokens: 1, streams: n, first, window, row0, rows, answers: n, version: kv.version, alike: n == 1 && a.own, own: a.own }
+    a.hold(g, kv, s)?
+    let spent = a.run_step(mut g, kv, s, tokens, mut out) catch {
+        Error { message } => {
+            for i in 0..n { kv.spoiled(first + i) }
+            fail Error { message }
+        }
+    }
+    for i in 0..n { kv.wrote(first + i, 1, window) }
+    spent
+}
+
+/// Appends 1 to 8 `tokens` to `set` and writes to `out` the `rows` logits of every one of them, token after
+/// token, or nothing with `rows` = 0. Gives the seconds the GPU spent. On failure the set is as it was.
+///
+/// The weights and the cache are read once for all tokens, and with the shaders of our own the logits are to the
+/// bit what [[Ar.decode]] gives for one token after another, as long as all fit one window
+/// ([[Ar.each_exact]]).
+pub fn Ar.extend(mut a: Ar, mut g: Gpu, mut kv: Cache, set: u64, tokens: [i32], row0: u64, rows: u64, mut out: [f32]) -> f64 needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let n = tokens.len()
+    if n > STEP_MOST { fail Error { message: "a step reads $STEP_MOST tokens at most, not $n" } }
+    a.check(kv, set, 1, tokens, row0, rows, out.len() / std.num.max(n, 1))?
+    let window = make_room(g, mut kv, kv.length(set) + n)?
+    let s = Shape { tokens: n, streams: 1, first: set, window, row0, rows, answers: n, version: kv.version, alike: a.own, own: a.own }
+    // the next one may be longer
+    a.hold(g, kv, Shape { tokens: STEP_MOST, answers: STEP_MOST, ..s })?
+    if n > 1 {
+        // rows nothing has written yet are zeros to a token read by itself
+        kv.clear_tail(set, kv.length(set), window)
+        kv.cleared(set, window)
+        kv.remember(set, n)
+        // a token read by itself would see a shorter window, and add up the keys in other parts
+        if kv.window(kv.length(set) + 1) != window { return a.extend_singly(mut g, mut kv, set, tokens, row0, rows, mut out)? }
+    }
+    let spent = a.run_step(mut g, kv, s, tokens, mut out) catch {
+        Error { message } => {
+            kv.spoiled(set)
+            fail Error { message }
+        }
+    }
+    kv.wrote(set, n, window)
+    spent
+}
+
+/// [[Ar.extend]] with a forward for each token.
+priv fn Ar.extend_singly(mut a: Ar, mut g: Gpu, mut kv: Cache, set: u64, tokens: [i32], row0: u64, rows: u64, mut out: [f32]) -> f64 needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let from = kv.length(set)
+    let spent: f64 = 0.0
+    for i in 0..tokens.len() {
+        let window = kv.window(from + i + 1)
+        let s = Shape { tokens: 1, streams: 1, first: set, window, row0, rows, answers: 1, version: kv.version, alike: a.own, own: a.own }
+        spent += a.run_step(mut g, kv, s, tokens[i..i + 1], mut out[i * rows..(i + 1) * rows]) catch {
+            Error { message } => {
+                kv.trim(set, from)
+                kv.spoiled(set)
+                fail Error { message }
+            }
+        }
+        kv.wrote(set, 1, window)
+    }
+    spent
+}
+
+/// Whether [[Ar.extend]] gives the bits of single steps.
+pub fn Ar.each_exact(a: Ar) -> bool { a.own }
+
+/// Makes the steps' memory large enough for the shape `s` with any window of the cache. What was recorded for
+/// a smaller one is forgotten.
+priv fn Ar.hold(mut a: Ar, g: Gpu, kv: Cache, s: Shape) needs { vulkan.Sys } fails { Error } {
+    let need = slots_of(g, a.config, kv, Shape { window: kv.rows, ..s }).bytes
+    if need <= a.step_memory.len { return }
+    let old = std.mem.replace(mut a.steps, Vec.new_linear())
+    old.drain_with { move x => x.forget() }
+    a.mask_window = 0
+    grow(g, mut a.step_memory, need)?
+}
+
+/// The step of shape `s` among those recorded, which it joins if it is not there.
+priv fn Ar.step_of(mut a: Ar, mut g: Gpu, kv: Cache, s: Shape) -> u64 needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    a.clock += 1
+    let oldest: u64 = 0
+    let steps = a.steps.view_linear()
+    for i in 0..steps.len() {
+        if steps[i].shape == s {
+            a.steps[i].used = a.clock
+            return i
+        }
+        if steps[i].used < steps[oldest].used { oldest = i }
+    }
+    let program = a.program(mut g, kv, s, a.step_memory)?
+    let made = Step { shape: s, recorded: g.record(program)?, words: g.words(program), used: a.clock }
+    if a.steps.len() < STEPS {
+        a.steps.push_linear(move made)
+        return a.steps.len() - 1
+    }
+    let was = std.mem.replace(mut a.steps[oldest], move made)
+    was.forget()
+    oldest
+}
+
+/// Runs the step of shape `s`: one token for each of its streams, or a few for one. The memory must hold it.
+priv fn Ar.run_step(mut a: Ar, mut g: Gpu, kv: Cache, s: Shape, tokens: [i32], mut out: [f32]) -> f64 needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let at = slots_of(g, a.config, kv, s)
+    let step = a.step_of(mut g, kv, s)?
+    if a.mask_window != s.window {
+        a.step_memory.fill(at.mask, HIDDEN, 2 * s.window * STEP_MOST)
+        a.shown = [0; 8]
+        a.mask_window = s.window
+    }
+    a.step_memory.write_i32(at.ids, tokens)
+    for i in 0..tokens.len() {
+        let position = if s.streams > 1 { kv.length(s.first + i) } else { kv.length(s.first) + i }
+        let word: [i32; 2] = [position.to_i32(), 0]
+        a.step_memory.write_i32(at.positions + 4 * i, word[0..1])
+        a.step_memory.write_i32(at.rows + 8 * i, word)
+        a.show(at.mask + 2 * s.window * i, i, position + 1)
+    }
+    for i in 0..s.streams { kv.clear_tail(s.first + i, kv.length(s.first + i) + s.tokens, s.window) }
+    g.note(a.steps.view_linear()[step].words)
+    let began = std.perf.now_ns()
+    try {
+        let r: view vulkan.Recorded = a.steps.view_linear()[step].recorded
+        // sleep for most of the step, then listen for its end
+        g.device.wait(g.device.submit(r)?, a.nap, 20000)?
+        g.add_times(r)
+    } catch { vulkan.Error { message } => fail Error { message } }
+    let took = (std.perf.now_ns() - began) / 1000
+    // the nap grows slowly: after a step that something held up, the processor must not sleep through the next
+    a.nap = std.num.min(took * 2 / 3, a.nap + 500)
+    a.step_memory.read_f32(at.logits, mut out[0..s.rows * s.answers])
+    g.device.seconds(a.steps.view_linear()[step].recorded)
+}
+
+/// What people should know about how this tower runs, if anything.
+pub fn Ar.note(a: Ar) -> Option<str> {
+    if a.missing is .Some(why) { .Some("the score and the music fall back on ggml's shaders ($why): they are the same, but take longer") } else { .None }
+}
+
+/// Has decode steps run on ggml's shaders alone, or on those of our own where there are any: for tests.
+pub fn Ar.use_own(mut a: Ar, on: bool) { a.own = on }
+
+/// Makes the mask's row `i`, at `row`, show the first `keys` keys. From one step to the next these are a few
+/// more, or fewer.
+priv fn Ar.show(mut a: Ar, row: u64, i: u64, keys: u64) needs { vulkan.Sys } {
+    let was = a.shown[i]
+    for j in std.num.min(was, keys)..std.num.max(was, keys) {
+        a.step_memory.write(row + 2 * j, if keys > was { [0u8, 0u8] } else { [0u8, 252u8] })
+    }
+    a.shown[i] = keys
+}

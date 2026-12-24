@@ -381,7 +381,7 @@ priv fn Writer.write(
     // runs it, because the kernels round by the size of the batch
     if options.fast_math && n == 3 && streams.prompts[2] == streams.prompts[0] { n = 2 }
     // Scores repeat themselves, music codes do not
-    let guessing = options.fast_math && phase == .Score && n == 1
+    let guessing = phase == .Score && n == 1 && (options.fast_math || Backend.each_is_exact())
     Backend.kv_configure(n, longest + budget + 1)?
     let answers: u64 = if guessing { EACH_MOST } else { n }
     if w.logits.len() < answers * rows { w.logits = Vec.filled(answers * rows, 0.0) }

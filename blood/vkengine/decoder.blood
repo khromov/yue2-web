@@ -1,0 +1,891 @@
+/// The sound decoder (an Oobleck VAE decoder): latents at 25 frames a second to 48 kHz stereo. Both
+/// published decoders load: m-a-p's, and Ruach's RS x3 with its longer chains of residual units.
+///
+/// The bits are the reference's (`vae.h` on ggml's Vulkan backend). That backend refuses the decoder's
+/// float32 products, so there the processor does them: kernels/vulkan/own/decoder.comp adds up in the
+/// processor's order. The steps between are ggml's Vulkan shaders there, and part of the same shader here:
+/// a snake while the input is read, a bias and a residual while the output is written. Nothing is unfolded,
+/// turned or folded in memory.
+namespace vkengine;
+
+/// Latent frames the reference decodes at a time, not counting the context around them.
+pub const TILE_FRAMES: u64 = 512
+
+/// Context frames either side of a tile when the model file does not ask for more.
+priv const HALO_FRAMES: u64 = 16
+
+/// Audio samples a latent frame becomes. The last frame falls `TAIL` short.
+priv const HOP: u64 = 1920
+priv const TAIL: u64 = 64
+
+priv const LATENTS: u64 = 64
+
+/// The smallest tile, in frames, that a decode short of memory falls back to.
+priv const LEAST_FRAMES: u64 = 64
+
+/// Tile shapes whose programs are kept. A song has up to five: its first tile, middle ones through
+/// either side of the memory, one whose context the song's end cuts short, and the last.
+priv const SHAPES: u64 = 6
+
+/// Columns of the output that lie together in the weights, and that a workgroup may do at most.
+priv const COLUMNS: u64 = 8
+priv const MOST_COLUMNS: u64 = 64
+
+// ---------------------------------------------------------------- the network
+
+// places are byte offsets into the weight buffer
+@derive(Copy) priv struct Conv { w: u64, bias: Option<u64>, from: u64, to: u64, kernel: u64, dilation: u64 }
+priv struct Unit { before: u64, wide: Conv, between: u64, point: Conv }
+@derive(Copy) priv struct Upsample { snake: u64, w: u64, bias: u64, from: u64, to: u64, stride: u64 }
+
+/// Residual units at one rate, after the step up to it.
+priv struct Stage { up: Option<Upsample>, units: Vec<Unit>, channels: u64 }
+
+/// Samples a channel after the step up: the padding cuts odd strides one short.
+priv fn rows_after(u: Upsample, rows: u64) -> u64 { (rows + 1) * u.stride - 2 * ((u.stride + 1) / 2) }
+
+pub linear struct Decoder {
+    priv weights: vulkan.Buffer
+    priv head: Conv
+    priv stages: Vec<Stage>
+    priv last: u64
+    priv tail: Conv
+    /// Context frames a tile needs either side.
+    pub halo: u64
+    /// Floats in the processor's widest register, as [[register_floats]] finds it.
+    pub register: u64
+    priv work: Option<Work>
+    /// Seconds the GPU spent on the last decode.
+    pub gpu_seconds: f64
+    // [[Decoder.try_snake]] found that it rounds otherwise than ggml's
+    priv differs: bool
+    // the dispatches handed to the GPU, once [[Decoder.start_trace]] asked for them
+    priv tracing: bool
+    priv trace: str
+    priv timed: bool
+    priv times: Map<str, (u64, u64)>
+}
+
+/// The memory of a tile, and the programs recorded over it.
+priv linear struct Work {
+    buffer: vulkan.Buffer
+    layout: Layout
+    recorded: Vec<Recording>
+    // tiles launched so far
+    clock: u64
+}
+
+priv linear struct Recording { frames: u64, side: u64, commands: vulkan.Recorded, text: str, used: u64 }
+
+// ---------------------------------------------------------------- loading
+
+/// The number under `key` in the file, 0 when the file does not have the key. A key of another type is
+/// not a 0: guessing would load another decoder than the file holds.
+priv fn count_key(file: [u8], key: str) -> u64 fails { Error } {
+    let .Some(entry) = gguf.find_kv(file, key) else { return 0 }
+    let .Some(n) = entry.as_u32(file) else { fail Error { message: "the decoder's file has a $key that is not an unsigned 32-bit number" } }
+    n.to_u64()
+}
+
+/// A piece of loading, small enough to share out. Places in the file and in the weight buffer are in
+/// bytes.
+@derive(Copy)
+priv struct Job {
+    kind: JobKind
+    from: u64
+    // a second tensor: the gains of weights, the other half of a snake
+    also: u64
+    to: u64
+    // values of a channel
+    values: u64
+    // the first of the block's columns, and how many columns there are
+    column: u64
+    columns: u64
+    // of a step up
+    stride: u64
+}
+
+@derive(Copy, Eq)
+priv enum JobKind {
+    Copy
+    /// Pairs of exp and one over exp.
+    Snake
+    /// A block of columns of a weight-normed convolution.
+    Conv
+    /// A block of columns of a weight-normed transposed convolution. `values` are the input's channels.
+    StepUp
+}
+
+/// What to load, and where it goes.
+priv struct Manifest { jobs: Vec<Job>, bytes: u64 }
+
+priv fn Manifest.place(mut m: Manifest, values: u64) -> u64 {
+    let at = m.bytes
+    m.bytes = (at + values * 4 + 255) / 256 * 256
+    at
+}
+
+/// Where tensor `name` starts in the file, which must hold it as `values` float32 values.
+priv fn find_floats(file: [u8], info: gguf.Info, name: str, values: u64) -> u64 fails { Error } {
+    let .Some(t) = gguf.find_tensor(file, info, name) else { fail Error { message: "the decoder's file has no tensor $name" } }
+    let .Some(span) = gguf.tensor_data_span(info, t) else { fail Error { message: "the decoder's tensor $name is cut short" } }
+    if t.elem_type != 0 || span.len != values * 4 { fail Error { message: "the decoder's tensor $name is not $values float32 values" } }
+    span.offset
+}
+
+priv fn Manifest.bias(mut m: Manifest, file: [u8], info: gguf.Info, name: str, channels: u64) -> u64 fails { Error } {
+    let from = find_floats(file, info, "$name.bias", channels)?
+    let to = m.place(channels)
+    m.jobs.push(Job { kind: .Copy, from, also: 0, to, values: channels, column: 0, columns: 0, stride: 0 })
+    to
+}
+
+priv fn Manifest.snake(mut m: Manifest, file: [u8], info: gguf.Info, name: str, channels: u64) -> u64 fails { Error } {
+    let from = find_floats(file, info, "$name.alpha", channels)?
+    let also = find_floats(file, info, "$name.beta", channels)?
+    let to = m.place(2 * channels)
+    m.jobs.push(Job { kind: .Snake, from, also, to, values: channels, column: 0, columns: 0, stride: 0 })
+    to
+}
+
+/// Weights for `columns` columns of the output with `values` products each.
+priv fn Manifest.blocks(mut m: Manifest, kind: JobKind, from: u64, also: u64, values: u64, columns: u64, stride: u64) -> u64 {
+    // a workgroup reads whole tiles of columns, also where the last ones are not there
+    let to = m.place((columns + MOST_COLUMNS - 1) / MOST_COLUMNS * MOST_COLUMNS * values)
+    let column: u64 = 0
+    while column < columns {
+        m.jobs.push(Job { kind, from, also, to: to + column * values * 4, values, column, columns, stride })
+        column += COLUMNS
+    }
+    to
+}
+
+priv fn Manifest.conv(mut m: Manifest, file: [u8], info: gguf.Info, name: str, from: u64, to: u64, kernel: u64, dilation: u64, with_bias: bool) -> Conv fails { Error } {
+    let values = kernel * from
+    let v = find_floats(file, info, "$name.weight_v", values * to)?
+    let g = find_floats(file, info, "$name.weight_g", to)?
+    let w = m.blocks(.Conv, v, g, values, to, 0)
+    let bias: Option<u64> = if with_bias { .Some(m.bias(file, info, name, to)?) } else { .None }
+    Conv { w, bias, from, to, kernel, dilation }
+}
+
+priv fn Manifest.unit(mut m: Manifest, file: [u8], info: gguf.Info, name: str, channels: u64, dilation: u64) -> Unit fails { Error } {
+    Unit {
+        before: m.snake(file, info, "$name.snake1", channels)?
+        wide: m.conv(file, info, "$name.conv1", channels, channels, 7, dilation, true)?
+        between: m.snake(file, info, "$name.snake2", channels)?
+        point: m.conv(file, info, "$name.conv2", channels, channels, 1, 1, true)?
+    }
+}
+
+@inline
+priv fn float_at(file: [u8], at: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(file, at)) }
+
+/// What a channel's `n` values at `at` are multiplied by: the gain over their norm. The squares are rounded
+/// on their own and added one after the other.
+priv fn norm_scale(file: [u8], at: u64, n: u64, gain: u64) -> f32 requires n % 4 == 0 {
+    let sum: f32 = 0.0
+    for i in 0..n / 4 {
+        let v = std.simd.f32x4.load(file, at + i * 16)
+        let q = v.mul(v)
+        sum = sum + q.lane(0) + q.lane(1) + q.lane(2) + q.lane(3)
+    }
+    float_at(file, gain) / (std.f32.sqrt(sum) + 1.0e-12f32)
+}
+
+/// The scales of a transposed convolution's input channels. Its blocks of columns share them.
+priv struct Scales { from: u64, scales: Vec<f32> }
+
+/// Where column `column` of a step up's weights stands among an input channel's values. Eight columns are
+/// four channels at one phase of the stride: for the input before the sample, then for the one after.
+priv fn up_value(column: u64, stride: u64) -> u64 {
+    let eight = column / COLUMNS
+    let channel = eight / stride * 4 + column % 4
+    channel * 2 * stride + eight % stride + if column % COLUMNS < 4 { stride } else { 0 }
+}
+
+/// Where product `i` of column `c` of eight goes: the shader's loads take whole lines of the cache then.
+@inline
+priv fn weight_at(i: u64, c: u64) -> u64 { i / 16 * 128 + c / 4 * 64 + i % 16 * 4 + c % 4 }
+
+priv fn run_job(file: [u8], weights: vulkan.Buffer, j: Job, scales: [Scales]) needs { vulkan.Sys, Math } {
+    match j.kind {
+        .Copy => {
+            let out = [float_at(file, j.from + i * 4) for i in 0..j.values]
+            weights.write_f32(j.to, out)
+        }
+        .Snake => {
+            let out: Vec<f32> = std.Vec.with_capacity(2 * j.values)
+            for i in 0..j.values {
+                out.push(Math.c_expf(float_at(file, j.from + i * 4)))
+                out.push(1.0f32 / Math.c_expf(float_at(file, j.also + i * 4)))
+            }
+            weights.write_f32(j.to, out)
+        }
+        .Conv => {
+            let out: Vec<f32> = std.Vec.filled(j.values * COLUMNS, 0.0f32)
+            for c in 0..std.num.min(COLUMNS, j.columns - j.column) {
+                let at = j.from + (j.column + c) * j.values * 4
+                let scale = norm_scale(file, at, j.values, j.also + (j.column + c) * 4)
+                for i in 0..j.values { out[weight_at(i, c)] = float_at(file, at + i * 4) * scale }
+            }
+            weights.write_f32(j.to, out)
+        }
+        .StepUp => {
+            let .Some(s) = (scales.find_index { s => s.from == j.from }) else { return }
+            let each: [f32] = scales[s].scales
+            let out: Vec<f32> = std.Vec.filled(j.values * COLUMNS, 0.0f32)
+            for c in 0..std.num.min(COLUMNS, j.columns - j.column) {
+                let at = j.from + up_value(j.column + c, j.stride) * 4
+                for i in 0..j.values { out[weight_at(i, c)] = float_at(file, at + i * j.columns * 4) * each[i] }
+            }
+            weights.write_f32(j.to, out)
+        }
+    }
+}
+
+/// Fails unless the file at `path` is a decoder [[Decoder.open]] can read: a song needs it only at its
+/// very end.
+pub fn check_decoder(path: str) needs { std.sys.Fs } fails { Error } {
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => fail Error { message: "cannot read the decoder $path" } }
+    let found = try { let _ = draw_up(map.view_of(), path)? }
+    let _ = try std.ReadMap.close(move map)
+    if found is .Err(e) { fail Error { message: e.message.clone() } }
+}
+
+/// Reads the decoder in the GGUF file at `path`.
+pub fn Decoder.open(d: vulkan.Device, mut s: vulkan.Shaders, path: str) -> Decoder needs { vulkan.Sys, Math, std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => fail Error { message: "cannot read the decoder $path" } }
+    let made = try load(d, map.view_of(), path)
+    // the weights are copies by now: failing to let go of the file changes nothing
+    let _ = try std.ReadMap.close(move map)
+    let v = match move made {
+        .Ok(v) => v
+        .Err(e) => fail e
+    }
+    let tried = try v.try_snake(d, mut s)
+    match tried {
+        .Ok(same) => { v.differs = !same }
+        .Err(e) => {
+            v.close(d)
+            fail Error { message: e.message.clone() }
+        }
+    }
+    v
+}
+
+/// Samples and channels of [[Decoder.try_snake]].
+priv const TRIAL: u64 = 64
+
+/// The sample of the trial at time `t` of channel `c`: a zero, a very small one or one as they are in songs.
+priv fn trial_sample(t: u64, c: u64) -> f32 {
+    let x = ((t * TRIAL + c) * 2654435761 % 4294967296).to_f32() / 1073741824.0f32 - 2.0f32
+    if t == 0 { 0.0 } else if t % 8 == 1 { x * 1.0e-38f32 } else if t % 8 == 2 { x * 0.001f32 } else { x }
+}
+
+/// Whether the decoder's snake gives the bits of ggml's shader. The two have the same formula, and how it
+/// rounds is up to the driver's compiler, which can treat two shaders differently.
+priv fn Decoder.try_snake(v: Decoder, d: vulkan.Device, mut s: vulkan.Shaders) -> bool needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
+    let n = TRIAL * TRIAL
+    let area = n * 4
+    let b = d.buffer(8 * area)?
+    defer d.free(move b)
+    b.zero(0, 8 * area)
+    // a convolution that changes nothing, whose output goes through the last snake
+    let ones: Vec<f32> = std.Vec.filled(n, 0.0f32)
+    let mine: Vec<f32> = std.Vec.filled(n, 0.0f32)
+    let theirs: Vec<f32> = std.Vec.filled(n, 0.0f32)
+    for c in 0..TRIAL {
+        ones[c / COLUMNS * COLUMNS * TRIAL + weight_at(c, c % COLUMNS)] = 1.0
+        for t in 0..TRIAL {
+            mine[t / 8 * 8 * TRIAL + c * 8 + t % 8] = trial_sample(t, c)
+            theirs[c * TRIAL + t] = trial_sample(t, c)
+        }
+    }
+    b.write_f32(0, ones)
+    b.write_f32(area, mine)
+    b.write_f32(2 * area, theirs)
+    let pairs: Vec<f32> = std.Vec.filled(2 * TRIAL, 0.0f32)
+    v.weights.read_f32(v.last, mut pairs)
+    let a: Vec<f32> = [pairs[2 * i] for i in 0..TRIAL]
+    let inverse: Vec<f32> = [pairs[2 * i + 1] for i in 0..TRIAL]
+    b.write_f32(3 * area, a)
+    b.write_f32(3 * area + 1024, inverse)
+    b.write_f32(3 * area + 2048, pairs)
+    let pen = Pen { weights: b.region(0), register: v.register, p: vulkan.Program.new(), work: 0, timed: false }
+    // no bias: the zeros at the end of the area
+    let c = Conv { w: 0, bias: .Some(3 * area + 4096), from: TRIAL, to: TRIAL, kernel: 1, dilation: 1 }
+    convolve(mut pen, d, mut s, c, TRIAL, b.region(area), b.region(4 * area), Finish { residual: .Some(b.region(7 * area)), snake: .Some(3 * area + 2048), raw: .Some(b.region(6 * area)) })?
+    let g = vulkan.Args.new()
+    g.u32(TRIAL)
+    g.u32(TRIAL)
+    let at = b.region(3 * area)
+    pen.p.dispatch(s.get(d, "snake_f32", vulkan.Build {})?, g, [
+        vulkan.Arg.read(b.region(2 * area), area)
+        vulkan.Arg.read(at, TRIAL * 4)
+        vulkan.Arg.read(at.at(1024), TRIAL * 4)
+        vulkan.Arg.write(b.region(5 * area), area)
+    ], vulkan.Groups { x: 1, y: TRIAL, z: 1 })
+    let _ = d.run(pen.p)?
+    b.read_f32(4 * area, mut mine)
+    b.read_f32(5 * area, mut theirs)
+    for c in 0..TRIAL {
+        for t in 0..TRIAL {
+            if mine[t / 8 * 8 * TRIAL + c * 8 + t % 8].to_bits() != theirs[c * TRIAL + t].to_bits() { return false }
+        }
+    }
+    true
+}
+
+/// A decoder file's network, and the work of reading its weights.
+priv struct Blueprint { m: Manifest, head: Conv, stages: Vec<Stage>, last: u64, tail: Conv, halo: u64 }
+
+priv fn draw_up(file: [u8], path: str) -> Blueprint fails { Error } {
+    let info = gguf.inspect(file, file.len())
+    if !info.is_ok() { fail Error { message: "$path is not a usable GGUF file (${info.status})" } }
+    let early = count_key(file, "yue2-vae.decoder_pre_units")?
+    let extra = count_key(file, "yue2-vae.decoder_extra_units")?
+    if early > 3 || extra > 3 { fail Error { message: "$path has $early early and $extra extra units a block; this decoder has at most 3 and 3" } }
+    let halo = std.num.max(count_key(file, "yue2-vae.halo_frames")?, HALO_FRAMES)
+
+    let dilations: [u64; 3] = [1, 3, 9]
+    let m = Manifest { jobs: [], bytes: 0 }
+    let head = m.conv(file, info, "decoder.conv1", LATENTS, 2048, 7, 1, true)?
+    let stages: Vec<Stage> = []
+    stages.push(Stage {
+        up: .None
+        units: [m.unit(file, info, "decoder.pre.$i", 2048, dilations[i])? for i in 0..early]
+        channels: 2048
+    })
+    let steps: [(u64, u64, u64); 6] = [(2048, 1024, 6), (1024, 512, 5), (512, 256, 4), (256, 128, 4), (128, 64, 2), (64, 64, 2)]
+    for i in 0..steps.len() {
+        let (from, to, stride) = steps[i]
+        let name = "decoder.block.$i"
+        let snake = m.snake(file, info, "$name.snake1", from)?
+        let v = find_floats(file, info, "$name.conv_t1.weight_v", stride * 2 * to * from)?
+        let g = find_floats(file, info, "$name.conv_t1.weight_g", from)?
+        let w = m.blocks(.StepUp, v, g, from, stride * 2 * to, stride)
+        let bias = m.bias(file, info, "$name.conv_t1", to)?
+        let units = [m.unit(file, info, "$name.res_unit${r + 1}", to, dilations[r % 3])? for r in 0..3 + extra]
+        stages.push(Stage { up: .Some(Upsample { snake, w, bias, from, to, stride }), units, channels: to })
+    }
+    let last = m.snake(file, info, "decoder.snake1", 64)?
+    let tail = m.conv(file, info, "decoder.conv2", 64, 2, 7, 1, false)?
+    Blueprint { m, head, stages, last, tail, halo }
+}
+
+/// Floats the processor's widest registers hold, which decides how the reference adds up: 16 with AVX-512,
+/// 8 with AVX2.
+priv fn register_floats() -> u64 needs { std.sys.Fs } {
+    let about = std.sys.Fs.read_text("/proc/cpuinfo") catch {
+        std.sys.IoError { .. } => return 16
+        std.Malformed { .. } => return 16
+    }
+    if about.contains("avx512f") { 16 } else { 8 }
+}
+
+priv fn load(d: vulkan.Device, file: [u8], path: str) -> Decoder needs { vulkan.Sys, Math, std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let Blueprint { m, head, stages, last, tail, halo } = draw_up(file, path)?
+    if d.least_subgroup > 64 || d.most_subgroup < 64 { fail Error { message: "the decoder needs a GPU with subgroups of 64" } }
+    let weights = d.buffer(m.bytes) catch { vulkan.Error { message } => fail Error { message } }
+    let turned: Vec<Job> = []
+    for j in m.jobs { if j.kind == .StepUp && j.column == 0 { turned.push(j) } }
+    let scales = std.tasks.par_map_dynamic(turned, 1) { j =>
+        Scales { from: j.from, scales: [norm_scale(file, j.from + i * j.columns * 4, j.columns, j.also + i * 4) for i in 0..j.values] }
+    }
+    let _ = std.tasks.par_map_dynamic(m.jobs, 1) { j =>
+        run_job(file, weights, j, scales)
+        true
+    }
+    Decoder { weights, head, stages, last, tail, halo, register: register_floats(), work: .None, gpu_seconds: 0.0, differs: false, tracing: false, trace: "", timed: false, times: Map.new() }
+}
+
+pub fn Decoder.close(move v: Decoder, d: vulkan.Device) needs { vulkan.Sys } {
+    let Decoder { weights, work, .. } = v
+    if move work is .Some(w) { w.free(d) }
+    d.free(move weights)
+}
+
+priv fn Work.free(move w: Work, d: vulkan.Device) needs { vulkan.Sys } {
+    let Work { buffer, recorded, .. } = w
+    std.Vec.drain_with(move recorded) { move r => r.free() }
+    d.free(move buffer)
+}
+
+priv fn Recording.free(move r: Recording) needs { vulkan.Sys } {
+    let Recording { commands, .. } = r
+    commands.forget()
+}
+
+// ---------------------------------------------------------------- a tile's memory
+
+/// Where a tile's data goes in the work buffer. Inputs and outputs come in pairs, so that the CPU can
+/// fill or empty one side while the GPU works on the other.
+priv struct Layout { frames: u64, areas: [u64; 3], inputs: [u64; 2], outputs: [u64; 2], bytes: u64 }
+
+/// Samples a channel has room for: they lie eight together.
+priv fn lines(rows: u64) -> u64 { (rows + 7) / 8 * 8 }
+
+priv fn Decoder.layout(v: Decoder, frames: u64) -> Layout {
+    let rows = frames
+    let area = lines(rows) * 2048 * 4
+    for s in v.stages {
+        if s.up is .Some(u) { rows = rows_after(u, rows) }
+        area = std.num.max(area, lines(rows) * s.channels * 4)
+    }
+    let at: u64 = 0
+    let place = [0u64; 7]
+    let sizes = [area, area, area, lines(frames) * LATENTS * 4, lines(frames) * LATENTS * 4, lines(rows) * 8, lines(rows) * 8]
+    for i in 0..7 {
+        place[i] = at
+        at += (sizes[i] + 255) / 256 * 256
+    }
+    Layout { frames, areas: [place[0], place[1], place[2]], inputs: [place[3], place[4]], outputs: [place[5], place[6]], bytes: at }
+}
+
+// ---------------------------------------------------------------- recording
+
+/// Threads of a convolution's workgroup, subgroups over the rows, and channels read at a time.
+@derive(Copy)
+priv struct Workgroup { threads: u64, down: u64, chunk: u64 }
+
+/// Input bytes that stay in the GPU's cache while all columns are made of them.
+priv const NEAR_BYTES: u64 = 1048576
+
+/// Multiply-adds after which a program is cut, about a fifth of a second.
+priv const CUT_WORK: u64 = 100000000000
+
+/// What every step needs to record itself.
+priv struct Pen { weights: vulkan.Region, register: u64, p: vulkan.Program, work: u64, timed: bool }
+
+/// Sums the processor keeps for one value of a product with `rows` rows and `columns` columns: a register's
+/// worth in llamafile's product, four registers in ggml_vec_dot_f32.
+priv fn sums(register: u64, rows: u64, columns: u64) -> u64 { if rows % 4 == 0 && columns >= 2 { register } else { 4 * register } }
+
+/// What becomes of a convolution's output: the residual is added, it is kept in `raw` as it is then, and it
+/// goes through a snake.
+@derive(Copy)
+priv struct Finish { residual: Option<vulkan.Region>, snake: Option<u64>, raw: Option<vulkan.Region> }
+
+/// One dispatch of the decoder's shader. `lanes` are [[sums]].
+priv struct Dispatch {
+    up: bool
+    lanes: u64
+    kernel: u64
+    dilation: u64
+    bias: Option<u64>
+    w: u64
+    from: u64
+    to: u64
+    // columns of products: more than `to` for a step up
+    columns: u64
+    rows: u64
+    out_rows: u64
+    stride: u64
+    shape: Workgroup
+}
+
+@inline
+priv fn ceil_div(a: u64, b: u64) -> u64 { (a + b - 1) / b }
+
+priv fn Pen.put(
+    mut pen: Pen,
+    d: vulkan.Device,
+    mut s: vulkan.Shaders,
+    t: Dispatch,
+    x: vulkan.Region,
+    y: vulkan.Region,
+    end: Finish,
+) needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
+    let g = t.shape
+    let build = vulkan.Build {
+        constants: [
+            t.lanes.to_u32()
+            t.kernel.to_u32()
+            t.dilation.to_u32()
+            if end.snake.is_some() { 1 } else { 0 }
+            if t.bias.is_some() { 1 } else { 0 }
+            if end.residual.is_some() { 1 } else { 0 }
+            if end.raw.is_some() { 1 } else { 0 }
+            g.threads.to_u32()
+            g.chunk.to_u32()
+            if t.to == 2 { 1 } else { 0 }
+            if pen.timed { t.from.to_u32() } else { 0 }
+            g.down.to_u32()
+        ]
+        subgroup: 64
+        full: true
+        unchecked: true
+        small_floats: true
+    }
+    let pipe = s.get(d, if t.up { "decoder_up" } else if t.kernel == 1 { "decoder_point" } else { "decoder_conv" }, build)?
+    let high = g.down * (64 / t.lanes) * 8
+    let wide = g.threads / 64 / g.down * COLUMNS
+    let tiles_r = ceil_div(if t.up { t.rows + 1 } else { t.out_rows }, high)
+    let tiles_c = ceil_div(t.columns, wide)
+    // a few channels' weights are small, and it is their input and output that must not leave the cache
+    let bytes = if t.from <= 128 { NEAR_BYTES / 8 } else { NEAR_BYTES }
+    let near = std.num.min(tiles_r, std.num.max(bytes / (high * t.from * 4), 1))
+    let a = vulkan.Args.new()
+    for n in [t.rows, t.out_rows, t.from, t.to, tiles_r, tiles_c, near, t.stride] { a.u32(n) }
+    let none = vulkan.Arg.read(pen.weights.at(0), 16)
+    pen.p.dispatch(pipe, a, [
+        vulkan.Arg.read(x, lines(t.rows) * t.from * 4)
+        vulkan.Arg.read(pen.weights.at(t.w), ceil_div(t.columns, MOST_COLUMNS) * MOST_COLUMNS * t.kernel * t.from * 4)
+        if t.bias is .Some(at) { vulkan.Arg.read(pen.weights.at(at), t.to * 4) } else { none }
+        if end.snake is .Some(at) { vulkan.Arg.read(pen.weights.at(at), t.to * 8) } else { none }
+        vulkan.Arg.write(y, lines(t.out_rows) * t.to * 4)
+        if end.residual is .Some(r) { vulkan.Arg.read(r, lines(t.out_rows) * t.to * 4) } else { none }
+        if end.raw is .Some(r) { vulkan.Arg.write(r, lines(t.out_rows) * t.to * 4) } else { none }
+    ], vulkan.Groups { x: tiles_r * tiles_c, y: 1, z: 1 })
+    pen.work += (if t.up { t.rows } else { t.out_rows }) * t.columns * t.kernel * t.from
+    if pen.work >= CUT_WORK {
+        pen.p.cut()
+        pen.work = 0
+    }
+}
+
+/// How the workgroups of a convolution with `lanes` sums a value are laid out. A window's rows overlap with
+/// its neighbours', so a workgroup makes 32 rows or more at a time. The smallest and fastest found here.
+priv fn conv_shape(c: Conv, lanes: u64) -> Workgroup {
+    if c.kernel == 1 || lanes <= 16 { return Workgroup { threads: 256, down: 1, chunk: 64 } }
+    Workgroup { threads: 512, down: lanes / 16, chunk: std.num.min(c.from, 128) }
+}
+
+priv fn convolve(
+    mut pen: Pen,
+    d: vulkan.Device,
+    mut s: vulkan.Shaders,
+    c: Conv,
+    rows: u64,
+    x: vulkan.Region,
+    y: vulkan.Region,
+    end: Finish,
+) needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
+    let lanes = sums(pen.register, rows, c.to)
+    pen.put(d, mut s, Dispatch {
+        up: false
+        lanes
+        kernel: c.kernel
+        dilation: c.dilation
+        bias: c.bias
+        w: c.w
+        from: c.from
+        to: c.to
+        columns: c.to
+        rows
+        out_rows: rows
+        stride: 1
+        shape: conv_shape(c, lanes)
+    }, x, y, end)?
+}
+
+priv fn step_up(mut pen: Pen, d: vulkan.Device, mut s: vulkan.Shaders, u: Upsample, rows: u64, x: vulkan.Region, y: vulkan.Region, end: Finish) needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
+    let columns = 2 * u.stride * u.to
+    let lanes = sums(pen.register, columns, rows)
+    pen.put(d, mut s, Dispatch {
+        up: true
+        lanes
+        kernel: 1
+        dilation: 1
+        bias: .Some(u.bias)
+        w: u.w
+        from: u.from
+        to: u.to
+        columns
+        rows
+        out_rows: rows_after(u, rows)
+        stride: u.stride
+        // a subgroup for each phase
+        shape: Workgroup { threads: 64 * u.stride, down: 1, chunk: 64 }
+    }, x, y, end)?
+}
+
+/// The snake that unit `unit` of stage `stage` starts with, or what comes after the stage's last.
+priv fn Decoder.first_snake(v: Decoder, stage: u64, unit: u64) -> u64 {
+    if unit < v.stages[stage].units.len() { return v.stages[stage].units[unit].before }
+    if stage + 1 == v.stages.len() { return v.last }
+    if v.stages[stage + 1].up is .Some(u) { u.snake } else { v.last }
+}
+
+/// The program that decodes a tile of `frames` frames from input `side` to output `side`.
+priv fn Decoder.record(
+    v: Decoder,
+    d: vulkan.Device,
+    mut s: vulkan.Shaders,
+    buffer: vulkan.Buffer,
+    at: Layout,
+    frames: u64,
+    side: u64,
+) -> Recording needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
+    let pen = Pen { weights: v.weights.region(0), register: v.register, p: vulkan.Program.new(), work: 0, timed: v.timed }
+    let x = buffer.region(at.areas[0])
+    let bent = buffer.region(at.areas[1])
+    let spare = buffer.region(at.areas[2])
+    let rows = frames
+    // every convolution's output goes through the snake of what reads it
+    let nothing = Finish { residual: .None, snake: .None, raw: .None }
+    convolve(mut pen, d, mut s, v.head, rows, buffer.region(at.inputs[side]), bent, Finish { snake: .Some(v.first_snake(0, 0)), raw: .Some(x), ..nothing })?
+    for i in 0..v.stages.len() {
+        let g: view Stage = v.stages[i]
+        if g.up is .Some(u) {
+            step_up(mut pen, d, mut s, u, rows, bent, spare, Finish { snake: .Some(v.first_snake(i, 0)), raw: .Some(x), ..nothing })?
+            rows = rows_after(u, rows)
+            let was = bent
+            bent = spare
+            spare = was
+        }
+        for k in 0..g.units.len() {
+            let u: view Unit = g.units[k]
+            convolve(mut pen, d, mut s, u.wide, rows, bent, spare, Finish { snake: .Some(u.between), ..nothing })?
+            // the last unit's sum is read through a snake only
+            let raw: Option<vulkan.Region> = if k + 1 < g.units.len() { .Some(x) } else { .None }
+            convolve(mut pen, d, mut s, u.point, rows, spare, bent, Finish { residual: .Some(x), snake: .Some(v.first_snake(i, k + 1)), raw })?
+        }
+    }
+    convolve(mut pen, d, mut s, v.tail, rows, bent, buffer.region(at.outputs[side]), nothing)?
+    Recording { frames, side, commands: d.record(pen.p, v.timed)?, text: if v.tracing { pen.p.describe(s) } else { "" }, used: 0 }
+}
+
+// ---------------------------------------------------------------- decoding
+
+/// A part of the song: it is decoded from `from..to` and keeps `start..end` of it.
+@derive(Copy, Eq, Show)
+priv struct Tile { from: u64, to: u64, start: u64, end: u64 }
+
+/// The reference's tiles: `core` frames each, with `halo` more on either side where the song has them.
+priv fn tiles_of(frames: u64, core: u64, halo: u64) -> Vec<Tile> requires core > 0 {
+    if frames <= core { return [Tile { from: 0, to: frames, start: 0, end: frames }] }
+    let count = (frames + core - 1) / core
+    [
+        {
+            let start = i * core
+            let end = std.num.min(start + core, frames)
+            Tile { from: start - std.num.min(start, halo), to: std.num.min(end + halo, frames), start, end }
+        } for i in 0..count
+    ]
+}
+
+/// A tile the GPU is working on: recording number `at`.
+@derive(Copy)
+priv struct Flight { pending: vulkan.Pending, at: u64, tile: Tile, side: u64 }
+
+/// The recording for a tile of `frames` frames through input and output `side`. The one used longest ago
+/// goes when there would be more than [[SHAPES]].
+priv fn Decoder.prepare(v: Decoder, d: vulkan.Device, mut s: vulkan.Shaders, mut w: Work, frames: u64, side: u64) -> u64 needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
+    w.clock += 1
+    let oldest: u64 = 0
+    for i in 0..w.recorded.len_linear() {
+        let r: view Recording = w.recorded.view_linear()[i]
+        if r.frames == frames && r.side == side {
+            w.recorded[i].used = w.clock
+            return i
+        }
+        if r.used < w.recorded.view_linear()[oldest].used { oldest = i }
+    }
+    let made = v.record(d, mut s, w.buffer, w.layout, frames, side)?
+    made.used = w.clock
+    if w.recorded.len_linear() < SHAPES {
+        w.recorded.push_linear(move made)
+        return w.recorded.len_linear() - 1
+    }
+    // it ran before the tile that may still be on its way, whose recording is newer
+    std.mem.replace(mut w.recorded[oldest], move made).free()
+    oldest
+}
+
+/// Hands a tile to the GPU, to go through input and output `side`.
+priv fn Decoder.launch(mut v: Decoder, d: vulkan.Device, mut s: vulkan.Shaders, mut w: Work, latents: [f32], tile: Tile, side: u64) -> Flight needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
+    let frames = tile.to - tile.from
+    let input: Vec<f32> = std.Vec.filled(lines(frames) * LATENTS, 0.0f32)
+    for t in 0..frames {
+        for c in 0..LATENTS { input[t / 8 * 8 * LATENTS + c * 8 + t % 8] = latents[(tile.from + t) * LATENTS + c] }
+    }
+    w.buffer.write_f32(w.layout.inputs[side], input)
+    let at = v.prepare(d, mut s, mut w, frames, side)?
+    let r: view Recording = w.recorded.view_linear()[at]
+    if v.tracing { v.trace.push(r.text) }
+    Flight { pending: d.submit(r.commands)?, at, tile, side }
+}
+
+/// Waits until a flight has landed, and gives the seconds the GPU spent on it.
+priv fn Decoder.land(mut v: Decoder, d: vulkan.Device, s: vulkan.Shaders, w: Work, f: Flight) -> f64 needs { vulkan.Sys } fails { vulkan.Error } {
+    d.wait(f.pending, 0, 0)?
+    let r: view Recording = w.recorded.view_linear()[f.at]
+    if v.timed {
+        d.times(r.commands, s).for_each { name, t =>
+            let (ns, runs) = v.times.lookup(name) ?? (0, 0)
+            v.times.insert(name.clone(), (ns + t.0, runs + t.1))
+        }
+    }
+    d.seconds(r.commands)
+}
+
+/// Copies the part of a landed tile that belongs to it into the song, `total` samples a channel.
+priv fn Work.collect(w: Work, tile: Tile, side: u64, total: u64, mut audio: Vec<f32>) needs { vulkan.Sys } {
+    let from = tile.start * HOP
+    let n = std.num.min(tile.end * HOP, total) - from
+    let both: Vec<f32> = std.Vec.filled(2 * n, 0.0f32)
+    w.buffer.read_f32(w.layout.outputs[side] + (tile.start - tile.from) * HOP * 8, mut both)
+    let source: [f32] = both
+    for i in 0..n {
+        audio[from + i] = source[2 * i]
+        audio[total + from + i] = source[2 * i + 1]
+    }
+}
+
+/// Whether these samples can be sound: all finite, and not nothing but zeros.
+priv fn is_sound(samples: [f32]) -> bool {
+    let bad: u64 = 0
+    let some: u64 = 0
+    for x in samples {
+        if !x.is_finite() { bad += 1 } else if x != 0.0f32 { some += 1 }
+    }
+    bad == 0 && some > 0
+}
+
+/// What people should know about how this decoder runs, if anything.
+pub fn Decoder.note(v: Decoder) -> Option<str> {
+    if v.differs { .Some("the driver's compiler rounds the decoder's snakes otherwise than ggml's: the sound is as good, but may differ from the C++ engine's in the last bits") } else { .None }
+}
+
+/// From here on, writes down the dispatches of every tile, as the reference's traces do.
+pub fn Decoder.start_trace(mut v: Decoder) { v.tracing = true }
+
+/// The dispatches so far, or nothing without [[Decoder.start_trace]].
+pub fn Decoder.traced(v: Decoder) -> view str { v.trace }
+
+/// From here on, takes the time of every dispatch, which then run one at a time. Call it before the first
+/// decode.
+pub fn Decoder.time_dispatches(mut v: Decoder) { v.timed = true }
+
+/// Nanoseconds spent in each shader, and how often it ran.
+pub fn Decoder.shader_times(v: Decoder) -> view Map<str, (u64, u64)> { v.times }
+
+/// The tile length to try after tiles of `core` frames of a `frames` long song had no room, if any.
+priv fn shorter(frames: u64, core: u64) -> Option<u64> {
+    let tried = std.num.min(frames, core)
+    if tried <= LEAST_FRAMES { .None } else { .Some(std.num.max(tried / 2, LEAST_FRAMES)) }
+}
+
+/// Decodes `frames` frames of 64 latents, frame after frame, in tiles of `core` frames ([[TILE_FRAMES]]
+/// is the reference's; `frames` itself decodes the song whole). Gives the left channel's 48 kHz samples,
+/// then the right's: `frames * 1920 - 64` each. After every tile `go_on` hears how many of how many are
+/// done; when it answers no, the decode stops with `.None`.
+///
+/// When the GPU has no memory for the tiles, the song is decoded again from the start in tiles half as
+/// long, down to 64 frames, as the reference does.
+pub fn Decoder.decode(
+    mut v: Decoder,
+    d: vulkan.Device,
+    mut s: vulkan.Shaders,
+    latents: [f32],
+    frames: u64,
+    core: u64,
+    go_on: |u64, u64| -> bool from { go_on },
+) -> Option<Vec<f32>> needs { vulkan.Sys, std.sys.Fs } fails { Error }
+    requires frames > 0 && core > 0 && latents.len() == frames * LATENTS
+{
+    let length = core
+    let stopped = false
+    loop {
+        let made = try v.decode_tiles(d, mut s, latents, frames, length) { done, total =>
+            stopped = stopped || !go_on(done, total)
+            !stopped
+        }
+        match move made {
+            .Ok(song) => { return song }
+            .Err(e) => {
+                if !e.is_out_of_memory() { fail Error { message: e.message.clone() } }
+                if move v.work.take() is .Some(w) { w.free(d) }
+                // a tile was on its way when the caller said stop
+                if stopped { return .None }
+                let .Some(less) = shorter(frames, length) else { fail Error { message: "${e.message}, even for tiles of $LEAST_FRAMES frames" } }
+                length = less
+            }
+        }
+    }
+}
+
+priv fn Decoder.decode_tiles(
+    mut v: Decoder,
+    d: vulkan.Device,
+    mut s: vulkan.Shaders,
+    latents: [f32],
+    frames: u64,
+    core: u64,
+    go_on: |u64, u64| -> bool from { go_on },
+) -> Option<Vec<f32>> needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
+    let tiles = tiles_of(frames, core, v.halo)
+    let longest: u64 = 0
+    for t in tiles { longest = std.num.max(longest, t.to - t.from) }
+    let w = v.room(d, longest)?
+    let made = try v.fly(d, mut s, mut w, latents, tiles, frames * HOP - TAIL, go_on)
+    if std.mem.replace(mut v.work, .Some(move w)) is .Some(other) { other.free(d) }
+    match move made {
+        .Ok(song) => song
+        .Err(e) => fail e.clone()
+    }
+}
+
+/// Memory for tiles of up to `frames` frames: what is there already when it is enough.
+priv fn Decoder.room(mut v: Decoder, d: vulkan.Device, frames: u64) -> Work needs { vulkan.Sys } fails { vulkan.Error } {
+    if move v.work.take() is .Some(w) {
+        if w.layout.frames >= frames { return w }
+        w.free(d)
+    }
+    let layout = v.layout(frames)
+    Work { buffer: d.buffer(layout.bytes)?, layout, recorded: std.Vec.new_linear(), clock: 0 }
+}
+
+/// Decodes the tiles, each handed over while the GPU still works on the one before.
+priv fn Decoder.fly(
+    mut v: Decoder,
+    d: vulkan.Device,
+    mut s: vulkan.Shaders,
+    mut w: Work,
+    latents: [f32],
+    tiles: [Tile],
+    total: u64,
+    go_on: |u64, u64| -> bool from { go_on },
+) -> Option<Vec<f32>> needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
+    let audio: Vec<f32> = std.Vec.filled(total * 2, 0.0f32)
+    let going = true
+    // the first thing that went wrong
+    let trouble: Option<vulkan.Error> = .None
+    let ahead: Option<Flight> = .None
+    v.gpu_seconds = 0.0
+    for i in 0..tiles.len() + 1 {
+        let next: Option<Flight> = .None
+        if i < tiles.len() && going && trouble.is_none() {
+            let launched = try v.launch(d, mut s, mut w, latents, tiles[i], i % 2)
+            match launched {
+                .Ok(f) => { next = .Some(f) }
+                .Err(e) => { trouble = .Some(e.clone()) }
+            }
+        }
+        if ahead is .Some(f) {
+            let landed = try v.land(d, s, w, f)
+            match landed {
+                .Ok(seconds) => { v.gpu_seconds += seconds }
+                // it came before whatever went wrong with the tile after it
+                .Err(e) => { trouble = .Some(e.clone()) }
+            }
+            if trouble.is_none() && going {
+                w.collect(f.tile, f.side, total, mut audio)
+                let (from, to) = (f.tile.start * HOP, std.num.min(f.tile.end * HOP, total))
+                // a song decoded whole is judged as one piece, a tile channel by channel, as in the reference
+                let sound = if tiles.len() == 1 { is_sound(audio) } else { is_sound(audio[from..to]) && is_sound(audio[total + from..total + to]) }
+                if sound {
+                    going = go_on(i, tiles.len())
+                } else {
+                    trouble = .Some(vulkan.Error { message: "the decoder made no sound in tile $i of ${tiles.len()}: the GPU may have failed it, so make the song again" })
+                }
+            }
+        }
+        ahead = next
+    }
+    if ahead is .Some(f) { let _ = try v.land(d, s, w, f) }
+    if move trouble is .Some(e) { fail e }
+    if going { .Some(audio) } else { .None }
+}

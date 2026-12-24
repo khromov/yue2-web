@@ -18,6 +18,7 @@ import {
 import { clockOf } from './clock.ts';
 import { KERNEL_HEADER } from './config.ts';
 import { parseArgv, toArgv } from './contract.ts';
+import { clientTimes } from './machine.ts';
 import { problemsOf, type Disturbance, type IdleCheck } from './idle.ts';
 import { latents, noise, promptIds, Random } from './inputs.ts';
 import { incomplete, readWav, VOCAB } from './outputs.ts';
@@ -27,6 +28,7 @@ import {
 	align,
 	decodeArgs,
 	differences,
+	parsePushConstants,
 	parseStructs,
 	parseTrace,
 	structFor,
@@ -406,6 +408,48 @@ ${more}`;
 		]);
 	});
 
+	test('push constants and bound ranges of Vulkan', () => {
+		const header = `
+struct vk_op_snake_push_constants {
+    uint32_t ne0; // columns
+    uint32_t ne1;
+};
+struct vk_op_binary_push_constants { uint32_t ne; uint32_t misalign_offsets; float param1; };
+struct vk_op_rope_push_constants { float corr_dims[2]; uint32_t ne00; };
+struct vk_op_rms_norm_mul_rope_push_constants { vk_op_binary_push_constants bin; vk_op_rope_push_constants rope; };
+struct vk_op_other_push_constants { uint32_t nb[MAX_PARAMETER_COUNT][4]; };
+static vk_op_snake_push_constants vk_op_snake_push_constants_init() { return {}; }`;
+		const known = parsePushConstants(header);
+		const text = (address: string, at: number, columns: number, misaligned: number) => `encoder
+node SNAKE node_9
+barrier
+  pipeline snake_f32 spv=0123 spec= denoms=256,1,1 subgroup=0
+  bytes 0 8 ${hex([columns, 2])}
+  buffer 0 ${address}+${at}:4096
+  dispatch 3 1 1
+node ADD node_10
+  pipeline add_f32_f32_f32 spv=4567 spec=0 denoms=512,1,1 subgroup=0
+  bytes 0 12 ${hex([1, misaligned, 0])}
+  buffer 0 ${address}+${at}:64
+  dispatch 1 1 1
+`;
+		const [snake, add] = parseTrace(text('0xa', 16, 7, 1));
+		assert.deepEqual(snake.buffers, [{ index: 0, buffer: 'A', offset: 16, range: 4096 }]);
+		assert.deepEqual([snake.barrier, snake.size, add.barrier], [true, '3 1 1', false]);
+		const [moved, movedAdd] = parseTrace(text('0xb', 32, 7, 2));
+		assert.deepEqual(differences(snake, moved, known), []);
+		assert.deepEqual(differences(snake, moved, known, { offsets: true }), [
+			'buffer 0 offset: 16 | 32'
+		]);
+		// Where a tensor starts within an aligned binding is a place as well
+		assert.deepEqual(differences(add, movedAdd, known), []);
+		assert.deepEqual(differences(snake, parseTrace(text('0xa', 16, 8, 1))[0], known), [
+			'args.ne0: 7 | 8'
+		]);
+		const both = decodeArgs('rms_norm_mul_rope_f32_f32_128', 24, hex([1, 2, 0, 0, 0, 5]), known);
+		assert.deepEqual(both.at(-1), ['rope.ne00', '5']);
+	});
+
 	test('a missing or an added dispatch does not upset the rest', () => {
 		const pairs = align([...'abcabba'], [...'cbabac'], (x) => x);
 		assert.deepEqual(pairs.map(([x]) => x ?? '').join(''), 'abcabba');
@@ -433,4 +477,17 @@ test('the clock of a run is that of the time the GPU worked', () => {
 	const clock = clockOf('0.010 1.00\n1.000 13.00\n1.000 7.00\n0.');
 	assert.equal(clock?.least, 7);
 	assert.ok(Math.abs((clock?.mean ?? 0) - 20.01 / 2.01) < 1e-9);
+});
+
+test("a Linux process's GPU time counts each of its clients once", () => {
+	const client = (id: number, gfx: number, compute: number) => `pos:	0
+drm-driver:	amdgpu
+drm-pdev:	0000:65:00.0
+drm-client-id:	${id}
+drm-engine-gfx:	${gfx} ns
+drm-engine-compute:	${compute} ns
+drm-engine-capacity-compute:	4
+`;
+	assert.equal(clientTimes([]), 0);
+	assert.equal(clientTimes([client(1, 1e6, 2e6), client(1, 1e6, 2e6), client(2, 0, 5e5)]), 3.5);
 });

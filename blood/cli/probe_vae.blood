@@ -14,14 +14,14 @@
 namespace cli2;
 
 /// The first `frames` frames of a file of latents.
-priv fn read_latents(path: str, frames: u64) -> Vec<f32> needs { std.sys.Fs } fails { Error } {
+pub fn read_latents(path: str, frames: u64) -> Vec<f32> needs { std.sys.Fs } fails { Error } {
     let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Error { message: "cannot read $path" } }
     let there = bytes.len() / 256
     if frames > there { fail Error { message: "$path holds $there frames; $frames were asked for" } }
     [std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4)) for i in 0..frames * 64]
 }
 
-priv fn write_floats(path: str, values: [f32]) needs { std.sys.Fs } fails { Error } {
+pub fn write_floats(path: str, values: [f32]) needs { std.sys.Fs } fails { Error } {
     let bytes = std.Vec.zeroed_u8(values.len() * 4)
     for i in 0..values.len() { std.bytes.store_u32_le_slice(mut bytes, i * 4, values[i].to_bits()) }
     std.sys.Fs.write(path, bytes) catch { std.sys.IoError { .. } => fail Error { message: "cannot write $path" } }
@@ -35,7 +35,7 @@ priv fn megabytes(name: str) -> Option<u64> needs { std.sys.Env } fails { Error 
     .Some(n * 1048576)
 }
 
-priv fn milliseconds(ns: u64) -> str {
+pub fn milliseconds(ns: u64) -> str {
     let tenths = ns / 100000
     "${tenths / 10}.${tenths % 10} ms"
 }

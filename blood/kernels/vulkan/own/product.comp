@@ -1,0 +1,131 @@
+//! product
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : enable
+// Weights times activations, both in 8-bit integers and both laid out as the matrix units load them, with the
+// bits of ggml's mul_mmq_cm1.comp: inside a block of 32 values (16 where weights have a factor for each 16)
+// the sums are whole numbers, so their order is free; the blocks are added up in ggml's order with ggml's
+// expression.
+//
+// Weights: panels of 64 rows; in each, for every 32 columns, 4 x 2 matrices of 16 x 16 row by row, then the
+// factor of each row. Activations: groups of 16 * WIDE rows; for every 32 values, WIDE x 2 matrices with a row
+// of activations after the other, then the factors as halves. product_pack.comp, product_norm.comp and
+// product_tiles.comp write them.
+
+/// Subgroups of 32 that run together: each makes a panel by a group, by itself.
+layout(constant_id = 0) const uint THREADS = 128;
+layout(constant_id = 1) const uint WIDE = 2;
+/// Factors a row of weights has for 32 columns: 1 for Q8_0, 2 for Q6_K.
+layout(constant_id = 2) const uint FACTORS = 1;
+/// 0 stores the product. 1 adds the residual to it. 2 lets the first half of the rows gate the second (SWIGLU;
+/// a panel holds 32 of each) and stores the result as activations for the next product.
+layout(constant_id = 3) const uint END = 0;
+/// Panels that take turns over the same activations, so that these stay in the GPU's cache.
+layout(constant_id = 4) const uint TURNS = 8;
+layout(local_size_x_id = 0) in;
+
+layout(push_constant) uniform Args { uint m, n, k; } p;
+layout(binding = 0) readonly buffer W { uvec2 w[]; };
+layout(binding = 0) readonly buffer WF { vec4 wf[]; };
+layout(binding = 1) readonly buffer X { uvec2 x[]; };
+layout(binding = 1) readonly buffer XF { uint xf[]; };
+layout(binding = 2) writeonly buffer Y { float y[]; };
+layout(binding = 2) writeonly buffer YT { uvec2 yt[]; };
+layout(binding = 2) writeonly buffer YF { uint yf[]; };
+layout(binding = 3) readonly buffer R { float residual[]; };
+
+const uint HIGH = 4;
+// words of a panel's and of a group's part for 32 columns
+const uint PANEL = 512 + 64 * FACTORS;
+const uint GROUP = WIDE * 144;
+
+float gated(float a, float b) { return a / (1.0f + exp(-a)) * b; }
+
+void main() {
+	const uint panels = p.m / 64, groups = (p.n + WIDE * 16 - 1) / (WIDE * 16);
+	const uint turn = gl_WorkGroupID.x * gl_NumSubgroups + gl_SubgroupID;
+	if (turn >= panels * groups) return;
+	const uint first = turn / (TURNS * groups) * TURNS, together = min(panels - first, TURNS), at = turn - first * groups;
+	const uint panel = first + at % together, group = at / together;
+	const uint column = gl_SubgroupInvocationID % 16, odd = gl_SubgroupInvocationID / 16;
+
+	float sums[HIGH * WIDE * 8];
+	[[unroll]] for (uint i = 0; i < HIGH * WIDE * 8; i++) sums[i] = 0.0;
+	uint wa = panel * (p.k / 32) * PANEL, xa = group * (p.k / 32) * GROUP;
+	[[dont_unroll]] for (uint kb = 0; kb < p.k / 32; kb++) {
+		coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> a[HIGH * 2];
+		coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> b[WIDE * 2];
+		[[unroll]] for (uint i = 0; i < HIGH * 2; i++) coopMatLoad(a[i], w, wa / 2 + i * 32, 2, gl_CooperativeMatrixLayoutRowMajor);
+		[[unroll]] for (uint i = 0; i < WIDE * 2; i++) coopMatLoad(b[i], x, xa / 2 + i * 32, 2, gl_CooperativeMatrixLayoutColumnMajor);
+		float scale_b[WIDE];
+		[[unroll]] for (uint c = 0; c < WIDE; c++) scale_b[c] = float(uint16BitsToFloat16(uint16_t(xf[xa + WIDE * 128 + c * 16 + column])));
+		[[unroll]] for (uint r = 0; r < HIGH; r++) {
+			[[unroll]] for (uint f = 0; f < FACTORS; f++) {
+				const uint fa = (wa + 512) / 4 + (f * HIGH + r) * 4 + odd * 2;
+				const vec4 low = wf[fa], high = wf[fa + 1];
+				const float scale_a[8] = {low.x, low.y, low.z, low.w, high.x, high.y, high.z, high.w};
+				[[unroll]] for (uint c = 0; c < WIDE; c++) {
+					coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc = coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0);
+					if (FACTORS == 1) {
+						acc = coopMatMulAdd(a[r * 2], b[c * 2], acc);
+						acc = coopMatMulAdd(a[r * 2 + 1], b[c * 2 + 1], acc);
+					} else {
+						acc = coopMatMulAdd(a[r * 2 + f], b[c * 2 + f], acc);
+					}
+					// a thread holds one column and every other row
+					[[unroll]] for (uint e = 0; e < 8; e++) {
+						const uint i = (r * WIDE + c) * 8 + e;
+						sums[i] = sums[i] + fma(float(int(acc[e])) * scale_a[e], scale_b[c], 0.0);
+					}
+				}
+			}
+		}
+		wa += PANEL;
+		xa += GROUP;
+	}
+
+	if (END < 2) {
+		[[unroll]] for (uint c = 0; c < WIDE; c++) {
+			const uint row = (group * WIDE + c) * 16 + column;
+			if (row >= p.n) continue;
+			[[unroll]] for (uint r = 0; r < HIGH; r++) {
+				[[unroll]] for (uint e = 0; e < 8; e++) {
+					const uint i = row * p.m + panel * 64 + r * 16 + odd + 2 * e;
+					const float s = sums[(r * WIDE + c) * 8 + e];
+					y[i] = END == 1 ? residual[i] + s : s;
+				}
+			}
+		}
+		return;
+	}
+	const uint out_at = (group * (p.m / 64) + panel) * GROUP;
+	[[unroll]] for (uint c = 0; c < WIDE; c++) {
+		float v[16];
+		float most = 0.0;
+		[[unroll]] for (uint i = 0; i < 16; i++) {
+			const uint r = i / 8, e = i % 8;
+			v[i] = (group * WIDE + c) * 16 + column < p.n ? gated(sums[(r * WIDE + c) * 8 + e], sums[((r + 2) * WIDE + c) * 8 + e]) : 0.0;
+			most = max(most, abs(v[i]));
+		}
+		// the column's other rows are 16 threads away
+		most = max(most, subgroupShuffleXor(most, 16));
+		const float d = most / 127.0;
+		const float d_inv = d != 0.0 ? 127.0 / most : 0.0; // as the optimizer leaves ggml's 1 / (most / 127)
+		[[unroll]] for (uint r = 0; r < 2; r++) {
+			uint own[2];
+			[[unroll]] for (uint i = 0; i < 2; i++) {
+				const uint j = r * 8 + i * 4;
+				own[i] = pack32(i8vec4(round(vec4(v[j], v[j + 1], v[j + 2], v[j + 3]) * d_inv)));
+			}
+			const uint got = subgroupShuffleXor(own[1 - odd], 16);
+			const u8vec4 even = unpack8(odd == 0 ? own[0] : got), odds = unpack8(odd == 0 ? got : own[1]);
+			yt[out_at / 2 + (c * 2 + r) * 32 + column * 2 + odd] = uvec2(pack32(u8vec4(even.x, odds.x, even.y, odds.y)), pack32(u8vec4(even.z, odds.z, even.w, odds.w)));
+		}
+		if (odd == 0) yf[out_at + WIDE * 128 + c * 16 + column] = uint(float16BitsToUint16(float16_t(d)));
+	}
+}

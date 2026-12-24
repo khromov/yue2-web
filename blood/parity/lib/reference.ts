@@ -14,6 +14,7 @@ import {
 import { join, resolve } from 'node:path';
 import {
 	CACHE,
+	cleanEnv,
 	REFERENCE_BUILD,
 	REFERENCE_SOURCE,
 	TRACED_BUILD,
@@ -28,6 +29,10 @@ import { makeTracedGgml, PATCH_VERSION } from './trace-patch.ts';
 
 const PROGRAMS = ['yue-synth', 'test-lm', 'test-nar', 'test-vae'] as const;
 type Program = (typeof PROGRAMS)[number];
+
+/** What CMake has to turn on for the GPU here: Metal comes by itself. */
+const BACKEND: [string, ...string[]] =
+	process.platform === 'darwin' ? ['GGML_BLAS'] : ['GGML_VULKAN'];
 
 const git = (...args: string[]) =>
 	execFileSync('git', ['-C', VENDOR, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 }).trim();
@@ -70,7 +75,8 @@ export function buildProblem(traced: boolean): string | undefined {
 		return `${dir} was built from ${value('CMAKE_HOME_DIRECTORY')}`;
 	}
 	if (value('CMAKE_BUILD_TYPE') !== 'Release') return `${dir} is not a Release build`;
-	if (value('GGML_BLAS') !== 'ON') return `${dir} was built without GGML_BLAS=ON`;
+	const [option] = BACKEND;
+	if (value(option) !== 'ON') return `${dir} was built without ${option}=ON`;
 	const version = /"(\w+) /.exec(readFileSync(join(dir, 'version.h'), 'utf8'))?.[1] ?? 'unknown';
 	if (!referenceCommit().startsWith(version)) return `${dir} was built from commit ${version}`;
 	return undefined;
@@ -87,7 +93,7 @@ export async function build(options: { traced: boolean; force?: boolean }): Prom
 	mkdirSync(CACHE, { recursive: true });
 	rmSync(stampFile(dir), { force: true });
 	const configure = ['cmake', '-S', REFERENCE_SOURCE, '-B', dir, '-G', 'Ninja'];
-	configure.push('-DCMAKE_BUILD_TYPE=Release', '-DGGML_BLAS=ON');
+	configure.push('-DCMAKE_BUILD_TYPE=Release', ...BACKEND.map((option) => `-D${option}=ON`));
 	if (traced) {
 		const ggml = join(CACHE, 'ggml-traced');
 		makeTracedGgml(join(REFERENCE_SOURCE, 'ggml'), ggml);
@@ -115,14 +121,6 @@ export function readyBuild(traced = false): string {
 		throw new UserError(`${problem}. Run: bun blood/parity/reference.ts build${flag}`);
 	}
 	return buildDir(traced);
-}
-
-/** The environment without the switches that change what ggml and the engine compute. */
-export function cleanEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-	const kept = Object.entries(process.env).filter(
-		([name]) => !/^(GGML|YUE2|MTL|METAL)_/.test(name)
-	);
-	return { ...Object.fromEntries(kept), ...extra };
 }
 
 /** The reference's own command line for one of the contract's. */
@@ -215,13 +213,21 @@ export async function runReference(
 	const outputs = outputsOf(inv, inv.command === 'generate' && hasScore(inv.request));
 	// A file left from before must not pass for this run's.
 	for (const { path } of outputs) rmSync(path, { force: true });
-	const extra: NodeJS.ProcessEnv = {};
+	// The first GPU, which machine.ts describes and the port takes too.
+	const extra: NodeJS.ProcessEnv =
+		process.platform === 'darwin' ? {} : { GGML_VK_VISIBLE_DEVICES: '0' };
 	if (options.trace) {
 		rmSync(options.trace, { force: true });
 		extra.GGML_TRACE_FILE = resolve(options.trace);
 	}
 	// ggml's other kernels: the reference's own rounding noise, to try the tolerances on.
-	if (inv.fastMath) extra.GGML_METAL_TENSOR_DISABLE = '1';
+	if (inv.fastMath) {
+		if (process.platform === 'darwin') extra.GGML_METAL_TENSOR_DISABLE = '1';
+		else {
+			extra.GGML_VK_DISABLE_COOPMAT = '1';
+			extra.GGML_VK_DISABLE_INTEGER_DOT_PRODUCT = '1';
+		}
+	}
 	const ran = await run([join(dir, program), ...args], {
 		env: cleanEnv(extra),
 		echo: options.echo,

@@ -43,7 +43,7 @@ pub fn solve(mut out: Shard, cases: u64) needs { yue.Libm } {
         if !out.mine(c) { continue }
         let g = Gen { s: c * 104729 + 7 }
         let t: f32 = g.below(1000001).to_f32() / 1000000.0
-        let shift: f32 = if c % 2 == 1 { 1.0 } else { std.f32.fma(g.below(100).to_f32(), 0.03, 1.0) }
+        let shift: f32 = if c % 2 == 1 { 1.0 } else { yue.mul_add(g.below(100).to_f32(), 0.03, 1.0) }
         let raw = yue.logit_clamped(t)
         let time = yue.network_time(raw, shift)
         let f: [f32; 256] = [0.0; 256]

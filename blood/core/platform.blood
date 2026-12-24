@@ -1,0 +1,32 @@
+/// What differs between the machines the reference is compiled for. Exact mode gives the bytes of the
+/// C++ engine on the same machine, so it has to do what that engine's compiler and library did there.
+namespace yue
+
+/// Whether the reference's compiler fuses `a * b + c` into one rounding. Clang does on arm64. The x86-64
+/// build is for any such processor, and the first ones had no instruction for it.
+@inline
+priv fn fuses() -> bool { !(std.os.target() is .Linux) }
+
+/// `a * b + c`, rounded as the reference's compiler rounds it.
+@inline
+pub fn mul_add(a: f32, b: f32, c: f32) -> f32 { if fuses() { std.f32.fma(a, b, c) } else { a * b + c } }
+
+/// [[mul_add]] on doubles.
+@inline
+priv fn mul_add_f64(a: f64, b: f64, c: f64) -> f64 { if fuses() { std.f64.fma(a, b, c) } else { a * b + c } }
+
+/// [[mul_add]] on four floats.
+@inline
+priv fn mul_add_x4(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>) -> simd<f32, 4> {
+    if fuses() { std.simd.f32x4.fma(a, b, c) } else { a * b + c }
+}
+
+/// `std::partial_sort(first, middle, last)` of the reference's C++ library.
+priv fn reference_partial_sort(mut v: [Candidate], first: u64, middle: u64, last: u64) {
+    if std.os.target() is .Linux { gnu_partial_sort(mut v, first, middle, last) } else { partial_sort(mut v, first, middle, last) }
+}
+
+/// `std::sort` of the reference's C++ library, over all of `v`.
+priv fn reference_sort(mut v: [Candidate]) {
+    if std.os.target() is .Linux { gnu_sort(mut v) } else { sort_candidates(mut v) }
+}

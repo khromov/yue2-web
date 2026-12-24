@@ -1,0 +1,218 @@
+/// The device and its buffers.
+namespace vulkan;
+
+/// A Vulkan call that failed.
+@derive(Eq, Show)
+pub struct Error { pub message: str }
+
+priv const NO_MEMORY: str = "out of GPU memory"
+
+/// Whether the call failed for lack of memory, so that asking for less may work.
+pub fn Error.is_out_of_memory(e: Error) -> bool { e.message.starts_with(NO_MEMORY) }
+
+/// The GPU: device, queue and what every pipeline shares.
+pub linear struct Device {
+    priv ctx: u64
+    pub name: str
+    pub vendor: u64
+    /// The largest buffer, in bytes. Asking for more fails as running out of memory does.
+    pub max_buffer: u64
+    pub max_shared: u64
+    /// 16 x 16 x 16 matrix products within a subgroup: 8-bit integers, and halves summed as floats.
+    pub int8_matrices: bool
+    pub half_matrices: bool
+    /// Fast sums of four 8-bit products.
+    pub dot8: bool
+    /// The subgroup size shaders get that ask for none, and the least and greatest they can ask for.
+    pub subgroup: u64
+    pub least_subgroup: u64
+    pub most_subgroup: u64
+    /// Whether halves can be rounded to nearest, and keep their smallest values, on request.
+    pub nearest_halves: bool
+    pub small_halves: bool
+    /// Whether floats can keep their smallest values on request, as the processor's do.
+    pub small_floats: bool
+    /// Where a storage buffer may start.
+    pub align: u64
+    /// The GPU's cores, or 0 if the driver does not say.
+    pub cores: u64
+    /// The most workgroups of a dispatch in its first direction.
+    pub max_groups: u64
+    // it has memory of its own
+    priv apart: bool
+}
+
+/// GPU memory the CPU can reach.
+pub linear struct Buffer {
+    priv handle: u64
+    priv memory: u64
+    priv base: u64
+    priv gpu: u64
+    pub len: u64
+}
+
+/// A place in a buffer, as a shader's argument.
+@derive(Copy)
+pub struct Region {
+    priv handle: u64
+    priv base: u64
+    priv gpu: u64
+    pub offset: u64
+}
+
+/// The region `bytes` further on.
+@inline
+pub fn Region.at(r: Region, bytes: u64) -> Region { Region { offset: r.offset + bytes, ..r } }
+
+/// Where it is in the process's memory: two regions overlap only if these do.
+pub fn Region.address(r: Region) -> u64 { r.base + r.offset }
+
+/// Where the GPU sees it, for shaders that take addresses.
+pub fn Region.gpu_address(r: Region) -> u64 { r.gpu + r.offset }
+
+/// Opens GPU number `index` of this machine's.
+pub fn Device.open(index: u64) -> Device needs { Sys } fails { Error } {
+    let ctx = Sys.vk_open(index.to_u32())
+    if ctx == 0 { fail Error { message: trouble() } }
+    let name: Vec<u8> = Vec.filled(256, 0u8)
+    Sys.vk_name(ctx, mut name)
+    let fact = [Sys.vk_fact(ctx, i.to_u32()) for i in 0..18]
+    Device {
+        ctx
+        name: text_of(name)
+        vendor: fact[0]
+        max_buffer: fact[2]
+        max_shared: fact[3]
+        int8_matrices: fact[4] != 0
+        half_matrices: fact[5] != 0
+        dot8: fact[6] != 0
+        subgroup: fact[7]
+        least_subgroup: fact[8]
+        most_subgroup: fact[9]
+        nearest_halves: fact[10] != 0
+        small_halves: fact[11] != 0
+        small_floats: fact[12] != 0
+        align: fact[13]
+        cores: fact[16]
+        max_groups: fact[17]
+        apart: fact[1] == 2
+    }
+}
+
+pub fn Device.close(move d: Device) needs { Sys } {
+    let Device { ctx, .. } = d
+    Sys.vk_close(ctx)
+}
+
+/// `len` bytes of shared memory. Their contents are not defined until written.
+pub fn Device.buffer(d: Device, len: u64) -> Buffer needs { Sys } fails { Error } {
+    // shaders read 16 bytes at a time
+    let whole = (std.num.max(len, 16) + 255) / 256 * 256
+    if whole > d.max_buffer { fail Error { message: "$NO_MEMORY: ${len / 1048576} MB in one piece are more than the GPU allows" } }
+    let out: [u64; 4] = [0; 4]
+    // where all memory is one, the GPU reads what the processor caches just as fast
+    if Sys.vk_buffer(d.ctx, whole, if d.apart { 0 } else { 1 }, mut out) == 0 {
+        fail Error { message: "${trouble()}: ${len / 1048576} MB more were needed" }
+    }
+    Buffer { handle: out[0], memory: out[1], base: out[2], gpu: out[3], len }
+}
+
+/// Frees the buffer. No submitted work may still use it.
+pub fn Device.free(d: Device, move b: Buffer) needs { Sys } {
+    let Buffer { handle, memory, .. } = b
+    Sys.vk_free(d.ctx, handle, memory)
+}
+
+/// The buffer from byte `offset` on.
+@inline
+pub fn Buffer.region(b: Buffer, offset: u64) -> Region requires offset <= b.len { Region { handle: b.handle, base: b.base, gpu: b.gpu, offset } }
+
+/// The address of `n` bytes at `offset`, all inside the buffer.
+priv fn Buffer.ptr(b: Buffer, offset: u64, n: u64) -> u64 requires n <= b.len && offset <= b.len - n { b.base + offset }
+
+/// Copies `src` into the buffer at byte `offset`.
+pub fn Buffer.write(b: Buffer, offset: u64, src: [u8]) needs { Sys } {
+    if src.len() > 0 { let _ = Sys.copy_in(b.ptr(offset, src.len()), src, src.len()) }
+}
+
+/// Copies from byte `offset` of the buffer into all of `dst`.
+pub fn Buffer.read(b: Buffer, offset: u64, mut dst: [u8]) needs { Sys } {
+    let n = dst.len()
+    if n > 0 { let _ = Sys.copy_out(mut dst, b.ptr(offset, n), n) }
+}
+
+/// Sets `n` bytes from `offset` to zero.
+pub fn Buffer.zero(b: Buffer, offset: u64, n: u64) needs { Sys } {
+    if n > 0 { let _ = Sys.fill(b.ptr(offset, n), 0, n) }
+}
+
+/// Fills `n` bytes from `offset`, a multiple of 4 as both are, with the 4 bytes of `word`.
+pub fn Buffer.fill(b: Buffer, offset: u64, word: u32, n: u64) needs { Sys } requires n % 4 == 0 && offset % 4 == 0 {
+    if n > 0 { let _ = Sys.fill_wide(b.ptr(offset, n), word.cast_signed(), n / 4) }
+}
+
+/// Copies floats into the buffer at byte `offset`.
+pub fn Buffer.write_f32(b: Buffer, offset: u64, src: [f32]) needs { Sys } {
+    let n = src.len() * 4
+    if n > 0 { let _ = Sys.copy_in_f32(b.ptr(offset, n), src, n) }
+}
+
+/// Copies floats from byte `offset` of the buffer into all of `dst`.
+pub fn Buffer.read_f32(b: Buffer, offset: u64, mut dst: [f32]) needs { Sys } {
+    let n = dst.len() * 4
+    if n > 0 { let _ = Sys.copy_out_f32(mut dst, b.ptr(offset, n), n) }
+}
+
+/// Copies integers into the buffer at byte `offset`.
+pub fn Buffer.write_i32(b: Buffer, offset: u64, src: [i32]) needs { Sys } {
+    let n = src.len() * 4
+    if n > 0 { let _ = Sys.copy_in_i32(b.ptr(offset, n), src, n) }
+}
+
+/// Copies integers from byte `offset` of the buffer into all of `dst`.
+pub fn Buffer.read_i32(b: Buffer, offset: u64, mut dst: [i32]) needs { Sys } {
+    let n = dst.len() * 4
+    if n > 0 { let _ = Sys.copy_out_i32(mut dst, b.ptr(offset, n), n) }
+}
+
+/// Copies `n` bytes from one buffer to another on the CPU.
+pub fn Buffer.copy_from(b: Buffer, offset: u64, src: Buffer, src_offset: u64, n: u64) needs { Sys } {
+    if n > 0 { let _ = Sys.copy_raw(b.ptr(offset, n), src.ptr(src_offset, n), n) }
+}
+
+/// Reads `n` bytes at `from` of the open file `fd` straight into the buffer. False if the file ends first or
+/// cannot be read.
+pub fn Buffer.load(b: Buffer, offset: u64, fd: i32, from: u64, n: u64) -> bool needs { Sys } {
+    let at = b.ptr(offset, n)
+    let done: u64 = 0
+    while done < n {
+        let got = Sys.c_pread(fd, at + done, n - done, (from + done).to_i64())
+        if got <= 0 { return false }
+        done += got.to_u64()
+    }
+    true
+}
+
+/// Opens a file to [[Buffer.load]] from.
+pub fn open_file(path: str) -> i32 needs { Sys } fails { Error } {
+    let fd = provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Error { message: "a path with a NUL byte" } }
+        Sys.c_open(c, 524288)
+    }
+    if fd < 0 { fail Error { message: "cannot open $path" } }
+    fd
+}
+
+pub fn close_file(fd: i32) needs { Sys } { let _ = Sys.c_close(fd) }
+
+/// Reads all of `dst` from byte `from` of the open file `fd` on. False if the file ends first or cannot be read.
+pub fn read_file(fd: i32, from: u64, mut dst: [u8]) -> bool needs { Sys } {
+    let n = dst.len()
+    let done: u64 = 0
+    while done < n {
+        let got = Sys.c_pread_into(fd, mut dst[done..n], n - done, (from + done).to_i64())
+        if got <= 0 { return false }
+        done += got.to_u64()
+    }
+    true
+}
