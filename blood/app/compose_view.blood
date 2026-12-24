@@ -1,0 +1,309 @@
+/// The left column: the song, its score, how it is made, and with which model.
+namespace app
+
+priv fn count_text(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "${grouped(n)} $many" } }
+
+/// Sections and sung lines of the lyrics.
+pub fn count_lines(lyrics: str) -> (u64, u64) {
+    let sections: u64 = 0
+    let sung: u64 = 0
+    for line in lyrics.split("\n") {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        if t.starts_with("[") && t.ends_with("]") { sections += 1 } else { sung += 1 }
+    }
+    (sections, sung)
+}
+
+pub fn compose(s: State, mut v: ui.View<Msg>, w: f32) {
+    panel(mut v, "song") { mut v =>
+        v.col("style", ui.Box { gap: 6.0 }) { mut v =>
+            v.row("head", ui.Box { align: .Center }) { mut v =>
+                say(mut v, "label", "Style", 13.0, ui.FACE_SEMIBOLD, TEXT)
+                gap(mut v, "gap")
+                button(mut v, "words", if s.words_open { "Hide tags" } else { "Browse tags" }, "square.grid.2x2", .Ghost, true, .ShowWords)
+            }
+        }
+        // the areas are children of the panel itself: update.blood finds the lyrics by their place
+        area(mut v, "style-text", "Style", s.style, .Some(.Style), w, 2, "English, indie folk, warm male vocal, acoustic guitar, 84 BPM")
+        // as high with suggestions as without: nothing below moves from under the pointer
+        v.col("under-style", ui.Box { h: .Fixed { pt: 28.0 }, justify: .Center }) { mut v =>
+            let fitting: Vec<str> = []
+            let x: f32 = 0.0
+            for tag in s.suggestions {
+                x += v.measure_text(tag, ui.Font.sized(11.5, ui.FACE_REGULAR)) + 26.0
+                if x <= w { fitting.push(tag.clone()) }
+            }
+            if fitting.is_empty() {
+                hint(mut v, "style-hint", "In English, with commas: language, genre, voice, instruments, mood, key and tempo.")
+            } else {
+                let used: Vec<bool> = []
+                let notes: Vec<str> = []
+                keys(mut v, "suggestions", fitting, notes, used, .None, ui.FACE_REGULAR, w) { i => Msg.TakeWord { tag: fitting[i].clone() } }
+            }
+        }
+        if s.words_open { words(s, mut v, w) }
+        v.row("lyrics-head", ui.Box { align: .Center }) { mut v =>
+            say(mut v, "label", "Lyrics", 13.0, ui.FACE_SEMIBOLD, TEXT)
+            gap(mut v, "gap")
+            let (sections, sung) = count_lines(s.lyrics.text)
+            say(mut v, "count", "${count_text(sections, "section", "sections")} · ${count_text(sung, "sung line", "sung lines")}", 11.5, ui.FACE_REGULAR, FAINT)
+        }
+        let tags = section_tags()
+        let names: Vec<str> = [t[1..t.len() - 1].clone() for t in tags]
+        let used: Vec<bool> = []
+        let notes: Vec<str> = []
+        keys(mut v, "tags", names, notes, used, .None, ui.FACE_MONO, w) { i => Msg.InsertTag { tag: tags[i].clone() } }
+        area(mut v, "lyrics", "Lyrics", s.lyrics, .Some(.Lyrics), w, 12, "[Verse]\nWrite what should be sung, a line at a time.\n\n[Chorus]\nLeave this empty for an instrumental.")
+        v.row("length-head", ui.Box { align: .Center }) { mut v =>
+            say(mut v, "label", "Length, at most", 13.0, ui.FACE_SEMIBOLD, TEXT)
+            gap(mut v, "gap")
+            lcd(mut v, "value", clock(s.set.duration.to_f64()), 24.0, LIVE)
+        }
+        fader(mut v, "length", "Length in seconds", s.set.duration, SHORTEST, LONGEST, 5.0, w) { x => Msg.SetDuration { seconds: x } }
+    }
+}
+
+/// The browser of style tags.
+priv fn words(s: State, mut v: ui.View<Msg>, w: f32) {
+    let groups = groups_of(s.words)
+    let group = if groups.contains(s.group) { s.group.clone() } else { groups[0].clone() }
+    v.col("browser", ui.Box { gap: 10.0 }) { mut v =>
+        let here: Option<u64> = .None
+        for i in 0..groups.len() { if groups[i] == group { here = .Some(i) } }
+        let free: Vec<bool> = []
+        let none: Vec<str> = []
+        let names: Vec<str> = [capital(g) for g in groups]
+        keys(mut v, "groups", names, none, free, here, ui.FACE_MEDIUM, w) { i => Msg.ShowGroup { group: groups[i].clone() } }
+        let used = tags_in(s.style.text)
+        let tags: Vec<str> = []
+        let notes: Vec<str> = []
+        let off: Vec<bool> = []
+        for word in s.words {
+            if word.group != group { continue }
+            if tags.len() == 40 { break }
+            tags.push(word.tag.clone())
+            notes.push(if word.tracks > 0 { grouped(word.tracks) } else { "" })
+            off.push(used.contains(fold(word.tag)))
+        }
+        keys(mut v, "tags", tags, notes, off, .None, ui.FACE_REGULAR, w) { i => Msg.AddWord { tag: tags[i].clone() } }
+        if s.full_words { hint(mut v, "note", "The numbers are how many training tracks had the tag: the model knows the common ones best.") }
+    }
+}
+
+priv fn capital(s: str) -> str { if s.is_empty() || s.byte(0) >= 0x80 { s.clone() } else { "${std.text.ascii_upper_str(s[0..1].clone())}${s[1..s.len()]}" } }
+
+pub fn score(s: State, mut v: ui.View<Msg>, w: f32) {
+    panel(mut v, "score") { mut v =>
+        let off = s.set.mode == "off"
+        let modes: [str; 3] = ["full", "melody", "off"]
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            say(mut v, "title", "Score & chords", 16.0, DISPLAY, TEXT)
+            gap(mut v, "gap")
+            let chosen: u64 = if s.set.mode == "full" { 0 } else if off { 2 } else { 1 }
+            choice(mut v, "mode", ["Full score", "Melody", "Off"], .Some(chosen), !s.busy()) { i => Msg.PickMode { name: modes[i].clone() } }
+        }
+        if off {
+            hint(mut v, "intro", "No score: the model goes straight from the words to the music.")
+        } else {
+            hint(mut v, "intro", if s.set.mode == "full" { "The model writes a melody with chords first, then sings it. Write the score now to change it before the song is made, or leave it and one is written on the way." } else { "The model writes a melody first and is free in how it is accompanied." })
+            let planning = s.planning()
+            let text = if planning { if s.run is .Some(r) { r.score.clone() } else { "" } } else { s.score.text.clone() }
+            v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                if planning {
+                    button(mut v, "stop", "Stop", "stop.fill", .Plain, true, .Cancel)
+                } else {
+                    button(mut v, "write", if text.is_empty() { "Write the score" } else { "Write a new score" }, "pencil", .Plain, !s.busy(), .WriteScore)
+                }
+                if !text.is_empty() && !s.busy() {
+                    button(mut v, "down", "♭ −1", "", .Ghost, true, Msg.Transpose { by: -1 })
+                    button(mut v, "up", "♯ +1", "", .Ghost, true, Msg.Transpose { by: 1 })
+                    if !s.set.planned.is_empty() && s.set.planned != text { button(mut v, "undo", "Undo edits", "", .Ghost, true, .UndoScore) }
+                    button(mut v, "clear", "Clear", "", .Ghost, true, .ClearScore)
+                }
+            }
+            if !text.is_empty() {
+                v.row("facts", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    for (name, field) in [("Key", "K"), ("Meter", "M"), ("Tempo", "Q")] {
+                        let value = header_field(text, field)
+                        if !value.is_empty() { chip(mut v, name, "$name $value", ui.FACE_MONO, MUTED) }
+                    }
+                    if !planning && !s.set.planned.is_empty() && s.set.planned != text { chip(mut v, "edited", "edited", ui.FACE_REGULAR, TEXT) }
+                }
+                let chords = if s.set.mode == "full" { chords_of(text) } else { [] }
+                if !chords.is_empty() {
+                    let names: Vec<str> = [c.name.clone() for c in chords]
+                    let uses: Vec<str> = ["×${c.uses}" for c in chords]
+                    let locked: Vec<bool> = [s.busy() for _c in chords]
+                    keys(mut v, "chords", names, uses, locked, .None, ui.FACE_MONO, w) { i => Msg.EditChord { name: names[i].clone() } }
+                    if !s.chord.is_empty() {
+                        v.row("chord", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            say(mut v, "label", "Play instead of ${s.chord}:", 12.5, ui.FACE_REGULAR, MUTED)
+                            bare_field(mut v, "field", "New chord", s.chord_text, .Chord, .Fixed { pt: 90.0 }, true)
+                            v.on_key(.Enter, ui.Mods {}, .KeepChord)
+                            v.on_key(.Escape, ui.Mods {}, .DropChord)
+                            button(mut v, "keep", "Change", "", .Plain, true, .KeepChord)
+                            button(mut v, "drop", "Cancel", "", .Ghost, true, .DropChord)
+                        }
+                    } else {
+                        hint(mut v, "chord-hint", "Click a chord to change it wherever it is played.")
+                    }
+                }
+            }
+            if planning {
+                let live = Area { text: text.clone(), top: 1000000.0 }
+                area(mut v, "live-score", "Score being written", live, .None, w, 10, "")
+            } else {
+                area(mut v, "score-text", "Score in ABC notation", s.score, .Some(.Score), w, 10, "No score yet. You can also paste one here, in ABC notation:\n\nX:1\nM:4/4\nL:1/8\nQ:1/4=84\nK:Dm\n\"Dm\" A2 AG F2 E2 | \"C\" G4- G2 z2 |")
+            }
+        }
+    }
+}
+
+/// How the song is made: Pro mode's.
+pub fn generation(s: State, mut v: ui.View<Msg>, w: f32) {
+    panel(mut v, "generation") { mut v =>
+        let half: ui.Sizing = .Fixed { pt: (w - 12.0) / 2.0 }
+        say(mut v, "title", "Generation", 16.0, DISPLAY, TEXT)
+        v.row("presets", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            say(mut v, "label", "Presets", 12.5, ui.FACE_REGULAR, MUTED)
+            for i in 0..PRESETS { button(mut v, "preset$i", preset(i).name, "", .Plain, true, Msg.ApplyPreset { i }) }
+        }
+        rule(mut v, "r1")
+        heading(mut v, "guidance", "Guidance")
+        v.row("guide", ui.Box { gap: 12.0, align: .End }) { mut v =>
+            field(mut v, "music", "Music and style", s.set.cfg_music, .CfgMusic, half, true)
+            field(mut v, "lyrics", "Lyrics", if s.set.same_lyrics { s.set.cfg_music } else { s.set.cfg_lyrics }, .CfgLyrics, half, !s.set.same_lyrics)
+        }
+        check(mut v, "same", "The same for the lyrics", s.set.same_lyrics, Msg.Flip { what: .SameLyrics })
+        hint(mut v, "guide-hint", "How closely the song follows the style and the words. 1 turns it off, −1 is the model's own setting. Each kind of guidance makes the music slower to write.")
+        rule(mut v, "r2")
+        heading(mut v, "sampling", "Sampling")
+        v.col("table", ui.Box { gap: 6.0 }) { mut v =>
+            let third: ui.Sizing = .Fixed { pt: (w - 24.0) / 3.0 }
+            v.row("top", ui.Box { gap: 12.0 }) { mut v =>
+                v.spacer("corner", third, .Fixed { pt: 1.0 })
+                v.text_box("score", "Score", third, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink(MUTED)) }))
+                v.text_box("music", "Music", third, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink(MUTED)) }))
+            }
+            for i in 0..FIELDS {
+                let name = field_rule(i).name
+                v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    v.text_box("name", name, third, .Hug, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(ink(TEXT)) }))
+                    bare_field(mut v, "score", "$name of the score", s.set.score_sampling[i], .ScoreSampling { i }, third, true)
+                    bare_field(mut v, "music", "$name of the music", s.set.music_sampling[i], .MusicSampling { i }, third, true)
+                }
+            }
+        }
+        rule(mut v, "r3")
+        heading(mut v, "sound", "Sound")
+        let solvers: [str; 4] = ["multistep", "midpoint", "heun", "euler"]
+        v.row("solve", ui.Box { gap: 12.0, align: .End }) { mut v =>
+            field(mut v, "steps", "Steps", s.set.steps, .Steps, .Fixed { pt: 90.0 }, true)
+            let chosen: Option<u64> = .None
+            for i in 0..4 { if solvers[i] == s.set.solver { chosen = .Some(i) } }
+            choice(mut v, "solver", ["Multistep", "Midpoint", "Heun", "Euler"], chosen, true) { i => Msg.PickSolver { name: solvers[i].clone() } }
+        }
+        hint(mut v, "sound-hint", "More steps make a cleaner sound and take longer. Midpoint and Heun do each step twice.")
+        rule(mut v, "r4")
+        heading(mut v, "seeds", "Seeds")
+        check(mut v, "keep", "Keep these seeds (otherwise each song draws new ones)", s.set.keep_seeds, Msg.Flip { what: .KeepSeeds })
+        v.row("seed", ui.Box { gap: 12.0, align: .End }) { mut v =>
+            for (sound, label) in [(false, "Music: score and melody"), (true, "Sound: the take")] {
+                v.row(label, ui.Box { w: half, gap: 4.0, align: .End }) { mut v =>
+                    v.col("value", ui.Box { gap: 5.0 }) { mut v =>
+                        say(mut v, "label", label, 12.0, ui.FACE_REGULAR, MUTED)
+                        bare_field(mut v, "field", "new each time", if sound { s.set.seed } else { s.set.lm_seed }, if sound { .Seed } else { .LmSeed }, .Fill, true)
+                    }
+                    button(mut v, "new", "", "dice", .Plain, true, Msg.NewSeed { sound })
+                }
+            }
+        }
+        rule(mut v, "r5")
+        heading(mut v, "guard", "Broken scores")
+        v.row("guards", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            check(mut v, "on", "Write a broken score again before any music is made, up to", s.set.guard, Msg.Flip { what: .Guard })
+            bare_field(mut v, "retries", "Retries", s.set.retries, .Retries, .Fixed { pt: 44.0 }, s.set.guard)
+            say(mut v, "times", "times", 12.5, ui.FACE_REGULAR, TEXT)
+        }
+        rule(mut v, "r6")
+        heading(mut v, "speed", "Fast mode")
+        check(mut v, "fast", "Allow other rounding", s.set.fast, Msg.Flip { what: .Fast })
+        hint(mut v, "fast-hint", "Quicker, most of all on an M5 or later. Off, the same seeds give the same song as Ruach Studio, byte for byte. On, they can give another take.")
+        rule(mut v, "r7")
+        button(mut v, "reset", "Reset all settings", "arrow.counterclockwise", .Ghost, !s.busy(), .Reset)
+    }
+}
+
+pub fn rule(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ink(LINE)) }) }) }
+
+pub fn heading(mut v: ui.View<Msg>, key: str, text: str) { say(mut v, key, text, 13.0, ui.FACE_SEMIBOLD, TEXT) }
+
+pub fn model(s: State, mut v: ui.View<Msg>, w: f32) {
+    panel(mut v, "model") { mut v =>
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            say(mut v, "title", "Model", 16.0, DISPLAY, TEXT)
+            gap(mut v, "gap")
+            button(mut v, "files", "Files…", "internaldrive", .Ghost, true, Msg.Open { sheet: .Models })
+        }
+        v.row("cards", ui.Box { gap: 12.0 }) { mut v =>
+            for m in [Model.Better, Model.Faster] {
+                let on = s.set.model == m
+                let better = m == .Better
+                let st = v.style(ui.Style { bg: .Some(ink(WELL)), hover_bg: .Some(ink(if on { WELL } else { RAISED })), border_w: if on { 1.5 } else { 1.0 }, border: .Some(ink(if on { BLOOD_2 } else { LINE_2 })), radius: 11.0, pad: ui.Insets.all(14.0) })
+                v.col(if better { "better" } else { "faster" }, ui.Box { style: st, w: .Fixed { pt: (w - 12.0) / 2.0 }, gap: 5.0 }) { mut v =>
+                    if !s.busy() { v.on_click(Msg.PickModel { model: m }) }
+                    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, if better { "Better" } else { "Faster" })
+                    say(mut v, "name", if s.set.pro { if better { "4.6B" } else { "3B" } } else if better { "Better" } else { "Faster" }, 20.0, DISPLAY, if on { LIVE } else { FAINT })
+                    if s.set.pro { say(mut v, "full", if better { "YuE2-RS-FTW-4.6B, 38 layers" } else { "YuE2-3B, 28 layers" }, 11.5, ui.FACE_REGULAR, MUTED) }
+                    para(mut v, "note", if better { "Higher quality, takes longer" } else { "Quicker drafts, smaller download" }, 12.5, TEXT)
+                    say(mut v, "terms", if s.set.pro { if better { "CC BY-NC-SA 4.0" } else { "CC BY-NC 4.0" } } else { "Non-commercial use only" }, 11.5, ui.FACE_REGULAR, FAINT)
+                }
+            }
+        }
+        if s.set.pro {
+            v.row("parts", ui.Box { gap: 20.0 }) { mut v =>
+                v.col("weights", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+                    say(mut v, "label", "Weights", 12.0, ui.FACE_REGULAR, MUTED)
+                    choice(mut v, "keys", ["Q6_K", "Q8_0"], .Some(if s.set.weights == .Q6 { 0 } else { 1 }), !s.busy()) { i => Msg.PickWeights { weights: if i == 0 { .Q6 } else { .Q8 } } }
+                }
+                v.col("decoder", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+                    say(mut v, "label", "Decoder", 12.0, ui.FACE_REGULAR, MUTED)
+                    choice(mut v, "keys", ["RS x3", "m-a-p"], .Some(if s.set.decoder == .Ruach { 0 } else { 1 }), !s.busy()) { i => Msg.PickDecoder { decoder: if i == 0 { .Ruach } else { .Map } } }
+                }
+            }
+            if s.set.weights != checked_weights(s.set.model) { hint(mut v, "unchecked", "These weights have not been compared with the original engine's yet. ${if s.set.model == .Better { "Q8_0" } else { "Q6_K" }} has.") }
+        }
+    }
+}
+
+/// The go button and what stands in its way.
+pub fn dock(s: State, mut v: ui.View<Msg>, w: f32) {
+    v.col("dock", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 16.0 } }) { mut v =>
+        if !s.notice.is_empty() { notice(mut v, "notice", s.notice, .Hush, "xmark") }
+        let missing = s.missing()
+        if s.busy() {
+            button(mut v, "go", if s.planning() { "Writing the score…" } else { "Making the song…" }, "", .Go, false, .Tick)
+        } else if missing.is_empty() {
+            button(mut v, "go", "Make the song", "drop.fill", .Go, true, .MakeSong)
+            v.key(.Enter, ui.Mods { cmd: true }, .MakeSong)
+        } else if s.fetching() {
+            button(mut v, "go", "Getting the model…", "", .Go, true, Msg.Open { sheet: .Models })
+        } else {
+            button(mut v, "go", "Get the model · ${bytes_text(s.to_download())}", "arrow.down.circle.fill", .Go, true, .DownloadMissing)
+        }
+        if s.fetch is .Some(f) { download_line(mut v, s, f, w) } else if !missing.is_empty() && !s.busy() { v.row("why", ui.Box { justify: .Center }) { mut v => say(mut v, "text", "From Hugging Face, once. Songs are then made on this Mac alone.", 11.5, ui.FACE_REGULAR, FAINT) } }
+    }
+}
+
+/// Something that went wrong, with a key to answer it: a cross, or a word. `dismiss` puts it away
+/// where the answer does something else.
+pub fn notice(mut v: ui.View<Msg>, key: str, text: str, answer: Msg, icon: str, dismiss: Option<Msg> = .None) {
+    let st = v.style(ui.Style { bg: .Some(haze(AMBER, 0.05)), border_w: 1.0, border: .Some(haze(AMBER, 0.35)), radius: 9.0, pad: ui.Insets.xy(12.0, 7.0) })
+    v.row(key, ui.Box { style: st, gap: 8.0, align: .Center }) { mut v =>
+        symbol(mut v, "sign", "exclamationmark.triangle.fill", 12.0, AMBER)
+        para(mut v, "text", text, 12.5, TEXT)
+        if icon == "xmark" { button(mut v, "answer", "", icon, .Ghost, true, answer.clone()) } else { button(mut v, "answer", icon, "", .Plain, true, answer.clone()) }
+        if dismiss is .Some(msg) { button(mut v, "dismiss", "", "xmark", .Ghost, true, msg.clone()) }
+    }
+}

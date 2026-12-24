@@ -1,0 +1,42 @@
+namespace yue
+
+/// Whether two floats are the same but for the last bits, in which libms differ.
+priv fn close(a: f32, bits: u32) -> bool {
+    let d: i64 = a.to_bits().to_i64() - bits.to_i64()
+    d >= -4 && d <= 4
+}
+
+test "noise is torch's, the short last block drawn again" {
+    // torch_cpu_randn(seed, 20) of yue2.cpp
+    let goldens: [(i64, [u32; 20]); 3] = [
+        (0, [
+            0xbf901b85, 0xbf93808a, 0xbe804bd6, 0xbede255e, 0x3f194d8b, 0xbfc70d5b, 0xbeaec6c7, 0x3fed2f4e, 0x3eefaa55, 0xbe217f5f,
+            0x3fb8c9db, 0x3e8837a1, 0x3fb1d6c0, 0x3fcb0d01, 0x3f72409c, 0xbf57fb34, 0x3f6e8c31, 0x3fa12737, 0x4000519a, 0x3d5c1b39
+        ])
+        (-1, [
+            0xc02a83da, 0xbf8ba77b, 0x3ee7241c, 0x3e69d763, 0x3e9cc8c4, 0x3ed916ed, 0x3e880176, 0xc0498e0e, 0xc036003b, 0x3f724200,
+            0xbf85aa38, 0x3f0d1308, 0xbcf2d907, 0x3ec43506, 0xbe24d0ea, 0x3ffbe3dc, 0x3fcfebd0, 0xbf8e8fe2, 0x3f27df1b, 0xbf9ad721
+        ])
+        (1099511627783, [
+            0xbf51f456, 0x3eca9023, 0x3f661ed5, 0xbfb1b739, 0x3e4b34eb, 0x3f4835ea, 0x3f85017b, 0xbf397993, 0xbf595213, 0xbf9bc459,
+            0xbda5eea5, 0x3fae4525, 0xc003ef41, 0x3f2c91dd, 0xbfa96365, 0xbfae0ce5, 0xbf5de028, 0xbf1062b9, 0xc0039d15, 0xbeb6a456
+        ])
+    ]
+    provide { Libm.Pure } {
+        for (seed, want) in goldens {
+            let got: [f32; 20] = [0.0; 20]
+            fill_noise(mut got, seed)
+            for i in 0u64..20u64 { assert close(got[i], want[i]) }
+        }
+    }
+}
+
+test "the seed's high word is dropped" {
+    let a: [f32; 16] = [0.0; 16]
+    let b: [f32; 16] = [0.0; 16]
+    provide { Libm.Pure } {
+        fill_noise(mut a, 7)
+        fill_noise(mut b, 7 + (5i64 << 32i64))
+        assert a == b
+    }
+}

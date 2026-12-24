@@ -1,0 +1,58 @@
+/// The songs that are made: a folder each, with `song.wav`, `song.json` (the request that makes it
+/// again) and `take.json`.
+namespace app
+
+@derive(Eq, std.Json)
+pub struct Take {
+    /// The folder's name.
+    pub id: str
+    pub title: str
+    pub style: str
+    /// Seconds since 1970.
+    pub made: i64
+    /// How long it took to make, in seconds.
+    pub took: f64
+    pub model: Model
+    pub weights: Weights
+    pub decoder: Decoder
+    pub fast: bool = false
+    pub seconds: f64
+    pub truncated: bool = false
+    pub lm_seed: i64
+    pub seed: i64
+    pub peaks: Vec<u8> = []
+    /// The take whose music this one has.
+    pub parent: str = ""
+}
+
+pub fn takes_dir() -> str needs { std.sys.Env } { std.path.join(home(), "takes") }
+
+pub fn take_file(id: str, name: str) -> str needs { std.sys.Env } { std.path.join(std.path.join(takes_dir(), id), name) }
+
+/// All takes, the newest first. A folder without a readable `take.json` is no take.
+pub fn load_takes() -> Vec<Take> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Take> = []
+    for entry in std.sys.Fs.list(takes_dir()) ?? [] {
+        let text = std.sys.Fs.read_text(take_file(entry.name, "take.json")) catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+        let t = std.json.decode<Take>(text) catch { std.json.Bad { .. } => continue }
+        if t.id == entry.name { out.push(move t) }
+    }
+    out.sort_by { a, b => if b.made == a.made { std.text.cmp(b.id, a.id) } else if b.made < a.made { .Less } else { .Greater } }
+    out
+}
+
+pub fn save_take(t: Take) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(take_file(t.id, "take.json"), std.bytes.of_str(std.json.encode(t)))? }
+
+/// Deletes a take's folder; false when it is still there.
+pub fn delete_take(id: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    // an empty name would be the folder of all takes
+    if id.is_empty() || id.contains("/") || id.starts_with(".") { return false }
+    (try std.sys.Fs.remove_tree(std.path.join(takes_dir(), id))).is_ok()
+}
+
+/// The request that makes a take again.
+pub fn read_request_of(id: str) -> Option<yue.Request> needs { std.sys.Env, std.sys.Fs } {
+    let json = std.sys.Fs.read(take_file(id, "song.json")) catch { std.sys.IoError { .. } => return .None }
+    let r = try yue.Request.parse(json)
+    Result.ok(move r)
+}

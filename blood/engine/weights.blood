@@ -1,0 +1,315 @@
+/// A GGUF file mapped as GPU memory: nothing is read or copied until a kernel touches it.
+namespace engine;
+
+/// Why a stage could not run, in words for the user.
+@derive(Eq, Show)
+pub struct Error { pub message: str }
+
+@derive(Copy, Eq)
+pub enum Type { F32, F16, Bf16, Q8, Q6 }
+
+/// One tensor of the file. `dims` runs from the fastest-varying extent, as ggml's `ne`.
+@derive(Copy)
+pub struct Tensor {
+    pub at: metal.Region
+    pub ty: Type
+    pub dims: [u64; 4]
+    pub bytes: u64
+    /// Where it starts in the file.
+    pub offset: u64
+}
+
+pub linear struct Weights {
+    priv file: metal.Buffer
+    priv texts: Map<str, str>
+    priv lists: Map<str, TextList>
+    priv tensors: Map<str, Tensor>
+    // tensors of types no kernel reads, with ggml's number for the type
+    priv foreign: Map<str, u32>
+}
+
+/// The most bytes a header may take. The models' are 5 MB, nearly all of it vocabulary.
+priv const LONGEST_HEADER: u64 = 64 * 1048576
+
+/// Where an array of strings lies in the file: `count` times a length and that many bytes.
+@derive(Copy)
+priv struct TextList { offset: u64, bytes: u64, count: u64 }
+
+/// One metadata value, as far as the engine wants it.
+priv enum Value { Text { text: str }, Texts { list: TextList }, Other }
+
+/// What a GGUF header says.
+priv struct Header {
+    texts: Map<str, str>
+    lists: Map<str, TextList>
+    tensors: Map<str, Tensor>
+    foreign: Map<str, u32>
+}
+
+/// Bytes of one row of `n` values.
+pub fn Type.row_bytes(t: Type, n: u64) -> u64 {
+    match t {
+        .F32 => n * 4
+        .F16 => n * 2
+        .Bf16 => n * 2
+        .Q8 => n / 32 * 34
+        .Q6 => n / 256 * 210
+    }
+}
+
+/// Weights in one block of the type, and the block's bytes.
+pub fn Type.block(t: Type) -> (u64, u64) {
+    match t {
+        .F32 => (1, 4)
+        .F16 => (1, 2)
+        .Bf16 => (1, 2)
+        .Q8 => (32, 34)
+        .Q6 => (256, 210)
+    }
+}
+
+/// The name ggml's kernels use for the type.
+pub fn Type.name(t: Type) -> str {
+    match t {
+        .F32 => "f32"
+        .F16 => "f16"
+        .Bf16 => "bf16"
+        .Q8 => "q8_0"
+        .Q6 => "q6_K"
+    }
+}
+
+priv fn type_of(raw: u32) -> Option<Type> {
+    match raw {
+        0 => .Some(.F32)
+        1 => .Some(.F16)
+        8 => .Some(.Q8)
+        14 => .Some(.Q6)
+        30 => .Some(.Bf16)
+        _ => .None
+    }
+}
+
+/// Bytes of one value of metadata type `ty`, if it is a number or a truth value.
+priv fn scalar_bytes(ty: u32) -> Option<u64> {
+    match ty {
+        0 | 1 | 7 => .Some(1)
+        2 | 3 => .Some(2)
+        4 | 5 | 6 => .Some(4)
+        10 | 11 | 12 => .Some(8)
+        _ => .None
+    }
+}
+
+/// The start of a file of `size` bytes, read from the front. Its operations answer nothing when the
+/// bytes at hand end too early, and fail when no more of the file could help.
+priv struct Head { r: std.bytes.Reader, size: u64 }
+
+priv fn damaged(why: str) -> Error { Error { message: why.clone() } }
+
+/// Fails if the file itself ends within the next `n` bytes.
+priv fn Head.expect(h: Head, n: u64) fails { Error } {
+    if n > h.size - h.r.pos() { fail damaged("it ends within its header") }
+}
+
+priv fn Head.skip(mut h: Head, n: u64) -> Option<()> fails { Error } {
+    h.expect(n)?
+    h.r.skip(n)
+}
+
+priv fn Head.u32(mut h: Head) -> Option<u32> fails { Error } {
+    h.expect(4)?
+    h.r.u32_le()
+}
+
+priv fn Head.u64(mut h: Head) -> Option<u64> fails { Error } {
+    h.expect(8)?
+    h.r.u64_le()
+}
+
+/// A count of things that take `least` bytes each or more.
+priv fn Head.count(mut h: Head, least: u64) -> Option<u64> fails { Error } {
+    let .Some(n) = h.u64()? else { return .None }
+    if n > (h.size - h.r.pos()) / least { fail damaged("it counts more than it can hold") }
+    .Some(n)
+}
+
+/// A length and that many bytes.
+priv fn Head.text(mut h: Head) -> Option<str> fails { Error } {
+    let .Some(n) = h.count(1)? else { return .None }
+    let .Some(raw) = h.r.take(n) else { return .None }
+    .Some(std.bytes.to_str(raw) catch { std.Malformed { .. } => fail damaged("it has a name or setting that is not text") })
+}
+
+/// One metadata value of type `ty`.
+priv fn Head.value(mut h: Head, ty: u32) -> Option<Value> fails { Error } {
+    if ty == 8 {
+        let .Some(text) = h.text()? else { return .None }
+        return .Some(.Text { text })
+    }
+    if ty != 9 {
+        let .Some(n) = scalar_bytes(ty) else { fail damaged("it has metadata of the unknown type $ty") }
+        let .Some(_) = h.skip(n)? else { return .None }
+        return .Some(.Other)
+    }
+    let .Some(element) = h.u32()? else { return .None }
+    if element == 8 {
+        let .Some(n) = h.count(8)? else { return .None }
+        let from = h.r.pos()
+        for _ in 0..n {
+            let .Some(len) = h.count(1)? else { return .None }
+            let .Some(_) = h.skip(len)? else { return .None }
+        }
+        return .Some(.Texts { list: TextList { offset: from, bytes: h.r.pos() - from, count: n } })
+    }
+    let .Some(each) = scalar_bytes(element) else { fail damaged("it has a metadata array of the unknown type $element") }
+    let .Some(n) = h.count(each)? else { return .None }
+    let .Some(_) = h.skip(n * each)? else { return .None }
+    .Some(.Other)
+}
+
+/// A tensor as the header describes it. Its offset counts from the start of the data.
+priv struct Entry { name: str, raw: u32, dims: [u64; 4], offset: u64 }
+
+priv fn Head.entry(mut h: Head) -> Option<Entry> fails { Error } {
+    let .Some(name) = h.text()? else { return .None }
+    let .Some(n) = h.u32()? else { return .None }
+    if n > 4 { fail damaged("its tensor $name has $n dimensions") }
+    let dims: [u64; 4] = [1; 4]
+    for i in 0..n.to_u64() {
+        let .Some(d) = h.u64()? else { return .None }
+        dims[i] = d
+    }
+    let .Some(raw) = h.u32()? else { return .None }
+    let .Some(offset) = h.u64()? else { return .None }
+    .Some(Entry { name, raw, dims, offset })
+}
+
+/// Bytes of a tensor's data. Nothing if a row is not whole blocks or the number is past any file.
+priv fn data_bytes(ty: Type, dims: [u64; 4]) -> Option<u64> {
+    let (block, _) = ty.block()
+    if dims[0] % block != 0 || dims[0] >= 1099511627776 { return .None }
+    let n = ty.row_bytes(dims[0])
+    for d in dims[1..4] {
+        if d == 0 { return .None }
+        n = n.checked_mul(d) catch { std.Overflow { .. } => return .None }
+    }
+    if n == 0 { .None } else { .Some(n) }
+}
+
+/// Reads a GGUF header from the bytes a file starts with, or nothing if it goes on after them.
+priv fn read_header(start: [u8], file: metal.Buffer) -> Option<Header> fails { Error } {
+    let h = Head { r: std.bytes.Reader.new(start), size: file.len }
+    let .Some(magic) = h.u32()? else { return .None }
+    let .Some(version) = h.u32()? else { return .None }
+    // "GGUF"
+    if magic != 1179993927 { fail damaged("it is not a GGUF file") }
+    if version != 2 && version != 3 { fail damaged("it is GGUF version $version, not 2 or 3") }
+    let .Some(count) = h.count(24)? else { return .None }
+    let .Some(entries) = h.count(12)? else { return .None }
+    let texts: Map<str, str> = Map.new()
+    let lists: Map<str, TextList> = Map.new()
+    let align: u64 = 32
+    for _ in 0..entries {
+        let .Some(key) = h.text()? else { return .None }
+        let .Some(ty) = h.u32()? else { return .None }
+        if key == "general.alignment" {
+            if ty != 4 { fail damaged("its alignment is not a whole number") }
+            let .Some(n) = h.u32()? else { return .None }
+            align = n.to_u64()
+            if align == 0 || align & (align - 1) != 0 { fail damaged("its alignment is $align") }
+        } else {
+            let .Some(value) = h.value(ty)? else { return .None }
+            match value {
+                .Text { text } => texts.insert(move key, text.clone())
+                .Texts { list } => lists.insert(move key, list)
+                .Other => {}
+            }
+        }
+    }
+    let found: Vec<Entry> = []
+    for _ in 0..count {
+        let .Some(e) = h.entry()? else { return .None }
+        found.push(move e)
+    }
+    let from = (h.r.pos() + align - 1) / align * align
+    let tensors: Map<str, Tensor> = Map.new()
+    let foreign: Map<str, u32> = Map.new()
+    for e in found {
+        if tensors.contains(e.name) || foreign.contains(e.name) { fail damaged("it has two tensors called ${e.name}") }
+        if e.offset % align != 0 { fail damaged("its tensor ${e.name} is not aligned") }
+        if from > file.len || e.offset > file.len - from { fail damaged("it is cut short: ${e.name} is missing") }
+        let offset = from + e.offset
+        let .Some(ty) = type_of(e.raw) else {
+            foreign.insert(e.name.clone(), e.raw)
+            continue
+        }
+        let .Some(bytes) = data_bytes(ty, e.dims) else { fail damaged("its tensor ${e.name} has an impossible shape") }
+        if bytes > file.len - offset { fail damaged("it is cut short: ${e.name} is not all there") }
+        tensors.insert(e.name.clone(), Tensor { at: file.region(offset), ty, dims: e.dims, bytes, offset })
+    }
+    .Some(Header { texts, lists, tensors, foreign })
+}
+
+/// Maps the model file at `path` and reads its header. A file that is damaged or cut short is
+/// refused here, so that no work is done for nothing.
+pub fn Weights.open(d: metal.Device, path: str) -> Weights needs { metal.Sys } fails { Error } {
+    let file = d.map_file(path) catch { metal.Error { message } => fail Error { message } }
+    errdefer d.free(move file)
+    let most = std.num.min(file.len, LONGEST_HEADER)
+    let n = std.num.min(most, 8 * 1048576)
+    loop {
+        let start: Vec<u8> = std.Vec.filled(n, 0u8)
+        file.read(0, mut start)
+        let got = read_header(start, file) catch { Error { message } => fail Error { message: "the model file $path cannot be used: $message" } }
+        if got is .Some(h) {
+            let Header { texts, lists, tensors, foreign } = h
+            return Weights { file, texts, lists, tensors, foreign }
+        }
+        if n == most { fail Error { message: "the model file $path cannot be used: its header is longer than ${LONGEST_HEADER / 1048576} MB" } }
+        n = std.num.min(most, n * 4)
+    }
+}
+
+pub fn Weights.close(move w: Weights, d: metal.Device) needs { metal.Sys } {
+    let Weights { file, .. } = w
+    d.free(move file)
+}
+
+/// The tensor called `name`, if the file has it.
+pub fn Weights.find(w: Weights, name: str) -> Option<Tensor> { w.tensors.lookup(name) }
+
+/// The tensor called `name`, which the model must have.
+pub fn Weights.tensor(w: Weights, name: str) -> Tensor fails { Error } {
+    if w.find(name) is .Some(t) { return t }
+    if w.foreign.lookup(name) is .Some(raw) {
+        fail Error { message: "the model's tensor $name has a type the engine cannot use (ggml's number $raw): it needs a Q8_0 or Q6_K file" }
+    }
+    fail Error { message: "the model file has no tensor $name" }
+}
+
+/// The tensor's bytes, copied out of the file.
+pub fn Weights.bytes(w: Weights, t: Tensor) -> Vec<u8> needs { metal.Sys } {
+    let out: Vec<u8> = std.Vec.filled(t.bytes, 0u8)
+    w.file.read(t.offset, mut out)
+    out
+}
+
+/// A float32 tensor's values, copied out of the file.
+pub fn Weights.floats(w: Weights, t: Tensor) -> Vec<f32> needs { metal.Sys } requires t.ty == .F32 {
+    let out: Vec<f32> = std.Vec.filled(t.bytes / 4, 0.0f32)
+    w.file.read_f32(t.offset, mut out)
+    out
+}
+
+/// The metadata string called `key`, if the file has it.
+pub fn Weights.text(w: Weights, key: str) -> Option<str> { w.texts.lookup(key) }
+
+/// The metadata array of strings called `key`, as it lies in the file (each a little-endian u64
+/// length and its bytes), and how many it holds.
+pub fn Weights.text_list(w: Weights, key: str) -> Option<(Vec<u8>, u64)> needs { metal.Sys } {
+    let .Some(list) = w.lists.lookup(key) else { return .None }
+    let out: Vec<u8> = std.Vec.filled(list.bytes, 0u8)
+    w.file.read(list.offset, mut out)
+    .Some((out, list.count))
+}

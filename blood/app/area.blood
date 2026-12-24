@@ -1,0 +1,444 @@
+/// A text of many lines that can be typed into: the lyrics, the style and the score. It holds the
+/// text, the caret and the history, and knows how the text wraps. Everything is counted in
+/// character cells, because these texts are set in a mono face.
+namespace app
+
+/// Bytes of a text, `from` up to `to`.
+@derive(Copy, Eq, Show)
+pub struct Span { pub from: u64, pub to: u64 }
+
+/// The size of an area on screen.
+@derive(Copy, Eq)
+pub struct Grid {
+    /// Cells in a row.
+    pub cols: u64
+    /// Whole rows in view.
+    pub rows: u64
+    /// The width of a cell and the height of a row, in points.
+    pub cell: f32
+    pub line: f32
+    /// Space around the text.
+    pub pad: f32
+}
+
+/// What a key does to the caret.
+@derive(Copy, Eq)
+pub enum Move { Left, Right, WordLeft, WordRight, Up, Down, PageUp, PageDown, LineStart, LineEnd, TextStart, TextEnd }
+
+/// The last kind of edit: edits of one kind in a row are undone together.
+@derive(Copy, Eq)
+priv enum Edit { None, Typing, Erasing }
+
+priv struct Snapshot { text: str, caret: u64, anchor: u64 }
+
+priv const MOST_SNAPSHOTS: u64 = 200
+
+/// `caret` and `anchor` are the ends of the selection, at character boundaries.
+pub struct Area {
+    pub text: str = ""
+    pub caret: u64 = 0
+    pub anchor: u64 = 0
+    /// What an input method is composing, shown at the caret and not yet in the text.
+    pub composing: str = ""
+    pub focused: bool = false
+    pub dragging: bool = false
+    /// Points scrolled away at the top.
+    pub top: f32 = 0.0
+    /// Its size when something last happened to it.
+    pub grid: Option<Grid> = .None
+    /// The caret is at the end of a cut row, not at the start of the next.
+    pub hangs: bool = false
+    /// The cell column that moving up and down keeps to.
+    priv goal: Option<u64> = .None
+    priv last: Edit = .None
+    priv undo: Vec<Snapshot> = []
+    priv redo: Vec<Snapshot> = []
+}
+
+pub fn Area.of(text: str) -> Area { Area { text: text.clone(), caret: text.len(), anchor: text.len() } }
+
+/// Cells a character takes: none for a mark on the one before, two for East Asian and emoji.
+pub fn cells_of(c: u32) -> u64 {
+    if (c >= 0x300 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f) || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0x3099 && c <= 0x309a) { return 0 }
+    let wide = (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f)
+        || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd)
+    if wide { 2 } else { 1 }
+}
+
+priv const NEWLINE: u8 = '\n'
+priv const BLANK: u8 = ' '
+
+/// Where the character at `at` ends, with the marks on it.
+pub fn after(text: str, at: u64) -> u64 {
+    if at >= text.len() { return text.len() }
+    let i = at + std.text.decode_char(text, at).len
+    while i < text.len() && text.byte(i) >= 0x80 {
+        let d = std.text.decode_char(text, i)
+        if cells_of(d.c) != 0 { break }
+        i += d.len
+    }
+    i
+}
+
+/// Where the character before `at` starts.
+pub fn before(text: str, at: u64) -> u64 {
+    let i = std.num.min(at, text.len())
+    while i > 0 {
+        i -= 1
+        while i > 0 && !text.is_char_boundary(i) { i -= 1 }
+        if text.byte(i) < 0x80 || cells_of(std.text.decode_char(text, i).c) != 0 { break }
+    }
+    i
+}
+
+/// Cells from `from` to `to`.
+pub fn width(text: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    let i = from
+    while i < to {
+        let d = std.text.decode_char(text, i)
+        n += cells_of(d.c)
+        i += d.len
+    }
+    n
+}
+
+/// The rows a text takes when it wraps at `cols` cells: after a space where there is one, and spaces
+/// may hang over the edge. A row leaves its newline out. There is always one row.
+pub fn wrap(text: str, cols: u64) -> Vec<Span> {
+    let most = std.num.max(cols, 2)
+    let out: Vec<Span> = []
+    let from: u64 = 0
+    let used: u64 = 0
+    // where the row can break: after its last space
+    let gap: Option<u64> = .None
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == NEWLINE {
+            out.push(Span { from, to: i })
+            i += 1
+            from = i
+            used = 0
+            gap = .None
+            continue
+        }
+        let d = std.text.decode_char(text, i)
+        let w = cells_of(d.c)
+        if used + w > most && b != BLANK {
+            let cut = gap ?? i
+            out.push(Span { from, to: cut })
+            from = cut
+            gap = .None
+            used = width(text, from, i)
+            // a wide character may not fit after the word it follows either
+            if used + w > most && i > from {
+                out.push(Span { from, to: i })
+                from = i
+                used = 0
+            }
+        }
+        used += w
+        i += d.len
+        if b == BLANK { gap = .Some(i) }
+    }
+    out.push(Span { from, to: text.len() })
+    out
+}
+
+/// The row a position is on. At a wrap it is the start of the lower row.
+pub fn row_of(rows: [Span], at: u64) -> u64 {
+    let r = rows.len() - 1
+    while r > 0 && rows[r].from > at { r -= 1 }
+    r
+}
+
+/// The position in a row nearest to a cell column, and whether it hangs there: the end of a row that is
+/// cut within a word is the start of the next one too.
+pub fn at_column(text: str, row: Span, last: bool, column: u64) -> (u64, bool) {
+    let i = row.from
+    let x: u64 = 0
+    while i < row.to {
+        let next = after(text, i)
+        let w = width(text, i, next)
+        if x * 2 + w > column * 2 { break }
+        x += w
+        i = next
+    }
+    if i != row.to || last || row.to == row.from || text.byte(row.to) == NEWLINE { return (i, false) }
+    // a row that wraps after a space ends before it
+    if text.byte(row.to - 1) == BLANK { (before(text, i), false) } else { (i, true) }
+}
+
+/// The row the caret is on.
+pub fn Area.row(a: Area, rows: [Span]) -> u64 {
+    let r = row_of(rows, a.caret)
+    if a.hangs && r > 0 && rows[r].from == a.caret && rows[r - 1].to == a.caret { r - 1 } else { r }
+}
+
+pub fn Area.selection(a: Area) -> Span { Span { from: std.num.min(a.caret, a.anchor), to: std.num.max(a.caret, a.anchor) } }
+
+pub fn Area.selected(a: Area) -> str {
+    let s = a.selection()
+    a.text[s.from..s.to].clone()
+}
+
+/// Replaces the text from outside: a song from the list, a score from the model. It can be undone.
+pub fn Area.replace_all(mut a: Area, text: str) {
+    if a.text == text { return }
+    a.remember(.None)
+    a.text = text.clone()
+    a.caret = text.len()
+    a.anchor = a.caret
+    a.goal = .None
+    a.top = 0.0
+    a.composing = ""
+    a.hangs = false
+}
+
+/// Keeps the text as it is for undo, unless the edit goes on from the last one.
+priv fn Area.remember(mut a: Area, edit: Edit) {
+    let on = edit != .None && edit == a.last && !a.undo.is_empty()
+    a.last = edit
+    a.redo.clear()
+    if on { return }
+    if a.undo.len() == MOST_SNAPSHOTS { let _ = try a.undo.remove(0) }
+    a.undo.push(Snapshot { text: a.text.clone(), caret: a.caret, anchor: a.anchor })
+}
+
+/// Puts `s` in place of `cut`, with the caret after it.
+priv fn Area.splice(mut a: Area, cut: Span, s: str) {
+    a.text = "${a.text[0..cut.from]}$s${a.text[cut.to..a.text.len()]}"
+    a.caret = cut.from + s.len()
+    a.anchor = a.caret
+    a.goal = .None
+    a.hangs = false
+}
+
+/// Text as an area holds it: newlines alone end lines, a tab is two spaces, and other control
+/// characters go.
+pub fn clean(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\r' {
+            if !(i + 1 < s.len() && s.byte(i + 1) == NEWLINE) { out.push_byte(NEWLINE) }
+        } else if b == '\t' {
+            out.push_str("  ")
+        } else if (b >= 0x20 && b != 0x7f) || b == NEWLINE {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+/// Types or pastes `s` over the selection.
+pub fn Area.insert(mut a: Area, s: str) {
+    let text = clean(s)
+    if text.is_empty() { return }
+    let cut = a.selection()
+    // a word at a time can be undone
+    let whole = cut.to > cut.from || text == "\n" || text == " " || text.len() > 8
+    a.remember(if whole { .None } else { .Typing })
+    a.splice(cut, text)
+}
+
+/// Erases the selection, or from the caret to where `step` leads.
+pub fn Area.erase(mut a: Area, step: Move, g: Grid) {
+    let cut = a.selection()
+    if cut.from == cut.to {
+        let (to, _) = a.target(step, g)
+        cut = Span { from: std.num.min(a.caret, to), to: std.num.max(a.caret, to) }
+        if cut.from == cut.to { return }
+        a.remember(.Erasing)
+    } else {
+        a.remember(.None)
+    }
+    a.splice(cut, "")
+}
+
+pub fn Area.select_all(mut a: Area) {
+    a.anchor = 0
+    a.caret = a.text.len()
+    a.last = .None
+    a.hangs = false
+}
+
+pub fn Area.step_back(mut a: Area) {
+    let .Some(old) = a.undo.try_pop() else { return }
+    a.redo.push(Snapshot { text: a.text.clone(), caret: a.caret, anchor: a.anchor })
+    a.restore(move old)
+}
+
+pub fn Area.step_forward(mut a: Area) {
+    let .Some(next) = a.redo.try_pop() else { return }
+    a.undo.push(Snapshot { text: a.text.clone(), caret: a.caret, anchor: a.anchor })
+    a.restore(move next)
+}
+
+priv fn Area.restore(mut a: Area, move s: Snapshot) {
+    a.text = move s.text
+    a.caret = s.caret
+    a.anchor = s.anchor
+    a.goal = .None
+    a.last = .None
+    a.hangs = false
+}
+
+/// Whether a letter, a digit or an apostrophe is at `at`.
+priv fn is_word(text: str, at: u64) -> bool {
+    let c: u32 = std.text.decode_char(text, at).c
+    if c < 0xc0 { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '\'' }
+    // punctuation of other scripts; a curly apostrophe is part of a word
+    c == 0x2019 || !(c == 0xd7 || c == 0xf7 || (c >= 0x2000 && c <= 0x206f) || (c >= 0x3000 && c <= 0x303f) || (c >= 0xff00 && c <= 0xff0f) || (c >= 0xff1a && c <= 0xff20))
+}
+
+/// The start of the word that ends at `at` or holds it.
+priv fn word_start(text: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && is_word(text, before(text, i)) { i = before(text, i) }
+    i
+}
+
+priv fn word_end(text: str, at: u64) -> u64 {
+    let i = at
+    while i < text.len() && is_word(text, i) { i = after(text, i) }
+    i
+}
+
+/// Where a move leads from the caret, and whether it hangs there.
+priv fn Area.target(a: Area, step: Move, g: Grid) -> (u64, bool) {
+    let t: view str = a.text
+    let at: u64 = match step {
+        .Left => before(t, a.caret)
+        .Right => after(t, a.caret)
+        .WordLeft => {
+            let i = a.caret
+            while i > 0 && !is_word(t, before(t, i)) { i = before(t, i) }
+            word_start(t, i)
+        }
+        .WordRight => {
+            let i = a.caret
+            while i < t.len() && !is_word(t, i) { i = after(t, i) }
+            word_end(t, i)
+        }
+        .TextStart => 0
+        .TextEnd => t.len()
+        .LineStart => {
+            let rows = wrap(t, g.cols)
+            rows[a.row(rows)].from
+        }
+        .LineEnd => {
+            let rows = wrap(t, g.cols)
+            let r = a.row(rows)
+            return at_column(t, rows[r], r + 1 == rows.len(), std.u32.MAX_U64)
+        }
+        .Up | .Down | .PageUp | .PageDown => {
+            let rows = wrap(t, g.cols)
+            let r = a.row(rows)
+            let column = a.goal ?? width(t, rows[r].from, a.caret)
+            let page = std.num.max(g.rows, 2) - 1
+            let up = step == .Up || step == .PageUp
+            let n: u64 = if step == .Up || step == .Down { 1 } else { page }
+            if up && r == 0 { return (0, false) }
+            if !up && r + 1 == rows.len() { return (t.len(), false) }
+            let to = if up { r.saturating_sub(n) } else { std.num.min(r + n, rows.len() - 1) }
+            return at_column(t, rows[to], to + 1 == rows.len(), column)
+        }
+    }
+    (at, false)
+}
+
+/// Moves the caret; `extend` keeps the other end of the selection where it is.
+pub fn Area.travel(mut a: Area, step: Move, extend: bool, g: Grid) {
+    let s = a.selection()
+    let vertical = step == .Up || step == .Down || step == .PageUp || step == .PageDown
+    if !extend && s.from < s.to && (step == .Left || step == .Right) {
+        // an arrow leaves the selection by its end
+        a.caret = if step == .Left { s.from } else { s.to }
+        a.hangs = false
+        a.goal = .None
+    } else {
+        if vertical && a.goal is .None {
+            let rows = wrap(a.text, g.cols)
+            a.goal = .Some(width(a.text, rows[a.row(rows)].from, a.caret))
+        }
+        let (to, hangs) = a.target(step, g)
+        a.caret = to
+        a.hangs = hangs
+        if !vertical { a.goal = .None }
+    }
+    if !extend { a.anchor = a.caret }
+    a.last = .None
+}
+
+/// The position under a point of the area, and whether it hangs there.
+pub fn Area.hit(a: Area, x: f32, y: f32, g: Grid) -> (u64, bool) {
+    let rows = wrap(a.text, g.cols)
+    let row = std.num.max((y - g.pad + a.top) / g.line, 0.0).to_u64()
+    if row >= rows.len() { return (a.text.len(), false) }
+    // half a cell to the right of a letter's middle is after it
+    let column = std.f32.round(std.num.max((x - g.pad) / g.cell, 0.0)).to_u64()
+    at_column(a.text, rows[row], row + 1 == rows.len(), column)
+}
+
+/// Presses at a point: once for the caret, twice for a word, three times for a line.
+pub fn Area.press(mut a: Area, x: f32, y: f32, clicks: u64, extend: bool, g: Grid) {
+    let (at, hangs) = a.hit(x, y, g)
+    a.last = .None
+    a.goal = .None
+    a.dragging = true
+    a.caret = at
+    a.hangs = hangs && clicks == 1
+    let (from, to) = if clicks == 1 { (at, at) } else if clicks == 2 { (word_start(a.text, at), word_end(a.text, at)) } else { line_around(a.text, at) }
+    if !extend {
+        a.anchor = from
+        a.caret = to
+    } else {
+        // the selection grows over the word or the line, away from where it began
+        a.caret = if at < a.anchor { from } else { to }
+    }
+}
+
+/// The line of the text that holds a position.
+priv fn line_around(text: str, at: u64) -> (u64, u64) {
+    let from = at
+    let to = at
+    while from > 0 && text.byte(from - 1) != NEWLINE { from -= 1 }
+    while to < text.len() && text.byte(to) != NEWLINE { to += 1 }
+    (from, to)
+}
+
+/// Where the caret is in the area.
+pub fn Area.caret_rect(a: Area, g: Grid) -> (f32, f32) {
+    let rows = wrap(a.text, g.cols)
+    let r = a.row(rows)
+    (g.pad + width(a.text, rows[r].from, a.caret).to_f32() * g.cell, g.pad + r.to_f32() * g.line - a.top)
+}
+
+/// How far the text can scroll.
+pub fn Area.most_top(a: Area, g: Grid) -> f32 {
+    let rows = wrap(a.text, g.cols).len()
+    std.num.max(rows.saturating_sub(g.rows).to_f32() * g.line, 0.0)
+}
+
+/// Scrolls so that the caret is in view.
+pub fn Area.follow(mut a: Area, g: Grid) {
+    let rows = wrap(a.text, g.cols)
+    let y = a.row(rows).to_f32() * g.line
+    let height = g.rows.to_f32() * g.line
+    if y < a.top { a.top = y }
+    if y + g.line > a.top + height { a.top = y + g.line - height }
+    a.top = std.num.clamp(a.top, 0.0, a.most_top(g))
+}
+
+/// Puts a section tag on a line of its own at the caret, with an empty line before it.
+pub fn Area.insert_tag(mut a: Area, tag: str) {
+    let at = a.selection().from
+    let start: view str = a.text[0..at]
+    let lead = if start.is_empty() || start.ends_with("\n\n") { "" } else if start.ends_with("\n") { "\n" } else { "\n\n" }
+    a.remember(.None)
+    a.splice(Span { from: at, to: at }, "$lead$tag\n")
+}

@@ -1,0 +1,208 @@
+/// The flow's solvers (yue2.cpp `nar.h`): they carry noise at t = 1 to latents at t = 0 on a
+/// uniform grid, asking the sound network for the velocity.
+namespace yue
+
+@derive(Copy, Eq)
+pub enum Solver {
+    /// Adams-Bashforth 2: one evaluation a step, the previous one reused.
+    Multistep
+    /// Two evaluations a step, the second in its middle: YuE2's own.
+    Midpoint
+    /// Two evaluations a step, the second at its end. The last step is Euler's, because t = 0 is
+    /// outside what the network was trained on.
+    Heun
+    /// One evaluation a step.
+    Euler
+}
+
+pub fn Solver.name(s: Solver) -> str {
+    match s {
+        .Multistep => "multistep"
+        .Midpoint => "midpoint"
+        .Heun => "heun"
+        .Euler => "euler"
+    }
+}
+
+pub fn Solver.from_name(name: str) -> Option<Solver> {
+    match name {
+        "multistep" => .Some(.Multistep)
+        "midpoint" => .Some(.Midpoint)
+        "heun" => .Some(.Heun)
+        "euler" => .Some(.Euler)
+        _ => .None
+    }
+}
+
+/// How often the network runs over `steps` steps.
+pub fn Solver.evaluations(s: Solver, steps: u64) -> u64 requires steps >= 1 {
+    match s {
+        .Multistep | .Euler => steps
+        .Midpoint => 2 * steps
+        .Heun => 2 * steps - 1
+    }
+}
+
+/// `out = x - v * dt`
+priv fn euler_into(mut out: [f32], x: [f32], v: [f32], dt: f32) requires x.len() == out.len() && v.len() == out.len() {
+    let n = out.len()
+    let h = std.simd.f32x4.splat(- dt)
+    let i: u64 = 0
+    while i + 4 <= n {
+        let next = std.simd.f32x4.fma(std.simd.f32x4.load_slice(v, i), h, std.simd.f32x4.load_slice(x, i))
+        std.simd.f32x4.store_slice(next, mut out, i)
+        i += 4
+    }
+    while i < n {
+        out[i] = std.f32.fma(v[i], - dt, x[i])
+        i += 1
+    }
+}
+
+/// `x -= v * dt`
+priv fn euler_step(mut x: [f32], v: [f32], dt: f32) requires v.len() == x.len() {
+    let n = x.len()
+    let h = std.simd.f32x4.splat(- dt)
+    let i: u64 = 0
+    while i + 4 <= n {
+        let next = std.simd.f32x4.fma(std.simd.f32x4.load_slice(v, i), h, std.simd.f32x4.load_slice(x, i))
+        std.simd.f32x4.store_slice(next, mut x, i)
+        i += 4
+    }
+    while i < n {
+        x[i] = std.f32.fma(v[i], - dt, x[i])
+        i += 1
+    }
+}
+
+/// `x -= (1.5 * v - 0.5 * before) * dt`
+priv fn multistep_step(mut x: [f32], v: [f32], before: [f32], dt: f32)
+    requires v.len() == x.len() && before.len() == x.len()
+{
+    let n = x.len()
+    let h = std.simd.f32x4.splat(- dt)
+    let c = std.simd.f32x4.splat(1.5)
+    let d = std.simd.f32x4.splat(-0.5)
+    let i: u64 = 0
+    while i + 4 <= n {
+        let mixed = std.simd.f32x4.fma(c, std.simd.f32x4.load_slice(v, i), std.simd.f32x4.load_slice(before, i) * d)
+        std.simd.f32x4.store_slice(std.simd.f32x4.fma(mixed, h, std.simd.f32x4.load_slice(x, i)), mut x, i)
+        i += 4
+    }
+    while i < n {
+        x[i] = std.f32.fma(std.f32.fma(1.5, v[i], before[i] * -0.5), - dt, x[i])
+        i += 1
+    }
+}
+
+/// `x -= 0.5 * (a + b) * dt`
+priv fn heun_step(mut x: [f32], a: [f32], b: [f32], dt: f32) requires a.len() == x.len() && b.len() == x.len() {
+    let n = x.len()
+    let h = std.simd.f32x4.splat(- dt)
+    let half = std.simd.f32x4.splat(0.5)
+    let i: u64 = 0
+    while i + 4 <= n {
+        let mean = (std.simd.f32x4.load_slice(a, i) + std.simd.f32x4.load_slice(b, i)) * half
+        std.simd.f32x4.store_slice(std.simd.f32x4.fma(mean, h, std.simd.f32x4.load_slice(x, i)), mut x, i)
+        i += 4
+    }
+    while i < n {
+        x[i] = std.f32.fma((a[i] + b[i]) * 0.5, - dt, x[i])
+        i += 1
+    }
+}
+
+/// Carries `state` from noise to latents in `steps` steps.
+///
+/// `velocity(x, raw, mut v)` evaluates the network at `x` and writes its velocity into `v`; `raw`
+/// is the raw timestep, [[logit_clamped]] of the grid's t (see [[network_time]]). `on_step(step)`
+/// runs before each step, and may fail to stop the solver.
+pub fn solve(
+    mut state: [f32],
+    solver: Solver,
+    steps: u64,
+    on_step: |u64| -> () from { on_step } fails E,
+    velocity: |[f32], f32, mut [f32]| -> () from { velocity } fails E,
+) needs { Libm } fails E {
+    let n = state.len()
+    let dt: f32 = 1.0 / steps.to_f32()
+    let first: Vec<f32> = Vec.filled(n, 0.0)
+    // The velocity of the step before (multistep) or of the step's second evaluation
+    let second: Vec<f32> = if solver == .Euler { [] } else { Vec.filled(n, 0.0) }
+    let mid: Vec<f32> = if solver == .Midpoint || solver == .Heun { Vec.filled(n, 0.0) } else { [] }
+    for step in 0..steps {
+        on_step(step)?
+        let t: f32 = std.f32.fma(- step.to_f32(), dt, 1.0)
+        velocity(state, logit_clamped(t), mut first.view_of_mut())?
+        match solver {
+            .Euler => euler_step(mut state, first, dt)
+            .Multistep => {
+                if step == 0 {
+                    euler_step(mut state, first, dt)
+                } else {
+                    multistep_step(mut state, first, second, dt)
+                }
+                std.mem.swap(mut first, mut second)
+            }
+            .Heun => {
+                if step + 1 == steps {
+                    euler_step(mut state, first, dt)
+                } else {
+                    euler_into(mut mid.view_of_mut(), state, first, dt)
+                    velocity(mid, logit_clamped(t - dt), mut second.view_of_mut())?
+                    heun_step(mut state, first, second, dt)
+                }
+            }
+            .Midpoint => {
+                euler_into(mut mid.view_of_mut(), state, first, dt * 0.5)
+                velocity(mid, logit_clamped(std.f32.fma(- dt, 0.5, t)), mut second.view_of_mut())?
+                euler_step(mut state, second, dt)
+            }
+        }
+    }
+}
+
+/// The raw timestep of grid time `t`: its logit, held to -20..20.
+pub fn logit_clamped(t: f32) -> f32 needs { Libm } {
+    if t >= 1.0 { return 20.0 }
+    if t <= 0.0 { return -20.0 }
+    let v = Libm.logf(t / (1.0 - t))
+    if v > 20.0 { 20.0 } else if v < -20.0 { -20.0 } else { v }
+}
+
+/// The flow time the network's time features are computed from: the sigmoid of the raw timestep,
+/// then the model's shift (its `timestep_shift`).
+pub fn network_time(raw: f32, shift: f32) -> f32 needs { Libm } {
+    let sig: f32 = 1.0 / (1.0 + Libm.expf(- raw))
+    shift * sig / std.f32.fma(shift - 1.0, sig, 1.0)
+}
+
+/// `logf(10000)`
+priv const LN_10000: f32 = 9.210_340_5
+
+/// The sinusoidal features of a flow time, cosines first.
+pub fn time_features(t: f32, mut out: [f32]) needs { Libm } requires out.len() == TIME_EMBED_DIM {
+    let half: u64 = TIME_EMBED_DIM / 2
+    for i in 0..half {
+        let (sine, cosine) = Libm.sincosf(t * Libm.expf(- LN_10000 * i.to_f32() / half.to_f32()))
+        out[i] = cosine
+        out[half + i] = sine
+    }
+}
+
+/// The sinusoidal embeddings of the latent frames from `first` on, sine and cosine interleaved.
+/// `out` is `[frames, hidden]`, so a caller may fill a long song's rows piece by piece.
+pub fn frame_features(first: u64, hidden: u64, mut out: [f32]) needs { Libm } requires out.len() % hidden == 0 {
+    let half: u64 = hidden / 2
+    let div: Vec<f32> = Vec.with_capacity(half)
+    for i in 0..half { div.push(Libm.expf((2 * i).to_f32() * (- LN_10000 / hidden.to_f32()))) }
+    for row in 0..out.len() / hidden {
+        let p: f32 = (first + row).to_f32()
+        let at: u64 = row * hidden
+        for i in 0..half {
+            let (sine, cosine) = Libm.sincosf(p * div[i])
+            out[at + 2 * i] = sine
+            out[at + 2 * i + 1] = cosine
+        }
+    }
+}

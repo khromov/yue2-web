@@ -1,0 +1,568 @@
+/// The guard over a score the model wrote: whether it is one, how long it lasts, and where it goes
+/// wrong (yue2.cpp `score-guard.h`). Scores are bytes: one cut off by its budget may end inside a
+/// character.
+namespace yue
+
+pub const NO_KEY_WARNING: str = "no key line in the score"
+pub const NO_NOTE_WARNING: str = "no bar of the score holds a note"
+
+/// What the guard found.
+@derive(Eq)
+pub struct ScoreVerdict {
+    /// What makes the score unfit to sing, or empty.
+    pub fault: str
+    /// What is odd about a score that is sung all the same, or empty.
+    pub warning: str
+}
+
+/// A score's length at its own tempo, read from its longest voice.
+@derive(Copy, Eq)
+pub struct ScoreLength {
+    /// Negative when the score names no tempo or holds no bar.
+    pub seconds: f64
+    pub bars: i64
+    /// Quarter notes a minute, 0 when none is written.
+    pub bpm: f64
+}
+
+/// What the field lines read so far say.
+@derive(Copy)
+priv struct ScoreFields {
+    meter_n: i64 = 4
+    meter_d: i64 = 4
+    /// A note's unit, as a part of a whole note.
+    unit: f64 = 0.125
+    bpm: f64 = 0.0
+}
+
+priv fn is_alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
+priv fn is_white(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+priv fn has_byte(s: [u8], c: u8) -> bool { s.find_byte(0, s.len(), c) < s.len() }
+priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// `s` without the blanks and carriage returns at its end.
+priv fn trim_line_end(s: [u8]) -> [u8] {
+    let n = s.len()
+    while n > 0 && (is_blank(s[n - 1]) || s[n - 1] == '\r') { n -= 1 }
+    s[..n]
+}
+
+priv fn skip_blanks(s: [u8]) -> [u8] {
+    let i: u64 = 0
+    while i < s.len() && is_blank(s[i]) { i += 1 }
+    s[i..]
+}
+
+/// The end of the line that starts at `at`, its line break left out.
+priv fn line_end(s: [u8], at: u64) -> u64 { s.find_byte(at, s.len(), '\n') }
+
+/// Reads `min..=max` digits at `at`; the number, or `.None` when there are fewer.
+priv fn read_digits(s: [u8], mut at: u64, min: u64, max: u64) -> Option<i64> {
+    let n: u64 = 0
+    let value: i64 = 0
+    while at < s.len() && n < max && is_digit(s[at]) {
+        value = value * 10 + (s[at] - '0').to_i64()
+        at += 1
+        n += 1
+    }
+    if n >= min { .Some(value) } else { .None }
+}
+
+/// `n/d`, one or two digits each, from `at`.
+priv fn read_fraction(s: [u8], mut at: u64) -> Option<(i64, i64)> {
+    let n = read_digits(s, mut at, 1, 2)?
+    if at == s.len() || s[at] != '/' { return .None }
+    at += 1
+    let d = read_digits(s, mut at, 1, 2)?
+    .Some((n, d))
+}
+
+/// A meter written as a fraction, and nothing after it.
+priv fn meter_fraction(v: [u8]) -> Option<(i64, i64)> {
+    let at: u64 = 0
+    let f = read_fraction(v, mut at)?
+    if at == v.len() { .Some(f) } else { .None }
+}
+
+/// The `d` of a note length `1/d`.
+priv fn length_divisor(v: [u8]) -> Option<i64> {
+    if v.len() < 3 || v[0] != '1' || v[1] != '/' { return .None }
+    let at: u64 = 2
+    let d = read_digits(v, mut at, 1, 3)?
+    if at == v.len() { .Some(d) } else { .None }
+}
+
+/// A tempo, `n/d=` before it or not: the beat in quarter notes and the beats a minute, which must
+/// have at least `min_digits`.
+priv fn tempo(v: [u8], min_digits: u64) -> Option<(f64, i64)> {
+    let at: u64 = 0
+    let beat: f64 = 1.0
+    if has_byte(v, '=') {
+        let (n, d) = read_fraction(v, mut at)?
+        if at == v.len() || v[at] != '=' { return .None }
+        at += 1
+        if d > 0 { beat = 4.0 * n.to_f64() / d.to_f64() }
+    }
+    let bpm = read_digits(v, mut at, min_digits, 3)?
+    if at == v.len() { .Some((beat, bpm)) } else { .None }
+}
+
+priv fn is_meter(v: [u8]) -> bool { meter_fraction(v).is_some() || v.eq(b"C") || v.eq(b"C|") }
+
+priv const MODES: [str; 10] = ["m", "min", "maj", "dor", "phr", "lyd", "mix", "aeo", "loc", "ion"]
+
+priv fn is_mode(s: [u8]) -> bool {
+    if s.len() == 0 { return true }
+    if s.len() > 3 { return false }
+    for mode in MODES {
+        if mode.len() != s.len() { continue }
+        let same = true
+        for i in 0..s.len() {
+            if lower(s[i]) != mode.byte(i) { same = false }
+        }
+        if same { return true }
+    }
+    false
+}
+
+priv fn is_key(v: [u8]) -> bool {
+    if v.len() == 0 || lower(v[0]) < 'a' || lower(v[0]) > 'g' { return false }
+    is_mode(v[1..]) || (v.len() > 1 && (v[1] == '#' || lower(v[1]) == 'b') && is_mode(v[2..]))
+}
+
+/// A bar without what is not its notes: chord symbols (`"Am"`), inline fields (`[K:Dm]`) and
+/// decorations (`!f!`, `+fermata+`). One left open ends the bar's notes.
+priv fn push_bar_notes(bar: [u8], mut out: Vec<u8>) {
+    let i: u64 = 0
+    while i < bar.len() {
+        let c = bar[i]
+        let closing: u8 = if c == '"' || c == '!' || c == '+' {
+            c
+        } else if c == '[' && i + 2 < bar.len() && is_alpha(bar[i + 1]) && bar[i + 2] == ':' {
+            ']'
+        } else {
+            0
+        }
+        if closing != 0 {
+            i = bar.find_byte(i + 1, bar.len(), closing)
+        } else {
+            out.push(c)
+        }
+        i += 1
+    }
+}
+
+priv fn begins_with(s: [u8], word: str) -> bool {
+    if s.len() < word.len() { return false }
+    for i in 0..word.len() {
+        if lower(s[i]) != word.byte(i) { return false }
+    }
+    true
+}
+
+/// The voice a `V:` line names. All that begin like "vocal" are one voice, as are those like "ins".
+priv fn voice_of(line: [u8]) -> Vec<u8> {
+    let v = skip_blanks(line)
+    let n: u64 = 0
+    while n < v.len() && !is_blank(v[n]) { n += 1 }
+    if begins_with(v[..n], "vocal") { return b"Vocal" }
+    if begins_with(v[..n], "ins") { return b"Ins" }
+    v[..n].to_vec()
+}
+
+/// Calls `each(voice, bar, fields)` for every bar of the score's body. A line that holds a bar line
+/// belongs to the last `V:` line's voice; a field line holds none, and `%` starts a comment.
+priv fn for_each_bar(abc: [u8], each: |[u8], [u8], ScoreFields| -> () from { each }) {
+    let f = ScoreFields {}
+    let voice: Vec<u8> = []
+    let at: u64 = 0
+    while at <= abc.len() {
+        let end = line_end(abc, at)
+        let s = trim_white(abc[at..end])
+        at = end + 1
+        if s.len() == 0 || s[0] == '%' { continue }
+        if s.len() >= 2 && s[0] == 'V' && s[1] == ':' {
+            voice = voice_of(s[2..])
+            continue
+        }
+        if !has_byte(s, '|') {
+            if s.len() >= 2 && s[1] == ':' { f.read(s[0], skip_blanks(s[2..])) }
+            continue
+        }
+        let n = s.len()
+        while n > 0 && s[n - 1] == '|' { n -= 1 }
+        let from: u64 = 0
+        while from <= n {
+            let to = s.find_byte(from, n, '|')
+            let bar = trim_blanks(s[from..to])
+            from = to + 1
+            // A piece of bar line marks alone (`]:[`) is no bar
+            let content = false
+            for c in bar {
+                if is_alpha(c) || is_digit(c) || c == '"' { content = true }
+            }
+            if content { each(voice, bar, f) }
+        }
+    }
+}
+
+priv fn trim_white(s: [u8]) -> [u8] {
+    let n = s.len()
+    while n > 0 && is_white(s[n - 1]) { n -= 1 }
+    let i: u64 = 0
+    while i < n && is_white(s[i]) { i += 1 }
+    s[i..n]
+}
+
+priv fn trim_blanks(s: [u8]) -> [u8] {
+    let n = s.len()
+    while n > 0 && is_blank(s[n - 1]) { n -= 1 }
+    skip_blanks(s[..n])
+}
+
+/// Takes in the field line `name: v`, when its value is one.
+priv fn ScoreFields.read(mut f: ScoreFields, name: u8, v: [u8]) {
+    if name == 'M' {
+        if meter_fraction(v) is .Some(m) && m.1 > 0 {
+            f.meter_n = m.0
+            f.meter_d = m.1
+        } else if v.len() > 0 && v[0] == 'C' {
+            f.meter_n = 4
+            f.meter_d = 4
+        }
+    } else if name == 'L' {
+        if length_divisor(v) is .Some(d) && d > 0 { f.unit = 1.0 / d.to_f64() }
+    } else if name == 'Q' {
+        if tempo(v, 1) is .Some(t) { f.bpm = t.1.to_f64() * t.0 }
+    }
+}
+
+priv fn is_pitch(c: u8) -> bool { lower(c) >= 'a' && lower(c) <= 'g' }
+
+/// Whether any bar holds a note, and not only rests.
+priv fn has_note(abc: [u8]) -> bool {
+    let found = false
+    let notes: Vec<u8> = []
+    for_each_bar(abc) { _, bar, _ =>
+        if !found {
+            notes.clear()
+            push_bar_notes(bar, mut notes)
+            for c in notes {
+                if is_pitch(c) { found = true }
+            }
+        }
+    }
+    found
+}
+
+/// The quarter notes a bar's notes and rests add up to, or `.None` when it has none.
+priv fn bar_quarters(s: [u8], unit: f64) -> Option<f64> {
+    let total: f64 = 0.0
+    let found = false
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        i += 1
+        if !is_pitch(c) && c != 'z' && c != 'x' { continue }
+        found = true
+        while i < s.len() && (s[i] == ',' || s[i] == '\'') { i += 1 }
+        let n: i64 = 0
+        let counted = false
+        while i < s.len() && is_digit(s[i]) && n < 100000 {
+            n = n * 10 + (s[i] - '0').to_i64()
+            i += 1
+            counted = true
+        }
+        let slashes: u64 = 0
+        while i < s.len() && s[i] == '/' {
+            slashes += 1
+            i += 1
+        }
+        let d: i64 = 0
+        while slashes > 0 && i < s.len() && is_digit(s[i]) && d < 100000 {
+            d = d * 10 + (s[i] - '0').to_i64()
+            i += 1
+        }
+        let len: f64 = if counted { n.to_f64() } else { 1.0 }
+        let div: f64 = if slashes == 0 {
+            1.0
+        } else if d > 0 {
+            d.to_f64()
+        } else {
+            (1u64 << std.num.min(slashes, 16)).to_f64()
+        }
+        total = std.f64.fma(len / div * unit, 4.0, total)
+    }
+    if found { .Some(total) } else { .None }
+}
+
+/// How many whole bars a `Z` bar rests, or `.None` for another bar. More than four digits count as
+/// 9999.
+priv fn whole_rests(bar: [u8]) -> Option<i64> {
+    if bar[0] != 'Z' { return .None }
+    for c in bar[1..] {
+        if !is_digit(c) { return .None }
+    }
+    if bar.len() == 1 { return .Some(1) }
+    if bar.len() > 5 { return .Some(9999) }
+    let at: u64 = 1
+    read_digits(bar, mut at, 1, 4)
+}
+
+priv struct VoiceLength {
+    name: Vec<u8>
+    quarters: f64
+    bars: i64
+}
+
+/// The length of a score at the last tempo it names: that of its longest voice, bar by bar.
+pub fn score_length(abc: [u8]) -> ScoreLength {
+    let voices: Vec<VoiceLength> = []
+    let bpm: f64 = 0.0
+    let notes: Vec<u8> = []
+    for_each_bar(abc) { voice, bar, f =>
+        bpm = f.bpm
+        let whole: f64 = 4.0 * f.meter_n.to_f64() / f.meter_d.to_f64()
+        let at: u64 = 0
+        while at < voices.len() && !voices[at].name.view_of().eq(voice) { at += 1 }
+        if at == voices.len() { voices.push(VoiceLength { name: voice.to_vec(), quarters: 0.0, bars: 0 }) }
+        if whole_rests(bar) is .Some(k) {
+            voices[at].quarters = std.f64.fma(whole, k.to_f64(), voices[at].quarters)
+            voices[at].bars += k
+        } else {
+            notes.clear()
+            push_bar_notes(bar, mut notes)
+            voices[at].quarters += bar_quarters(notes, f.unit) ?? whole
+            voices[at].bars += 1
+        }
+    }
+    voices.sort_by { a, b => std.bytes.cmp(a.name, b.name) }
+    // Bars before any `V:` line are a nameless voice, which gives way to any other
+    let longest: Option<u64> = .None
+    for i in 0..voices.len() {
+        if voices[i].name.len() == 0 { continue }
+        let longer = if longest is .Some(j) { voices[i].quarters > voices[j].quarters } else { true }
+        if longer { longest = .Some(i) }
+    }
+    let .Some(j) = longest else { return ScoreLength { seconds: -1.0, bars: 0, bpm } }
+    ScoreLength {
+        seconds: if bpm > 0.0 { voices[j].quarters * 60.0 / bpm } else { -1.0 }
+        bars: voices[j].bars
+        bpm
+    }
+}
+
+/// The least number of music tokens before the end token is offered, never past the score's end:
+/// the music can only wander once its plan is over. Never under 30 s, and never raised.
+pub fn floor_for_plan(floor: i32, plan_seconds: f64) -> i32 {
+    if plan_seconds < 0.0 { return floor }
+    let to: i32 = ((plan_seconds - 10.0) * FRAME_RATE.to_f64()).to_i32()
+    std.num.min(floor, std.num.max(750, to))
+}
+
+/// The text of a chord symbol whose closing quote is missing, so that the notes after it read as
+/// its name: it holds a bar line, or two notes with their lengths. Empty when there is none.
+priv fn swallowed_notes(abc: [u8]) -> Vec<u8> {
+    let at: u64 = 0
+    while at < abc.len() {
+        let end = line_end(abc, at)
+        let s = abc[at..end]
+        at = end + 1
+        let body = skip_blanks(s)
+        if body.len() == 0 || body[0] == '%' { continue }
+        if body.len() > 1 && is_alpha(body[0]) && body[1] == ':' { continue }
+        let i: u64 = 0
+        while i < s.len() {
+            if s[i] != '"' {
+                i += 1
+                continue
+            }
+            let j = s.find_byte(i + 1, s.len(), '"')
+            let name = s[i + 1..j]
+            if has_byte(name, '|') || sized_notes(name) >= 2 {
+                let out: Vec<u8> = b"\""
+                out.push_bytes(name[..std.num.min(name.len(), 24)])
+                if name.len() > 24 { out.push_str("...") }
+                if j < s.len() && name.len() <= 24 { out.push('"') }
+                return out
+            }
+            i = j + 1
+        }
+    }
+    []
+}
+
+/// How many lowercase notes with a length `s` holds, those inside a word left out.
+priv fn sized_notes(s: [u8]) -> u64 {
+    let n: u64 = 0
+    for k in 0..s.len() {
+        if (k > 0 && is_alpha(s[k - 1])) || s[k] == 'b' || s[k] < 'a' || s[k] > 'g' { continue }
+        let d: u64 = k + 1
+        while d < s.len() && (s[d] == ',' || s[d] == '\'') { d += 1 }
+        if d < s.len() && is_digit(s[d]) { n += 1 }
+    }
+    n
+}
+
+/// The value of a header line, its field name left out.
+priv fn push_shown(mut out: std.bytes.Bytes, v: [u8]) {
+    out.push_bytes(v[..std.num.min(v.len(), 24)])
+    if v.len() > 24 { out.push_str("...") }
+    out.push_byte(')')
+}
+
+priv fn begin_fault(mut out: std.bytes.Bytes, mut faults: u64, text: str) {
+    if faults > 0 { out.push_str("; ") }
+    faults += 1
+    out.push_str(text)
+}
+
+/// Judges a score the model wrote. A score whose only fault is a missing key line is sung with a
+/// warning, as is one without a note.
+pub fn judge_score(abc: [u8]) -> ScoreVerdict {
+    let meter: Option<[u8]> = .None
+    let length: Option<[u8]> = .None
+    let speed: Option<[u8]> = .None
+    let key: Option<[u8]> = .None
+    let at: u64 = 0
+    let line: u64 = 0
+    while at < abc.len() && line < 40 && key.is_none() {
+        let end = line_end(abc, at)
+        let s = trim_line_end(abc[at..end])
+        at = end + 1
+        line += 1
+        if s.len() < 2 || s[1] != ':' { continue }
+        let v = s[2..]
+        while v.len() > 0 && v[0] == ' ' { v = v[1..] }
+        match s[0] {
+            'M' => { if meter.is_none() { meter = .Some(v) } }
+            'L' => { if length.is_none() { length = .Some(v) } }
+            'Q' => { if speed.is_none() { speed = .Some(v) } }
+            'K' => { key = .Some(v) }
+            _ => {}
+        }
+    }
+
+    let out = std.bytes.Bytes.new()
+    let faults: u64 = 0
+    if key is .Some(v) {
+        if !is_key(v) {
+            begin_fault(mut out, mut faults, "the key line is not a key (K:")
+            push_shown(mut out, v)
+        }
+    } else {
+        begin_fault(mut out, mut faults, "no key line (K:)")
+    }
+    if meter is .Some(v) {
+        if !is_meter(v) {
+            begin_fault(mut out, mut faults, "the meter is not a meter (M:")
+            push_shown(mut out, v)
+        }
+    } else {
+        begin_fault(mut out, mut faults, "no meter (M:)")
+    }
+    if length is .Some(v) {
+        if length_divisor(v).is_none() {
+            begin_fault(mut out, mut faults, "the note length is not one (L:")
+            push_shown(mut out, v)
+        }
+    } else {
+        begin_fault(mut out, mut faults, "no note length (L:)")
+    }
+    if speed is .Some(v) && tempo(v, 2).is_none() {
+        begin_fault(mut out, mut faults, "the tempo is not a tempo (Q:")
+        push_shown(mut out, v)
+    }
+    let run: u64 = 0
+    let longest: u64 = 0
+    for c in abc {
+        run = if c == ':' { run + 1 } else { 0 }
+        longest = std.num.max(longest, run)
+    }
+    if longest >= 3 { begin_fault(mut out, mut faults, "colons in a run of $longest") }
+    let swallowed = swallowed_notes(abc)
+    if swallowed.len() > 0 {
+        begin_fault(mut out, mut faults, "a chord symbol swallowed notes (")
+        out.push_bytes(swallowed)
+        out.push_byte(')')
+    }
+
+    let silent = !has_note(abc)
+    if key.is_none() && faults == 1 {
+        return ScoreVerdict {
+            fault: ""
+            warning: if silent { "$NO_KEY_WARNING; $NO_NOTE_WARNING" } else { NO_KEY_WARNING }
+        }
+    }
+    ScoreVerdict {
+        fault: std.text.from_utf8_lossy(out)
+        warning: if faults == 0 && silent { NO_NOTE_WARNING } else { "" }
+    }
+}
+
+/// A line's value as the header repair reads it.
+priv fn header_value(s: [u8]) -> [u8] { trim_line_end(skip_blanks(s[2..])) }
+
+/// Mends a header with what the model learnt: `M:4/4`, `L:1/16` and `K:C`, each in the place of a
+/// line that is not one, or added where it is missing. Returns the score as it is when there is
+/// nothing to mend, or no bar to sing.
+pub fn fill_score_header(abc: [u8]) -> Vec<u8> {
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    while at <= abc.len() {
+        starts.push(at)
+        at = line_end(abc, at) + 1
+    }
+    let meter: Option<u64> = .None
+    let length: Option<u64> = .None
+    let key: Option<u64> = .None
+    let bar: Option<u64> = .None
+    for n in 0..starts.len() {
+        let s = abc[starts[n]..line_end(abc, starts[n])]
+        let field = s.len() >= 2 && s[1] == ':'
+        if key.is_none() && n < 40 && field {
+            if s[0] == 'M' && meter.is_none() { meter = .Some(n) }
+            if s[0] == 'L' && length.is_none() { length = .Some(n) }
+            if s[0] == 'K' { key = .Some(n) }
+        }
+        if bar.is_none() && has_byte(s, '|') && !(field && s[0] != '|') { bar = .Some(n) }
+    }
+    let good_meter = if meter is .Some(n) { is_meter(header_value(abc[starts[n]..line_end(abc, starts[n])])) } else { false }
+    let good_length = if length is .Some(n) {
+        length_divisor(header_value(abc[starts[n]..line_end(abc, starts[n])])).is_some()
+    } else {
+        false
+    }
+    if (good_meter && good_length && key.is_some()) || (key.is_none() && bar.is_none()) { return abc.to_vec() }
+
+    let out: Vec<u8> = []
+    let top: u64 = if abc.len() >= 2 && abc[0] == 'X' && abc[1] == ':' { 1 } else { 0 }
+    for n in 0..=starts.len() {
+        if n == top {
+            if meter.is_none() { push_line(mut out, b"M:4/4") }
+            if length.is_none() { push_line(mut out, b"L:1/16") }
+        }
+        if n == starts.len() { break }
+        if key.is_none() && bar == .Some(n) { push_line(mut out, b"K:C") }
+        if meter == .Some(n) && !good_meter {
+            push_line(mut out, b"M:4/4")
+        } else if length == .Some(n) && !good_length {
+            push_line(mut out, b"L:1/16")
+        } else {
+            push_line(mut out, abc[starts[n]..line_end(abc, starts[n])])
+        }
+    }
+    // Every line got its break: the last one had none
+    out.truncate(out.len() - 1)
+    out
+}
+
+priv fn push_line(mut out: Vec<u8>, line: [u8]) {
+    out.push_bytes(line)
+    out.push('\n')
+}
+
+/// The seed of a broken plan's `attempt`-th plan anew (0 for the first plan).
+pub fn replan_seed(seed: i64, attempt: i64) -> i64 { seed.wrapping_add(attempt) }

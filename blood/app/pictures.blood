@@ -1,0 +1,114 @@
+/// For working on the look: draws the window into PNG files without showing it.
+/// `yue2-app pictures FOLDER [SCENE...]`
+namespace app
+
+priv fn a_take(id: str, title: str, style: str, seed: i64, seconds: f64) -> Take {
+    let peaks: Vec<u8> = []
+    for i in 0..PEAKS {
+        let x = i.to_f32()
+        let swell = 0.45 + 0.35 * std.f32.sin(x * 0.045 + seed.to_f32())
+        peaks.push(((swell + 0.2 * std.f32.sin(x * 1.7) * std.f32.sin(x * 0.61)) * 100.0).to_u8())
+    }
+    Take { id: id.clone(), title: title.clone(), style: style.clone(), made: seed, took: 41.0, model: .Better, weights: .Q8, decoder: .Ruach, seconds, lm_seed: seed * 7919, seed: seed * 104729, peaks }
+}
+
+priv fn a_run(s: State) -> Run {
+    let now = s.now
+    let second: u64 = 1_000_000_000
+    let done = StageRun { stage: .Open, phase: .Done, done: 0, total: 0, began: now - 30 * second, ended: now - 29 * second }
+    let stages: Vec<StageRun> = [
+        done
+        StageRun { stage: .LoadMusic, ..done }
+        StageRun { stage: .Score, done: 812, total: 6144, ended: now - 22 * second, ..done }
+        StageRun { stage: .Music, done: 750, total: 750, began: now - 22 * second, ended: now - 12 * second, ..done }
+        StageRun { stage: .LoadSound, ..done }
+        StageRun { stage: .Sound, phase: .Active, done: 21, total: 48, began: now - 11 * second, ended: 0 }
+        StageRun { stage: .LoadDecoder, phase: .Pending, done: 0, total: 0, began: 0, ended: 0 }
+        StageRun { stage: .Decode, phase: .Pending, done: 0, total: 0, began: 0, ended: 0 }
+    ]
+    let job = Job { model: "", decoder: "", request: "{}", fast: false, plan: false, folder: "" }
+    Run { stages, began: now - 30 * second, ended: now, ending: .Live, score: SAMPLE_SCORE, notes: [], job, draft: a_take("draft", "", "", 1, 1.0) }
+}
+
+priv const SAMPLE_SCORE: str = """
+X:1
+M:4/4
+L:1/8
+Q:1/4=84
+K:Dm
+"Dm" A2 AG F2 E2 | "C" G4- G2 z2 | "Bb" F2 FE D2 C2 | "A7" E6 z2 |
+"Dm" A2 AG F2 A2 | "F" c4- c2 BA | "Gm" B2 AG "C" G2 F2 | "Dm" D6 z2 |
+"""
+
+/// Draws the scenes named, or all of them.
+pub fn draw_pictures(folder: str, named: [str]) -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let failed: u8 = 0
+    let scenes: Vec<str> = if named.is_empty() { ["first", "simple", "pro", "score", "songs", "models", "failed", "narrow", "wide", "readme"] } else { named.to_vec() }
+    for scene in scenes {
+        let from = std.perf.now_ns()
+        let s = State.open()
+        s.now = 3_600_000_000_000
+        s.takes = []
+        s.files = [Found.Here { path: "/models/a.gguf" }, .Here { path: "/models/b.gguf" }, .Here { path: "/models/c.gguf" }, .Missing, .Here { path: "/models/d.gguf" }, .Here { path: "/models/e.gguf" }]
+        s.set = Settings.new()
+        s.style = Area.of(s.set.style)
+        s.lyrics = Area.of(s.set.lyrics)
+        s.score = Area.of("")
+        let w: f32 = if scene == "narrow" { 1000.0 } else if scene == "wide" { 1800.0 } else { 1240.0 }
+        let h: f32 = 860.0
+        if scene != "first" {
+            s.takes = [
+                a_take("a", "I left the lamp burning by the open door", s.set.style, 3, 192.0), a_take("b", "Neon on the windshield, city in the rain", "English, synth-pop, female vocal, analog synthesizer, A minor, 118 BPM", 8, 90.0)
+                a_take("c", "Тиша в домі, тільки сніг", "Ukrainian, chanson, low male voice, accordion", 14, 64.0)
+            ]
+            s.loaded = "a"
+            s.position = 71.0
+        }
+        // the picture in the README
+        if scene == "readme" { s.run = .Some(a_run(s)) }
+        if scene == "simple" {
+            s.run = .Some(a_run(s))
+            s.lyrics.focused = true
+            s.lyrics.caret = 20
+            s.lyrics.anchor = 9
+        }
+        if scene == "pro" || scene == "score" || scene == "narrow" || scene == "wide" {
+            s.set.pro = true
+            s.score = Area.of(SAMPLE_SCORE)
+            s.set.planned = "X:1"
+            s.score.top = 0.0
+            h = if scene == "pro" { 2300.0 } else if scene == "narrow" { 1500.0 } else { 1000.0 }
+            s.run = .Some(a_run(s))
+            s.chord = "Bb"
+            s.chord_text = "Gm"
+            s.words_open = true
+        }
+        if scene == "songs" {
+            s.songs = load_songs()
+            s.song_index = index_songs(s.songs)
+            s.found_songs = find_songs(s.songs, s.song_index, "", "")
+            s.sheet = .Songs
+        }
+        if scene == "models" {
+            s.sheet = .Models
+            s.files[0] = .Part { bytes: 1_200_000_000 }
+            s.fetch = .Some(Fetch { queue: [0, 3], bytes: 1_400_000_000, checking: false, from: 1_200_000_000, began: s.now - 4_000_000_000, why: "", output: std.bytes.Bytes.new() })
+        }
+        if scene == "failed" {
+            let r = a_run(s)
+            r.ending = .Failed { why: "Broken score: it has no key." }
+            r.stages[5].phase = .Failed
+            s.run = .Some(move r)
+            s.notice = "Write a style, lyrics, or both."
+            s.asked_delete = "a"
+            s.files = [.Missing, .Missing, .Missing, .Missing, .Missing, .Missing]
+        }
+        let path = std.path.join(folder, "$scene.png")
+        if !picture(mut s, path, w, h) {
+            std.sys.Stdio.eprintln("could not draw $path")
+            failed = 1
+        }
+        std.sys.Stdio.eprintln("$scene: ${(std.perf.now_ns() - from) / 1000000} ms")
+    }
+    failed
+}

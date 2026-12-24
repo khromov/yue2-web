@@ -1,0 +1,36 @@
+namespace lame
+
+test "a second of tone becomes MPEG frames with a header frame that says how many" {
+    provide { Sys } {
+        let left: Vec<f32> = [std.f32.sin(i.to_f32() * 0.0576) * 0.5 for i in 0..48000]
+        let right: Vec<f32> = [x * 0.5 for x in left]
+        let last: u64 = 0
+        let out = encode(left, right, 48000, |done| last = done)?
+        assert last == 48000
+        let b = out.view_of()
+        // MPEG-1 layer III, 48 kHz
+        assert b[0] == 0xff && (b[1] & 0xfe) == 0xfa && ((b[2] >> 2) & 3) == 1
+        let at = 36
+        assert b[at..at + 4] == b"Xing"
+        // 48000 samples and the encoder's delay, at 1152 a frame
+        let frames = b[at + 11].to_u64() + b[at + 10].to_u64() * 256
+        assert frames >= 42 && frames <= 45
+        assert out.len() > 4000 && out.len() < 60000
+    }
+}
+
+test "silence and no samples at all" {
+    provide { Sys } {
+        let none: Vec<f32> = []
+        assert encode(none, none, 48000, |_n| {})?.len() > 0
+    }
+}
+
+test "a tag keeps letters of every language" {
+    let t = tag("Тиша\nnow", "a")
+    let b = t.view_of()
+    assert b[0..5] == b"ID3\x03\x00" && b[9].to_u64() == t.len() - 10
+    assert b[10..14] == b"TIT2" && b[17] == 1 + 2 + 2 * 8
+    assert b[20] == 1 && b[21] == 0xff && b[22] == 0xfe && b[23] == 0x22 && b[24] == 0x04 && b[31] == 0x20 && b[32] == 0
+    assert tag("", " ").is_empty()
+}

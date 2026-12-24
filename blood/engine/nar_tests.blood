@@ -1,0 +1,35 @@
+namespace engine;
+
+test "a timestep becomes a flow time and its features" {
+    provide { TimeMath } {
+        assert Config.flow_time(small(), 0.0) == 0.5
+        let bent = Config { timestep_shift: 3.0, ..small() }
+        assert bent.flow_time(0.0) == 0.75
+        let f = time_features(0.0)
+        assert f[0] == 1.0 && f[127] == 1.0 && f[128] == 0.0 && f[255] == 0.0
+    }
+}
+
+test "frame features alternate sines and cosines" {
+    provide { TimeMath } {
+        let f = frame_features(3, 8)
+        assert f.len() == 24 && f[0] == 0.0 && f[1] == 1.0
+        // frame 1, first pair: one radian
+        assert (f[8] - 0.841471f32).abs() < 0.00001 && (f[9] - 0.540302f32).abs() < 0.00001
+    }
+}
+
+test "the fast kernels all build on a GPU with matrix units, and refuse one without" {
+    provide { metal.Sys, std.sys.Host } {
+        let g = Gpu.open("kernels/ggml", false)?
+        defer Gpu.close(move g)
+        let c = Config.parse("{}")?
+        let has_units = g.device.has_tensor
+        assert fast_fits(mut g, c) == has_units
+        g.device.has_tensor = false
+        assert !fast_fits(mut g, c)
+        g.device.has_tensor = has_units
+        let odd = Config.parse("{\"hidden_size\": 1024, \"num_attention_heads\": 8, \"num_key_value_heads\": 4}")?
+        assert !fast_fits(mut g, odd)
+    }
+}

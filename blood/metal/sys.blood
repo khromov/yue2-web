@@ -1,0 +1,148 @@
+/// The Objective-C messages and C calls this package makes. Handles are borrowed unless a method's
+/// name starts with `new` or `alloc`, which return an owned reference.
+namespace metal;
+
+/// An Objective-C object, never nil: a call that may answer nil returns an `Option`, because a nil in
+/// a plain `Obj` stops the program.
+@derive(Copy)
+@repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+@derive(Copy)
+@repr(C)
+pub struct Size3 { pub w: u64, pub h: u64, pub d: u64 }
+
+pub shareable extern service Sys {
+    fn create_device() -> Option<Obj> = "MTLCreateSystemDefaultDevice";
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush";
+    fn pool_pop(token: u64) = "objc_autoreleasePoolPop";
+    fn copy_in(dst: u64, @ptr src: [u8], n: u64) -> u64 = "memcpy";
+    fn copy_out(@ptr mut dst: [u8], src: u64, n: u64) -> u64 = "memcpy";
+    fn copy_in_f32(dst: u64, @ptr src: [f32], n: u64) -> u64 = "memcpy";
+    fn copy_out_f32(@ptr mut dst: [f32], src: u64, n: u64) -> u64 = "memcpy";
+    fn copy_in_i32(dst: u64, @ptr src: [i32], n: u64) -> u64 = "memcpy";
+    fn copy_out_i32(@ptr mut dst: [i32], src: u64, n: u64) -> u64 = "memcpy";
+    fn copy_raw(dst: u64, src: u64, n: u64) -> u64 = "memmove";
+    fn fill(dst: u64, byte: i32, n: u64) -> u64 = "memset";
+    fn fill_pattern(dst: u64, @ptr word: [u8], n: u64) = "memset_pattern4";
+    fn c_open(path: std.ffi.CStr, flags: i32) -> i32 = "open";
+    fn c_close(fd: i32) -> i32 = "close";
+    fn c_lseek(fd: i32, offset: i64, whence: i32) -> i64 = "lseek";
+    fn c_mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap";
+    fn c_munmap(addr: u64, len: u64) -> i32 = "munmap";
+
+    @objc_class("NSString")
+    fn ns_string() -> Obj;
+    @objc_class("NSNumber")
+    fn ns_number() -> Obj;
+    @objc_class("NSMutableDictionary")
+    fn ns_dictionary() -> Obj;
+    @objc_class("MTLCompileOptions")
+    fn compile_options() -> Obj;
+    @objc_class("MTLFunctionConstantValues")
+    fn constant_values() -> Obj;
+    @objc_class("MTLResidencySetDescriptor")
+    fn residency_descriptor() -> Obj;
+
+    @objc("new")
+    fn new_obj(cls: Obj) -> Obj;
+    @objc("retain")
+    fn retain(o: Obj) -> Obj;
+    @objc("release")
+    fn release(o: Obj);
+    @objc("alloc")
+    fn alloc(cls: Obj) -> Obj;
+    @objc("initWithBytes:length:encoding:")
+    fn string_init(o: Obj, @ptr bytes: [u8], len: u64, encoding: u64) -> Obj;
+    @objc("UTF8String")
+    fn utf8(o: Obj) -> std.ffi.CStr;
+    @objc("setObject:forKey:")
+    fn dict_set(d: Obj, value: Obj, key: Obj);
+
+    @objc("name")
+    fn name(o: Obj) -> Obj;
+    @objc("localizedDescription")
+    fn description(o: Obj) -> Option<Obj>;
+    @objc("supportsFamily:")
+    fn supports_family(dev: Obj, family: i64) -> bool;
+    @objc("maxThreadgroupMemoryLength")
+    fn max_threadgroup_memory(dev: Obj) -> u64;
+    @objc("maxBufferLength")
+    fn max_buffer_length(dev: Obj) -> u64;
+    @objc("newCommandQueue")
+    fn new_queue(dev: Obj) -> Option<Obj>;
+    @objc("newBufferWithLength:options:")
+    fn new_buffer(dev: Obj, len: u64, options: u64) -> Option<Obj>;
+    @objc("newBufferWithBytesNoCopy:length:options:deallocator:")
+    fn new_buffer_no_copy(dev: Obj, bytes: u64, len: u64, options: u64, deallocator: u64) -> Option<Obj>;
+    @objc("contents")
+    fn contents(b: Obj) -> u64;
+
+    @objc("setPreprocessorMacros:")
+    fn set_macros(o: Obj, macros: Obj);
+    @objc("setLanguageVersion:")
+    fn set_language(o: Obj, version: u64);
+    @objc("newLibraryWithSource:options:error:")
+    fn new_library(dev: Obj, source: Obj, options: Obj, mut err: u64) -> Option<Obj>;
+    @objc("setConstantValue:type:atIndex:")
+    fn set_constant(o: Obj, @ptr value: [u8], ty: u64, index: u64);
+    @objc("newFunctionWithName:constantValues:error:")
+    fn new_function(lib: Obj, name: Obj, values: Obj, mut err: u64) -> Option<Obj>;
+    @objc("newComputePipelineStateWithFunction:error:")
+    fn new_pipeline(dev: Obj, f: Obj, mut err: u64) -> Option<Obj>;
+    @objc("maxTotalThreadsPerThreadgroup")
+    fn max_threads(p: Obj) -> u64;
+    @objc("threadExecutionWidth")
+    fn simd_width(p: Obj) -> u64;
+
+    @objc("newResidencySetWithDescriptor:error:")
+    fn new_residency_set(dev: Obj, desc: Obj, mut err: u64) -> Option<Obj>;
+    @objc("addAllocation:")
+    fn add_allocation(set: Obj, buffer: Obj);
+    @objc("removeAllocation:")
+    fn remove_allocation(set: Obj, buffer: Obj);
+    @objc("requestResidency")
+    fn request_residency(set: Obj);
+    @objc("addResidencySet:")
+    fn add_residency_set(queue: Obj, set: Obj);
+
+    @objc("commandBufferWithUnretainedReferences")
+    fn command_buffer(queue: Obj) -> Option<Obj>;
+    @objc("computeCommandEncoderWithDispatchType:")
+    fn encoder(cb: Obj, dispatch_type: u64) -> Option<Obj>;
+    @objc("setComputePipelineState:")
+    fn set_pipeline(enc: Obj, p: Obj);
+    @objc("setBuffer:offset:atIndex:")
+    fn set_buffer(enc: Obj, b: Obj, offset: u64, index: u64);
+    @objc("setBytes:length:atIndex:")
+    fn set_bytes(enc: Obj, @ptr bytes: [u8], len: u64, index: u64);
+    @objc("setThreadgroupMemoryLength:atIndex:")
+    fn set_threadgroup_memory(enc: Obj, len: u64, index: u64);
+    @objc("dispatchThreadgroups:threadsPerThreadgroup:")
+    fn dispatch(enc: Obj, groups: Size3, threads: Size3);
+    @objc("memoryBarrierWithScope:")
+    fn barrier(enc: Obj, scope: u64);
+    @objc("endEncoding")
+    fn end_encoding(enc: Obj);
+    @objc("commit")
+    fn commit(o: Obj);
+    @objc("waitUntilCompleted")
+    fn wait(cb: Obj);
+    @objc("status")
+    fn status(cb: Obj) -> u64;
+    @objc("error")
+    fn error(cb: Obj) -> Option<Obj>;
+    @objc("newSharedEvent")
+    fn new_event(dev: Obj) -> Option<Obj>;
+    @objc("signaledValue")
+    fn event_value(e: Obj) -> u64;
+    @objc("encodeSignalEvent:value:")
+    fn signal_event(cb: Obj, e: Obj, v: u64);
+    fn c_usleep(us: u32) -> i32 = "usleep";
+    @objc("code")
+    fn error_code(e: Obj) -> i64;
+    @objc("GPUStartTime")
+    fn gpu_start(cb: Obj) -> f64;
+    @objc("GPUEndTime")
+    fn gpu_end(cb: Obj) -> f64;
+}

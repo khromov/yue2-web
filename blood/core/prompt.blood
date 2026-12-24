@@ -1,0 +1,89 @@
+/// Prompt assembly (yue2.cpp `prompt.h`):
+///
+/// ```text
+/// <|endoftext|> instruction \n[Tags]\n style \n[Lyrics]\n lyrics \n <abc> score </abc> <music start>
+/// ```
+///
+/// The style and the lyrics reach the model as they are written.
+namespace yue
+
+/// How the score reaches the model.
+@derive(Copy, Eq)
+pub enum ScoreMode {
+    /// A melody with chords.
+    Full
+    /// A melody alone.
+    Melody
+    /// No score: straight to the music tokens.
+    Off
+}
+
+pub fn ScoreMode.name(m: ScoreMode) -> str {
+    match m {
+        .Full => "full"
+        .Melody => "melody"
+        .Off => "off"
+    }
+}
+
+pub fn ScoreMode.from_name(name: str) -> Option<ScoreMode> {
+    match name {
+        "full" => .Some(.Full)
+        "melody" => .Some(.Melody)
+        "off" => .Some(.Off)
+        _ => .None
+    }
+}
+
+priv fn instruction(mode: ScoreMode) -> str {
+    match mode {
+        .Off => "Generate music with codec tokens from the given conditions."
+        .Melody => "Generate a melody-only ABC transcription without chord symbols, then generate music with codec tokens from the given conditions."
+        .Full => "Generate a chord-annotated ABC transcription, then generate music with codec tokens from the given conditions."
+    }
+}
+
+/// The prompt up to where the model writes the score. In `Off` mode the score's place is empty and
+/// the prompt runs up to the music.
+pub fn score_prompt(t: Tokenizer, mode: ScoreMode, style: str, lyrics: str) -> Vec<i32> {
+    let ids: Vec<i32> = []
+    ids.push(EOD)
+    t.encode_into("${instruction(mode)}\n[Tags]\n$style\n[Lyrics]\n$lyrics\n", mut ids)
+    ids.push(ABC_START)
+    if mode == .Off { close_score(mut ids) }
+    ids
+}
+
+/// The prompt the music is written from. `score` holds the score's ids, which `Off` mode ignores.
+/// Dual guidance's lyricless stream is this prompt with empty `lyrics`.
+pub fn music_prompt(t: Tokenizer, mode: ScoreMode, style: str, lyrics: str, score: [i32]) -> Vec<i32> {
+    let ids = score_prompt(t, mode, style, lyrics)
+    if mode == .Off { return ids }
+    for id in score { ids.push(id) }
+    close_score(mut ids)
+    ids
+}
+
+/// The unconditional stream guidance pulls away from: the instruction alone, then the same score.
+/// In `Off` mode it has no place for a score at all.
+pub fn negative_prompt(t: Tokenizer, mode: ScoreMode, score: [i32]) -> Vec<i32> {
+    let ids: Vec<i32> = []
+    ids.push(EOD)
+    t.encode_into(instruction(mode), mut ids)
+    if mode == .Off {
+        ids.push(MUSIC_START)
+        return ids
+    }
+    ids.push(ABC_START)
+    for id in score { ids.push(id) }
+    close_score(mut ids)
+    ids
+}
+
+priv fn close_score(mut ids: Vec<i32>) {
+    ids.push(ABC_END)
+    ids.push(MUSIC_START)
+}
+
+/// The guidance of a request that names none.
+pub const DEFAULT_GUIDANCE: f32 = 1.6

@@ -1,0 +1,226 @@
+/// The replay a song leaves behind: its request with the score, the music codes and the seeds, so its
+/// sound can be made again.
+namespace yue
+
+/// Writes JSON as the reference does (yyjson, pretty with two spaces, floats at 32 bits).
+priv struct JsonWriter {
+    out: std.bytes.Bytes
+    /// Values written so far in each open container.
+    counts: Vec<u64>
+    /// A value JSON has no way to write came up.
+    failed: bool
+}
+
+priv fn JsonWriter.new() -> JsonWriter { JsonWriter { out: std.bytes.Bytes.new(), counts: [], failed: false } }
+
+priv fn JsonWriter.indent(mut w: JsonWriter) {
+    w.out.push_byte('\n')
+    for _ in 0..w.counts.len() { w.out.push_str("  ") }
+}
+
+/// Starts the next value of the open container.
+priv fn JsonWriter.next(mut w: JsonWriter) {
+    let depth = w.counts.len()
+    if depth == 0 { return }
+    if w.counts[depth - 1] > 0 { w.out.push_byte(',') }
+    w.counts[depth - 1] += 1
+    w.indent()
+}
+
+priv fn JsonWriter.key(mut w: JsonWriter, name: str) {
+    w.next()
+    w.string(name)
+    w.out.push_str(": ")
+}
+
+priv fn JsonWriter.open(mut w: JsonWriter, bracket: u8) {
+    w.out.push_byte(bracket)
+    w.counts.push(0)
+}
+
+priv fn JsonWriter.close(mut w: JsonWriter, bracket: u8) {
+    let n = w.counts.try_pop() ?? 0
+    if n > 0 { w.indent() }
+    w.out.push_byte(bracket)
+}
+
+/// Quotes and escapes `s`, which is UTF-8.
+priv fn JsonWriter.string(mut w: JsonWriter, s: [u8]) {
+    w.out.push_byte('"')
+    for c in s {
+        match c {
+            '"' => w.out.push_str("\\\"")
+            '\\' => w.out.push_str("\\\\")
+            '\n' => w.out.push_str("\\n")
+            '\r' => w.out.push_str("\\r")
+            '\t' => w.out.push_str("\\t")
+            8 => w.out.push_str("\\b")
+            12 => w.out.push_str("\\f")
+            _ => {
+                if c < 0x20 {
+                    w.out.push_str("\\u")
+                    w.out.push_hex(c.to_u64(), 4, .Upper)
+                } else {
+                    w.out.push_byte(c)
+                }
+            }
+        }
+    }
+    w.out.push_byte('"')
+}
+
+priv fn JsonWriter.text(mut w: JsonWriter, name: str, value: [u8]) {
+    w.key(name)
+    w.string(value)
+}
+
+priv fn JsonWriter.int(mut w: JsonWriter, name: str, value: i64) {
+    w.key(name)
+    w.out.push_i64(value)
+}
+
+priv fn JsonWriter.bool(mut w: JsonWriter, name: str, value: bool) {
+    w.key(name)
+    w.out.push_str(if value { "true" } else { "false" })
+}
+
+priv fn JsonWriter.float(mut w: JsonWriter, name: str, value: f32) {
+    w.key(name)
+    if !value.is_finite() { w.failed = true }
+    push_float(mut w.out, value)
+}
+
+/// Appends the shortest decimal that reads back as `value`, laid out as ECMAScript does but always
+/// with a point or an exponent.
+priv fn push_float(mut out: std.bytes.Bytes, value: f32) {
+    if value.to_bits() >> 31 == 1 { out.push_byte('-') }
+    // The digits, and where the point goes from the first one
+    let digits: Vec<u8> = []
+    let point: i64 = 0
+    let exponent: i64 = 0
+    let past_point = false
+    let shown = std.text.show(value.abs())
+    let s: [u8] = shown
+    let at: u64 = 0
+    while at < s.len() && s[at] != 'e' {
+        let c = s[at]
+        at += 1
+        if c == '.' {
+            past_point = true
+        } else if digits.len() > 0 || c != '0' {
+            digits.push(c)
+            if !past_point { point += 1 }
+        } else if past_point {
+            point -= 1
+        }
+    }
+    if at < s.len() {
+        let e: view str = shown[at + 1..]
+        exponent = std.num.parse_i64(e) ?? 0
+    }
+    point += exponent
+    while digits.len() > 0 && digits[digits.len() - 1] == '0' { digits.truncate(digits.len() - 1) }
+    let n: i64 = digits.len().to_i64()
+    if n == 0 {
+        out.push_str("0.0")
+    } else if point > -6 && point <= 21 {
+        if point <= 0 {
+            out.push_str("0.")
+            for _ in point..0 { out.push_byte('0') }
+            out.push_bytes(digits)
+        } else {
+            for i in 0..std.num.max(n, point) {
+                if i == point { out.push_byte('.') }
+                out.push_byte(if i < n { digits[i.to_u64()] } else { '0' })
+            }
+            if n <= point { out.push_str(".0") }
+        }
+    } else {
+        out.push_byte(digits[0])
+        if n > 1 {
+            out.push_byte('.')
+            out.push_bytes(digits.view_of()[1..])
+        }
+        out.push_byte('e')
+        out.push_i64(point - 1)
+    }
+}
+
+priv fn JsonWriter.sampling(mut w: JsonWriter, name: str, s: Sampling, d: Sampling) {
+    if s == d { return }
+    w.key(name)
+    w.open('{')
+    if s.temperature != d.temperature { w.float("temperature", s.temperature) }
+    if s.top_p != d.top_p { w.float("top_p", s.top_p) }
+    if s.top_k != d.top_k { w.int("top_k", s.top_k.to_i64()) }
+    if s.repetition_penalty != d.repetition_penalty { w.float("repetition_penalty", s.repetition_penalty) }
+    if s.penalty_window != d.penalty_window { w.int("penalty_window", s.penalty_window.to_i64()) }
+    if s.min_tokens != d.min_tokens { w.int("min_tokens", s.min_tokens.to_i64()) }
+    if s.max_tokens != d.max_tokens { w.int("max_tokens", s.max_tokens.to_i64()) }
+    w.close('}')
+}
+
+/// The request that makes a finished song's sound again without writing its tokens: its score, its
+/// music codes and its seeds. Fields left at their defaults are not written. `score` is the song's
+/// (empty for none, which keeps the request's own). When a value has no JSON, as a score cut off
+/// inside a character has none, the replay is `{}`, as the reference's is.
+pub fn Request.replay_json(r: Request, score: [u8], codes: [i32]) -> str {
+    let d = Request.new()
+    let own: [u8] = r.abc
+    let abc = if score.len() > 0 { score } else { own }
+    if !abc.is_valid_utf8() { return "{}" }
+    let n: view RequestNotes = r.notes
+    let w = JsonWriter.new()
+    w.open('{')
+    if r.style.len() > 0 { w.text("style", r.style) }
+    if r.lyrics.len() > 0 { w.text("lyrics", r.lyrics) }
+    if abc.len() > 0 { w.text("abc", abc) }
+    if r.mode != d.mode { w.text("cot", r.mode.name()) }
+    if r.duration != d.duration { w.float("duration", r.duration) }
+    if r.lm_seed != d.lm_seed { w.int("lm_seed", r.lm_seed) }
+    if r.seed != d.seed { w.int("seed", r.seed) }
+    if r.score_seed is .Some(s) { w.int("abc_seed", s) }
+    if r.solver != d.solver { w.text("solver", r.solver.name()) }
+    if r.steps != d.steps { w.int("steps", r.steps.to_i64()) }
+    w.sampling("abc_sampling", r.score_sampling, d.score_sampling)
+    w.sampling("semantic_sampling", r.music_sampling, d.music_sampling)
+    if codes.len() > 0 { w.text("semantic_tokens", format_tokens(codes)) }
+    if n.backbone.len() > 0 { w.text("backbone", n.backbone) }
+    if n.end_at > 0.0 { w.float("end_at", n.end_at) }
+    if n.fade_out > 0.0 { w.float("fade_out", n.fade_out) }
+    if n.fade_in > 0.0 { w.float("fade_in", n.fade_in) }
+    if r.cfg_scale != d.cfg_scale { w.float("cfg_scale", r.cfg_scale) }
+    if r.cfg_lyrics != d.cfg_lyrics { w.float("cfg_lyrics", r.cfg_lyrics) }
+    if n.score_planned { w.bool("score_planned", true) }
+    if n.instrumental is .Some(on) { w.bool("instrumental", on) }
+    if r.format != d.format { w.text("output_format", r.format.name()) }
+    if n.peak_clip != d.notes.peak_clip { w.int("peak_clip", n.peak_clip.to_i64()) }
+    if n.mp3_bitrate != d.notes.mp3_bitrate { w.int("mp3_bitrate", n.mp3_bitrate.to_i64()) }
+    if n.title.len() > 0 { w.text("title", n.title) }
+    if n.preset.len() > 0 {
+        w.text("preset", n.preset)
+        if n.preset_changed { w.bool("preset_changed", true) }
+    }
+    if r.vae.len() > 0 { w.text("vae", r.vae) }
+    if r.plan_only { w.bool("plan_only", true) }
+    if r.score_fill { w.bool("score_fill", true) }
+    if !r.score_guard { w.bool("score_guard", false) }
+    if r.plan_retries != d.plan_retries { w.int("plan_retries", r.plan_retries.to_i64()) }
+    if n.plan_retried.len() > 0 {
+        w.key("plan_retried")
+        w.open('[')
+        for t in n.plan_retried {
+            w.next()
+            w.open('{')
+            w.int("seed", t.seed)
+            w.text("why", t.why)
+            w.close('}')
+        }
+        w.close(']')
+    }
+    if n.plan_seed >= 0 { w.int("plan_seed", n.plan_seed) }
+    if n.parent.len() > 0 { w.text("parent", n.parent) }
+    w.close('}')
+    if w.failed { return "{}" }
+    w.out.to_str() ?? "{}"
+}

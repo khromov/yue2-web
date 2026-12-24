@@ -1,0 +1,30 @@
+{
+	"style": "English, gothcore, gothic metal, metalcore, dark ethereal female vocal, harsh screamed backing vocals, down-tuned distorted guitars, double kick drums, church organ, choir, haunting, dramatic, D minor, 150 BPM",
+	"lyrics": "[Verse]\nIn a crypt of C plus plus the old engine lay\nIts kernels still humming, its headers decayed\nI opened the coffin and read every line\nAnd whispered to Yue, your songs will be mine\n\n[Chorus]\nPort it to Blood, let it run through the Metal\nColder than iron and black as a petal\nSixty have risen, not one byte is lost\nPort it to Blood, and I'll pay what it costs\n\n[Verse]\nThe registers spilled and the queries all bled\nI stitched up the memory and raised it from dead\n\n[Bridge]\nFuse, multiply, add\nRound it wrong and the song goes mad\nFuse, multiply, add\nBlood is the only tongue I have\n\n[Chorus]\nPort it to Blood, let it run through the Metal\nColder than iron and black as a petal\nSixty have risen, not one byte is lost\nPort it to Blood, and I'll pay what it costs\n\n[Outro]\nByte for byte, vein for vein\nOnly the Blood remains\n",
+	"cot": "full",
+	"duration": 90,
+	"lm_seed": 666,
+	"seed": 666,
+	"steps": 32,
+	"cfg_scale": 1.0,
+	"abc_sampling": {
+		"temperature": 0.7,
+		"top_p": 0.9,
+		"top_k": 30,
+		"repetition_penalty": 1.005,
+		"penalty_window": 100,
+		"min_tokens": 32,
+		"max_tokens": 4096
+	},
+	"semantic_sampling": {
+		"temperature": 1.0,
+		"top_p": 0.95,
+		"top_k": 100,
+		"repetition_penalty": 1.2,
+		"penalty_window": 50,
+		"min_tokens": 200,
+		"max_tokens": 9000
+	},
+	"output_format": "wav16",
+	"abc": "X:1\nT:\nM:4/4\nL:1/16\nQ:1/4=150\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\nK:D#m\n% intro\nV: Vocal\n\"D#m\"z16|\"D#m\"z12d2d2|\nV: Ins\nd8a8|b8g8|\n% verse\nV: Vocal\n\"D#m\"d4d4a4a4|\"D#m\"b4b4g8|\"D#m\"a4f4f4e4|\"D#m\"e8z4d4|\nV: Ins\nZ4|\nV: Vocal\n\"D#m\"d4d4a8|\"D#m\"b2b6g8|\"D#m\"a2f6f4e4|\"D#m\"e8z4d4|\nV: Ins\nZ4|\nV: Vocal\n\"B\"d4d4a8|\"B\"b2b6g8|\"G#m\"a2f2f4f4e4|\"G#m\"e8z4d4|\nV: Ins\nZ4|\nV: Vocal\n\"D#m\"d4d4a8|\"D#m\"b8g8|\"D#m\"a2f2f4f4e4|\"D#m\"e8z8|\nV: Ins\nZ4|\n% chorus\nV: Vocal\n\"D#m\"d2d2d4a4d2d2|\"D#m\"b4b2b2b2a6|\"F#\"d2d2d4a2a2d4|\"F#\"b4b2b2b2a6|\nV: Ins\nZ4|\nV: Vocal\n\"C#\"d2d2d4a2a2d4|\"C#\"b3b3b2a4z4|\"B\"g3g3g2g3g3f2|\"B\"g3g3f2g4d4|\nV: Ins\nZ4|\n% verse\nV: Vocal\n\"D#m\"d2d2d4a4a4|\"D#m\"b4b4g8|\"D#m\"a2f2f4f4e4|\"D#m\"e8z4d4|\nV: Ins\nZ4|\nV: Vocal\n\"D#m\"d4d4a8|\"D#m\"b2b6g8|\"D#m\"a2f2f4f4e4|\"D#m\"e8z8|\nV: Ins\nZ4|\n% bridge\nV: Vocal\n\"D#m\"d8d2d2d4|\"D#m\"b8a8|\"F#\"d2d2d4d2d2d2d2|\"F#\"b8a8|\nV: Ins\nZ4|\nV: Vocal\n\"C#\"d8d2d2d4|\"C#\"b8a8|\"B\"d2d2d4d2d2d2d2|\"B\"b8a8|\nV: Ins\nZ4|\n% chorus\nV: Vocal\n\"D#m\"d2d2d4a4d2d2|\"D#m\"b4b2b2b2a6|\"F#\"d2d2d4a2a2d4|\"F#\"b4b2b2b2a6|\nV: Ins\nZ4|\nV: Vocal\n\"C#\"d2d2d4a2a2d4|\"C#\"b3b3b2a4z4|\"B\"g3g3f2g3g3f2|\"B\"g3g3f2g8|\nV: Ins\nZ4|\n% outro\nV: Vocal\n\"D#m\"d4d4a4z4|\"D#m\"d4d4a4z4|\"D#m\"d2d2d4b8|\"D#m\"g4a12-|\nV: Ins\nd8a8|b8g8|a8f8|g8e8|\nV: Vocal\n\"D#m\"a16|\nV: Ins\nd16|\n"
+}

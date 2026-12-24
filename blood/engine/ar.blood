@@ -1,0 +1,818 @@
+/// The music tower: the backbone's causal half, which writes the score and the music tokens. A port
+/// of qwen3-lm.h (graph) and of the kernel choices ggml makes for it (ops.blood).
+namespace engine
+
+/// One layer's weights. The two towers have the same layers under different names.
+priv struct Layer {
+    input_norm: metal.Region
+    post_norm: metal.Region
+    /// Queries, keys and values as one matrix, one after the other.
+    qkv: View
+    out: View
+    q_norm: metal.Region
+    k_norm: metal.Region
+    /// Gate and up projections as one matrix.
+    gate_up: View
+    down: View
+}
+
+/// Weights that cannot be read where the file has them: matrices the towers use as one that the file
+/// keeps apart, and norms stored in a narrower type.
+priv linear struct Arena {
+    priv buffer: metal.Buffer
+    priv used: u64
+}
+
+/// Whether the tensors follow each other in the file, in this order.
+priv fn adjacent(parts: [Tensor]) -> bool {
+    for i in 1..parts.len() {
+        if parts[i].offset != parts[i - 1].offset + parts[i - 1].bytes { return false }
+    }
+    true
+}
+
+/// The bytes [[join_rows]] will need for them.
+priv fn joined_bytes(parts: [Tensor]) -> u64 {
+    if adjacent(parts) { return 0 }
+    let n: u64 = 0
+    for t in parts { n += t.bytes }
+    pad_to(n, 256)
+}
+
+priv fn Arena.put(mut a: Arena, n: u64) -> u64 requires a.used + n <= a.buffer.len {
+    let at = a.used
+    a.used = pad_to(at + n, 256)
+    at
+}
+
+/// The tensors' rows as one matrix: where the file has them if they are adjacent, else copied.
+priv fn join_rows(mut a: Arena, w: Weights, parts: [Tensor]) -> View needs { metal.Sys } {
+    let rows: u64 = 0
+    for t in parts { rows += t.dims[1] }
+    let ne: [u64; 4] = [parts[0].dims[0], rows, 1, 1]
+    if adjacent(parts) { return View.of(parts[0].at, parts[0].ty, ne) }
+    let total: u64 = 0
+    for t in parts { total += t.bytes }
+    let start = a.put(total)
+    let at = start
+    for t in parts {
+        a.buffer.copy_from(at, w.file, t.offset, t.bytes)
+        at += t.bytes
+    }
+    View.of(a.buffer.region(start), parts[0].ty, ne)
+}
+
+/// A vector as float32, converted if the file has it as bfloat16.
+priv fn place_vector(mut a: Arena, w: Weights, t: Tensor) -> metal.Region needs { metal.Sys } {
+    match t.ty {
+        .F32 => t.at
+        // [[vector]] lets nothing else through
+        _ => {
+            let raw = w.bytes(t)
+            let wide = std.bytes.Bytes.with_capacity(2 * t.bytes)
+            for i in 0..t.bytes / 2 {
+                wide.push_u16_le(0)
+                wide.push_byte(raw[2 * i])
+                wide.push_byte(raw[2 * i + 1])
+            }
+            let at = a.put(2 * t.bytes)
+            a.buffer.write(at, wide)
+            a.buffer.region(at)
+        }
+    }
+}
+
+/// The bytes [[place_vector]] will need for it.
+priv fn vector_bytes(t: Tensor) -> u64 { if t.ty == .F32 { 0 } else { pad_to(2 * t.bytes, 256) } }
+
+priv fn matrix(t: Tensor) -> View { View.of(t.at, t.ty, [t.dims[0], t.dims[1], 1, 1]) }
+
+/// The tensor called `name`, which must have `columns` by `rows` values.
+priv fn shaped(w: Weights, name: str, columns: u64, rows: u64) -> Tensor fails { Error } {
+    let t = w.tensor(name)?
+    if t.dims != [columns, rows, 1, 1] {
+        fail Error { message: "the model's tensor $name is ${t.dims[0]} by ${t.dims[1]}, and its config asks for $columns by $rows" }
+    }
+    t
+}
+
+/// A matrix of the backbone. Its kernels are ported for the quantized types only: with others the
+/// reference picks one more kernel for a few rows.
+priv fn projection(w: Weights, name: str, columns: u64, rows: u64) -> Tensor fails { Error } {
+    let t = shaped(w, name, columns, rows)?
+    if t.ty != .Q8 && t.ty != .Q6 {
+        fail Error { message: "the model's weights are ${t.ty.name()} ($name): the engine runs Q8_0 and Q6_K files" }
+    }
+    t
+}
+
+/// A norm or a bias of `n` values.
+priv fn vector(w: Weights, name: str, n: u64) -> Tensor fails { Error } {
+    let t = shaped(w, name, n, 1)?
+    if t.ty != .F32 && t.ty != .Bf16 { fail Error { message: "the model's tensor $name is ${t.ty.name()}, not f32 or bf16" } }
+    t
+}
+
+/// A layer's tensors in the file.
+priv struct LayerFile {
+    norms: [Tensor; 4]
+    qkv: [Tensor; 3]
+    gate_up: [Tensor; 2]
+    out: Tensor
+    down: Tensor
+}
+
+/// Layer `i` of the music tower, or of the sound tower.
+priv fn layer_file(w: Weights, c: Config, i: u64, sound: bool) -> LayerFile fails { Error } {
+    let nar = if sound { "nar_" } else { "" }
+    let at = "model.layers.$i.$nar"
+    let post = if sound { "pre_mlp_layernorm" } else { "post_attention_layernorm" }
+    let q = c.heads * c.head_dim
+    let k = c.kv_heads * c.head_dim
+    let f = LayerFile {
+        norms: [
+            vector(w, "${at}input_layernorm.weight", c.hidden)?
+            vector(w, "$at$post.weight", c.hidden)?
+            vector(w, "${at}self_attn.q_norm.weight", c.head_dim)?
+            vector(w, "${at}self_attn.k_norm.weight", c.head_dim)?
+        ]
+        qkv: [
+            projection(w, "${at}self_attn.q_proj.weight", c.hidden, q)?
+            projection(w, "${at}self_attn.k_proj.weight", c.hidden, k)?
+            projection(w, "${at}self_attn.v_proj.weight", c.hidden, k)?
+        ]
+        gate_up: [
+            projection(w, "${at}mlp.gate_proj.weight", c.hidden, c.inner)?
+            projection(w, "${at}mlp.up_proj.weight", c.hidden, c.inner)?
+        ]
+        out: projection(w, "${at}self_attn.o_proj.weight", q, c.hidden)?
+        down: projection(w, "${at}mlp.down_proj.weight", c.inner, c.hidden)?
+    }
+    if f.qkv[1].ty != f.qkv[0].ty || f.qkv[2].ty != f.qkv[0].ty || f.gate_up[1].ty != f.gate_up[0].ty {
+        fail Error { message: "the model's layer $i mixes weight types, which the engine cannot run" }
+    }
+    f
+}
+
+priv fn layer_files(w: Weights, c: Config, sound: bool) -> Vec<LayerFile> fails { Error } {
+    let files: Vec<LayerFile> = []
+    for i in 0..c.layers { files.push(layer_file(w, c, i, sound)?) }
+    files
+}
+
+/// A tower's layers and the memory of the weights that had to be copied. `extra` are vectors
+/// outside the layers, which the arena must also have room for.
+priv fn load_layers(g: Gpu, w: Weights, files: Vec<LayerFile>, extra: [Tensor]) -> (Vec<Layer>, Arena) needs { metal.Sys } fails { Error } {
+    let need: u64 = 0
+    for t in extra { need += vector_bytes(t) }
+    for f in files {
+        need += joined_bytes(f.qkv) + joined_bytes(f.gate_up)
+        for t in f.norms { need += vector_bytes(t) }
+    }
+    let arena = Arena { buffer: g.buffer(need)?, used: 0 }
+    let layers: Vec<Layer> = []
+    for f in files {
+        layers.push(Layer {
+            input_norm: place_vector(mut arena, w, f.norms[0])
+            post_norm: place_vector(mut arena, w, f.norms[1])
+            q_norm: place_vector(mut arena, w, f.norms[2])
+            k_norm: place_vector(mut arena, w, f.norms[3])
+            qkv: join_rows(mut arena, w, f.qkv)
+            gate_up: join_rows(mut arena, w, f.gate_up)
+            out: matrix(f.out)
+            down: matrix(f.down)
+        })
+    }
+    (layers, arena)
+}
+
+priv fn free_arena(move a: Arena, g: Gpu) needs { metal.Sys } {
+    let Arena { buffer, .. } = a
+    g.device.free(move buffer)
+}
+
+/// Where the tensors of one layer's forward lie. The feed-forward half reuses the attention half's
+/// memory.
+priv struct Block {
+    hidden: metal.Region
+    norm: metal.Region
+    qkv: metal.Region
+    q: metal.Region
+    k: metal.Region
+    attended: metal.Region
+    scratch: metal.Region
+    product: metal.Region
+    gate_up: metal.Region
+    gated: metal.Region
+}
+
+/// Bytes a [[Block]] takes for `n` columns, with `scratch` for the attention.
+priv fn block_bytes(c: Config, n: u64, scratch: u64) -> u64 {
+    let first = (3 * c.heads + 3 * c.kv_heads) * c.head_dim
+    let second = 3 * c.inner
+    3 * column(c.hidden, n) + std.num.max(column(first, n) + 1024 + scratch, column(second, n) + 256)
+}
+
+/// Bytes of `n` columns of `width` floats, padded so that the next tensor starts aligned.
+@inline priv fn column(width: u64, n: u64) -> u64 { pad_to(4 * width * n, 256) }
+
+/// Lays a block out from `at` on.
+priv fn new_block(c: Config, at: metal.Region, n: u64) -> Block {
+    let q = c.heads * c.head_dim
+    let k = c.kv_heads * c.head_dim
+    let shared = at.at(3 * column(c.hidden, n))
+    let q_at = column(q + 2 * k, n)
+    let k_at = q_at + column(q, n)
+    let attended = k_at + column(k, n)
+    Block {
+        hidden: at
+        norm: at.at(column(c.hidden, n))
+        product: at.at(2 * column(c.hidden, n))
+        qkv: shared
+        q: shared.at(q_at)
+        k: shared.at(k_at)
+        attended: shared.at(attended)
+        scratch: shared.at(attended + column(q, n))
+        gate_up: shared
+        gated: shared.at(column(2 * c.inner, n))
+    }
+}
+
+/// The queries, keys and values of `n` columns: normed, projected and turned by their positions.
+/// All three are `[head_dim, heads, n]`.
+priv struct Projected { q: View, k: View, v: View }
+
+priv fn project(mut g: Gpu, mut p: metal.Program, c: Config, ly: Layer, b: Block, n: u64, positions: metal.Region) -> Projected needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let h = split_heads(mut g, mut p, c, ly, b, n, positions)?
+    turn_heads(mut g, mut p, c, h)?
+}
+
+/// The fused projection of `n` normed columns.
+priv fn split_heads(mut g: Gpu, mut p: metal.Program, c: Config, ly: Layer, b: Block, n: u64, positions: metal.Region) -> Heads needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let norm = View.floats(b.norm, c.hidden, n)
+    rms_norm(mut g, mut p, View.floats(b.hidden, c.hidden, n), ly.input_norm, c.eps, norm)?
+    let qkv = View.floats(b.qkv, ly.qkv.ne[1], n)
+    mul_mat(mut g, mut p, ly.qkv, norm, qkv)?
+    Heads { qkv, q: b.q, k: b.k, q_norm: ly.q_norm, k_norm: ly.k_norm, positions }
+}
+
+/// Norms the queries and keys and turns them by their positions. The values stay as they are.
+priv fn turn_heads(mut g: Gpu, mut p: metal.Program, c: Config, h: Heads) -> Projected needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let d = c.head_dim
+    let n = h.qkv.ne[1]
+    // the heads are read where the fused projection wrote them
+    let row = h.qkv.nb[1]
+    let q_in = View.strided(h.qkv.at, .F32, [d, c.heads, n, 1], [4, 4 * d, row, row * n])
+    let k_in = View.strided(h.qkv.at.at(4 * d * c.heads), .F32, [d, c.kv_heads, n, 1], [4, 4 * d, row, row * n])
+    let v = View.strided(h.qkv.at.at(4 * d * (c.heads + c.kv_heads)), .F32, [d, c.kv_heads, n, 1], [4, 4 * d, row, row * n])
+    let q = View.of(h.q, .F32, [d, c.heads, n, 1])
+    let k = View.of(h.k, .F32, [d, c.kv_heads, n, 1])
+    rms_norm(mut g, mut p, q_in, h.q_norm, c.eps, q)?
+    rms_norm(mut g, mut p, k_in, h.k_norm, c.eps, k)?
+    rope(mut g, mut p, q, h.positions, c.rope_base)?
+    rope(mut g, mut p, k, h.positions, c.rope_base)?
+    Projected { q, k, v }
+}
+
+/// Writes the keys and values of `x` to the rows of `keys` and `values` that `rows` names: `tokens` for
+/// one stream, or one for each of `streams`.
+priv fn store_rows(mut g: Gpu, mut p: metal.Program, x: Projected, rows: metal.Region, tokens: u64, streams: u64, keys: View, values: View) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    if streams == 1 {
+        set_rows(mut g, mut p, x.k.swap12(), rows, tokens, 1, keys)?
+        set_rows(mut g, mut p, x.v.swap12(), rows, tokens, 1, values)?
+    } else {
+        // one row per stream: the streams are the fourth dimension
+        let (d, heads) = (x.k.ne[0], x.k.ne[1])
+        let k = View.of(x.k.at, .F32, [d, 1, heads, streams])
+        let v = View.strided(x.v.at, .F32, [d, 1, heads, streams], [4, 4 * d, 4 * d, x.v.nb[2]])
+        set_rows(mut g, mut p, k, rows, 1, streams, keys)?
+        set_rows(mut g, mut p, v, rows, 1, streams, values)?
+    }
+}
+
+/// Adds the attention's result to the hidden state, then the feed-forward block's.
+priv fn finish_layer(mut g: Gpu, mut p: metal.Program, c: Config, ly: Layer, b: Block, n: u64, fuse_attention: bool, fuse_forward: bool) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let hidden = View.floats(b.hidden, c.hidden, n)
+    let product = View.floats(b.product, c.hidden, n)
+    let norm = View.floats(b.norm, c.hidden, n)
+    mul_mat_add(mut g, mut p, ly.out, View.floats(b.attended, c.heads * c.head_dim, n), hidden, product, hidden, fuse_attention)?
+    rms_norm(mut g, mut p, hidden, ly.post_norm, c.eps, norm)?
+    let gate_up = View.floats(b.gate_up, 2 * c.inner, n)
+    mul_mat(mut g, mut p, ly.gate_up, norm, gate_up)?
+    let gated = View.floats(b.gated, c.inner, n)
+    swiglu(mut g, mut p, gate_up, gated)?
+    mul_mat_add(mut g, mut p, ly.down, gated, hidden, product, hidden, fuse_forward)?
+}
+
+/// What an attention multiplies its scores by.
+@inline pub fn Config.scale(c: Config) -> f32 { 1.0f32 / c.head_dim.to_f32().sqrt() }
+
+/// What a recorded forward is good for.
+@derive(Copy, Eq)
+priv struct Shape {
+    /// Tokens per stream, and streams: a prefill has one stream, a decode step one token each.
+    tokens: u64
+    streams: u64
+    first: u64
+    window: u64
+    row0: u64
+    rows: u64
+    /// Of how many tokens, from the last back, the logits are wanted.
+    answers: u64
+    version: u64
+    ways: Ways
+}
+
+/// The most tokens a step reads, over all its streams.
+priv const STEP_MOST: u64 = 8
+
+/// The steps kept recorded: every number of tokens, for the window of keys now and the one before.
+priv const STEPS: u64 = 16
+
+/// A step recorded for one shape.
+priv struct Step { shape: Shape, program: metal.Program, used: u64 }
+
+/// Where a forward's inputs, work memory and logits lie in its buffer.
+@derive(Copy)
+priv struct Slots {
+    ids: u64
+    positions: u64
+    rows: u64
+    mask: u64
+    block: u64
+    logits: u64
+    bytes: u64
+}
+
+pub linear struct Ar {
+    pub config: Config
+    priv layers: Vec<Layer>
+    priv embed: View
+    priv head: View
+    priv norm: metal.Region
+    priv arena: Arena
+    // steps are recorded once per shape and their inputs written in place. They share one memory:
+    // those with the same window have their masks in the same place
+    priv steps: Vec<Step>
+    priv step_memory: metal.Buffer
+    // steps run so far
+    priv clock: u64
+    // the window the mask in the memory is laid out for, and the keys each of its rows shows now
+    priv mask_window: u64
+    priv shown: [u64; 8]
+    priv prefill: metal.Program
+    priv prefill_memory: metal.Buffer
+    // how decode steps run now, and which of the joined kernels may be used
+    priv ways: Ways
+    priv joined: Ways
+    // why not all of them
+    priv missing: Option<str>
+    // the step that is likely to come next
+    priv next: Option<Next>
+    priv bell: Option<Bell>
+    // the step before, whose results were taken before Metal had told of its end
+    priv last: Option<metal.Pending>
+}
+
+/// A step encoded before its token is known, for one key more than the one before it. It ends by raising
+/// the bell to `end`.
+priv linear struct Next { shape: Shape, encoded: metal.Encoded, end: u64 }
+
+/// The event the GPU raises at the end of each step, which count from 1, and the microseconds the CPU may
+/// sleep before it listens for that.
+@derive(Copy)
+priv struct Bell { event: metal.Event, steps: u64, nap: u64 }
+
+/// The music tower's tensors in the file.
+priv struct ArFile { layers: Vec<LayerFile>, embed: Tensor, head: Tensor, norm: Tensor }
+
+/// Finds the music tower's tensors, all of them and each as the config says.
+priv fn ar_file(w: Weights, c: Config) -> ArFile fails { Error } {
+    let embed = projection(w, "model.embed_tokens.weight", c.hidden, c.vocab)?
+    ArFile {
+        layers: layer_files(w, c, false)?
+        embed
+        head: if c.tied { embed } else { projection(w, "lm_head.weight", c.hidden, c.vocab)? }
+        norm: vector(w, "model.norm.weight", c.hidden)?
+    }
+}
+
+/// Loads the music tower. It reads its weights where the file is mapped: `w` must stay open for as
+/// long as the tower lives.
+pub fn Ar.load(mut g: Gpu, w: Weights) -> Ar needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let c = Config.read(w)?
+    let f = ar_file(w, c)?
+    let (layers, arena) = load_layers(g, w, f.layers, [f.norm])?
+    let norm = place_vector(mut arena, w, f.norm)
+    let step_memory = g.buffer(16) catch {
+        Error { message } => {
+            free_arena(move arena, g)
+            fail Error { message }
+        }
+    }
+    let prefill_memory = g.buffer(16) catch {
+        Error { message } => {
+            g.device.free(move step_memory)
+            free_arena(move arena, g)
+            fail Error { message }
+        }
+    }
+    let (joined, missing) = prove_joined(mut g, c)
+    Ar {
+        config: c
+        layers
+        embed: matrix(f.embed)
+        head: matrix(f.head)
+        norm
+        arena
+        steps: []
+        step_memory
+        clock: 0
+        mask_window: 0
+        shown: [0; 8]
+        prefill: metal.Program.new()
+        prefill_memory
+        ways: Ways { ahead: true, ..joined }
+        joined
+        missing
+        next: .None
+        bell: .None
+        last: .None
+    }
+}
+
+pub fn Ar.free(move a: Ar, g: Gpu) needs { metal.Sys } {
+    let _ = try a.settle()
+    let Ar { arena, step_memory, prefill_memory, next, bell, last, .. } = a
+    // these two are empty by now, which the compiler can't know
+    if move next is .Some(x) { x.drop() }
+    if move last is .Some(x) { let _ = try x.wait() }
+    if bell is .Some(b) { b.event.release() }
+    free_arena(move arena, g)
+    g.device.free(move step_memory)
+    g.device.free(move prefill_memory)
+}
+
+/// What the attention of `s` reads, for the layer `layer`.
+priv fn attention_of(c: Config, kv: Cache, s: Shape, layer: u64, q: View, mask: metal.Region) -> Attention {
+    let k = kv.keys(layer, s.first, s.streams, s.window)
+    let v = kv.values(layer, s.first, s.streams, s.window)
+    if s.streams == 1 {
+        Attention { q: q.swap12(), k, v, mask: View.of(mask, .F16, [s.window, s.tokens, 1, 1]) }
+    } else {
+        Attention {
+            q: View.of(q.at, .F32, [c.head_dim, 1, c.heads, s.streams])
+            k
+            v
+            mask: View.of(mask, .F16, [s.window, 1, 1, s.streams])
+        }
+    }
+}
+
+priv fn slots_of(c: Config, kv: Cache, s: Shape) -> Slots {
+    let n = s.tokens * s.streams
+    let any = View.of(kv.keys(0, 0, 1, 1).at, .F32, [c.head_dim, c.heads, n, 1])
+    let scratch = attention_of(c, kv, s, 0, any, any.at).scratch()
+    // the inputs of a step lie where those of the longest one would
+    let most = std.num.max(n, STEP_MOST)
+    let positions = pad_to(4 * most, 256)
+    let rows = positions + pad_to(4 * most, 256)
+    let mask = rows + pad_to(8 * most, 256)
+    let block = mask + pad_to(2 * s.window * most, 256)
+    let logits = block + block_bytes(c, n, scratch)
+    Slots { ids: 0, positions, rows, mask, block, logits, bytes: logits + 4 * s.rows * s.answers }
+}
+
+/// Records the forward of shape `s` into `p`.
+priv fn Ar.record(a: Ar, mut g: Gpu, mut p: metal.Program, kv: Cache, s: Shape, memory: metal.Buffer) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let c = a.config
+    let at = slots_of(c, kv, s)
+    let n = s.tokens * s.streams
+    let b = new_block(c, memory.region(at.block), n)
+    let positions = memory.region(at.positions)
+    let rows = memory.region(at.rows)
+    let mask = memory.region(at.mask)
+    let hidden = View.floats(b.hidden, c.hidden, n)
+    p.clear()
+    get_rows(mut g, mut p, a.embed, memory.region(at.ids), n, hidden)?
+    for l in 0..c.layers {
+        let ly: view Layer = a.layers[l]
+        let h = split_heads(mut g, mut p, c, ly, b, n, positions)?
+        let keys = kv.keys(l, s.first, s.streams, kv.rows)
+        let values = kv.values(l, s.first, s.streams, kv.rows)
+        let q = if s.ways.heads && s.tokens == 1 { joined_heads(mut g, mut p, c, h, keys, values)? } else {
+            let x = turn_heads(mut g, mut p, c, h)?
+            store_rows(mut g, mut p, x, rows, s.tokens, s.streams, keys, values)?
+            x.q
+        }
+        flash_attention(mut g, mut p, attention_of(c, kv, s, l, q, mask), c.scale(), b.scratch, b.attended)?
+        if s.ways.products && n == 1 {
+            joined_finish(mut g, mut p, c, ly, b)?
+            continue
+        }
+        // the C++ encodes a graph's first tenth apart from the rest and fuses nothing across the
+        // border: in a decode step it falls after node `first`, where a layer has 31 nodes
+        let first = std.num.max(64, (31 * c.layers + 5) / 10)
+        let whole = s.tokens > 1
+        finish_layer(mut g, mut p, c, ly, b, n, whole || first != 25 + 31 * l, whole || first != 31 + 31 * l)?
+    }
+    if s.rows == 0 { return }
+    rms_norm(mut g, mut p, hidden, a.norm, c.eps, hidden)?
+    let head = a.head.rows(s.row0, s.rows)
+    let logits = View.floats(memory.region(at.logits), s.rows, s.answers)
+    // the head reads the rows of the tokens it is wanted for where they lie
+    mul_mat(mut g, mut p, head, hidden.rows(n - s.answers, s.answers), logits)?
+}
+
+/// A buffer of at least `len` bytes in `memory`'s place, whose contents are lost.
+priv fn grow(g: Gpu, mut memory: metal.Buffer, len: u64) needs { metal.Sys } fails { Error } {
+    if len <= memory.len { return }
+    // the old one goes first
+    g.device.free(move std.mem.replace(mut memory, g.buffer(16)?))
+    g.device.free(move std.mem.replace(mut memory, g.buffer(len)?))
+}
+
+priv const HIDDEN: [u8; 4] = [0, 252, 0, 252]
+
+/// Checks what a forward is asked to do: tokens for the sets from `first` on, one sequence for one
+/// set or one token for each of several, and `rows` logits from vocabulary row `row0` on for each.
+priv fn Ar.check(a: Ar, kv: Cache, first: u64, sets: u64, tokens: [i32], row0: u64, rows: u64, room: u64) fails { Error } {
+    let vocab = a.config.vocab
+    check_fit(kv, a.config)?
+    if tokens.len() == 0 { fail Error { message: "there are no tokens to read" } }
+    if sets > kv.sets || first > kv.sets - sets { fail Error { message: "the cache holds ${kv.sets} sequences: there are no $sets from number $first on" } }
+    if row0 > vocab || rows > vocab - row0 { fail Error { message: "the vocabulary has $vocab entries: there are no $rows from $row0 on" } }
+    if room / sets < rows { fail Error { message: "there is no room for the logits" } }
+    for t in tokens {
+        if t < 0 || t.to_u64() >= vocab { fail Error { message: "token $t is outside the vocabulary of $vocab" } }
+    }
+}
+
+/// Makes sure every set can hold `n` rows, growing the cache if it must, and gives the keys an
+/// attention over that many reads.
+priv fn make_room(g: Gpu, mut kv: Cache, n: u64) -> u64 needs { metal.Sys } fails { Error } {
+    if n > CONTEXT { fail Error { message: "the music needs $n rows of a context of $CONTEXT" } }
+    if n > kv.rows { kv.configure(g, kv.sets, n)? }
+    kv.window(n)
+}
+
+/// Appends `tokens` to `set` and runs them causally, then writes to `out` the logits of the last
+/// one for the vocabulary rows `row0 .. row0 + rows`. With `rows` = 0 it only fills the cache.
+/// Gives the seconds the GPU spent. On failure the set is as it was.
+pub fn Ar.forward(mut a: Ar, mut g: Gpu, mut kv: Cache, set: u64, tokens: [i32], row0: u64, rows: u64, mut out: [f32]) -> f64 needs { metal.Sys, std.sys.Fs } fails { Error } {
+    if tokens.len() == 1 { return a.decode(mut g, mut kv, set, tokens, row0, rows, mut out)? }
+    a.check(kv, set, 1, tokens, row0, rows, out.len())?
+    a.settle()?
+    let n = tokens.len()
+    let window = make_room(g, mut kv, kv.length(set) + n)?
+    let s = Shape { tokens: n, streams: 1, first: set, window, row0, rows, answers: 1, version: kv.version, ways: Ways {} }
+    let spent = a.run_prefill(mut g, kv, s, tokens, mut out) catch {
+        Error { message } => {
+            kv.spoiled(set)
+            fail Error { message }
+        }
+    }
+    kv.wrote(set, n, window)
+    spent
+}
+
+/// Records and runs the prefill of shape `s`, whose rows go after those of the set.
+priv fn Ar.run_prefill(mut a: Ar, mut g: Gpu, kv: Cache, s: Shape, tokens: [i32], mut out: [f32]) -> f64 needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let from = kv.length(s.first)
+    let at = slots_of(a.config, kv, s)
+    grow(g, mut a.prefill_memory, at.bytes)?
+    let memory: view metal.Buffer = a.prefill_memory
+    memory.write_i32(at.ids, tokens)
+    write_positions(memory, at, from, s.tokens)
+    // token i sees the keys up to its own position
+    for i in 0..s.tokens {
+        let row = at.mask + 2 * s.window * i
+        let seen = from + i + 1
+        memory.zero(row, 2 * seen)
+        memory.fill(row + 2 * seen, HIDDEN, 2 * (s.window - seen))
+    }
+    let program = std.mem.replace(mut a.prefill, metal.Program.new())
+    a.record(mut g, mut program, kv, s, a.prefill_memory)?
+    program.finish()
+    kv.clear_tail(s.first, from + s.tokens, s.window)
+    let spent = g.run(program)?
+    a.prefill = program
+    a.prefill_memory.read_f32(at.logits, mut out[0..s.rows])
+    spent
+}
+
+/// Rows and positions `from ..` for `n` tokens.
+priv fn write_positions(memory: metal.Buffer, at: Slots, from: u64, n: u64) needs { metal.Sys } {
+    let positions: Vec<i32> = Vec.with_capacity(n)
+    let rows: Vec<i32> = Vec.with_capacity(2 * n)
+    for i in from..from + n {
+        positions.push(i.to_i32())
+        rows.push(i.to_i32())
+        rows.push(0)
+    }
+    memory.write_i32(at.positions, positions)
+    memory.write_i32(at.rows, rows)
+}
+
+/// One decode step for the sets `first .. first + tokens.len()`: token `i` goes to set `first + i` at
+/// that set's own position. Writes `rows` logits per stream to `out`, stream after stream. Gives the
+/// seconds the GPU spent. On failure the sets are as they were.
+pub fn Ar.decode(mut a: Ar, mut g: Gpu, mut kv: Cache, first: u64, tokens: [i32], row0: u64, rows: u64, mut out: [f32]) -> f64 needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let n = tokens.len()
+    a.check(kv, first, std.num.max(n, 1), tokens, row0, rows, out.len())?
+    let longest: u64 = 0
+    for i in 0..n { longest = std.num.max(longest, kv.length(first + i) + 1) }
+    // the cache's memory may go
+    if longest > kv.rows { a.settle()? }
+    let window = make_room(g, mut kv, longest)?
+    let s = Shape { tokens: 1, streams: n, first, window, row0, rows, answers: n, version: kv.version, ways: a.ways }
+    a.hold(g, kv, s)?
+    let spent = a.run_step(mut g, kv, s, tokens, mut out) catch {
+        Error { message } => {
+            for i in 0..n { kv.spoiled(first + i) }
+            fail Error { message }
+        }
+    }
+    for i in 0..n { kv.wrote(first + i, 1, window) }
+    spent
+}
+
+/// Appends 1 to 8 `tokens` to `set` and writes to `out` the `rows` logits of every one of them, token
+/// after token, or nothing with `rows` = 0. Gives the seconds the GPU spent. On failure the set is as
+/// it was.
+///
+/// The kernels for a few rows read the weights once for all tokens, and round otherwise than
+/// [[Ar.decode]]'s do.
+pub fn Ar.extend(mut a: Ar, mut g: Gpu, mut kv: Cache, set: u64, tokens: [i32], row0: u64, rows: u64, mut out: [f32]) -> f64 needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let n = tokens.len()
+    if n > STEP_MOST { fail Error { message: "a step reads $STEP_MOST tokens at most, not $n" } }
+    a.check(kv, set, 1, tokens, row0, rows, out.len() / std.num.max(n, 1))?
+    if kv.length(set) + n > kv.rows { a.settle()? }
+    let window = make_room(g, mut kv, kv.length(set) + n)?
+    let s = Shape { tokens: n, streams: 1, first: set, window, row0, rows, answers: n, version: kv.version, ways: a.ways }
+    // the next one may be longer
+    a.hold(g, kv, Shape { tokens: STEP_MOST, answers: STEP_MOST, ..s })?
+    let spent = a.run_step(mut g, kv, s, tokens, mut out) catch {
+        Error { message } => {
+            kv.spoiled(set)
+            fail Error { message }
+        }
+    }
+    kv.wrote(set, n, window)
+    spent
+}
+
+/// Makes the steps' memory large enough for the shape `s` with any window of the cache. What was
+/// recorded for a smaller one is forgotten.
+priv fn Ar.hold(mut a: Ar, g: Gpu, kv: Cache, s: Shape) needs { metal.Sys } fails { Error } {
+    let need = slots_of(a.config, kv, Shape { window: kv.rows, ..s }).bytes
+    if need <= a.step_memory.len { return }
+    a.settle()?
+    a.steps.clear()
+    a.mask_window = 0
+    grow(g, mut a.step_memory, need)?
+}
+
+/// The step of shape `s` among those recorded, which it joins if it is not there.
+priv fn Ar.step_of(mut a: Ar, mut g: Gpu, kv: Cache, s: Shape) -> u64 needs { metal.Sys, std.sys.Fs } fails { Error } {
+    a.clock += 1
+    let oldest: u64 = 0
+    for i in 0..a.steps.len() {
+        if a.steps[i].shape == s {
+            a.steps[i].used = a.clock
+            return i
+        }
+        if a.steps[i].used < a.steps[oldest].used { oldest = i }
+    }
+    let program = metal.Program.new()
+    a.record(mut g, mut program, kv, s, a.step_memory)?
+    program.finish()
+    let made = Step { shape: s, program, used: a.clock }
+    if a.steps.len() < STEPS {
+        a.steps.push(move made)
+        return a.steps.len() - 1
+    }
+    a.steps[oldest] = move made
+    oldest
+}
+
+/// Runs the step of shape `s`: one token for each of its streams, or a few for one. The memory must
+/// hold it.
+priv fn Ar.run_step(mut a: Ar, mut g: Gpu, kv: Cache, s: Shape, tokens: [i32], mut out: [f32]) -> f64 needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let at = slots_of(a.config, kv, s)
+    if !a.is_next(s) { a.settle()? }
+    let step = a.step_of(mut g, kv, s)?
+    if a.mask_window != s.window {
+        a.step_memory.fill(at.mask, HIDDEN, 2 * s.window * STEP_MOST)
+        a.shown = [0; 8]
+        a.mask_window = s.window
+    }
+    a.step_memory.write_i32(at.ids, tokens)
+    for i in 0..tokens.len() {
+        let position = if s.streams > 1 { kv.length(s.first + i) } else { kv.length(s.first) + i }
+        let word: [i32; 2] = [position.to_i32(), 0]
+        a.step_memory.write_i32(at.positions + 4 * i, word[0..1])
+        a.step_memory.write_i32(at.rows + 8 * i, word)
+        a.show(at.mask + 2 * s.window * i, i, position + 1)
+    }
+    for i in 0..s.streams { kv.clear_tail(s.first + i, kv.length(s.first + i) + s.tokens, s.window) }
+    let spent = if s.ways.ahead { a.run_ahead(mut g, kv, s, step)? } else { g.run(a.steps[step].program)? }
+    a.step_memory.read_f32(at.logits, mut out[0..s.rows * s.answers])
+    spent
+}
+
+/// Makes the mask's row `i`, at `row`, show the first `keys` keys. From one step to the next these are
+/// a few more, or fewer.
+priv fn Ar.show(mut a: Ar, row: u64, i: u64, keys: u64) needs { metal.Sys } {
+    let was = a.shown[i]
+    if keys > was { a.step_memory.zero(row + 2 * was, 2 * (keys - was)) }
+    if keys < was { a.step_memory.fill(row + 2 * keys, HIDDEN, 2 * (was - keys)) }
+    a.shown[i] = keys
+}
+
+// ---------------------------------------------------------------- how steps run
+
+/// Whether the step encoded ahead has shape `s`.
+priv fn Ar.is_next(a: Ar, s: Shape) -> bool { if a.next is .Some(x) { x.shape == s } else { false } }
+
+/// The GPU never sees it.
+priv fn Next.drop(move x: Next) needs { metal.Sys } {
+    let Next { encoded, .. } = x
+    encoded.drop()
+}
+
+/// Leaves nothing encoded or running: before the memory of the cache or of the steps goes, or something
+/// else writes there, this must be called. Fails if the last step did, whose results were taken before that
+/// was known.
+pub fn Ar.settle(mut a: Ar) needs { metal.Sys } fails { Error } {
+    if std.mem.replace(mut a.next, .None) is .Some(x) { x.drop() }
+    if std.mem.replace(mut a.last, .None) is .Some(x) { let _ = x.wait() catch { metal.Error { message } => fail Error { message } } }
+}
+
+/// Encodes the step that comes after one of shape `s` if one token is added to each stream again, unless
+/// the cache has no room for it.
+priv fn Ar.encode_next(mut a: Ar, mut g: Gpu, kv: Cache, s: Shape) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let longest: u64 = 0
+    for i in 0..s.streams { longest = std.num.max(longest, kv.length(s.first + i) + 2) }
+    if s.tokens > 1 || longest > kv.rows { return }
+    let shape = Shape { window: kv.window(longest), ..s }
+    let step = a.step_of(mut g, kv, shape)?
+    let .Some(b) = a.bell else { return }
+    let end = b.steps + 1
+    let encoded = g.device.encode(a.steps[step].program, .Some(metal.Mark { event: b.event, value: end })) catch { metal.Error { message } => fail Error { message } }
+    a.bell = .Some(Bell { steps: end, ..b })
+    if std.mem.replace(mut a.next, .Some(Next { shape, encoded: move encoded, end })) is .Some(x) { x.drop() }
+}
+
+/// Runs recorded step `step`, of shape `s`, whose inputs are written, and encodes the next one meanwhile.
+/// Its end is heard through the event. Metal tells the GPU's time later, so this gives that of the step
+/// before.
+priv fn Ar.run_ahead(mut a: Ar, mut g: Gpu, kv: Cache, s: Shape, step: u64) -> f64 needs { metal.Sys, std.sys.Fs } fails { Error } {
+    try {
+        let bell = if a.bell is .Some(b) { b } else { Bell { event: g.device.event()?, steps: 0, nap: 0 } }
+        a.bell = .Some(bell)
+        g.note(a.steps[step].program)
+        let began = std.perf.now_ns()
+        let (encoded, end) = if std.mem.replace(mut a.next, .None) is .Some(x) {
+            let Next { encoded, end, .. } = x
+            (move encoded, end)
+        } else {
+            let end = bell.steps + 1
+            a.bell = .Some(Bell { steps: end, ..bell })
+            (g.device.encode(a.steps[step].program, .Some(metal.Mark { event: bell.event, value: end }))?, end)
+        }
+        let pending = encoded.commit()
+        let made = try a.encode_next(mut g, kv, s)
+        // over since long ago
+        let before = try { if std.mem.replace(mut a.last, .None) is .Some(x) { x.wait()? } else { 0.0 } }
+        if made is .Err(_) || before is .Err(_) {
+            // nothing may be left running
+            let _ = try pending.wait()
+            made?
+            return before?
+        }
+        let used = (std.perf.now_ns() - began) / 1000
+        if !pending.watch(metal.Mark { event: bell.event, value: end }, if bell.nap > used { bell.nap - used } else { 0 }) { return pending.wait()? }
+        // the next nap ends at about two thirds of a step. It grows slowly: after one that something held up,
+        // the CPU must not sleep through the next ones
+        if a.bell is .Some(b) { a.bell = .Some(Bell { nap: std.num.min((std.perf.now_ns() - began) / 1500, b.nap + 500), ..b }) }
+        if std.mem.replace(mut a.last, .Some(move pending)) is .Some(x) { let _ = x.wait()? }
+        before.unwrap_or(0.0)
+    } catch {
+        metal.Error { message } => fail Error { message }
+        Error { message } => fail Error { message }
+    }
+}
+
+/// Makes decode steps run in the ways of `w`: for timings, and for traces to compare with the reference's.
+/// False if this GPU or this model can't run them all.
+pub fn Ar.choose(mut a: Ar, w: Ways) -> bool {
+    if w.heads && !a.joined.heads || w.products && !a.joined.products { return false }
+    a.ways = w
+    true
+}
+
+/// What people should know about how this tower runs, if anything.
+pub fn Ar.note(a: Ar) -> Option<str> {
+    if a.missing is .Some(why) { .Some("the music falls back on ggml's kernels ($why): it is the same, but it takes longer") } else { .None }
+}

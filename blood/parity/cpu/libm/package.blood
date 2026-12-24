@@ -1,0 +1,7 @@
+/// The system's libm for `yue.Libm`. A package of its own, because a `main` can only provide the C
+/// functions of a package it depends on.
+Package {
+    name: "libm"
+    deps: [Dep { name: "yue" }]
+    ffi: Ffi { symbols: ["expf", "logf", "powf", "exp", "__sincosf_stret"] }
+}

@@ -1,0 +1,74 @@
+namespace engine
+
+/// Lets a run go on until it was asked `limit` times.
+priv layer StopsAfter(limit: u64): yue.Monitor {
+    let asked: Shared<Atomic<u64>> = Shared.new_atomic(0u64)
+    fn event(_e: yue.Event) {}
+    fn cancelled() -> bool { Shared.with(asked) { a => a.fetch_add(1, .SeqCst) >= limit } }
+}
+
+/// The backend's state with a tiny backbone and a small decoder, already loaded.
+priv fn small_state() -> State needs { metal.Sys, std.sys.Fs, std.sys.Env } fails { Error, metal.Error, std.sys.IoError } {
+    let gpu = Gpu.open("kernels/ggml", false)?
+    errdefer Gpu.close(move gpu)
+    let weights = open_bytes(gpu, build(tiny()))?
+    errdefer Weights.close(move weights, gpu.device)
+    let config = Config.read(weights)?
+    let decoder = small_decoder(gpu.device, mut gpu.kernels)?
+    let cache = Cache.open(gpu, config)
+    State { gpu, weights, config, decoder_path: .None, cache, ar: .None, nar: .None, decoder: .Some(move decoder), fast: false }
+}
+
+test "a decode the monitor stops between tiles is cancelled, not a song of silence" {
+    provide { metal.Sys, CMath, TimeMath, std.sys.Host, std.tasks.PoolTasks } {
+        // two tiles
+        let frames = TILE_FRAMES + 40
+        let latents = noise(frames * 64, 3)
+        let quiet: Vec<f32> = Vec.filled(2 * (frames * 1920 - 64), 0.0f32)
+        let audio = quiet.clone()
+        provide { StopsAfter(0) } {
+            provide { OnGpu(move small_state()?) } {
+                assert (try yue.Backend.vae_decode(latents, mut audio.view_of_mut())) is .Err(.Cancelled)
+            }
+        }
+        assert audio == quiet
+        provide { yue.Monitor.Silent } {
+            provide { OnGpu(move small_state()?) } {
+                assert yue.Backend.vae_samples(frames) * 2 == audio.len()
+                yue.Backend.vae_decode(latents, mut audio.view_of_mut())?
+                assert audio != quiet && finite(audio)
+                // audio of another length is no place for this song
+                assert (try yue.Backend.vae_decode(latents[64..latents.len()], mut audio.view_of_mut())) is .Err(.Engine(_))
+            }
+        }
+    }
+}
+
+test "the backend's calls fail with a reason when what they need is not there" {
+    provide { metal.Sys, CMath, TimeMath, std.sys.Host, std.tasks.PoolTasks, yue.Monitor.Silent } {
+        provide { OnGpu(move small_state()?) } {
+            let out: Vec<f32> = Vec.filled(128, 0.0f32)
+            let x: Vec<f32> = Vec.filled(128, 0.0f32)
+            assert (try yue.Backend.ar_forward(0, [1, 2], 0, mut out.view_of_mut())) is .Err(.Engine(_))
+            assert (try yue.Backend.nar_velocity(x, 5, 0, 0.5, mut out.view_of_mut())) is .Err(.Engine(_))
+            yue.Backend.load_ar()?
+            // no cache yet
+            assert (try yue.Backend.ar_forward(0, [1, 2], 0, mut out.slice_mut(0, 64))) is .Err(.Engine(_))
+            yue.Backend.kv_configure(2, 50)?
+            yue.Backend.ar_forward(0, [1, 2], 0, mut out.slice_mut(0, 64))?
+            assert yue.Backend.kv_len(0) == 2 && yue.Backend.kv_len(1) == 0
+            yue.Backend.ar_forward_batch([3, 4], [0, 1], 0, mut out.view_of_mut())?
+            assert yue.Backend.kv_len(0) == 3 && yue.Backend.kv_len(1) == 1
+            assert (try yue.Backend.ar_forward_batch([3, 4], [1, 0], 0, mut out.view_of_mut())) is .Err(.Engine(_))
+            yue.Backend.ar_forward_each(1, [5, 6], 0, mut out.view_of_mut())?
+            assert yue.Backend.kv_len(1) == 3
+            yue.Backend.kv_trim(1, 1)
+            assert (try yue.Backend.ar_forward_each(1, [5, 6, 7], 0, mut out.view_of_mut())) is .Err(.Engine(_))
+            assert (try yue.Backend.ar_forward_each(1, [], 0, mut out.view_of_mut())) is .Err(.Engine(_))
+            assert (try yue.Backend.kv_configure(1, CONTEXT + 1)) is .Err(.Engine(_))
+            assert yue.Backend.kv_len(0) == 3
+            yue.Backend.kv_free()
+            assert yue.Backend.kv_len(0) == 0
+        }
+    }
+}

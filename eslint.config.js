@@ -50,11 +50,11 @@ export default defineConfig(
 	},
 	{
 		// The remote server is a Bun project of its own (backend/: `bun check` types it, with its
-		// own dependencies): lint it without type information too
-		files: ['backend/**/*.ts'],
+		// own dependencies), and so is the trailer (promo/): lint them without type information too
+		files: ['backend/**/*.ts', 'promo/**/*.ts'],
 		extends: [ts.configs.disableTypeChecked]
 	},
 	{
-		ignores: ['backend/dist/']
+		ignores: ['backend/dist/', 'vendor/']
 	}
 );

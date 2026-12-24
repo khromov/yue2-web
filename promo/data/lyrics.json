@@ -1,0 +1,362 @@
+[
+	{
+		"text": "Port it to Blood, let it run through the Metal",
+		"words": [
+			{
+				"word": "Port",
+				"start": 0.027,
+				"end": 0.267
+			},
+			{
+				"word": "it",
+				"start": 0.287,
+				"end": 0.387
+			},
+			{
+				"word": "to",
+				"start": 0.447,
+				"end": 0.587
+			},
+			{
+				"word": "Blood,",
+				"start": 0.828,
+				"end": 1.268
+			},
+			{
+				"word": "let",
+				"start": 1.288,
+				"end": 1.469
+			},
+			{
+				"word": "it",
+				"start": 1.509,
+				"end": 1.569
+			},
+			{
+				"word": "run",
+				"start": 1.669,
+				"end": 1.909
+			},
+			{
+				"word": "through",
+				"start": 2.029,
+				"end": 2.31
+			},
+			{
+				"word": "the",
+				"start": 2.45,
+				"end": 2.51
+			},
+			{
+				"word": "Metal",
+				"start": 2.51,
+				"end": 2.951
+			}
+		]
+	},
+	{
+		"text": "Colder than iron and black as a petal",
+		"words": [
+			{
+				"word": "Colder",
+				"start": 3.251,
+				"end": 3.772
+			},
+			{
+				"word": "than",
+				"start": 3.892,
+				"end": 4.253
+			},
+			{
+				"word": "iron",
+				"start": 4.253,
+				"end": 4.493
+			},
+			{
+				"word": "and",
+				"start": 4.553,
+				"end": 4.753
+			},
+			{
+				"word": "black",
+				"start": 4.833,
+				"end": 5.254
+			},
+			{
+				"word": "as",
+				"start": 5.334,
+				"end": 5.474
+			},
+			{
+				"word": "a",
+				"start": 5.534,
+				"end": 5.554
+			},
+			{
+				"word": "petal",
+				"start": 5.634,
+				"end": 6.215
+			}
+		]
+	},
+	{
+		"text": "Sixty have risen, not one byte is lost",
+		"words": [
+			{
+				"word": "Sixty",
+				"start": 6.315,
+				"end": 6.756
+			},
+			{
+				"word": "have",
+				"start": 6.876,
+				"end": 7.257
+			},
+			{
+				"word": "risen,",
+				"start": 7.297,
+				"end": 7.637
+			},
+			{
+				"word": "not",
+				"start": 7.657,
+				"end": 7.898
+			},
+			{
+				"word": "one",
+				"start": 8.098,
+				"end": 8.278
+			},
+			{
+				"word": "byte",
+				"start": 8.298,
+				"end": 8.699
+			},
+			{
+				"word": "is",
+				"start": 8.759,
+				"end": 8.819
+			},
+			{
+				"word": "lost",
+				"start": 8.879,
+				"end": 9.38
+			}
+		]
+	},
+	{
+		"text": "Port it to Blood, and I'll pay what it costs",
+		"words": [
+			{
+				"word": "Port",
+				"start": 9.64,
+				"end": 9.961
+			},
+			{
+				"word": "it",
+				"start": 10.041,
+				"end": 10.161
+			},
+			{
+				"word": "to",
+				"start": 10.201,
+				"end": 10.321
+			},
+			{
+				"word": "Blood,",
+				"start": 10.441,
+				"end": 10.782
+			},
+			{
+				"word": "and",
+				"start": 10.822,
+				"end": 11.002
+			},
+			{
+				"word": "I'll",
+				"start": 11.002,
+				"end": 11.182
+			},
+			{
+				"word": "pay",
+				"start": 11.262,
+				"end": 11.483
+			},
+			{
+				"word": "what",
+				"start": 11.563,
+				"end": 11.863
+			},
+			{
+				"word": "it",
+				"start": 11.903,
+				"end": 11.983
+			},
+			{
+				"word": "costs",
+				"start": 12.043,
+				"end": 13.125
+			}
+		]
+	},
+	{
+		"text": "The registers spilled and the queries all bled",
+		"words": [
+			{
+				"word": "The",
+				"start": 12.886,
+				"end": 12.966
+			},
+			{
+				"word": "registers",
+				"start": 13.106,
+				"end": 13.427
+			},
+			{
+				"word": "spilled",
+				"start": 13.567,
+				"end": 14.068
+			},
+			{
+				"word": "and",
+				"start": 14.148,
+				"end": 14.308
+			},
+			{
+				"word": "the",
+				"start": 14.448,
+				"end": 14.588
+			},
+			{
+				"word": "queries",
+				"start": 15.209,
+				"end": 16.471
+			},
+			{
+				"word": "all",
+				"start": 16.571,
+				"end": 16.712
+			},
+			{
+				"word": "bled",
+				"start": 16.792,
+				"end": 17.673
+			}
+		]
+	},
+	{
+		"text": "I stitched up the memory and raised it from dead",
+		"words": [
+			{
+				"word": "I",
+				"start": 18.865,
+				"end": 19.035
+			},
+			{
+				"word": "stitched",
+				"start": 19.175,
+				"end": 19.676
+			},
+			{
+				"word": "up",
+				"start": 19.756,
+				"end": 19.916
+			},
+			{
+				"word": "the",
+				"start": 20.036,
+				"end": 20.177
+			},
+			{
+				"word": "memory",
+				"start": 20.818,
+				"end": 21.839
+			},
+			{
+				"word": "and",
+				"start": 22.039,
+				"end": 22.32
+			},
+			{
+				"word": "raised",
+				"start": 22.44,
+				"end": 22.881
+			},
+			{
+				"word": "it",
+				"start": 22.961,
+				"end": 23.081
+			},
+			{
+				"word": "from",
+				"start": 23.201,
+				"end": 23.862
+			},
+			{
+				"word": "dead",
+				"start": 24.042,
+				"end": 25.104
+			}
+		]
+	},
+	{
+		"text": "Byte for byte, vein for vein",
+		"words": [
+			{
+				"word": "Byte",
+				"start": 25.675,
+				"end": 25.946
+			},
+			{
+				"word": "for",
+				"start": 26.026,
+				"end": 26.286
+			},
+			{
+				"word": "byte,",
+				"start": 26.427,
+				"end": 26.927
+			},
+			{
+				"word": "vein",
+				"start": 27.208,
+				"end": 27.508
+			},
+			{
+				"word": "for",
+				"start": 27.608,
+				"end": 27.868
+			},
+			{
+				"word": "vein",
+				"start": 27.988,
+				"end": 28.449
+			}
+		]
+	},
+	{
+		"text": "Only the Blood remains",
+		"words": [
+			{
+				"word": "Only",
+				"start": 28.909,
+				"end": 29.15
+			},
+			{
+				"word": "the",
+				"start": 29.25,
+				"end": 29.37
+			},
+			{
+				"word": "Blood",
+				"start": 29.61,
+				"end": 30.351
+			},
+			{
+				"word": "remains",
+				"start": 30.471,
+				"end": 33.735
+			}
+		]
+	}
+]

@@ -1,0 +1,4 @@
+[submodule "vendor/Ruach_Studio"]
+	path = vendor/Ruach_Studio
+	url = https://github.com/igrbible/Ruach_Studio.git
+	shallow = true

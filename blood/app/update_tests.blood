@@ -1,0 +1,428 @@
+namespace app
+
+/// Helpers that say what a test tells them to, and note what they were asked.
+priv struct Script {
+    asked: Vec<str>
+    /// What each helper says next, and how it is then.
+    engine: str
+    engine_health: Health
+    download: Health
+    check: str
+    check_health: Health
+    words: Health
+    copied: str
+    open: bool
+    playing: bool
+    place: f64
+}
+
+priv fn Script.new() -> Script { Script { asked: [], engine: "", engine_health: .Absent, download: .Running, check: "", check_health: Health.Ended { ok: true }, words: .Absent, copied: "", open: false, playing: false, place: 0.0 } }
+
+priv fn name_of(h: Helper) -> str { "$h".replace("Helper.", "") }
+
+priv layer Scripted(cell: Shared<Mutex<Script>>): Children {
+    fn start(h: Helper, argv: Vec<str>) fails { NoHelper } {
+        Shared.with_mutex(cell) { mut k =>
+            k.asked.push("${name_of(h)} ${argv[argv.len() - 1]}")
+            if h == .Engine { k.engine_health = .Running }
+        }
+    }
+    fn send(h: Helper, line: str) -> bool {
+        Shared.with_mutex(cell) { mut k =>
+            if k.engine_health != .Running { return false }
+            k.asked.push("${name_of(h)} < $line")
+            true
+        }
+    }
+    fn read(h: Helper, mut into: std.bytes.Bytes) -> Health {
+        let (said, health) = Shared.with_mutex(cell) { mut k =>
+            match h {
+                .Engine => {
+                    let said = k.engine.clone()
+                    k.engine = ""
+                    (said, k.engine_health)
+                }
+                .Download => ("", k.download)
+                .Check => (k.check.clone(), k.check_health)
+                .Words => ("", k.words)
+                .Mp3 => ("", Health.Absent)
+            }
+        }
+        into.push_str(said)
+        health
+    }
+    fn stop(h: Helper) { Shared.with_mutex(cell) { mut k => k.asked.push("stop ${name_of(h)}") } }
+}
+
+priv layer Quiet(cell: Shared<Mutex<Script>>): Speaker, Clipboard {
+    fn open(_path: str) -> bool { Shared.with_mutex(cell) { mut k => k.open } }
+    fn play() { Shared.with_mutex(cell) { mut k => k.playing = true } }
+    fn pause() { Shared.with_mutex(cell) { mut k => k.playing = false } }
+    fn playing() -> bool { Shared.with_mutex(cell) { mut k => k.playing } }
+    fn position() -> f64 { Shared.with_mutex(cell) { mut k => k.place } }
+    fn seek(seconds: f64) { Shared.with_mutex(cell) { mut k => k.place = seconds } }
+    fn close() {}
+    fn copy(text: str) { Shared.with_mutex(cell) { mut k => k.copied = text.clone() } }
+    fn paste() -> Option<str> { Shared.with_mutex(cell) { mut k => .Some(k.copied.clone()) } }
+}
+
+/// A window's state over scripted helpers, with all model files there.
+priv fn fresh_state() -> State needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Env.TestControl.set("YUE2_HOME", "/h")
+    std.sys.Fs.make_dir_all("/m")?
+    for i in 0..FILES { std.sys.write_text("/m/$i", "x")? }
+    let s = State.open()
+    s.files = [Found.Here { path: "/m/$i" } for i in 0..FILES]
+    s
+}
+
+/// The run on show; an empty one when there is none, which no test expects.
+priv fn run_of(s: State) -> Run {
+    if s.run is .Some(r) { return r.clone() }
+    let job = Job { model: "", decoder: "", request: "", fast: false, plan: false, folder: "" }
+    Run { stages: [], began: 0, ended: 0, ending: .Done, score: "none", notes: [], job, draft: Take { id: "", title: "", style: "", made: 0, took: 0.0, model: .Better, weights: .Q8, decoder: .Ruach, seconds: 0.0, lm_seed: 0, seed: 0 } }
+}
+
+priv fn why_of(s: State) -> str { if s.fetch is .Some(f) { f.why.clone() } else { "none" } }
+
+priv fn asked(cell: Shared<Mutex<Script>>) -> Vec<str> {
+    Shared.with_mutex(cell) { mut k => std.mem.replace(mut k.asked, []) }
+}
+
+priv fn says(cell: Shared<Mutex<Script>>, reports: [Report]) {
+    let lines = std.text.join([std.json.encode(r) for r in reports], "\n")
+    Shared.with_mutex(cell) { mut k => k.engine = "$lines\n" }
+}
+
+priv fn made() -> Made { Made { seconds: 12.0, score: "X:1", truncated: true, lm_seed: 11, seed: 22, peaks: [1, 2, 3] } }
+
+test "a song is asked for, followed, kept and played" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        update(mut s, .MakeSong, mut cmds)
+        assert s.busy()
+        let said = asked(cell)
+        assert said[0] == "Engine engine" && said[1].starts_with("Engine < {\"Make\"")
+        assert said[1].contains("\"model\":\"/m/1\"") && said[1].contains("\"decoder\":\"/m/4\"") && said[1].contains("\"fast\":false")
+        // a second one waits for the first
+        update(mut s, .MakeSong, mut cmds)
+        assert asked(cell).is_empty()
+
+        says(cell, [.Begin { stage: .Open }, .Begin { stage: .LoadMusic }, .Begin { stage: .Score }, .Progress { stage: .Score, done: 30, total: 600 }, .Score { text: "X:1\n", fresh: true }, .Score { text: "K:C", fresh: false }, .Note { text: "n" }])
+        update(mut s, .Tick, mut cmds)
+        let r = run_of(s)
+        assert r.stages.len() == 8 && r.stages[1].phase == .Done && r.stages[2].phase == .Active && r.stages[2].done == 30
+        assert r.score == "X:1\nK:C" && r.notes == ["n"]
+        assert level_of(r) > 0.0 && level_of(r) < 0.1
+
+        // the engine makes the take's folder
+        std.sys.Fs.make_dir_all(run_of(s).job.folder)?
+        says(cell, [.Begin { stage: .Decode }, .Song { made: made() }])
+        update(mut s, .Tick, mut cmds)
+        assert !s.busy() && s.takes.len() == 1
+        let t = s.takes[0].clone()
+        assert t.title == "I left the lamp burning by the open door" && t.seconds == 12.0 && t.truncated && t.seed == 22 && t.peaks == [1, 2, 3]
+        assert load_takes() == s.takes
+
+        Shared.with_mutex(cell) { mut k => k.open = true }
+        update(mut s, Msg.Play { id: t.id.clone() }, mut cmds)
+        assert s.playing && s.loaded == t.id
+        update(mut s, Msg.SeekTo { id: t.id.clone(), ratio: 0.5 }, mut cmds)
+        update(mut s, .Tick, mut cmds)
+        assert s.position == 6.0
+        update(mut s, Msg.SeekBy { id: t.id.clone(), seconds: -30.0 }, mut cmds)
+        assert s.position == 0.0
+        update(mut s, Msg.Play { id: t.id.clone() }, mut cmds)
+        assert !s.playing
+        update(mut s, Msg.Delete { id: t.id.clone() }, mut cmds)
+        assert s.takes.is_empty() && load_takes().is_empty()
+    }
+}
+
+test "a run is cancelled, fails, is tried again, and survives a dead engine" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        update(mut s, .MakeSong, mut cmds)
+        says(cell, [.Begin { stage: .Open }, .Begin { stage: .Music }])
+        update(mut s, .Tick, mut cmds)
+        // the stages that did not come are gone
+        assert run_of(s).stages[1].stage == .Music
+        let first = asked(cell)
+        update(mut s, .Cancel, mut cmds)
+        assert asked(cell) == ["Engine < \"Cancel\""] && s.busy()
+        says(cell, [.Stopped])
+        update(mut s, .Tick, mut cmds)
+        assert run_of(s).ending == .Stopped
+        update(mut s, .Retry, mut cmds)
+        let again = asked(cell)
+        assert s.busy() && again.len() == 1 && again[0].contains("lamp burning")
+        says(cell, [.Failed { why: "no" }])
+        update(mut s, .Tick, mut cmds)
+        assert run_of(s).ending == Ending.Failed { why: "no" }
+        update(mut s, .MakeSong, mut cmds)
+        Shared.with_mutex(cell) { mut k => k.engine_health = Health.Ended { ok: false } }
+        update(mut s, .Tick, mut cmds)
+        assert !s.busy() && run_of(s).ending is .Failed { .. }
+        assert first.len() == 2
+    }
+}
+
+test "a score is written into the form, changed and put back" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        s.set.pro = true
+        update(mut s, .WriteScore, mut cmds)
+        assert s.planning() && asked(cell)[1].contains("\"plan\":true")
+        says(cell, [.Planned { score: "X:1\nK:C\n\"C\" C2 |", truncated: false }])
+        update(mut s, .Tick, mut cmds)
+        assert s.score.text == "X:1\nK:C\n\"C\" C2 |" && !s.busy()
+        update(mut s, Msg.Transpose { by: 2 }, mut cmds)
+        assert s.score.text == "X:1\nK:D\n\"D\" D2 |"
+        update(mut s, Msg.EditChord { name: "D" }, mut cmds)
+        update(mut s, Msg.Edited { field: .Chord, text: " Bm " }, mut cmds)
+        update(mut s, .KeepChord, mut cmds)
+        assert s.score.text.contains("\"Bm\" D2") && s.chord.is_empty()
+        update(mut s, .UndoScore, mut cmds)
+        assert s.score.text == s.set.planned
+        // the score goes with the next song
+        update(mut s, .MakeSong, mut cmds)
+        assert asked(cell)[0].contains("K:C") && run_of(s).stages.len() == 7
+    }
+}
+
+test "a new take keeps the music and changes the sound" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        let t = Take { id: "old", title: "T", style: "s", made: 1, took: 1.0, model: .Faster, weights: .Q6, decoder: .Map, seconds: 3.0, lm_seed: 5, seed: 6 }
+        std.sys.Fs.make_dir_all("/h/takes/old")?
+        save_take(t)?
+        std.sys.write_text("/h/takes/old/song.json", "{\"style\": \"s\", \"lyrics\": \"la\", \"lm_seed\": 5, \"seed\": 6, \"steps\": 9, \"semantic_tokens\": \"1,2,3\"}")?
+        s.takes = load_takes()
+        update(mut s, Msg.NewTake { id: "old" }, mut cmds)
+        let line = asked(cell)[1].clone()
+        assert line.contains("semantic_tokens\\\": \\\"1,2,3") && line.contains("lm_seed\\\": 5") && !line.contains("\\\"seed\\\": 6") && line.contains("\"model\":\"/m/2\"")
+        says(cell, [.Song { made: made() }])
+        update(mut s, .Tick, mut cmds)
+        assert s.takes.len() == 2 && s.takes[0].parent == "old" && s.takes[0].model == .Faster
+        update(mut s, Msg.Reuse { id: "old" }, mut cmds)
+        assert s.set.pro && s.set.steps == "9" && s.set.lm_seed == "5" && s.style.text == "s" && s.set.model == .Faster
+    }
+}
+
+test "missing files are fetched, checked and put in their place" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        // one of them is deleted while the window is open
+        std.sys.Fs.remove("/m/1")?
+        update(mut s, .MakeSong, mut cmds)
+        assert !s.busy() && s.sheet == .Models && s.missing() == [1, 4]
+        assert s.missing() == [1, 4] && s.to_download() == model_file(1).size + model_file(4).size
+        update(mut s, .MakeSong, mut cmds)
+        assert !s.busy() && s.sheet == .Models
+        update(mut s, .DownloadMissing, mut cmds)
+        assert asked(cell) == ["Download ${model_file(1).url()}"]
+        // it breaks off: what is there is kept, and it can go on
+        let part = "${download_path(model_file(1))}.part"
+        std.sys.write_text(part, "abc")?
+        Shared.with_mutex(cell) { mut k => k.download = Health.Ended { ok: false } }
+        update(mut s, .Tick, mut cmds)
+        assert why_of(s).starts_with("The download stopped") && s.files[1] == Found.Part { bytes: 3 }
+        Shared.with_mutex(cell) { mut k => k.download = .Running }
+        update(mut s, Msg.Download { file: 1 }, mut cmds)
+        assert asked(cell).len() == 1 && why_of(s) == ""
+        update(mut s, .StopDownload, mut cmds)
+        assert s.fetch is .None && asked(cell) == ["stop Download", "stop Check"]
+    }
+}
+
+test "typing, tags and songs change the form, which is saved" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        update(mut s, Msg.PickSong { i: 0 }, mut cmds)
+        s.style = Area.of("folk, cel")
+        s.style.focused = true
+        let g = Grid { cols: 60, rows: 2, cell: 8.0, line: 20.0, pad: 10.0 }
+        update(mut s, Msg.Typed { area: .Style, grid: g, event: ui.InputEvent { kind: .Text { text: "l" }, x: 0.0, y: 0.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 0 } }, mut cmds)
+        assert s.style.text == "folk, cell" && s.suggestions == ["cello"]
+        update(mut s, Msg.Typed { area: .Style, grid: g, event: ui.InputEvent { kind: .Key { key: .Enter, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 0 } }, mut cmds)
+        assert s.style.text == "folk, cello, "
+        update(mut s, Msg.AddWord { tag: "Cello" }, mut cmds)
+        update(mut s, Msg.AddWord { tag: "piano" }, mut cmds)
+        assert s.style.text == "folk, cello, piano" && s.changed > 0
+        update(mut s, .Save, mut cmds)
+        assert s.changed == 0 && State.open().style.text == "folk, cello, piano"
+        update(mut s, Msg.SetDuration { seconds: 9999.0 }, mut cmds)
+        assert s.set.duration == LONGEST
+    }
+}
+
+test "a retry keeps the rest of the queue, and a check that fails keeps the file" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        s.files[1] = .Missing
+        s.files[4] = .Missing
+        update(mut s, .DownloadMissing, mut cmds)
+        Shared.with_mutex(cell) { mut k => k.download = Health.Ended { ok: false } }
+        update(mut s, .Tick, mut cmds)
+        update(mut s, Msg.Download { file: 1 }, mut cmds)
+        let queue = if s.fetch is .Some(f) { f.queue.clone() } else { [] }
+        assert queue == [1, 4]
+
+        let part = "${download_path(model_file(5))}.part"
+        std.sys.Fs.make_dir_all(std.path.parent(part) ?? ".")?
+        std.sys.write_text(part, "abc")?
+        s.fetch = .Some(Fetch { queue: [5], bytes: 3, checking: true, from: 0, began: 0, why: "", output: std.bytes.Bytes.new() })
+        Shared.with_mutex(cell) { mut k =>
+            k.check = "shasum: killed"
+            k.check_health = Health.Ended { ok: false }
+        }
+        update(mut s, .Tick, mut cmds)
+        assert std.sys.Fs.exists(part)? && why_of(s).contains("could not be checked: shasum: killed")
+        // a wrong checksum is another matter
+        s.fetch = .Some(Fetch { queue: [5], bytes: 3, checking: true, from: 0, began: 0, why: "", output: std.bytes.Bytes.new() })
+        Shared.with_mutex(cell) { mut k => k.check_health = Health.Ended { ok: true } }
+        update(mut s, .Tick, mut cmds)
+        assert !std.sys.Fs.exists(part)? && why_of(s).contains("damaged")
+    }
+}
+
+test "a failed download can be put away, and is when the file is found" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        let failed = Fetch { queue: [1], bytes: 0, checking: false, from: 0, began: 0, why: "no", output: std.bytes.Bytes.new() }
+        s.fetch = .Some(failed.clone())
+        assert !s.fetching() && !s.restless()
+        update(mut s, .StopDownload, mut cmds)
+        assert s.fetch is .None
+        // more than all of a file does not count as some of it
+        s.files[1] = .Part { bytes: model_file(1).size + 1 }
+        assert s.to_download() == model_file(1).size + (if s.files[4] is .Here { .. } { 0 } else { model_file(4).size })
+        // the list of tags does not come: nothing goes on asking for it
+        update(mut s, .ShowWords, mut cmds)
+        assert s.restless()
+        update(mut s, .Tick, mut cmds)
+        assert !s.restless() && s.words_open
+        // the model's own guidance is the music's alone
+        s.set.pro = true
+        update(mut s, Msg.ApplyPreset { i: 2 }, mut cmds)
+        update(mut s, Msg.Flip { what: .SameLyrics }, mut cmds)
+        assert s.set.request([1, 2])?.cfg_lyrics == 1.6
+    }
+}
+
+test "a score for a song that was put aside is not taken" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        s.set.pro = true
+        s.songs = [Song { title: "B", language: "English", style: "style B", lyrics: "lyrics B", duration: 60.0 }]
+        update(mut s, .WriteScore, mut cmds)
+        s.suggestions = ["x"]
+        update(mut s, Msg.PickSong { i: 0 }, mut cmds)
+        assert asked(cell)[2] == "Engine < \"Cancel\"" && s.suggestions.is_empty()
+        says(cell, [.Planned { score: "score of A", truncated: false }])
+        update(mut s, .Tick, mut cmds)
+        assert !s.busy() && s.score.text.is_empty() && s.set.planned.is_empty()
+    }
+}
+
+test "a chord that is being changed is forgotten when the score is another one" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        s.score = Area.of("X:1\nK:C\n\"C\" C2 \"Bb\" D2 |")
+        for msg in [Msg.Transpose { by: 2 }, .UndoScore, .ClearScore] {
+            update(mut s, Msg.EditChord { name: "C" }, mut cmds)
+            update(mut s, msg.clone(), mut cmds)
+            assert s.chord.is_empty()
+        }
+    }
+}
+
+test "a run is not tried again without its model" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        update(mut s, .MakeSong, mut cmds)
+        says(cell, [.Failed { why: "no" }])
+        update(mut s, .Tick, mut cmds)
+        std.sys.Fs.remove("/m/1")?
+        update(mut s, .Retry, mut cmds)
+        assert !s.busy() && s.sheet == .Models
+    }
+}
+
+test "tags that came while the browser was closed are taken, and one is put in whole" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        update(mut s, .ShowWords, mut cmds)
+        update(mut s, .ShowWords, mut cmds)
+        let _ = asked(cell)
+        std.sys.write_text("/h/ftw-vocabulary.json.part", "{\"tags\": [{\"tag\": \"celesta\"}]}")?
+        Shared.with_mutex(cell) { mut k => k.words = Health.Ended { ok: true } }
+        update(mut s, .ShowWords, mut cmds)
+        assert s.full_words && asked(cell).is_empty()
+
+        s.style = Area.of("folk, cello, 84 BPM")
+        s.style.caret = 8
+        update(mut s, Msg.TakeWord { tag: "celesta" }, mut cmds)
+        assert s.style.text == "folk, celesta, 84 BPM"
+        s.style = Area.of("folk, cel")
+        update(mut s, Msg.TakeWord { tag: "celesta" }, mut cmds)
+        assert s.style.text == "folk, celesta, "
+        s.style.step_back()
+        assert s.style.text == "folk, cel"
+    }
+}
+
+priv fn light(rgb: u32) -> f32 {
+    // the channels are linear already
+    let c = ink(rgb)
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+/// The contrast of two colours, as WCAG counts it.
+priv fn contrast(a: u32, b: u32) -> f32 {
+    let (x, y) = (light(a), light(b))
+    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
+}
+
+test "every text colour is readable on every surface" {
+    for surface in [BG, PANEL, WELL, RAISED] {
+        for text in [TEXT, MUTED, FAINT, LIVE, AMBER] { assert contrast(text, surface) >= 4.5 }
+    }
+    assert contrast(0xffffff, BLOOD) >= 4.5 && contrast(0xffffff, BLOOD_2) >= 4.5
+}

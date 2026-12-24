@@ -1,0 +1,25 @@
+/// MP3 files, encoded by LAME (csrc/, LGPL 2 or later).
+Package {
+    name: "lame"
+    caps: []
+    ffi: Ffi {
+        symbols: ["lame_*"]
+        macos: Link {
+            c_sources: [
+                "csrc/libmp3lame/VbrTag.c", "csrc/libmp3lame/bitstream.c", "csrc/libmp3lame/encoder.c"
+                "csrc/libmp3lame/fft.c", "csrc/libmp3lame/gain_analysis.c", "csrc/libmp3lame/id3tag.c"
+                "csrc/libmp3lame/lame.c", "csrc/libmp3lame/mpglib_interface.c", "csrc/libmp3lame/newmdct.c"
+                "csrc/libmp3lame/presets.c", "csrc/libmp3lame/psymodel.c", "csrc/libmp3lame/quantize.c"
+                "csrc/libmp3lame/quantize_pvt.c", "csrc/libmp3lame/reservoir.c", "csrc/libmp3lame/set_get.c"
+                "csrc/libmp3lame/tables.c", "csrc/libmp3lame/takehiro.c", "csrc/libmp3lame/util.c"
+                "csrc/libmp3lame/vbrquantize.c", "csrc/libmp3lame/version.c"
+            ]
+            include_dirs: ["csrc", "csrc/include", "csrc/libmp3lame"]
+            c_flags: ["-DHAVE_CONFIG_H", "-O3", "-w"]
+        }
+    }
+    batches: [
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["lame/*_tests.blood"] }
+        Batch { name: "lame", include: ["lame/*.blood"] }
+    ]
+}

@@ -1,0 +1,96 @@
+/// `yue2 probe vae`: decodes a file of latents, for comparison with the reference's `test-vae`.
+///
+///     yue2 probe vae --vae V.gguf --latents lat.f32 --frames T --out audio.f32 [--core FRAMES]
+///
+/// The latents are raw float32, 64 a frame. The output is raw float32 too: the left channel, then the
+/// right. A tile is 512 frames, as in the reference's songs; `--core` with the clip's length decodes
+/// it whole. `--fast-math` changes nothing yet: the decoder has no kernels that round differently.
+///
+/// For debugging, `$YUE2_TRACE_FILE` names a file for the dispatches (blood/parity/README.md),
+/// `$YUE2_NO_TENSOR` picks the kernels of GPUs without matrix units, `$YUE2_GGML_DECODER` leaves out the
+/// port's own kernels, and two numbers of megabytes make memory short: `$YUE2_MAX_BUFFER_MB` for the
+/// largest buffer there can be, `$YUE2_SCRATCH_MB` for what a convolution puts aside at a time. ggml's
+/// kernels with a very large scratch give the reference's own dispatches.
+namespace cli2;
+
+/// The first `frames` frames of a file of latents.
+priv fn read_latents(path: str, frames: u64) -> Vec<f32> needs { std.sys.Fs } fails { Error } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Error { message: "cannot read $path" } }
+    let there = bytes.len() / 256
+    if frames > there { fail Error { message: "$path holds $there frames; $frames were asked for" } }
+    [std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4)) for i in 0..frames * 64]
+}
+
+priv fn write_floats(path: str, values: [f32]) needs { std.sys.Fs } fails { Error } {
+    let bytes = std.Vec.zeroed_u8(values.len() * 4)
+    for i in 0..values.len() { std.bytes.store_u32_le_slice(mut bytes, i * 4, values[i].to_bits()) }
+    std.sys.Fs.write(path, bytes) catch { std.sys.IoError { .. } => fail Error { message: "cannot write $path" } }
+}
+
+/// The megabytes in environment variable `name`, as bytes.
+priv fn megabytes(name: str) -> Option<u64> needs { std.sys.Env } fails { Error } {
+    let .Some(text) = std.sys.Env.var(name) else { return .None }
+    let n = std.num.parse_u64(text) ?? 0
+    if n == 0 || n > 1048576 { fail Error { message: "$name is $text, not a number of megabytes" } }
+    .Some(n * 1048576)
+}
+
+priv fn milliseconds(ns: u64) -> str {
+    let tenths = ns / 100000
+    "${tenths / 10}.${tenths % 10} ms"
+}
+
+priv fn decode_file(f: Flags)
+    needs { metal.Sys, engine.CMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    fails { Error, metal.Error, engine.Error }
+{
+    f.expect(["--vae", "--latents", "--frames", "--out", "--core"])?
+    let frames = f.count("--frames")?
+    let core = if f.find("--core").is_some() { f.count("--core")? } else { engine.TILE_FRAMES }
+    if frames == 0 || core == 0 { fail Error { message: "--frames and --core count from 1" } }
+    let latents = read_latents(f.text("--latents")?, frames)?
+    let out = f.text("--out")?
+    let trace = std.sys.Env.var("YUE2_TRACE_FILE")
+
+    let d = metal.Device.open()?
+    defer metal.Device.close(move d)
+    if std.sys.Env.var("YUE2_NO_TENSOR").is_some() { d.has_tensor = false }
+    let k = metal.Kernels.open(kernels_dir())
+    defer metal.Kernels.close(move k)
+    let started = std.sys.Clock.now()
+    let v = engine.Decoder.open(d, mut k, f.text("--vae")?)?
+    if v.note() is .Some(text) { std.sys.Stdio.eprintln("Note: $text") }
+    defer engine.Decoder.close(move v, d)
+    if std.sys.Env.var("YUE2_GGML_DECODER").is_some() { v.use_ggml(d) }
+    if trace.is_some() { v.start_trace() }
+    if megabytes("YUE2_SCRATCH_MB")? is .Some(bytes) { v.scratch = bytes }
+    // the weights are loaded by now: only the decode is short of memory
+    if megabytes("YUE2_MAX_BUFFER_MB")? is .Some(bytes) { d.max_buffer = bytes }
+    let loaded = std.sys.Clock.now()
+    let tiles: u64 = 0
+    let song = v.decode(d, mut k, latents, frames, core) { _, of =>
+        tiles = of
+        true
+    }?
+    let decoded = std.sys.Clock.now()
+    if song is .Some(audio) { write_floats(out, audio)? }
+    if trace is .Some(path) { std.sys.write_text(path, v.traced()) catch { std.sys.IoError { .. } => fail Error { message: "cannot write $path" } } }
+    let gpu = (v.gpu_seconds * 1.0e9).to_u64()
+    std.sys.Stdio.eprintln("[vae] load ${milliseconds(loaded - started)}, decode ${milliseconds(decoded - loaded)}, of that on the GPU ${milliseconds(gpu)}: $frames frames in $tiles tiles")
+}
+
+pub fn probe_vae(args: Vec<str>) -> u8
+    needs { metal.Sys, engine.CMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+{
+    let problem = try {
+        decode_file(Flags.parse(args)?)?
+        ""
+    } catch {
+        Error { message } => message
+        metal.Error { message } => message
+        engine.Error { message } => message
+    }
+    if problem.is_empty() { return 0 }
+    std.sys.Stdio.eprintln("yue2: $problem")
+    1
+}

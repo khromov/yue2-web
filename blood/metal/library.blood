@@ -1,0 +1,199 @@
+/// Shader libraries: Metal source compiled at run time (macOS caches the result), and pipelines
+/// specialised by function constants.
+namespace metal;
+
+/// A compiled shader source.
+pub linear struct Library { priv obj: Obj }
+
+/// A kernel ready to dispatch. Valid while the `Kernels` that made it is open.
+@derive(Copy)
+pub struct Pipeline {
+    priv obj: Obj
+    pub max_threads: u64
+}
+
+/// One function constant of a kernel, by its index in the shader.
+@derive(Copy)
+pub enum Constant {
+    Bool { index: u64, value: bool }
+    Short { index: u64, value: i16 }
+    Int { index: u64, value: i32 }
+}
+
+/// `file` in `dir` with its `#include "..."` lines replaced by those files, each once.
+pub fn flatten(dir: str, file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out = ""
+    let seen: std.Set<str> = std.Set.new()
+    flatten_into(mut out, mut seen, dir, file)?
+    out
+}
+
+priv fn flatten_into(mut out: str, mut seen: std.Set<str>, dir: str, file: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !seen.insert(file.clone()) { return }
+    let text = std.sys.Fs.read_text(std.path.join(dir, file))?
+    for line in text.lines() {
+        let bare = line.trim()
+        if bare.starts_with("#include \"") {
+            let rest = bare[10..bare.len()]
+            let end = rest.find("\"") catch { std.NotFound { .. } => rest.len() }
+            let name = rest[0..end].clone()
+            flatten_into(mut out, mut seen, dir, name)?
+        } else if !bare.starts_with("#pragma once") {
+            out.push(line)
+            out.push("\n")
+        }
+    }
+}
+
+pub fn Library.compile(d: Device, source: str, macros: [str]) -> Library needs { Sys } fails { Error } {
+    let token = Sys.pool_push()
+    defer Sys.pool_pop(token)
+    let options = Sys.new_obj(Sys.compile_options())
+    defer Sys.release(options)
+    let table = Sys.new_obj(Sys.ns_dictionary())
+    defer Sys.release(table)
+    let one = new_string("1")
+    defer Sys.release(one)
+    for m in macros {
+        let key = new_string(m)
+        Sys.dict_set(table, one, key)
+        Sys.release(key)
+    }
+    Sys.set_macros(options, table)
+    // the matrix-unit headers exist from Metal 4.0 on
+    if d.has_tensor { Sys.set_language(options, 262144) }
+    let text = new_string(source)
+    defer Sys.release(text)
+    let err: u64 = 0
+    let .Some(obj) = Sys.new_library(d.obj, text, options, mut err) else { fail Error { message: "a shader did not compile: ${error_text(err)}" } }
+    Library { obj }
+}
+
+pub fn Library.close(move l: Library) needs { Sys } {
+    let Library { obj } = l
+    Sys.release(obj)
+}
+
+/// `function` of the library, specialised.
+pub fn Library.pipeline(l: Library, d: Device, function: str, constants: [Constant]) -> Pipeline needs { Sys } fails { Error } {
+    let token = Sys.pool_push()
+    defer Sys.pool_pop(token)
+    let values = Sys.new_obj(Sys.constant_values())
+    defer Sys.release(values)
+    for c in constants {
+        match c {
+            .Bool { index, value } => Sys.set_constant(values, [if value { 1u8 } else { 0u8 }], 53, index)
+            .Short { index, value } => {
+                let b = std.bytes.Bytes.new()
+                b.push_u16_le(value.to_u16())
+                Sys.set_constant(values, b, 37, index)
+            }
+            .Int { index, value } => {
+                let b = std.bytes.Bytes.new()
+                b.push_u32_le(value.cast_unsigned())
+                Sys.set_constant(values, b, 29, index)
+            }
+        }
+    }
+    let name = new_string(function)
+    defer Sys.release(name)
+    let err: u64 = 0
+    let .Some(f) = Sys.new_function(l.obj, name, values, mut err) else { fail Error { message: "no kernel $function: ${error_text(err)}" } }
+    defer Sys.release(f)
+    let .Some(obj) = Sys.new_pipeline(d.obj, f, mut err) else { fail Error { message: "the kernel $function did not build: ${error_text(err)}" } }
+    Pipeline { obj, max_threads: Sys.max_threads(obj) }
+}
+
+pub fn Pipeline.release(p: Pipeline) needs { Sys } { Sys.release(p.obj) }
+
+/// The shader files of one folder: each compiled when a kernel of it is first asked for, and each
+/// kernel kept once per file and set of function constants.
+pub linear struct Kernels {
+    priv dir: str
+    priv files: std.Map<str, u64>
+    priv libraries: Vec<Obj>
+    priv pipelines: std.Map<str, Specialised>
+}
+
+/// A kernel and what it was made from.
+priv struct Specialised { pipeline: Pipeline, function: str, constants: Vec<Constant> }
+
+pub fn Kernels.open(dir: str) -> Kernels {
+    Kernels { dir: dir.clone(), files: std.Map.new(), libraries: [], pipelines: std.Map.new() }
+}
+
+pub fn Kernels.close(move k: Kernels) needs { Sys } {
+    let Kernels { libraries, pipelines, .. } = k
+    pipelines.for_each { _, s => s.pipeline.release() }
+    for l in libraries { Sys.release(l) }
+}
+
+/// The macros ggml compiles its kernels with on this device.
+priv fn macros_for(d: Device) -> Vec<str> {
+    let out: Vec<str> = ["GGML_METAL_HAS_BF16"]
+    if d.has_tensor { out.push("GGML_METAL_HAS_TENSOR") }
+    out
+}
+
+priv fn constants_key(constants: [Constant]) -> str {
+    let key = ""
+    for c in constants {
+        match c {
+            .Bool { index, value } => key.push(" $index=bool $value")
+            .Short { index, value } => key.push(" $index=short $value")
+            .Int { index, value } => key.push(" $index=int $value")
+        }
+    }
+    key
+}
+
+/// The kernel's name as ggml writes it, function constants and all: `kernel_x_nsg=4_ne12=1`. `label`
+/// names a constant by its index.
+priv fn Specialised.name(s: Specialised, label: |u64| -> str) -> str {
+    let out = s.function.clone()
+    for c in s.constants {
+        match c {
+            .Bool { index, value } => out.push("_${label(index)}=${if value { 1u64 } else { 0u64 }}")
+            .Short { index, value } => out.push("_${label(index)}=$value")
+            .Int { index, value } => out.push("_${label(index)}=$value")
+        }
+    }
+    out
+}
+
+/// The names of all kernels built so far, by pipeline.
+priv fn kernel_names(k: Kernels, label: |u64| -> str) -> std.Map<u64, str> {
+    let out: std.Map<u64, str> = std.Map.new()
+    k.pipelines.for_each { _, s => out.insert(s.pipeline.obj.raw, s.name(label)) }
+    out
+}
+
+/// Kernel `function` of `file` (such as "mul_mm.metal"), specialised.
+pub fn Kernels.get(mut k: Kernels, d: Device, file: str, function: str, constants: [Constant]) -> Pipeline needs { Sys, std.sys.Fs } fails { Error } {
+    let key = "$file $function${constants_key(constants)}"
+    if k.pipelines.get_view(key) is .Some(s) { return s.pipeline }
+    let at = match k.files.lookup(file) {
+        .Some(i) => i
+        .None => {
+            let source = flatten(k.dir, file) catch {
+                std.sys.IoError { .. } => fail Error { message: "cannot read the shader $file in ${k.dir}" }
+                std.Malformed { .. } => fail Error { message: "the shader $file is not text" }
+            }
+            let Library { obj } = Library.compile(d, source, macros_for(d))?
+            k.libraries.push(obj)
+            k.files.insert(file.clone(), k.libraries.len() - 1)
+            k.libraries.len() - 1
+        }
+    }
+    let lib = Library { obj: k.libraries[at] }
+    let made = try lib.pipeline(d, function, constants)
+    let Library { obj } = lib
+    let _ = obj
+    match made {
+        .Ok(p) => {
+            k.pipelines.insert(move key, Specialised { pipeline: p, function: function.clone(), constants: constants.to_vec() })
+            p
+        }
+        .Err(e) => fail e
+    }
+}

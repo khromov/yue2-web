@@ -1,0 +1,40 @@
+namespace exact
+
+pub fn pipeline(mut out: Shard, t: yue.Tokenizer, scripts: str, requests: str, fast: bool)
+    needs { yue.Libm, std.sys.Fs } fails { std.sys.IoError }
+{
+    let written = [t.encode(text) for text in split_texts(std.sys.Fs.read(scripts)?)]
+    let all = split_texts(std.sys.Fs.read(requests)?)
+    provide { StandIn(move written), yue.Monitor.Silent } {
+        for i in 0..all.len() {
+            if !out.mine(i) { continue }
+            out.begin("$i")
+            out.out.push_str(run_song(all[i], t, fast))
+            out.out.push_bytes(NetworkLog.take_log())
+        }
+    }
+}
+
+/// What `yue2` would leave behind for a request.
+priv fn run_song(json: [u8], t: yue.Tokenizer, fast: bool) -> str needs { yue.Backend, yue.Libm, yue.Monitor } {
+    try {
+        let r = yue.Request.parse(json)?
+        let s = yue.generate(r, t, yue.RunOptions { fast_math: fast })?
+        let said = "score ${s.score.len()} bytes ${hex(hash_bytes(s.score))}\n"
+        said.push("tokens ${s.codes.len()} ${hex(hash_ints(s.codes))}\nlatents ${hex(hash_floats(s.latents))}\n")
+        said.push("audio ${s.audio.len() / 2} ${hex(hash_floats(s.audio))}\nwav ${hex(hash_bytes(yue.encode_wav(s.audio, r.format)))}\n")
+        said.push("replay ${hex(hash_bytes(r.replay_json(s.score, s.codes)))}\n")
+        said.push("truncated ${if s.truncated { "1" } else { "0" }}, plan seed ${s.retry_seed ?? -1}, warning [${s.warning}]\n")
+        said.push(say_tries(s.tries))
+        said
+    } catch {
+        yue.Error.BrokenScore { why, tries, .. } => "ERROR Broken score: $why\n${say_tries(tries)}"
+        e => "ERROR ${e.message()}\n"
+    }
+}
+
+priv fn say_tries(tries: [yue.PlanTry]) -> str {
+    let said = ""
+    for t in tries { said.push("tried ${t.seed}: ${t.why}\n") }
+    said
+}

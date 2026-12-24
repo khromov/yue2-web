@@ -1,0 +1,31 @@
+namespace yue
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in bytes { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+
+test "each format is the reference's file, byte for byte" {
+    // Three frames whose peak is one step past full scale, so PCM is turned down by a hair
+    let audio: [f32; 6] = [1.0, -1.0, 1.0000001, -1.0, 0.99999994, 0.3]
+    assert hex_of(encode_wav(audio, .S16))
+        == "524946463000000057415645666d7420100000000100020080bb000000ee020004001000646174610c000000fe7f02800280fe7fff7f6626"
+    assert hex_of(encode_wav(audio, .S24))
+        == "524946463600000057415645666d7420100000000100020080bb000000650400060018006461746112000000feff7f020080020080fdff7fffff7f666626"
+    assert hex_of(encode_wav(audio, .F32))
+        == "524946463c00000057415645666d7420100000000300020080bb000000dc05000800200064617461180000000000803f000080bf000080bfffff7f3f0100803f9a99993e"
+}
+
+test "PCM is turned down only past full scale, and what is not a number is silent" {
+    assert fit_gain([0.5, -1.0, 0.25, 0.0, 0.1]) == 1.0
+    assert fit_gain([0.5, 0.0, 0.0, 0.0, -4.0]) == 0.25
+    assert fit_gain([std.f32.INFINITY, 0.5, std.f32.NAN, 2.0, - std.f32.INFINITY, std.f32.NAN]) == 0.5
+    assert fit_gain([]) == 1.0
+    let wav = encode_wav([std.f32.NAN, 0.5, 2.0, - std.f32.INFINITY], .S16)
+    assert hex_of(wav.view_of()[44..]) == "0000ff7fff1f0000"
+}
+
+test "no audio is a header alone" {
+    assert encode_wav([], .S24).len() == 44
+}

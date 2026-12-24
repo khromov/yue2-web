@@ -1,0 +1,32 @@
+/// `exact PART OUT SHARD SHARDS ...`, called by `parity/cpu.ts`. The rest of the arguments are those of
+/// the program of the same name in `../reference`, but for the vocabulary: see `tokenizer`.
+namespace exact
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, yue.BadVocabulary } {
+    provide { std.sys.Host, libm.CMath, libm.System } { run(std.os.args())? }
+}
+
+priv fn run(args: Vec<str>) needs { yue.Libm, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound, yue.BadVocabulary }
+{
+    if args.len() < 5 { fail std.NotFound {} }
+    let s = Shard { index: count_at(args, 2)?, count: count_at(args, 3)?, out: std.bytes.Bytes.new() }
+    match args[0] {
+        "sample" => sample(mut s, count_at(args, 4)?)
+        "logits" => logits(mut s, count_at(args, 4)?, args.view_of()[5..])?
+        "solve" => solve(mut s, count_at(args, 4)?)
+        "tokenizer" => tokenizer(mut s, load_tokenizer(args[4])?, args[5], count_at(args, 6)?)?
+        "request" => request(mut s, args[4], count_at(args, 5)?)?
+        "guard" => guard(mut s, args[4])?
+        "wav" => wav(mut s, args.view_of()[4..])?
+        "pipeline" => pipeline(mut s, load_tokenizer(args[4])?, args[5], args[6], args.len() > 7 && args[7] == "fast")?
+        "songs" => songs(mut s, load_tokenizer(args[4])?, args.view_of()[5..])?
+        _ => fail std.NotFound {}
+    }
+    std.sys.Fs.write(args[1], s.out.into_vec())?
+}
+
+priv fn count_at(args: Vec<str>, i: u64) -> u64 fails { std.Malformed, std.Overflow, std.NotFound } {
+    let .Some(a) = args.get_view(i) else { fail std.NotFound {} }
+    std.num.parse_u64(a)?
+}

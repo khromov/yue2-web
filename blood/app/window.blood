@@ -1,0 +1,202 @@
+/// The window: its parts put together, its timers, and its loop.
+namespace app
+
+@derive(Copy, Eq)
+pub enum Win { Main }
+
+priv const PAGE_PAD: f32 = 20.0
+/// The height of a title bar with a toolbar, and where its three buttons and a gap after them end.
+priv const TITLE_BAR: f32 = 52.0
+priv const WINDOW_BUTTONS: f32 = 96.0
+
+/// The width of the left column.
+priv fn left_width(w: f32) -> f32 { std.num.clamp(w * 0.5, 500.0, 640.0) }
+
+/// Where the lyrics are in the tree of [[draw]].
+pub fn lyrics_id() -> ui.Id { ui.key("root").child("page").child("body").child("left").child("form").child("song").child("lyrics") }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let ground = v.style(ui.Style { bg: .Some(ink(BG)) })
+    v.stack("root", ui.Box { style: ground, w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // the window's title bar: its buttons come first, and a press on it moves the window, so
+            // nothing here can be clicked
+            v.row("bar", ui.Box { h: .Fixed { pt: TITLE_BAR }, align: .Center, gap: 9.0, pad: ui.Insets { left: WINDOW_BUTTONS, top: 0.0, right: PAGE_PAD, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                symbol(mut v, "mark", "drop.fill", 16.0, BLOOD_2)
+                say(mut v, "name", "YuE2", 17.0, DISPLAY, TEXT)
+            }
+            rule(mut v, "line")
+            let left = left_width(s.w)
+            let inner = left - 2.0 * PANEL_PAD
+            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: PAGE_PAD, pad: ui.Insets.xy(PAGE_PAD, 0.0) }) { mut v =>
+                v.col("left", ui.Box { w: .Fixed { pt: left }, h: .Fill }) { mut v =>
+                    v.row("head", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 4.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        say(mut v, "title", "Your song", 16.0, DISPLAY, TEXT)
+                        gap(mut v, "gap")
+                        button(mut v, "songs", "Find inspiration", "magnifyingglass", .Plain, true, Msg.Open { sheet: .Songs })
+                        choice(mut v, "mode", ["Simple", "Pro"], .Some(if s.set.pro { 1 } else { 0 }), true) { i => Msg.Pro { on: i == 1 } }
+                    }
+                    v.scroll("form", ui.Box { w: .Fill, h: .Fill, gap: 14.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 16.0 } }) { mut v =>
+                        compose(s, mut v, inner)
+                        if s.set.pro {
+                            score(s, mut v, inner)
+                            generation(s, mut v, inner)
+                        }
+                        model(s, mut v, inner)
+                    }
+                    dock(s, mut v, left)
+                }
+                let right = s.w - left - 3.0 * PAGE_PAD
+                v.scroll("right", ui.Box { w: .Fixed { pt: right }, h: .Fill, gap: 14.0, pad: ui.Insets.xy(0.0, 16.0) }) { mut v => stage(s, mut v, right - 2.0 * PANEL_PAD) }
+            }
+        }
+        match s.sheet {
+            .Songs => songs_sheet(s, mut v)
+            .Models => models_sheet(s, mut v)
+            .None => {}
+        }
+    }
+}
+
+/// How long the engine keeps its memory with nothing to do, and how soon settings are saved.
+priv const REST: u64 = 180_000_000_000
+priv const SAVE: u64 = 600_000_000
+
+priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1240.0, h: 860.0 }, min: .Some(ui.app.Size { w: 1000.0, h: 620.0 }), toolbar: .Unified {} }, capacity: 4096 }
+    sh.window_with(Win.Main, "YuE2", spec)
+    sh.on_change { info => Msg.Resized { w: info.w, h: info.h } }
+    if s.restless() { sh.every("tick", std.time.millis(if s.playing || s.busy() { 40 } else { 200 }), .Tick) }
+    if s.changed > 0 { sh.at("save", s.changed + SAVE, .Save) }
+    if s.idle > 0 { sh.at("rest", s.idle + REST, .Rest) }
+}
+
+priv fn add_fonts(mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    r.font(DISPLAY, resource("app/assets/fonts/unbounded-bold.ttf"))
+    r.font(CLOCK, resource("app/assets/fonts/doto-extrabold.ttf"))
+}
+
+/// Where the caret of an area is, when it has the keyboard.
+priv fn caret_of(a: Area) -> Option<(f32, f32)> { if a.focused && a.grid is .Some(g) { .Some(a.caret_rect(g)) } else { .None } }
+
+/// Tells macOS that text is typed into one of our areas, and where. Without it Option's characters
+/// ([ and | on many keyboards), accents and input methods never arrive; the toolkit does it for its own
+/// fields only. `on` is whether we said so last time.
+priv fn text_input(mut r: ui.app.Runner<Win, Msg>, s: State, mut on: bool) needs { ui.WindowHost } {
+    let form = ui.key("root").child("page").child("body").child("left").child("form")
+    let at: Option<(ui.Id, f32, f32)> = .None
+    if caret_of(s.style) is .Some((x, y)) { at = .Some((form.child("song").child("style-text"), x, y)) }
+    if caret_of(s.lyrics) is .Some((x, y)) { at = .Some((lyrics_id(), x, y)) }
+    if caret_of(s.score) is .Some((x, y)) { at = .Some((form.child("score").child("score-text"), x, y)) }
+    let .Some(ix) = r.find_slot(Win.Main) else { return }
+    let leased = r.take_slot(ix)
+    if move leased is .Some(lw) {
+        let place: Option<ui.Rect> = if at is .Some((id, x, y)) && lw.session.scene.rect_of(id) is .Some(area) { .Some(ui.Rect.new(area.x + x, area.y + y, 1.5, 20.0)) } else { .None }
+        if place is .Some(caret) {
+            on = lw.sh.set_ime_cursor(ui.ImeCursor.at(caret, 0, 0))
+        } else if on {
+            on = false
+            // unless a field of the toolkit's has it now
+            if lw.sh.core.ime_cursor.active == 0 { let _ = lw.sh.set_ime_cursor(ui.ImeCursor.inactive()) }
+        }
+        r.restore_slot(ix, move lw)
+    }
+}
+
+/// Runs the window until it is closed.
+pub fn open_window() -> u8 needs { ui.WindowHost, Children, Speaker, Clipboard, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    add_fonts(mut r)
+    let s = State.open()
+    let typing = false
+    while r.next(mut s, { s, mut sh => shell(s, mut sh) }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => update(mut s, move m, mut c) }) {
+        if r.has_open_error(Win.Main) { return 2 }
+        text_input(mut r, s, mut typing)
+    }
+    s.save()
+    0
+}
+
+/// Goes through a whole song without showing the window: presses the button, waits for the real
+/// engine, and loads the take into the player. Pictures of the way are put in `folder`.
+pub fn rehearse(folder: str) -> u8 needs { ui.WindowHost, Children, Speaker, Clipboard, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let r = ui.app.Runner.open_headless<Win, Msg>()
+    defer r.close()
+    add_fonts(mut r)
+    r.set_idle_wait_ms(20)
+    let s = State.open()
+    let go = ui.key("root").child("page").child("body").child("left").child("dock").child("go")
+    let begun = std.perf.now_ns()
+    let turns: u64 = 0
+    let shot = false
+    while r.next(mut s, { s, mut sh => shell(s, mut sh) }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => update(mut s, move m, mut c) }) {
+        turns += 1
+        let seconds = (std.perf.now_ns() - begun) / 1_000_000_000
+        if turns == 5 {
+            let at = ui.Rect.zero()
+            if r.find_slot(Win.Main) is .Some(ix) {
+                let leased = r.take_slot(ix)
+                if move leased is .Some(lw) {
+                    at = lw.session.scene.rect_of(go) ?? at
+                    r.restore_slot(ix, move lw)
+                }
+            }
+            let (x, y) = (((at.x + 40.0) * 16.0).to_i32(), ((at.y + 20.0) * 16.0).to_i32())
+            let _ = r.with_window(Win.Main) { mut w => for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] { let _ = w.post_event(kind, 0, x, y) } }
+        }
+        let sounding = if s.run is .Some(run) { run.stages.any { g => g.stage == .Sound && g.done > 4 } } else { false }
+        if sounding && !shot {
+            shot = true
+            let _ = r.with_window(Win.Main) { mut w => let _ = w.screenshot(std.path.join(folder, "making.png")) }
+        }
+        if (turns > 60 && !s.busy()) || seconds > 240 { break }
+        std.time.sleep(std.time.millis(10))
+    }
+    let why = if s.run is .None { "the button did nothing: ${s.notice}" } else if s.run is .Some(run) && run.ending is .Failed { why } { why.clone() } else if s.takes.is_empty() { "there is no take" } else { "" }
+    if !why.is_empty() {
+        std.sys.Stdio.eprintln("rehearsal: $why")
+        return 1
+    }
+    let t = s.takes[0].clone()
+    let loaded = s.load_take(t.id)
+    Speaker.seek(1.5)
+    let _ = r.next(mut s, { s, mut sh => shell(s, mut sh) }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => update(mut s, move m, mut c) })
+    let _ = r.with_window(Win.Main) { mut w => let _ = w.screenshot(std.path.join(folder, "done.png")) }
+    std.sys.Stdio.eprintln("rehearsal: ${t.title}, ${fixed(t.seconds, 1)} s in ${fixed(t.took, 1)} s, $turns turns, player ${if loaded { "ready at ${fixed(Speaker.position(), 1)}" } else { "refused it" }}")
+    if loaded { 0 } else { 1 }
+}
+
+/// The page with macOS's window buttons where they are on screen: a hidden window has none.
+priv fn draw_with_buttons(s: State, mut v: ui.View<Msg>) {
+    v.stack("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        draw(s, mut v)
+        v.stack("buttons", ui.Box { w: .Fixed { pt: 90.0 }, h: .Fixed { pt: TITLE_BAR } }) { mut v =>
+            v.decorative()
+            let x: f32 = 19.0
+            for rgb in [0xff5f57u32, 0xfebc2e, 0x28c840] {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 19.0, 14.0, 14.0), fill: ink(rgb), radius: 7.0 })
+                x += 23.0
+            }
+        }
+    }
+}
+
+/// Draws the window as it is into a PNG, without showing it.
+pub fn picture(mut s: State, path: str, w: f32, h: f32) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let r = ui.app.Runner.open_headless<Win, Msg>()
+    defer r.close()
+    add_fonts(mut r)
+    // nothing will happen that is worth waiting for
+    r.set_idle_wait_ms(1)
+    s.w = w
+    s.h = h
+    for _ in 0..4 {
+        r.invalidate_all()
+        let _ = r.next(mut s, { _s, mut sh => sh.window_with(Win.Main, "YuE2", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w, h } }, capacity: 4096 }) }, { _w, s, mut v => draw_with_buttons(s, mut v) }, { mut _s, move _m, mut _c => {} })
+    }
+    let done = false
+    let _ = r.with_window(Win.Main) { mut win => done = win.screenshot(path) }
+    done
+}

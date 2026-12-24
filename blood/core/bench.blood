@@ -1,0 +1,59 @@
+/// The CPU side of a token, for `blood bench core`.
+namespace yue
+
+/// Logits that fall off like a model's: most far below the best few hundred.
+@overflow(wrap)
+priv fn bench_logits(rows: u64, seed: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(rows)
+    let s = seed
+    for _ in 0..rows {
+        s = s * 6364136223846793005 + 1442695040888963407
+        let u: f64 = ((s >> 11).to_f64() + 1.0) * (1.0 / 9007199254740992.0)
+        out.push((-4.0 - 3.0 * std.f64.ln(u)).to_f32())
+    }
+    out
+}
+
+priv fn bench_history(phase: Phase) -> Vec<i32> {
+    let w = phase.window()
+    [w.lo + (i * 7919 % 400).to_i32() for i in 0u64..1000u64]
+}
+
+/// One token of three streams: the dual guidance's mix, the distribution and the draw.
+pub fn bench_music_token(mut b: std.perf.Bencher) -> u64 {
+    let rows = Phase.Music.window().rows
+    let cond = bench_logits(rows, 1)
+    let uncond = bench_logits(rows, 2)
+    let styled = bench_logits(rows, 3)
+    let mixed: Vec<f32> = Vec.filled(rows, 0.0)
+    let history = bench_history(.Music)
+    let sampler = Sampler.new()
+    let sum: u64 = 0
+    let step: u64 = 1000
+    provide { Libm.Pure } {
+        while b.step() {
+            mix_dual_guidance(mut mixed.view_of_mut(), cond, uncond, styled, 2.4, 1.6)
+            let id = sampler.sample(mixed, MUSIC_SAMPLING, history, step, .Music, 42) ?? 0
+            sum = sum.wrapping_add(id.to_u64())
+            step += 1
+        }
+    }
+    sum
+}
+
+/// One token of the score.
+pub fn bench_score_token(mut b: std.perf.Bencher) -> u64 {
+    let logits = bench_logits(Phase.Score.window().rows, 1)
+    let history = bench_history(.Score)
+    let sampler = Sampler.new()
+    let sum: u64 = 0
+    let step: u64 = 1000
+    provide { Libm.Pure } {
+        while b.step() {
+            let id = sampler.sample(logits, SCORE_SAMPLING, history, step, .Score, 42) ?? 0
+            sum = sum.wrapping_add(id.to_u64())
+            step += 1
+        }
+    }
+    sum
+}

@@ -1,0 +1,77 @@
+/// The tag before the music: an ID3v2.3 header, the version every player reads.
+namespace lame
+
+/// Characters kept of a text.
+priv const MOST: u64 = 200
+
+/// `s` on one line: control characters are spaces, and a long text is cut.
+priv fn one_line(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.trim().chars() {
+        let c: u32 = if c < 0x20 || (c >= 0x7f && c < 0xa0) { 0x20 } else { c }
+        if c == 0x20 && !out.is_empty() && out[out.len() - 1] == 0x20 { continue }
+        if out.len() == MOST - 1 {
+            // an ellipsis
+            out.push(0x2026)
+            break
+        }
+        out.push(c)
+    }
+    out
+}
+
+/// UTF-16 with its byte-order mark.
+priv fn push_text(mut out: std.bytes.Bytes, text: [u32]) {
+    out.push_byte(0xff)
+    out.push_byte(0xfe)
+    for c in text {
+        if c >= 0x10000 {
+            out.push_u16_le((0xd800 + ((c - 0x10000) >> 10)).to_u16())
+            out.push_u16_le((0xdc00 + ((c - 0x10000) & 0x3ff)).to_u16())
+        } else {
+            out.push_u16_le(c.to_u16())
+        }
+    }
+}
+
+priv fn push_frame(mut out: std.bytes.Bytes, id: str, body: [u8]) {
+    out.push_str(id)
+    out.push_u32_be(body.len().to_u32())
+    out.push_byte(0)
+    out.push_byte(0)
+    out.push_bytes(body)
+}
+
+/// A tag with a title and a comment; an empty one is left out.
+pub fn tag(title: str, comment: str) -> std.bytes.Bytes {
+    let frames = std.bytes.Bytes.new()
+    let t = one_line(title)
+    if !t.is_empty() {
+        let body = std.bytes.Bytes.new()
+        body.push_byte(1)
+        push_text(mut body, t)
+        push_frame(mut frames, "TIT2", body)
+    }
+    let c = one_line(comment)
+    if !c.is_empty() {
+        let body = std.bytes.Bytes.new()
+        body.push_byte(1)
+        body.push_str("eng")
+        // no description
+        push_text(mut body, [])
+        body.push_u16_le(0)
+        push_text(mut body, c)
+        push_frame(mut frames, "COMM", body)
+    }
+    let out = std.bytes.Bytes.new()
+    if frames.is_empty() { return out }
+    out.push_str("ID3")
+    out.push_byte(3)
+    out.push_byte(0)
+    out.push_byte(0)
+    // the size has seven bits to a byte
+    let n = frames.len()
+    for shift in [21u64, 14, 7, 0] { out.push_byte(((n >> shift) & 0x7f).to_u8()) }
+    out.push_bytes(frames)
+    out
+}

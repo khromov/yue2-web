@@ -1,0 +1,377 @@
+/// The generation request: the JSON the reference's `yue-synth` reads, and the replay it writes
+/// beside each song (yue2.cpp `request.cpp`).
+namespace yue
+
+/// A plan the score guard refused: the seed it was drawn on and what was wrong with it.
+@derive(Eq)
+pub struct PlanTry {
+    pub seed: i64
+    pub why: str
+}
+
+/// A song to make. [[Request.new]] has the engine's defaults, which JSON fields override.
+pub struct Request {
+    pub style: str
+    pub lyrics: str
+    /// The score to sing (ABC), or empty for one the model writes.
+    pub abc: str
+    pub mode: ScoreMode
+    /// Seconds of music asked for. It caps the music's tokens and never raises the cap.
+    pub duration: f32
+    /// Seed of the tokens; -1 for a random one.
+    pub lm_seed: i64
+    /// Seed of the sound's noise; -1 for a random one.
+    pub seed: i64
+    /// The score's own seed: -1 for a random one, `.None` for the music's.
+    pub score_seed: Option<i64>
+    pub solver: Solver
+    pub steps: i32
+    pub score_sampling: Sampling
+    pub music_sampling: Sampling
+    /// Music codes to make the sound of again, instead of writing new ones.
+    pub tokens: Vec<i32>
+    /// The music's guidance; negative for the default, and exactly 1 for none.
+    pub cfg_scale: f32
+    /// The lyrics' own guidance; negative for the same as `cfg_scale`.
+    pub cfg_lyrics: f32
+    pub format: WavFormat
+    /// Stops the run when the score the model wrote is broken.
+    pub score_guard: bool
+    /// Gives a score whose header is broken the header the model learnt, and sings it.
+    pub score_fill: bool
+    /// How often a broken score is planned again, 8 at most.
+    pub plan_retries: i32
+    pub plan_only: bool
+    /// The decoder's name; empty for the default.
+    pub vae: str
+    /// Fields that only travel into the replay.
+    pub notes: RequestNotes
+}
+
+/// What a request carries for its replay's sake. The pipeline reads none of it.
+pub struct RequestNotes {
+    pub title: str
+    pub preset: str
+    pub preset_changed: bool
+    pub parent: str
+    pub backbone: str
+    pub instrumental: Option<bool>
+    pub score_planned: bool
+    pub plan_retried: Vec<PlanTry>
+    pub plan_seed: i64
+    pub peak_clip: i32
+    pub mp3_bitrate: i32
+    pub end_at: f32
+    pub fade_out: f32
+    pub fade_in: f32
+}
+
+pub fn Request.new() -> Request {
+    Request {
+        style: ""
+        lyrics: ""
+        abc: ""
+        mode: .Full
+        duration: 480.0
+        lm_seed: -1
+        seed: -1
+        score_seed: .None
+        solver: .Heun
+        steps: 64
+        score_sampling: SCORE_SAMPLING
+        music_sampling: MUSIC_SAMPLING
+        tokens: []
+        cfg_scale: -1.0
+        cfg_lyrics: -1.0
+        format: .S24
+        score_guard: true
+        score_fill: false
+        plan_retries: 0
+        plan_only: false
+        vae: ""
+        notes: RequestNotes {
+            title: ""
+            preset: ""
+            preset_changed: false
+            parent: ""
+            backbone: ""
+            instrumental: .None
+            score_planned: false
+            plan_retried: []
+            plan_seed: -1
+            peak_clip: 0
+            mp3_bitrate: 128
+            end_at: 0.0
+            fade_out: 0.0
+            fade_in: 0.0
+        }
+    }
+}
+
+/// Reads the fields of one JSON object. A field of the wrong type counts as absent, as in the
+/// reference.
+@derive(Copy)
+priv struct Fields { node: std.json.DocNode }
+
+/// The first of the fields named `key`, which is the one the reference reads.
+priv fn Fields.get(f: Fields, key: str) -> Option<std.json.DocNode> {
+    let it = f.node.fields()
+    while it.next(f.node) is .Some(field) {
+        if field.key_eq(key) { return .Some(field.value) }
+    }
+    .None
+}
+
+priv fn Fields.text(f: Fields, key: str) -> Option<str> {
+    let v = f.get(key)?
+    v.as_str()
+}
+
+priv fn Fields.bool(f: Fields, key: str) -> Option<bool> {
+    let v = f.get(key)?
+    v.as_bool()
+}
+
+priv fn Fields.float(f: Fields, key: str) -> Option<f32> {
+    let v = f.get(key)?
+    if !v.is_number() { return .None }
+    // The integer -0 has no sign, unlike the real -0.0
+    if integer_of(v) == .Some(0) { return .Some(0.0) }
+    let x = v.as_f64()?
+    .Some(x.to_f32())
+}
+
+priv fn Fields.long(f: Fields, key: str) -> Option<i64> { integer_of(f.get(key)?) }
+
+priv fn Fields.int(f: Fields, key: str) -> Option<i32> {
+    let x = f.long(key)?
+    .Some(x.to_i32())
+}
+
+/// An integer as yyjson tells it from a real: by how it is written, and wrapped like a C cast.
+priv fn integer_of(v: std.json.DocNode) -> Option<i64> {
+    if !v.is_number() { return .None }
+    let raw = v.raw_bytes()
+    for c in raw {
+        if c == '.' || c == 'e' || c == 'E' { return .None }
+    }
+    if v.as_u64() is .Some(x) { return .Some(x.to_i64()) }
+    if v.as_i64() is .Some(x) { return .Some(x) }
+    if raw.len() == 2 && raw[0] == '-' && raw[1] == '0' { .Some(0) } else { .None }
+}
+
+priv fn Fields.sampling(f: Fields, key: str, defaults: Sampling) -> Sampling {
+    let .Some(node) = f.get(key) else { return defaults }
+    if !node.is_object() { return defaults }
+    let g = Fields { node }
+    Sampling {
+        temperature: g.float("temperature") ?? defaults.temperature
+        top_p: g.float("top_p") ?? defaults.top_p
+        top_k: g.int("top_k") ?? defaults.top_k
+        repetition_penalty: g.float("repetition_penalty") ?? defaults.repetition_penalty
+        penalty_window: g.int("penalty_window") ?? defaults.penalty_window
+        min_tokens: g.int("min_tokens") ?? defaults.min_tokens
+        max_tokens: g.int("max_tokens") ?? defaults.max_tokens
+    }
+}
+
+/// Whether every number below `v` fits a double. The reference takes one that does not for bad JSON,
+/// in fields it knows and in others.
+priv fn numbers_fit(v: std.json.DocNode) -> bool {
+    if v.is_number() { return v.as_f64().is_some() }
+    if v.is_array() {
+        let it = v.elems()
+        while it.next(v) is .Some(item) {
+            if !numbers_fit(item) { return false }
+        }
+    } else if v.is_object() {
+        let it = v.fields()
+        while it.next(v) is .Some(field) {
+            if !numbers_fit(field.value) { return false }
+        }
+    }
+    true
+}
+
+/// A plan's seed, written as a number or as text of digits; -1 for anything else.
+priv fn plan_seed_of(node: Option<std.json.DocNode>) -> i64 {
+    let .Some(v) = node else { return -1 }
+    if integer_of(v) is .Some(x) { return x }
+    let .Some(s) = v.as_str() else { return -1 }
+    if s.len() == 0 || s.len() > 18 { return -1 }
+    for c in std.bytes.of_str(s) {
+        if c < '0' || c > '9' { return -1 }
+    }
+    std.num.parse_i64(s) ?? -1
+}
+
+/// Parses a request. Fields that are absent, or of another type than expected, keep their
+/// defaults, and unknown ones are ignored; a field that asks for something this engine does not do
+/// is refused by name, because leaving it out would make another song.
+pub fn Request.parse(json: [u8]) -> Request fails { Error } {
+    let doc = try {
+        std.json.Doc.parse_bytes_with(json, std.json.ParseOptions { surrogates: .Reject })?
+    } catch { std.json.Bad { .. } => fail .BadRequest { why: "the request is not valid JSON" } }
+    let root = doc.root()
+    if !numbers_fit(root) { fail .BadRequest { why: "the request is not valid JSON: a number is too large" } }
+    if !root.is_object() { fail .BadRequest { why: "the request is not a JSON object" } }
+    let f = Fields { node: root }
+    refuse_unsupported(f)?
+
+    let r = Request.new()
+    let n = RequestNotes { ..r.notes }
+    r.style = f.text("style") ?? ""
+    r.lyrics = f.text("lyrics") ?? ""
+    r.abc = f.text("abc") ?? ""
+    if f.text("cot") is .Some(name) {
+        let .Some(mode) = ScoreMode.from_name(name) else { fail .BadRequest { why: "cot must be full, melody or off" } }
+        r.mode = mode
+    }
+    r.duration = f.float("duration") ?? r.duration
+    r.lm_seed = f.long("lm_seed") ?? r.lm_seed
+    r.seed = f.long("seed") ?? r.seed
+    if f.long("abc_seed") is .Some(s) { r.score_seed = if s >= -1 { .Some(s) } else { .None } }
+    if f.text("solver") is .Some(name) {
+        let .Some(solver) = Solver.from_name(name) else {
+            fail .BadRequest { why: "solver must be multistep, midpoint, heun or euler" }
+        }
+        r.solver = solver
+    }
+    r.steps = f.int("steps") ?? r.steps
+    r.score_sampling = f.sampling("abc_sampling", r.score_sampling)
+    r.music_sampling = f.sampling("semantic_sampling", r.music_sampling)
+    r.tokens = parse_tokens(f.text("semantic_tokens") ?? "")?
+    r.cfg_scale = f.float("cfg_scale") ?? r.cfg_scale
+    r.cfg_lyrics = f.float("cfg_lyrics") ?? r.cfg_lyrics
+    if f.text("output_format") is .Some(name) {
+        let .Some(format) = WavFormat.from_name(name) else {
+            fail .BadRequest { why: "output_format must be wav16, wav24 or wav32" }
+        }
+        r.format = format
+    }
+    r.score_guard = f.bool("score_guard") ?? r.score_guard
+    r.score_fill = f.bool("score_fill") ?? r.score_fill
+    r.plan_retries = f.int("plan_retries") ?? r.plan_retries
+    r.plan_only = f.bool("plan_only") ?? r.plan_only
+    r.vae = f.text("vae") ?? ""
+
+    n.title = f.text("title") ?? ""
+    if f.text("preset") is .Some(s) && s.len() <= 512 { n.preset = s.clone() }
+    n.preset_changed = f.bool("preset_changed") ?? false
+    n.parent = f.text("parent") ?? ""
+    n.backbone = f.text("backbone") ?? ""
+    n.instrumental = f.bool("instrumental")
+    n.score_planned = f.bool("score_planned") ?? false
+    n.peak_clip = f.int("peak_clip") ?? n.peak_clip
+    n.mp3_bitrate = f.int("mp3_bitrate") ?? n.mp3_bitrate
+    n.end_at = f.float("end_at") ?? n.end_at
+    n.fade_out = f.float("fade_out") ?? n.fade_out
+    n.fade_in = f.float("fade_in") ?? n.fade_in
+    n.plan_seed = plan_seed_of(f.get("plan_seed"))
+    if f.get("plan_retried") is .Some(list) && list.is_array() {
+        let it = list.elems()
+        while it.next(list) is .Some(item) {
+            if !item.is_object() { continue }
+            let g = Fields { node: item }
+            let seed = plan_seed_of(g.get("seed"))
+            if seed >= 0 { n.plan_retried.push(PlanTry { seed, why: g.text("why") ?? "" }) }
+        }
+    }
+    r.notes = move n
+    r
+}
+
+/// Fails for the reference's features this engine leaves out, when the request turns one on.
+priv fn refuse_unsupported(f: Fields) fails { Error } {
+    for key in ["lm_batch_size", "synth_batch_size"] {
+        if (f.int(key) ?? 1) != 1 { refuse(key)? }
+    }
+    for key in ["abc_continue", "free_tempo", "nar_ladder", "nar_pieces"] {
+        if f.bool(key) ?? false { refuse(key)? }
+    }
+    for key in ["semantic_keep", "source_tokens", "decode_from"] {
+        if (f.text(key) ?? "").len() > 0 { refuse(key)? }
+    }
+    for key in ["sliders", "loras", "adapters"] {
+        if f.get(key) is .Some(v) && v.is_array() && v.len() > 0 { refuse(key)? }
+    }
+    if (f.float("vocal_octave") ?? 0.0).abs() >= 1.0 { refuse("vocal_octave")? }
+    if f.get("harmony") is .Some(v) && !v.is_null() { refuse_harmony(v)? }
+}
+
+priv fn refuse_harmony(node: std.json.DocNode) fails { Error } {
+    if !node.is_object() { return }
+    let h = Fields { node }
+    for key in ["strength", "outside_bonus", "section_strength"] {
+        if (h.float(key) ?? 0.0) > 0.0 { refuse("harmony")? }
+    }
+    if h.get("follow") is .Some(v) && v.is_array() && v.len() > 0 { refuse("harmony")? }
+}
+
+priv fn refuse(key: str) fails { Error } { fail .BadRequest { why: "this engine does not support $key" } }
+
+/// Fails when the settings are outside what the stages accept.
+pub fn Request.validate(r: Request) fails { Error } {
+    if r.steps < 1 { fail .BadRequest { why: "steps must be positive" } }
+    if !r.score_sampling.is_valid() || !r.music_sampling.is_valid() {
+        fail .BadRequest { why: "a sampling setting is outside the protocol's bounds" }
+    }
+    if !r.duration.is_finite() || !r.cfg_scale.is_finite() || !r.cfg_lyrics.is_finite() {
+        fail .BadRequest { why: "duration, cfg_scale and cfg_lyrics must be finite numbers" }
+    }
+    if r.plan_only && (r.mode == .Off || r.abc.len() > 0) {
+        fail .BadRequest { why: "plan_only needs full or melody mode and no supplied score" }
+    }
+    if r.plan_only && r.tokens.len() > 0 { fail .BadRequest { why: "plan_only writes a score, and semantic_tokens replays one's music" } }
+    for c in r.tokens {
+        if c < 0 || c >= CODEC_SIZE { fail .BadRequest { why: "a music token is outside [0, $CODEC_SIZE)" } }
+    }
+}
+
+/// Gives each seed asked to be random one of the three words, made positive.
+pub fn Request.resolve_seeds(mut r: Request, words: [u64; 3]) {
+    if r.lm_seed < 0 { r.lm_seed = (words[0] >> 1).to_i64() }
+    if r.seed < 0 { r.seed = (words[1] >> 1).to_i64() }
+    if r.score_seed is .Some(s) && s < 0 { r.score_seed = .Some((words[2] >> 1).to_i64()) }
+}
+
+/// The seed the score is drawn on: its own, or the music's.
+pub fn Request.plan_seed(r: Request) -> i64 {
+    if r.score_seed is .Some(s) && s >= 0 { s } else { r.lm_seed }
+}
+
+/// Reads music codes separated by commas or white space, as the reference does with C's `strtol`: a
+/// number may have a sign and more kinds of white space before it, and ends where its digits do. A
+/// NUL ends the text.
+pub fn parse_tokens(csv: str) -> Vec<i32> fails { Error } {
+    let out: Vec<i32> = []
+    let s: [u8] = csv
+    let at: u64 = 0
+    while true {
+        while at < s.len() && (s[at] == ',' || s[at] == ' ' || s[at] == '\n' || s[at] == '\r' || s[at] == '\t') { at += 1 }
+        if at == s.len() || s[at] == 0 { break }
+        while at < s.len() && is_white(s[at]) { at += 1 }
+        let negative = at < s.len() && s[at] == '-'
+        if at < s.len() && (s[at] == '-' || s[at] == '+') { at += 1 }
+        let from = at
+        let value: i32 = 0
+        while at < s.len() && s[at] >= '0' && s[at] <= '9' && value < CODEC_SIZE {
+            value = value * 10 + (s[at] - '0').to_i32()
+            at += 1
+        }
+        if at == from || value >= CODEC_SIZE || (negative && value > 0) { fail .BadRequest { why: "a music token is outside [0, $CODEC_SIZE)" } }
+        out.push(value)
+    }
+    if out.len() == 0 && s.len() > 0 { fail .BadRequest { why: "semantic_tokens holds no music token" } }
+    out
+}
+
+/// Music codes as the replay and `--tokens` write them: separated by commas.
+pub fn format_tokens(codes: [i32]) -> str {
+    let out = std.bytes.Bytes.with_capacity(codes.len() * 6)
+    for i in 0..codes.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_i64(codes[i].to_i64())
+    }
+    out.to_str() ?? ""
+}

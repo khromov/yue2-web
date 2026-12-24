@@ -1,0 +1,634 @@
+namespace engine;
+
+test "tiles keep every frame once and see the frames around them" {
+    for (frames, core, halo) in [(1u64, 512u64, 16u64), (512, 512, 60), (513, 512, 60), (1300, 512, 16), (1300, 512, 60), (1025, 1024, 16), (65, 64, 60), (200, 7, 16)] {
+        let tiles = tiles_of(frames, core, halo)
+        let next: u64 = 0
+        for t in tiles {
+            assert t.start == next && t.end > t.start && t.end - t.start <= core
+            assert t.from == t.start - std.num.min(t.start, halo) && t.to == std.num.min(t.end + halo, frames)
+            next = t.end
+        }
+        assert next == frames
+    }
+    // the reference's log for this clip: tiles of 528, 544 and 292 frames
+    let sizes = [t.to - t.from for t in tiles_of(1300, 512, 16)]
+    assert sizes == [528, 544, 292]
+}
+
+test "no tile needs more scratch rows than were set aside for a longer one" {
+    for row_bytes in [1792u64, 14336, 57344] {
+        for rows in 1u64..4000u64 {
+            let part = part_rows(SCRATCH, rows * 97, row_bytes, 64)
+            assert part <= most_rows(SCRATCH, 400000, row_bytes, 64)
+            assert part == rows * 97 || part % 64 == 0
+        }
+    }
+}
+
+test "a step up gives the reference's lengths" {
+    let rows: u64 = 100
+    for stride in [6u64, 5, 4, 4, 2, 2] { rows = rows_after(Upsample { snake: Snake { a: 0, inv_b: 0 }, w: 0, bias: 0, from: 1, to: 1, stride }, rows) }
+    assert rows == 100 * HOP - TAIL
+}
+
+test "channel norms round each square before adding it" {
+    let v: [f32] = [1.1, 0.3, 0.7, 1.9, 0.123, 2.7, 1.3, 0.9]
+    let bytes = std.bytes.Bytes.new()
+    for x in v { bytes.push_u32_le(x.to_bits()) }
+    bytes.push_u32_le(1.7f32.to_bits())
+    let job = Job { kind: .Conv, from: 0, gain: 32, to: 0, values: 8, channel: 0, channels: 1, all_channels: 1 }
+    let sum: f32 = 0.0
+    for x in v {
+        let square = x * x
+        sum = sum + square
+    }
+    assert norm_scale(bytes, job, 0).to_bits() == (1.7f32 / (std.f32.sqrt(sum) + 1.0e-12f32)).to_bits()
+}
+
+test "the snake's exponentials come from the C library" {
+    provide { CMath } {
+        // Apple's libm; Blood's own exp ends in another bit here, as for a fifth of the decoders' values
+        assert CMath.expf(-24.0).to_bits() == 774244412u32
+        assert CMath.expf(1.0).to_bits() == 1076754516u32
+    }
+}
+
+/// Values without a pattern, small enough to add up exactly enough.
+priv fn noise(n: u64, seed: u32) -> Vec<f32> {
+    let state = seed
+    let out: Vec<f32> = []
+    for i in 0..n {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+        out.push((state >> 8).to_f32() / 8388608.0f32 - 1.0f32)
+    }
+    out
+}
+
+test "convolutions done in parts give the bits of whole ones, and the right values" {
+    provide { metal.Sys, std.sys.Host } {
+        let d = metal.Device.open()?
+        defer metal.Device.close(move d)
+        let k = metal.Kernels.open("kernels/ggml")
+        defer metal.Kernels.close(move k)
+        let (rows, channels): (u64, u64) = (300, 64)
+        let area = rows * 2 * channels * 4
+        // weights, bias and snake; input; two results of up to twice the length; scratch
+        let b = d.buffer(8 * 1048576)?
+        defer d.free(move b)
+        let weights = noise(7 * channels * channels, 1)
+        let bias = noise(channels, 2)
+        let x = noise(rows * channels, 3)
+        let (w_at, bias_at, x_at): (u64, u64, u64) = (0, 131072, 262144)
+        let (one_at, two_at, scratch_at): (u64, u64, u64) = (524288, 1048576, 2097152)
+        b.write_f32(w_at, weights)
+        b.write_f32(bias_at, bias)
+        let pen = Pen { ops: DecoderOps.open(d, mut k)?, weights: b.region(0), scratch: b.region(scratch_at) }
+
+        let c = Conv { w: w_at, bias: .Some(bias_at), from: channels, to: channels, window: Window { kernel: 7, dilation: 3, padding: 9 } }
+        b.write_f32(x_at, x)
+        let input = Plane { at: b.region(x_at), stride: rows }
+        for (at, part) in [(one_at, rows), (two_at, 64u64)] {
+            let p = metal.Program.new()
+            whole_conv(pen, mut p, d, mut k, c, input, rows, Plane { at: b.region(at), stride: rows }, part)?
+            let _ = d.run(p)?
+        }
+        let one: Vec<f32> = std.Vec.filled(rows * channels, 0.0f32)
+        let two = one.clone()
+        b.read_f32(one_at, mut one)
+        b.read_f32(two_at, mut two)
+        assert one == two
+        for (row, channel) in [(0u64, 0u64), (5, 63), (150, 17), (299, 40)] {
+            let sum: f64 = bias[channel].to_f64()
+            for i in 0..7 {
+                let at = row.to_i64() + (i * 3).to_i64() - 9
+                if at < 0 || at >= rows.to_i64() { continue }
+                for from in 0..channels { sum += x[from * rows + at.to_u64()].to_f64() * weights[(channel * channels + from) * 7 + i].to_f64() }
+            }
+            assert (one[channel * rows + row].to_f64() - sum).abs() < 0.02
+        }
+
+        let u = Upsample { snake: Snake { a: bias_at, inv_b: bias_at }, w: w_at, bias: bias_at, from: channels, to: channels, stride: 2 }
+        let longer = rows_after(u, rows)
+        for (at, share) in [(one_at, rows), (two_at, 128u64)] {
+            b.write_f32(x_at, x)
+            let p = metal.Program.new()
+            step_up(pen, mut p, d, mut k, u, b.region(x_at), rows, b.region(at), share)?
+            let _ = d.run(p)?
+        }
+        let up: Vec<f32> = std.Vec.filled(longer * channels, 0.0f32)
+        let parts = up.clone()
+        b.read_f32(one_at, mut up)
+        b.read_f32(two_at, mut parts)
+        assert up == parts && area >= longer * channels * 4
+        let (row, channel): (u64, u64) = (257, 9)
+        let sum: f64 = bias[channel].to_f64()
+        let place = row + 1
+        for from in 0..channels {
+            let s = [
+                {
+                    let v = x[from * rows + column].to_f64()
+                    let a = bias[from].to_f64()
+                    let wave = std.f64.sin(a * v)
+                    v + wave * wave * a
+                } for column in [place / 2 - 1, place / 2]
+            ]
+            sum += s[0] * weights[(channel * 4 + place % 2 + 2) * channels + from].to_f64()
+            sum += s[1] * weights[(channel * 4 + place % 2) * channels + from].to_f64()
+        }
+        assert (up[channel * longer + row].to_f64() - sum).abs() < 0.02
+    }
+}
+
+/// [[noise]] of every size from 2^-30 to 2^17: halves cannot hold the smallest, the largest, or most of
+/// what lies between.
+priv fn wild(n: u64, seed: u32) -> Vec<f32> {
+    let sizes = noise(n, seed + 1)
+    let out = noise(n, seed)
+    for i in 0..n {
+        let steps = ((sizes[i] + 1.0f32) * 24.0f32).to_u64()
+        let scale: f32 = 0.0000000009313226
+        for s in 0..steps { scale *= 2.0f32 }
+        out[i] = out[i] * scale
+    }
+    out
+}
+
+test "the port's own convolution kernels give the bits of ggml's" {
+    provide { metal.Sys, std.sys.Host } {
+        let d = metal.Device.open()?
+        defer metal.Device.close(move d)
+        let b = d.buffer(8 * 1048576)?
+        defer d.free(move b)
+        let (w_at, bias_at, x_at): (u64, u64, u64) = (0, 524288, 1048576)
+        let (one_at, two_at, scratch_at): (u64, u64, u64) = (2097152, 3145728, 4194304)
+        b.write_f32(w_at, noise(7 * 128 * 130, 21))
+        b.write_f32(bias_at, noise(130, 22))
+        let has_units = d.has_tensor
+        for units in [has_units, false] {
+            // the shaders are compiled for one or the other
+            d.has_tensor = units
+            let k = metal.Kernels.open("kernels/ggml")
+            defer metal.Kernels.close(move k)
+            let own = Pen { ops: DecoderOps.open(d, mut k)?, weights: b.region(0), scratch: b.region(scratch_at) }
+            let ggml = own.clone()
+            ggml.ops.own = NO_KERNELS
+            for (from, to, kernel, dilation) in [(64u64, 64u64, 7u64, 3u64), (128, 130, 7, 9), (128, 130, 1, 1), (64, 2, 7, 1)] {
+                let window = Window { kernel, dilation, padding: (kernel - 1) / 2 * dilation }
+                assert own.ops.reads_input(window, from, to) == (units && to > 2) && !ggml.ops.reads_input(window, from, to)
+                // the last convolution of a decoder has two channels and no bias
+                let c = Conv { w: w_at, bias: if to > 2 { .Some(bias_at) } else { .None }, from, to, window }
+                for rows in [1u64, 7, 63, 64, 65, 200] {
+                    b.write_f32(x_at, wild(rows * from, 23))
+                    let x = Plane { at: b.region(x_at), stride: rows }
+                    let p = metal.Program.new()
+                    whole_conv(own, mut p, d, mut k, c, x, rows, Plane { at: b.region(one_at), stride: rows }, std.num.min(rows, 64))?
+                    whole_conv(ggml, mut p, d, mut k, c, x, rows, Plane { at: b.region(two_at), stride: rows }, rows)?
+                    let _ = d.run(p)?
+                    let one: Vec<i32> = std.Vec.filled(rows * to, 0)
+                    let two = one.clone()
+                    b.read_i32(one_at, mut one)
+                    b.read_i32(two_at, mut two)
+                    assert one == two && one.any { bits => bits != 0 }
+                }
+            }
+        }
+        d.has_tensor = has_units
+    }
+}
+
+/// A number from `least` to `most`.
+priv fn pick(mut state: u32, least: u64, most: u64) -> u64 { least + next_bits(mut state).to_u64() % (most - least + 1) }
+
+/// `n` values of a kind of [[trial_value]]; or 4: any bits at all, 5: any but infinities and what is no number,
+/// 6: around the largest half.
+priv fn hostile(n: u64, mut state: u32, kind: u64) -> Vec<f32> {
+    let out: Vec<f32> = std.Vec.with_capacity(n)
+    for i in 0..n {
+        if kind < 4 {
+            out.push(trial_value(mut state, kind))
+            continue
+        }
+        let r = next_bits(mut state)
+        out.push(std.f32.from_bits(match kind {
+            4 => r
+            5 => if (r >> 23) & 255 == 255 { r & 3204448255 } else { r }
+            _ => (r & 2147483648) | ((142 + ((r >> 23) & 1)) << 23) | (r & 8388607) | (if r & 33554432 == 0 { 8380416 } else { 0 })
+        }))
+    }
+    out
+}
+
+/// The bits of `n` values at `at`, and of the 16 after them.
+priv fn bits_at(b: metal.Buffer, at: u64, n: u64) -> Vec<i32> needs { metal.Sys } {
+    let out: Vec<i32> = std.Vec.filled(n + 16, 0)
+    b.read_i32(at, mut out)
+    out
+}
+
+/// Whether two results are the same bits, or both no number.
+priv fn alike(a: i32, b: i32) -> bool { a == b || (a & 2147483647 > 2139095040 && b & 2147483647 > 2139095040) }
+
+test "the port's own kernels give the bits of ggml's for random shapes and hostile values" {
+    provide { metal.Sys, std.sys.Host } {
+        let d = metal.Device.open()?
+        defer metal.Device.close(move d)
+        let b = d.buffer(8388608)?
+        defer d.free(move b)
+        let has_units = d.has_tensor
+        let state: u32 = 4711
+        let products: u64 = 0
+        for (units, rounds) in [(has_units, 60u64), (false, 20)] {
+            d.has_tensor = units
+            let k = metal.Kernels.open("kernels/ggml")
+            defer metal.Kernels.close(move k)
+            let own = DecoderOps.open(d, mut k)?
+            let ggml = own.clone()
+            ggml.own = NO_KERNELS
+            for round in 0..rounds {
+                let kernel: u64 = if pick(mut state, 0, 1) == 0 { 1 } else { 7 }
+                let from = if kernel == 1 { pick(mut state, 64, 200) } else { pick(mut state, 10, 110) }
+                // half of the time a row of the matrix is a multiple of 32, as in the decoders
+                if pick(mut state, 0, 1) == 0 { from = std.num.max(from / 32 * 32, if kernel == 1 { 64 } else { 32 }) }
+                let to = pick(mut state, 9, 150)
+                let dilation = pick(mut state, 1, 40)
+                let w = Window { kernel, dilation, padding: pick(mut state, 0, 3 * dilation) }
+                let length = pick(mut state, 1, 260)
+                // places that are not multiples of 16 bytes
+                let shift = 4 * pick(mut state, 0, 3)
+                let (w_at, x_at, matrix_at): (u64, u64, u64) = (0, 1048576 + shift, 2097152)
+                let (one_at, two_at): (u64, u64) = (3145728 + shift, 4194304 + shift)
+                let x = Plane { at: b.region(x_at), stride: length + pick(mut state, 0, 4) }
+                let kind = pick(mut state, 0, 6)
+                b.write_f32(x_at, hostile(x.stride * from, mut state, kind))
+
+                let n = kernel * from
+                let first = pick(mut state, 0, length - 1)
+                let rows = pick(mut state, 1, length - first)
+                for at in [one_at, two_at] { b.fill(at, [171, 171, 171, 171], n * rows * 4 + 64) }
+                let p = metal.Program.new()
+                own.unfold(mut p, x, length, from, w, first, rows, b.region(one_at))
+                ggml.unfold(mut p, x, length, from, w, first, rows, b.region(two_at))
+                let _ = d.run(p)?
+                assert bits_at(b, one_at, n * rows) == bits_at(b, two_at, n * rows)
+
+                if !own.reads_input(w, from, to) { continue }
+                products += 1
+                let w_kind = if pick(mut state, 0, 2) == 0 { kind } else { 0 }
+                b.write_f32(w_at, hostile(n * to, mut state, w_kind))
+                for at in [one_at, two_at] { b.fill(at, [171, 171, 171, 171], length * to * 4 + 64) }
+                p.clear()
+                // the port's kernel in parts, one after the other
+                let part = 64 * pick(mut state, 1, 4)
+                let parts = [(i * part, std.num.min(part, length - i * part)) for i in 0..ceil_div(length, part)]
+                for (at, m) in parts { own.conv(mut p, x, length, from, w, at, m, b.region(w_at), to, Plane { at: b.region(one_at + at * to * 4), stride: m }) }
+                ggml.unfold(mut p, x, length, from, w, 0, length, b.region(matrix_at))
+                Product.pick(d, mut k, n, length, to)?.run(mut p, b.region(matrix_at), b.region(w_at), length, to, Plane { at: b.region(two_at), stride: length })
+                let _ = d.run(p)?
+                let one = bits_at(b, one_at, length * to)
+                let two = bits_at(b, two_at, length * to)
+                for (at, m) in parts {
+                    for i in 0..m * to { assert alike(one[at * to + i], two[i / m * length + at + i % m]) }
+                }
+                assert one[length * to..one.len()] == two[length * to..two.len()]
+            }
+        }
+        d.has_tensor = has_units
+        assert !has_units || products > 30
+    }
+}
+
+/// The text of every shader, by its path.
+priv fn shader_files() -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<(str, str)> = []
+    for dir in ["kernels/ggml", "kernels/fast"] {
+        for f in std.sys.Fs.list(dir)? { out.push(("$dir/${f.name}", std.sys.Fs.read_text("$dir/${f.name}")?)) }
+    }
+    out
+}
+
+/// Writes the shaders with `was` in the one called `file` changed to `now`.
+priv fn write_shaders(files: Vec<(str, str)>, file: str, was: str, now: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    for dir in ["kernels/ggml", "kernels/fast"] { std.sys.Fs.make_dir_all(dir)? }
+    for (path, text) in files {
+        assert path != file || text.contains(was)
+        std.sys.write_text(path, if path == file { text.replace(was, now) } else { text.clone() })?
+    }
+}
+
+test "without shaders that build and belong to this program the decoder is ggml's alone" {
+    let files = provide { std.sys.Host } { shader_files()? }
+    provide { metal.Sys, std.sys.MemFs } {
+        let d = metal.Device.open()?
+        defer metal.Device.close(move d)
+        for (file, was, now, unfolds, reads) in [
+            ("", "", "", true, true)
+            ("kernels/fast/version.h", "FAST_VERSION $FAST_VERSION", "FAST_VERSION ${FAST_VERSION + 1}", false, false)
+            ("kernels/fast/decoder.metal", "decoder_version", "another_name", false, false)
+            ("kernels/fast/decoder.metal", "kernel void", "colonel void", false, false)
+            // the matrix product alone is missing
+            ("kernels/fast/decoder.metal", "decoder_conv", "another_name", true, false)
+        ] {
+            write_shaders(files, file, was, now)?
+            let k = metal.Kernels.open("kernels/ggml")
+            defer metal.Kernels.close(move k)
+            let ops = DecoderOps.open(d, mut k)?
+            assert ops.own.unfold.is_some() == unfolds && ops.own.conv.is_some() == (reads && d.has_tensor)
+            assert ops.missing.is_some() == (!unfolds || (d.has_tensor && !reads))
+        }
+    }
+}
+
+test "a kernel that rounds differently is found out, and the sound stays ggml's" {
+    let files = provide { std.sys.Host } { shader_files()? }
+    let read = "unfolded(a, x, ra + row, c, k)"
+    let copied = "unfolded(a, x, row, c, k)"
+    provide { metal.Sys, std.sys.MemFs } {
+        let d = metal.Device.open()?
+        defer metal.Device.close(move d)
+        let latents = noise(20 * 64, 14)
+        let want: Vec<f32> = []
+        for (was, now, unfolds, reads) in [
+            ("", "", true, true)
+            // what lies halfway between two halves goes to the other one
+            ("(half) $read", "(half) as_type<float>(as_type<uint>($read) ^ 1u)", true, false)
+            // what lies halfway between two of the smallest halves goes to the other one, from 2^-20 on
+            ("(half) $read", "(half) as_type<float>(as_type<uint>($read) ^ (abs($read) >= 0x1p-20f && abs($read) < 0x1p-14f ? 1u : 0u))", true, false)
+            // what is too small for a normal half is lost
+            ("(half) $read", "(half) (abs($read) < 0x1p-14f ? 0.0f : $read)", true, false)
+            // zero loses its sign
+            ("to[k] = $copied", "to[k] = as_type<uint>($copied) == 0x80000000u ? 0.0f : $copied", false, true)
+            // the input ends a sample early, for both
+            ("at < a.length", "at < a.length - 1", false, false)
+        ] {
+            write_shaders(files, "kernels/fast/decoder.metal", was, now)?
+            let k = metal.Kernels.open("kernels/ggml")
+            defer metal.Kernels.close(move k)
+            let v = small_decoder(d, mut k)?
+            defer v.close(d)
+            assert v.ops.own.unfold.is_some() == unfolds && v.ops.own.conv.is_some() == (reads && d.has_tensor)
+            let whole = unfolds && (reads || !d.has_tensor)
+            assert v.note().is_none() == whole
+            if v.note() is .Some(text) { assert text.contains("round differently") }
+            if want.is_empty() {
+                v.use_ggml(d)
+                want = v.decode(d, mut k, latents, 20, 64) { _, _ => true }? ?? []
+                assert want.len() > 0
+                continue
+            }
+            assert (v.decode(d, mut k, latents, 20, 64) { _, _ => true }? ?? []) == want
+        }
+    }
+}
+
+// ---------------------------------------------------------------- a small decoder
+
+test "a step up in parts gives the bits of a whole one, however short its last part" {
+    provide { metal.Sys, std.sys.Host } {
+        let d = metal.Device.open()?
+        defer metal.Device.close(move d)
+        let k = metal.Kernels.open("kernels/ggml")
+        defer metal.Kernels.close(move k)
+        // 128 channels in, 64 out, stride 2: weights and the rest; input; two results; scratch
+        let (from, to): (u64, u64) = (128, 64)
+        let b = d.buffer(16 * 1048576)?
+        defer d.free(move b)
+        let (w_at, small_at, x_at): (u64, u64, u64) = (0, 262144, 524288)
+        let (one_at, two_at, scratch_at): (u64, u64, u64) = (2097152, 4194304, 8388608)
+        b.write_f32(w_at, noise(4 * to * from, 11))
+        b.write_f32(small_at, noise(from, 12))
+        let pen = Pen { ops: DecoderOps.open(d, mut k)?, weights: b.region(0), scratch: b.region(scratch_at) }
+        let u = Upsample { snake: Snake { a: small_at, inv_b: small_at }, w: w_at, bias: small_at, from, to, stride: 2 }
+        // ggml has other kernels for 1, 2 to 5 and 6 to 16 columns; the last part has 1 to 17 here
+        for rows in 256u64..275u64 {
+            let x = noise(rows * from, 13)
+            for (at, share) in [(one_at, rows), (two_at, 128u64)] {
+                b.write_f32(x_at, x)
+                let p = metal.Program.new()
+                step_up(pen, mut p, d, mut k, u, b.region(x_at), rows, b.region(at), share)?
+                let _ = d.run(p)?
+            }
+            let one: Vec<f32> = std.Vec.filled(rows_after(u, rows) * to, 0.0f32)
+            let two = one.clone()
+            b.read_f32(one_at, mut one)
+            b.read_f32(two_at, mut two)
+            assert one == two
+        }
+    }
+}
+
+/// Weights of a decoder made up here, laid out one after the other.
+priv struct Sheet { values: Vec<f32>, seed: u32 }
+
+/// `n` values between `-scale` and `scale`, and where they start in bytes.
+priv fn sheet_put(mut s: Sheet, n: u64, scale: f32) -> u64 {
+    while s.values.len() % 64 != 0 { s.values.push(0.0) }
+    let at = s.values.len() * 4
+    s.seed = s.seed + 1
+    for x in noise(n, s.seed) { s.values.push(x * scale) }
+    at
+}
+
+priv fn sheet_snake(mut s: Sheet, channels: u64) -> Snake { Snake { a: sheet_put(mut s, channels, 1.0), inv_b: sheet_put(mut s, channels, 0.1) } }
+
+priv fn sheet_conv(mut s: Sheet, from: u64, to: u64, window: Window, with_bias: bool) -> Conv {
+    let w = sheet_put(mut s, window.kernel * from * to, 0.08)
+    let bias: Option<u64> = if with_bias { .Some(sheet_put(mut s, to, 0.1)) } else { .None }
+    Conv { w, bias, from, to, window }
+}
+
+priv fn sheet_unit(mut s: Sheet, channels: u64, dilation: u64) -> Unit {
+    Unit {
+        before: sheet_snake(mut s, channels)
+        wide: sheet_conv(mut s, channels, channels, Window { kernel: 7, dilation, padding: 3 * dilation }, true)
+        between: sheet_snake(mut s, channels)
+        point: sheet_conv(mut s, channels, channels, Window { kernel: 1, dilation: 1, padding: 0 }, true)
+    }
+}
+
+/// A decoder with the published ones' rates and kernels but 64 and 128 channels, which needs no file.
+priv fn small_decoder(d: metal.Device, mut k: metal.Kernels) -> Decoder needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let s = Sheet { values: [], seed: 100 }
+    let wide = Window { kernel: 7, dilation: 1, padding: 3 }
+    let head = sheet_conv(mut s, 64, 128, wide, true)
+    let stages: Vec<Stage> = [Stage { up: .None, units: [sheet_unit(mut s, 128, 1)], channels: 128 }]
+    let from: u64 = 128
+    for stride in [6u64, 5, 4, 4, 2, 2] {
+        let snake = sheet_snake(mut s, from)
+        let w = sheet_put(mut s, stride * 2 * 64 * from, 0.15)
+        let bias = sheet_put(mut s, 64, 0.1)
+        stages.push(Stage { up: .Some(Upsample { snake, w, bias, from, to: 64, stride }), units: [sheet_unit(mut s, 64, 3)], channels: 64 })
+        from = 64
+    }
+    let last = sheet_snake(mut s, 64)
+    let tail = sheet_conv(mut s, 64, 2, wide, false)
+    let ops = DecoderOps.open(d, mut k)?
+    let weights = d.buffer(s.values.len() * 4)?
+    weights.write_f32(0, s.values)
+    Decoder { weights, ops, head, stages, last, tail, halo: 16, scratch: SCRATCH, work: .None, gpu_seconds: 0.0, tracing: false, trace: "" }
+}
+
+test "a song is the same however little scratch memory its convolutions get, and with ggml's kernels alone" {
+    provide { metal.Sys, std.sys.Host } {
+        let d = metal.Device.open()?
+        defer metal.Device.close(move d)
+        let k = metal.Kernels.open("kernels/ggml")
+        defer metal.Kernels.close(move k)
+        let v = small_decoder(d, mut k)?
+        defer v.close(d)
+        let latents = noise(273 * 64, 7)
+        let lengths: [u64; 5] = [258, 261, 265, 272, 273]
+        let songs: Vec<Vec<f32>> = []
+        for own in [true, false] {
+            if !own { v.use_ggml(d) }
+            // the first step up takes 128 frames at a time and one more: its last part has 2 to 17 of them
+            for i in 0..5 {
+                let frames = lengths[i]
+                v.scratch = 1073741824
+                let whole = v.decode(d, mut k, latents[0..frames * 64], frames, frames) { _, _ => true }? ?? []
+                v.scratch = 1048576
+                let parts = v.decode(d, mut k, latents[0..frames * 64], frames, frames) { _, _ => true }? ?? []
+                assert whole.len() == (frames * HOP - TAIL) * 2 && whole == parts
+                if own { songs.push(move whole) } else { assert whole == songs[i] }
+            }
+        }
+    }
+}
+
+test "a convolution without a bias is done whole where its kernel cannot leave gaps in the output" {
+    provide { metal.Sys, std.sys.Host } {
+        let d = metal.Device.open()?
+        defer metal.Device.close(move d)
+        let k = metal.Kernels.open("kernels/ggml")
+        defer metal.Kernels.close(move k)
+        let v = small_decoder(d, mut k)?
+        defer v.close(d)
+        // no published decoder has a first convolution like this
+        v.head.bias = .None
+        let latents = noise(70 * 64, 15)
+        let songs: Vec<Vec<f32>> = []
+        for own in [true, false] {
+            if !own { v.use_ggml(d) }
+            for scratch in [1073741824u64, 65536] {
+                v.scratch = scratch
+                songs.push(v.decode(d, mut k, latents, 70, 70) { _, _ => true }? ?? [])
+            }
+        }
+        assert songs[0].len() == (70 * HOP - TAIL) * 2 && songs.all { s => s == songs[0] }
+    }
+}
+
+test "a decode short of memory goes on in shorter tiles, and gives up below 64 frames" {
+    assert shorter(1300, 512) == .Some(256) && shorter(300, 512) == .Some(150) && shorter(1300, 75) == .Some(64)
+    assert shorter(100, 512) == .Some(64) && shorter(1300, 64) == .None && shorter(40, 512) == .None
+    provide { metal.Sys, std.sys.Host } {
+        let d = metal.Device.open()?
+        defer metal.Device.close(move d)
+        let k = metal.Kernels.open("kernels/ggml")
+        defer metal.Kernels.close(move k)
+        let v = small_decoder(d, mut k)?
+        defer v.close(d)
+        v.scratch = 1048576
+        let latents = noise(300 * 64, 8)
+        let want = v.decode(d, mut k, latents, 300, 75) { _, _ => true }? ?? []
+        // room for a tile of 75 frames with its 32 around it, but not for 150 with their 16
+        let most = d.max_buffer
+        d.max_buffer = 130000000
+        let tiles: u64 = 0
+        let got = v.decode(d, mut k, latents, 300, 512) { _, of =>
+            tiles = of
+            true
+        }? ?? []
+        assert want.len() > 0 && tiles == 4 && got == want
+        d.max_buffer = 1048576
+        let none = try v.decode(d, mut k, latents, 300, 512) { _, _ => true }
+        let .Err(e) = none else {
+            assert false
+            return
+        }
+        assert e.message.starts_with("out of GPU memory") && e.message.contains("64 frames")
+        // and the decoder still works afterwards
+        d.max_buffer = most
+        assert (v.decode(d, mut k, latents, 300, 75) { _, _ => true }? ?? []) == want
+    }
+}
+
+test "only the tile shapes used last are kept, and a song's own are" {
+    provide { metal.Sys, std.sys.Host } {
+        let d = metal.Device.open()?
+        defer metal.Device.close(move d)
+        let k = metal.Kernels.open("kernels/ggml")
+        defer metal.Kernels.close(move k)
+        let v = small_decoder(d, mut k)?
+        defer v.close(d)
+        let latents = noise(200 * 64, 9)
+        let song = v.decode(d, mut k, latents, 200, 64) { _, _ => true }? ?? []
+        for frames in 20u64..30u64 {
+            let _ = v.decode(d, mut k, latents[0..frames * 64], frames, 64) { _, _ => true }?
+            let kept = if v.work is .Some(w) { w.recorded.len() } else { 0 }
+            assert kept > 0 && kept <= SHAPES
+        }
+        for again in 0..2 {
+            assert (v.decode(d, mut k, latents, 200, 64) { _, _ => true }? ?? []) == song
+            let shapes: Vec<(u64, u64)> = if v.work is .Some(w) { [(r.frames, r.side) for r in w.recorded] } else { [] }
+            // first, middle, one cut short by the song's end, last
+            assert shapes[shapes.len() - 4..shapes.len()] == [(80, 0), (96, 1), (88, 0), (24, 1)]
+        }
+        let stopped = v.decode(d, mut k, latents, 200, 64) { done, _ => done < 2 }?
+        assert stopped.is_none()
+    }
+}
+
+test "a trace has an encoder a stage, and kernels named as ggml names them" {
+    provide { metal.Sys, std.sys.Host } {
+        let d = metal.Device.open()?
+        defer metal.Device.close(move d)
+        let k = metal.Kernels.open("kernels/ggml")
+        defer metal.Kernels.close(move k)
+        let v = small_decoder(d, mut k)?
+        defer v.close(d)
+        let latents = noise(20 * 64, 10)
+        let _ = v.decode(d, mut k, latents, 20, 64) { _, _ => true }?
+        assert v.traced().is_empty()
+        v.start_trace()
+        let _ = v.decode(d, mut k, latents, 20, 64) { _, _ => true }?
+        let own = if d.has_tensor { "decoder_conv" } else { "decoder_unfold" }
+        assert v.traced().contains("  pipeline ${own}_window=7\n") && v.traced().contains("  pipeline ${own}_window=1\n")
+        assert !v.traced().contains("im2col") && v.traced().contains("  pipeline decoder_unfold_window=7\n")
+        v.use_ggml(d)
+        v.trace = ""
+        for again in 1u64..3u64 {
+            // a replay is traced like the first time
+            let _ = v.decode(d, mut k, latents, 20, 64) { _, _ => true }?
+            assert (v.traced().lines().filter { l => l == "encoder" }).len() == again * 8
+        }
+        let text = v.traced()
+        assert !text.contains("unknown") && text.contains("  bytes 0 88 ") && text.contains("  tgmem 0 256\n")
+        for name in ["kernel_im2col_f32", "kernel_mul_mv_f32_f32_4_nsg=4_ne12=1_r2=1_r3=1_split=0", "kernel_bin_fuse_f32_f32_f32_op=0_nf=1_rb=0_cb=1", "kernel_mul_mm_f32_f32_bci=0_bco=1_ne12=1_ne13=1_r2=1_r3=1"] {
+            assert text.contains("  pipeline $name\n")
+        }
+    }
+}
+
+test "a number in the file must have the right type, and only a missing one is 0" {
+    // GGUF 3: no tensors, two keys
+    let file = std.bytes.Bytes.new()
+    file.push_str("GGUF")
+    file.push_u32_le(3)
+    file.push_u64_le(0)
+    file.push_u64_le(2)
+    for (key, type_id, value) in [("yue2-vae.halo_frames", 4u32, 60u32), ("yue2-vae.decoder_extra_units", 6, 3)] {
+        file.push_u64_le(key.len())
+        file.push_str(key)
+        file.push_u32_le(type_id)
+        file.push_u32_le(value)
+    }
+    assert count_key(file, "yue2-vae.halo_frames")? == 60
+    assert count_key(file, "yue2-vae.decoder_pre_units")? == 0
+    let wrong = try count_key(file, "yue2-vae.decoder_extra_units")
+    let .Err(e) = wrong else {
+        assert false
+        return
+    }
+    assert e.message.contains("yue2-vae.decoder_extra_units")
+}

@@ -1,0 +1,152 @@
+/// `yue2 generate` and `yue2 plan`: a request to a song, or to its score alone.
+namespace cli2
+
+/// Says on stderr what a run is doing, and notes how many tiles the decoder really took.
+pub layer Terminal(cell: Shared<Mutex<Readings>>): yue.Monitor needs { std.sys.Stdio } {
+    fn event(e: yue.Event) {
+        match e {
+            .Begin(stage) => std.sys.Stdio.eprintln("${stage.label()} ...")
+            .Progress { stage, done, total } => {
+                if stage == .Decode { Shared.with_mutex(cell) { mut r => r.tiles = total } }
+                // the last line of a stage, and one every so often
+                if done == total || done % 100 == 0 { std.sys.Stdio.eprintln("  ${stage.label()}: $done of at most $total") }
+            }
+            .ScoreText { .. } => {}
+            .ScoreAgain { attempt, why } => std.sys.Stdio.eprintln("The score is broken ($why): writing it again, try $attempt")
+            .Note { text } => std.sys.Stdio.eprintln("Note: $text")
+        }
+    }
+    fn cancelled() -> bool { false }
+}
+
+priv fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.write_atomic(path, bytes) catch { std.sys.IoError { .. } => fail Error { message: "cannot write $path" } }
+}
+
+/// The request in the file `--request` names, with the flags that win over it.
+priv fn read_request(f: Flags) -> yue.Request needs { std.sys.Fs, std.sys.Random } fails { Error } {
+    let json = read_file(f.text("--request")?)?
+    let r = yue.Request.parse(json) catch { e => fail Error { message: e.message() } }
+    if f.find("--duration").is_some() { r.duration = f.number("--duration")?.to_f32() }
+    if f.find("--steps").is_some() {
+        let steps = f.count("--steps")?
+        if steps > 100000 { fail Error { message: "--steps $steps is more than makes sense" } }
+        r.steps = steps.to_i32()
+    }
+    if f.find("--seed").is_some() { r.seed = f.whole("--seed")? }
+    if f.find("--lm-seed").is_some() { r.lm_seed = f.whole("--lm-seed")? }
+    let noise = std.sys.Random.bytes(24) catch { std.os.Errno { .. } => fail Error { message: "the system gave no random seed" } }
+    r.resolve_seeds([std.bytes.load_u64_le(noise, 0), std.bytes.load_u64_le(noise, 8), std.bytes.load_u64_le(noise, 16)])
+    r
+}
+
+/// `song.wav` -> `song.json`, `.song` -> `.song.json`
+priv fn beside(path: str) -> str {
+    let slash: u8 = '/'
+    let dot: u8 = '.'
+    let i = path.len()
+    while i > 1 && path.byte(i - 1) != slash {
+        i -= 1
+        if path.byte(i) == dot && path.byte(i - 1) != slash { return "${path[0..i]}.json" }
+    }
+    "$path.json"
+}
+
+/// Fails if a file could not be written, or would replace the request or another of them: better now
+/// than after the song is made.
+priv fn check_outputs(request: str, outputs: [str]) needs { std.sys.Fs } fails { Error } {
+    let taken: Vec<str> = [std.path.normalize(request)]
+    for path in outputs {
+        let folder = std.path.parent(path) ?? "."
+        if !(std.sys.Fs.exists(if folder.is_empty() { "." } else { folder }) ?? false) { fail Error { message: "there is no folder $folder to write $path in" } }
+        if path.is_empty() || (try std.sys.Fs.list(path)).is_ok() { fail Error { message: "\"$path\" is not a name for a file" } }
+        let plain = std.path.normalize(path)
+        if taken.contains(plain) { fail Error { message: "$path would replace the request or another output" } }
+        taken.push(plain)
+    }
+}
+
+/// Writes the song, its replay, and then what else was asked for. A side file that cannot be written
+/// does not keep the others back: the first failure is told at the end.
+priv fn write_song(f: Flags, r: yue.Request, song: yue.Song, out: str) needs { std.sys.Fs } fails { Error } {
+    let done = [
+        try save(out, yue.encode_wav(song.audio, r.format)),
+        try save(beside(out), std.bytes.of_str("${r.replay_json(song.score, song.codes)}\n")),
+        if f.find("--tokens") is .Some(path) { try save(path, std.bytes.of_str("${yue.format_tokens(song.codes)}\n")) } else { .Ok(()) },
+        if f.find("--latent") is .Some(path) { try save_floats(path, song.latents) } else { .Ok(()) },
+        if f.find("--score") is .Some(path) && song.score.len() > 0 { try save(path, song.score) } else { .Ok(()) },
+    ]
+    for d in done {
+        if d is .Err(e) { fail Error { message: e.message.clone() } }
+    }
+}
+
+/// The model of `--model` with its tokenizer.
+priv fn open_model(f: Flags, decoder: Option<str>) -> (engine.State, yue.Tokenizer) needs { metal.Sys, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
+    let model = f.text("--model")?
+    let state = engine.State.open(kernels_dir(), model, decoder) catch { engine.Error { message } => fail Error { message } }
+    let t = state.tokenizer() catch {
+        engine.Error { message } => {
+            engine.State.close(move state)
+            fail Error { message }
+        }
+    }
+    (state, t)
+}
+
+/// Makes the song a request asks for.
+pub fn generate(f: Flags) needs { metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Error } {
+    let from = std.perf.now_ns()
+    f.expect(["--model", "--vae", "--request", "--out", "--tokens", "--latent", "--score", "--duration", "--steps", "--seed", "--lm-seed", "--timings"])?
+    let r = read_request(f)?
+    let out = f.find("--out") ?? "song.wav"
+    let outputs: Vec<str> = [out.clone(), beside(out)]
+    for name in ["--tokens", "--latent", "--score", "--timings"] {
+        if f.find(name) is .Some(path) { outputs.push(path) }
+    }
+    check_outputs(f.text("--request")?, outputs)?
+    let decoder = f.text("--vae")?
+    let (state, t) = open_model(f, .Some(decoder))?
+    let readings: Shared<Mutex<Readings>> = Shared.new_mutex(Readings.new())
+    let made = provide { Terminal(readings) } {
+        provide { engine.OnGpu(move state), engine.SystemLibm } {
+            provide { Metered(readings) } { try yue.generate(r, t, yue.RunOptions { fast_math: f.has("--fast-math") }) }
+        }
+    }
+    let measured = Shared.with_mutex(readings) { mut m => std.mem.replace(mut m, Readings.new()) }
+    Shared.release_mutex(move readings)
+    match made {
+        .Ok(song) => {
+            let written = try write_song(f, r, song, out)
+            let total = std.perf.now_ns() - from
+            for s in song.times { std.sys.Stdio.eprintln("${s.stage.label()}: ${millis(s.ns)} ms, ${s.units} units") }
+            if written is .Err(e) { fail Error { message: e.message.clone() } }
+            if f.find("--timings") is .Some(path) { save(path, std.bytes.of_str(measured.json(song, r.steps.to_u64(), total)))? }
+            std.sys.Stdio.eprintln("Wrote $out: ${song.codes.len().to_f64() / 25.0} s of music in ${millis(total) / 1000.0} s, seeds ${r.lm_seed} and ${r.seed}")
+        }
+        .Err(e) => fail Error { message: e.message() }
+    }
+}
+
+/// Writes the score of a request alone, to `--out` or to stdout.
+pub fn plan(f: Flags) needs { metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Error } {
+    f.expect(["--model", "--request", "--out", "--lm-seed"])?
+    let r = read_request(f)?
+    if f.find("--out") is .Some(path) { check_outputs(f.text("--request")?, [path])? }
+    let (state, t) = open_model(f, .None)?
+    let readings: Shared<Mutex<Readings>> = Shared.new_mutex(Readings.new())
+    let made = provide { Terminal(readings) } {
+        provide { engine.OnGpu(move state), engine.SystemLibm } { try yue.plan(r, t, yue.RunOptions { fast_math: f.has("--fast-math") }) }
+    }
+    Shared.release_mutex(move readings)
+    match made {
+        .Ok(p) => {
+            if f.find("--out") is .Some(path) {
+                save(path, p.score)?
+            } else {
+                std.sys.Stdio.write_out(p.score) catch { std.sys.IoError { .. } => fail Error { message: "cannot write to stdout" } }
+            }
+        }
+        .Err(e) => fail Error { message: e.message() }
+    }
+}

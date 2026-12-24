@@ -1,0 +1,118 @@
+/// The helper processes of the window: the engine, a download and its check, the list of style tags,
+/// and the MP3 encoder.
+/// None of them is waited for, so the window never stands still.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Helper { Engine, Download, Check, Words, Mp3 }
+
+/// How a helper is doing.
+@derive(Copy, Eq, Show)
+pub enum Health {
+    Running
+    /// It ended by itself; whether it says that all went well.
+    Ended { ok: bool }
+    /// There is none.
+    Absent
+}
+
+/// It has ended, and says that all went well.
+pub fn Health.went_well(h: Health) -> bool { if h is .Ended { ok } { ok } else { false } }
+
+@derive(Eq, Show)
+pub struct NoHelper { pub why: str }
+
+pub service Children {
+    /// Starts a program: its path, then its arguments. One that runs in its place is stopped.
+    fn start(h: Helper, argv: Vec<str>) fails { NoHelper };
+    /// Writes a line to a helper; false when it is gone.
+    fn send(h: Helper, line: str) -> bool;
+    /// Appends what the helper has written since the last time.
+    fn read(h: Helper, mut into: std.bytes.Bytes) -> Health;
+    fn stop(h: Helper);
+}
+
+/// The running helpers.
+priv linear struct Kids {
+    engine: Option<std.sys.IoChild>
+    download: Option<std.sys.IoChild>
+    check: Option<std.sys.IoChild>
+    words: Option<std.sys.IoChild>
+    mp3: Option<std.sys.IoChild>
+}
+
+priv fn Kids.new() -> Kids { Kids { engine: .None, download: .None, check: .None, words: .None, mp3: .None } }
+
+/// Puts a child in a helper's place, or none, and gives back who was there.
+priv fn Kids.swap(mut k: Kids, h: Helper, move child: Option<std.sys.IoChild>) -> Option<std.sys.IoChild> {
+    match h {
+        .Engine => std.mem.replace(mut k.engine, move child)
+        .Download => std.mem.replace(mut k.download, move child)
+        .Check => std.mem.replace(mut k.check, move child)
+        .Words => std.mem.replace(mut k.words, move child)
+        .Mp3 => std.mem.replace(mut k.mp3, move child)
+    }
+}
+
+priv fn lift_child(cell: Shared<Mutex<Kids>>, h: Helper) -> Option<std.sys.IoChild> { Shared.with_mutex(cell) { mut k => k.swap(h, .None) } }
+
+priv fn put_child(cell: Shared<Mutex<Kids>>, h: Helper, move child: std.sys.IoChild) needs { std.sys.Process } {
+    let was = Shared.with_mutex(cell) { mut k => k.swap(h, .Some(move child)) }
+    if move was is .Some(old) { std.sys.IoChild.abort(move old) }
+}
+
+priv fn stop_all(move cell: Shared<Mutex<Kids>>) needs { std.sys.Process } {
+    Shared.release_mutex_with(move cell) { move k =>
+        let Kids { engine, download, check, words, mp3 } = k
+        if move engine is .Some(c) { std.sys.IoChild.abort(move c) }
+        if move download is .Some(c) { std.sys.IoChild.abort(move c) }
+        if move check is .Some(c) { std.sys.IoChild.abort(move c) }
+        if move words is .Some(c) { std.sys.IoChild.abort(move c) }
+        if move mp3 is .Some(c) { std.sys.IoChild.abort(move c) }
+    }
+}
+
+/// Real processes. All of them end with the layer.
+pub layer Processes: Children needs { std.sys.Process } {
+    let cell: Shared<Mutex<Kids>> = Shared.new_mutex(Kids.new())
+    defer stop_all(move cell)
+
+    fn start(h: Helper, argv: Vec<str>) fails { NoHelper } {
+        if lift_child(cell, h) is .Some(old) { std.sys.IoChild.abort(move old) }
+        let options = std.sys.SpawnOptions.piped()
+        options.own_group = true
+        // what the engine says on stderr is for the terminal; the others' errors are read with the rest
+        options.stderr = if h == .Engine { .Inherit } else { .MergeStdout }
+        let program = argv[0].clone()
+        let child = std.sys.spawn_io(std.sys.argv_command(argv), options) catch { std.sys.IoError { .. } => fail NoHelper { why: "cannot start $program" } }
+        put_child(cell, h, move child)
+    }
+    fn send(h: Helper, line: str) -> bool {
+        let .Some(c) = lift_child(cell, h) else { return false }
+        let sent = try c.write_all(std.bytes.of_str("$line\n"))
+        put_child(cell, h, move c)
+        sent.is_ok()
+    }
+    fn read(h: Helper, mut into: std.bytes.Bytes) -> Health {
+        let .Some(c) = lift_child(cell, h) else { return .Absent }
+        let health: Health = .Running
+        loop {
+            let n = try c.read_stdout_within(mut into, 0)
+            match n {
+                .Ok(0) => {
+                    // its output is closed: it has ended, or is about to
+                    let exit = try c.wait_within(2_000_000_000)
+                    health = .Ended { ok: exit is .Ok(.Some(.Code { code: 0 })) }
+                    break
+                }
+                .Ok(_) => continue
+                .Err(_) => break
+            }
+        }
+        if health == .Running { put_child(cell, h, move c) } else { std.sys.IoChild.abort(move c) }
+        health
+    }
+    fn stop(h: Helper) {
+        if lift_child(cell, h) is .Some(c) { std.sys.IoChild.abort(move c) }
+    }
+}

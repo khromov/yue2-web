@@ -1,0 +1,95 @@
+/// The sheets over the window: songs to start from, and the model files.
+namespace app
+
+pub fn songs_sheet(s: State, mut v: ui.View<Msg>) {
+    let w = std.num.min(s.w - 80.0, 760.0)
+    let h = std.num.min(s.h - 80.0, 680.0)
+    sheet(mut v, "songs", "Find inspiration", w, h) { mut v =>
+        let inner = w - 46.0
+        bare_field(mut v, "search", "Search songs", s.search, .Search, .Fill, true)
+        let languages: Vec<str> = []
+        for song in s.songs { if !languages.contains(song.language) { languages.push(song.language.clone()) } }
+        let labels: Vec<str> = ["All"]
+        for l in languages { labels.push(l.clone()) }
+        let chosen: u64 = 0
+        for i in 0..languages.len() { if languages[i] == s.language { chosen = i + 1 } }
+        choice(mut v, "language", labels, .Some(chosen), true) { i => Msg.PickLanguage { language: if i == 0 { "" } else { languages[i - 1].clone() } } }
+        hint(mut v, "count", if s.found_songs.is_empty() { "No song matches. Try a genre, a mood or a word from the lyrics." } else { "${grouped(s.found_songs.len())} songs, all written by AI for this app. Picking one replaces your style and lyrics." })
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+            for n in 0..std.num.min(s.found_songs.len(), 60) {
+                let i = s.found_songs[n]
+                let st = v.style(ui.Style { radius: 9.0, pad: ui.Insets.xy(12.0, 9.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(RAISED)) })
+                v.col("song$i", ui.Box { style: st, w: .Fixed { pt: inner - 8.0 }, gap: 3.0 }) { mut v =>
+                    v.on_click(Msg.PickSong { i })
+                    v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        say(mut v, "title", s.songs[i].title, 14.0, ui.FACE_SEMIBOLD, TEXT)
+                        say(mut v, "kind", s.songs[i].subgenre, 12.0, ui.FACE_REGULAR, FAINT)
+                        gap(mut v, "gap")
+                        say(mut v, "length", clock(s.songs[i].duration), 12.0, ui.FACE_TABULAR_MONO, FAINT)
+                    }
+                    v.text_box("style", s.songs[i].style, .Fill, .Fixed { pt: 16.0 }, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink(MUTED)) }))
+                }
+            }
+            if s.found_songs.len() > 60 { hint(mut v, "more", "Search to see the others.") }
+        }
+    }
+}
+
+/// How the download goes, with a key to stop it.
+pub fn download_line(mut v: ui.View<Msg>, s: State, f: Fetch, w: f32) {
+    if !f.why.is_empty() {
+        notice(mut v, "download-failed", f.why, if f.queue.is_empty() { .StopDownload } else { Msg.Download { file: f.queue[0] } }, "Try again", .Some(.StopDownload))
+        return
+    }
+    if f.queue.is_empty() { return }
+    let file = model_file(f.queue[0])
+    let seconds = s.now.saturating_sub(f.began).to_f64() / 1000000000.0
+    let speed = f.bytes.saturating_sub(f.from).to_f64() / std.num.max(seconds, 0.001)
+    v.col("download", ui.Box { gap: 6.0 }) { mut v =>
+        v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            say(mut v, "name", if f.checking { "Checking ${file.name}" } else { file.name }, 12.5, ui.FACE_MEDIUM, TEXT)
+            if f.queue.len() > 1 { say(mut v, "more", "and ${f.queue.len() - 1} more", 12.0, ui.FACE_REGULAR, FAINT) }
+            gap(mut v, "gap")
+            let left = if speed > 1000.0 && seconds > 2.0 && file.size > f.bytes { " · ${clock((file.size - f.bytes).to_f64() / speed)} left" } else { "" }
+            if !f.checking { say(mut v, "bytes", "${bytes_text(f.bytes)} of ${bytes_text(file.size)}$left", 11.5, ui.FACE_TABULAR_MONO, MUTED) }
+            button(mut v, "stop", "Stop", "", .Ghost, true, .StopDownload)
+        }
+        vial(mut v, "tube", w, 12.0, f.bytes.to_f32() / file.size.to_f32(), true, false, s.now)
+    }
+}
+
+pub fn models_sheet(s: State, mut v: ui.View<Msg>) {
+    let w = std.num.min(s.w - 80.0, 720.0)
+    sheet(mut v, "models", "Model files", w, std.num.min(s.h - 80.0, 560.0)) { mut v =>
+        hint(mut v, "intro", "A song needs the weights of one model and a decoder. They come from Hugging Face and are checked when they arrive. All of them are for non-commercial use.")
+        let needed = s.needed()
+        for i in 0..FILES {
+            let f = model_file(i)
+            let used = needed[0] == i || needed[1] == i
+            v.row_ix(i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                let here = s.files[i] is .Here { .. }
+                symbol(mut v, "drop", if here { "drop.fill" } else { "drop" }, 12.0, if here { BLOOD_2 } else { LINE_2 })
+                v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                    v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        say(mut v, "name", f.name, 13.5, ui.FACE_MEDIUM, TEXT)
+                        say(mut v, "size", bytes_text(f.size), 11.5, ui.FACE_TABULAR_MONO, FAINT)
+                        if used { say(mut v, "used", "in use", 11.5, ui.FACE_REGULAR, LIVE) }
+                    }
+                    let place = match s.files[i] {
+                        .Here { path } => path.clone()
+                        .Part { bytes } => "${bytes_text(bytes)} of it is here"
+                        .Missing => "Not on this Mac"
+                    }
+                    v.text_box("place", place, .Fill, .Fixed { pt: 15.0 }, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(ink(FAINT)) }))
+                }
+                let queued = if s.fetch is .Some(d) { d.why.is_empty() && d.queue.contains(i) } else { false }
+                if !here {
+                    button(mut v, "locate", "I have it…", "", .Ghost, !queued, Msg.Locate { file: i })
+                    button(mut v, "get", if queued { "Coming" } else if s.files[i] is .Part { .. } { "Go on" } else { "Download" }, "", .Plain, !queued, Msg.Download { file: i })
+                }
+            }
+        }
+        if s.fetch is .Some(f) { download_line(mut v, s, f, w - 46.0) }
+        if !s.notice.is_empty() { notice(mut v, "notice", s.notice, .Hush, "xmark") }
+    }
+}

@@ -1,0 +1,23 @@
+namespace yue
+
+/// Why a run ended without its song.
+@derive(Eq)
+pub enum Error {
+    /// The request asks for something that cannot be made, or that this engine does not do.
+    BadRequest { why: str }
+    /// The model wrote a score the guard refuses to sing.
+    BrokenScore { why: str, score: Vec<u8>, tries: Vec<PlanTry> }
+    /// The engine failed: a file, the GPU or its memory.
+    Engine { why: str }
+    /// [[Monitor.cancelled]] said so.
+    Cancelled
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .BadRequest(why) => why.clone()
+        .BrokenScore { why, .. } => "Broken score: $why"
+        .Engine(why) => why.clone()
+        .Cancelled => "cancelled"
+    }
+}

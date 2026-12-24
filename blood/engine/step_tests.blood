@@ -1,0 +1,135 @@
+// The decode step's joined kernels next to ggml's, and steps encoded ahead. Whole steps of the real models are
+// the parity suite's business.
+namespace engine;
+
+/// A backbone of the size the kernels are made for, with one layer.
+priv fn one_layer() -> Config {
+    Config {
+        vocab: 64
+        hidden: 2048
+        inner: 6144
+        heads: 16
+        kv_heads: 8
+        head_dim: 128
+        layers: 1
+        latent_dim: 64
+        rope_base: 1000000.0
+        eps: 0.000001
+        timestep_shift: 1.0
+        tied: false
+    }
+}
+
+test "the joined kernels give ggml's bytes here, and a backbone they are not made for does without" {
+    provide { metal.Sys, std.sys.Host } {
+        let g = Gpu.open("kernels/ggml", false)?
+        defer Gpu.close(move g)
+        let (ways, missing) = prove_joined(mut g, one_layer())
+        assert ways == Ways { heads: true, products: true } && missing.is_none()
+        let (none, silent) = prove_joined(mut g, Config { heads: 2, kv_heads: 1, ..one_layer() })
+        assert none == Ways {} && silent.is_none()
+    }
+}
+
+test "a joined kernel that rounds differently, or is another build's, is found out" {
+    let files = provide { std.sys.Host } { shader_files()? }
+    provide { metal.Sys, std.sys.MemFs } {
+        for (file, was, now, heads, products, why) in [
+            ("", "", "", true, true, "")
+            ("kernels/fast/version.h", "FAST_VERSION $FAST_VERSION", "FAST_VERSION ${FAST_VERSION + 1}", false, false, "version")
+            ("kernels/fast/joined.metal", "kernel void", "colonel void", false, false, "")
+            // the products of a rotation both rounded
+            ("kernels/fast/joined.metal", "fma(x0, cos_theta, -(x1*sin_theta))", "as_type<float>(as_type<uint>(x0*cos_theta) ^ args.zero) - x1*sin_theta", false, true, "round")
+            // the norm and its weight in one product
+            ("kernels/fast/joined.metal", "ROUNDED(ROUNDED(xs*scale)*f0)", "xs*(scale*f0)", false, true, "round")
+            // the values of the cache cut off instead of rounded
+            ("kernels/fast/joined.metal", "= (half4) xs;", "= half4(as_type<float4>(as_type<uint4>(xs) & 0xffffe000u));", false, true, "round")
+            // all streams' keys and values go to the first one
+            ("kernels/fast/joined.metal", "stream*args.k_set", "0*args.k_set", false, true, "round")
+            // a sum with its last bit changed, in either product
+            ("kernels/fast/joined.metal", "sumf[row] += sumq*ax[row][ib].d;", "sumf[row] += as_type<float>(as_type<uint>(sumq) ^ 1u)*ax[row][ib].d;", true, false, "round")
+            ("kernels/fast/joined.metal", "tot[row] = simd_sum(sumf[row]);", "tot[row] = as_type<float>(as_type<uint>(simd_sum(sumf[row])) ^ 1u);", true, false, "round")
+            // the gate in a form that is the same but for rounding
+            ("kernels/fast/joined.metal", "x0 / (1.0f + exp(-x0))", "x0 * (1.0f - 1.0f / (1.0f + exp(x0)))", true, false, "round")
+            // and the wrong half gates
+            ("kernels/fast/joined.metal", "return silu*x1;", "return x1 / (1.0f + exp(-x1)) * x0;", true, false, "round")
+        ] {
+            write_shaders(files, file, was, now)?
+            let g = Gpu.open("kernels/ggml", false)?
+            defer Gpu.close(move g)
+            let (ways, missing) = prove_joined(mut g, one_layer())
+            assert ways == Ways { heads, products }
+            assert missing.is_none() == (heads && products)
+            if missing is .Some(text) { assert text.contains(why) }
+        }
+    }
+}
+
+/// Steps over the borders of windows and of the cache's memory, with sets cut short, copied and read
+/// again in between: the logits of all.
+priv fn winding_steps(mut r: Rig) -> Vec<f32> needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let all: Vec<f32> = []
+    let out: Vec<f32> = Vec.filled(192, 0.0f32)
+    let prompt: Vec<i32> = [(i * 13 + 1) % 64 for i in 0i32..252i32]
+    r.a.settle()?
+    r.kv.clear(r.g)
+    r.kv.configure(r.g, 3, 256)?
+    for set in 0u64..3 { let _ = r.a.forward(mut r.g, mut r.kv, set, prompt[0..252 - 5 * set], 0, 0, mut out)? }
+    for i in 0i32..40i32 {
+        if i == 11 {
+            // the first set goes back, as after a wrong guess
+            r.kv.trim(0, 200)
+        }
+        if i == 20 {
+            r.a.settle()?
+            r.kv.copy_set(0, 2)
+        }
+        let streams = [3u64, 1, 2, 1][(i / 8 % 4).to_u64()]
+        let ids: [i32; 3] = [(i * 5 + 2) % 64, (i + 40) % 64, (i * 3) % 64]
+        let _ = r.a.decode(mut r.g, mut r.kv, 0, ids[0..streams], 0, 64, mut out)?
+        for x in out[0..64 * streams] { all.push(x) }
+        if i == 15 { let _ = r.a.forward(mut r.g, mut r.kv, 1, prompt[0..9], 0, 0, mut out)? }
+    }
+    all
+}
+
+test "a step encoded ahead gives what it gives when it is encoded in time" {
+    provide { metal.Sys, std.sys.Host } {
+        let r = open_rig()?
+        defer close_rig(move r)
+        assert r.a.ways == Ways { ahead: true }
+        let want = winding_steps(mut r)?
+        assert finite(want) && r.kv.rows > 256 && r.a.next.is_some()
+        assert same_bits(winding_steps(mut r)?, want)
+        assert r.a.choose(Ways {}) && same_bits(winding_steps(mut r)?, want)
+        assert r.a.next.is_none() && r.a.last.is_none()
+        // what this backbone cannot run
+        assert !r.a.choose(Ways { heads: true }) && !r.a.choose(Ways { products: true })
+        assert r.a.ways == Ways {}
+    }
+}
+
+test "steps go on after one that failed, and nothing is left running" {
+    provide { metal.Sys, std.sys.Host } {
+        let r = open_rig()?
+        defer close_rig(move r)
+        r.kv.configure(r.g, 1, 100)?
+        let out: Vec<f32> = Vec.filled(64, 0.0f32)
+        let _ = r.a.forward(mut r.g, mut r.kv, 0, [1, 2, 3], 0, 64, mut out)?
+        let want: Vec<f32> = []
+        for round in 0..2 {
+            r.kv.trim(0, 3)
+            for id in [4i32, 5, 6, 7] {
+                if round == 1 && id == 6 {
+                    // the next one is encoded; this device cannot record the shape asked for instead
+                    let blind = Gpu.open("no/such/folder", false)?
+                    defer Gpu.close(move blind)
+                    assert (try r.a.decode(mut blind, mut r.kv, 0, [id], 1, 5, mut out)).is_err()
+                    assert r.a.next.is_none() && r.a.last.is_none() && r.kv.length(0) == 5
+                }
+                let _ = r.a.decode(mut r.g, mut r.kv, 0, [id], 0, 64, mut out)?
+                if round == 0 { for x in out { want.push(x) } } else { assert same_bits(out, want[(id - 4).to_u64() * 64..(id - 3).to_u64() * 64]) }
+            }
+        }
+    }
+}

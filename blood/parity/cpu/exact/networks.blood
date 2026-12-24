@@ -1,0 +1,212 @@
+/// The stand-in networks of `../reference/networks.h`.
+namespace exact
+
+/// A number in [-1, 1) from the high half of `h`.
+pub fn signed_unit(h: u64) -> f32 { (h >> 32).to_u32().to_i32().to_f32() * 4.656612873077393e-10 }
+
+pub struct Networks {
+    pub sets: Vec<Vec<i32>>
+    /// Scores the model can write, told apart by their first token.
+    pub scripts: Vec<Vec<i32>>
+    pub log: std.bytes.Bytes
+    /// What is loaded: one of the three at a time, as `yue.Backend` allows.
+    pub tower: str
+}
+
+/// The last script is a bag of tokens instead: the two before favour one of them, all tokens together
+/// four others, and the draw decides.
+@overflow(wrap)
+priv fn deal(bag: [i32], t: [i32], h: u64, mut out: [f32]) {
+    let n = t.len()
+    let kinds: u64 = bag.len() - 1
+    out[bag[1 + (t[n - 1].to_u64() * 31 + t[n - 2].to_u64()) % kinds].to_u64()] += 63.0
+    for j in 0u64..4u64 { out[bag[1 + scramble(h + j) % kinds].to_u64()] += 60.0 }
+    if h % 150 == 0 { out[yue.ABC_END.to_u64()] += 90.0 }
+}
+
+@overflow(wrap)
+priv fn stand_in_logits(n: Networks, t: [i32], mut out: [f32], row0: u64) {
+    let h = hash_ints(t)
+    for k in 0..out.len() {
+        let w: u32 = (scramble(h + k * 0x9E37_79B9_7F4A_7C15) >> 40).to_u32()
+        out[k] = w.to_f32() * (1.0 / 16777216.0) * 12.0
+    }
+    if row0 != 0 {
+        if h % 97 == 0 { out[0] += 30.0 }
+        return
+    }
+    let from = t.len()
+    while from > 0 && t[from - 1] != yue.ABC_START { from -= 1 }
+    let at: u64 = t.len() - from
+    for i in 0..n.scripts.len() {
+        let script: view Vec<i32> = n.scripts[i]
+        if at == 0 {
+            out[script[0].to_u64()] += 40.0
+        } else if script[0] == t[from] {
+            if i + 1 == n.scripts.len() {
+                deal(script.view_of(), t, h, mut out)
+                break
+            }
+            out[(if at < script.len() { script[at] } else { yue.ABC_END }).to_u64()] += 60.0
+            break
+        }
+    }
+}
+
+priv fn Networks.log_forward(mut n: Networks, set: u64, at: u64, tokens: [i32]) {
+    n.log.push_str("forward set $set at $at: ${tokens.len()} tokens ${hex(hash_ints(tokens))}\n")
+}
+
+pub fn Networks.forward(mut n: Networks, set: u64, tokens: [i32], row0: u64, mut logits: [f32]) {
+    n.log_forward(set, n.sets[set].len(), tokens)
+    for id in tokens { n.sets[set].push(id) }
+    if logits.len() > 0 { stand_in_logits(n, n.sets[set], mut logits, row0) }
+}
+
+pub fn Networks.step(mut n: Networks, tokens: [i32], sets: [u64], row0: u64, mut logits: [f32]) {
+    n.log.push_str("step")
+    let rows: u64 = logits.len() / tokens.len()
+    for i in 0..tokens.len() {
+        n.log.push_str(" ${sets[i]}@${n.sets[sets[i]].len()}=${tokens[i]}")
+        n.sets[sets[i]].push(tokens[i])
+        if rows > 0 { stand_in_logits(n, n.sets[sets[i]], mut logits[i * rows..(i + 1) * rows], row0) }
+    }
+    n.log.push_str("\n")
+}
+
+/// Several tokens of one set, with the logits of each.
+pub fn Networks.each(mut n: Networks, set: u64, tokens: [i32], row0: u64, mut logits: [f32]) {
+    n.log.push_str("each ${tokens.len()}\n")
+    let rows: u64 = logits.len() / tokens.len()
+    for i in 0..tokens.len() {
+        n.sets[set].push(tokens[i])
+        if rows > 0 { stand_in_logits(n, n.sets[set], mut logits[i * rows..(i + 1) * rows], row0) }
+    }
+}
+
+pub fn Networks.velocity(mut n: Networks, x: [f32], ar_len: u64, set: u64, t: f32, mut v: [f32]) {
+    let h = hash_ints(n.sets[set].view_of()[..ar_len])
+    n.log.push_str("velocity of ${x.len() / 64} frames over $ar_len of ${n.sets[set].len()} rows, t ${hex32(t.to_bits())}, ${hex(h)}\n")
+    h = fnv(h, t.to_bits().to_u64())
+    for i in 0..x.len() { v[i] = signed_unit(scramble(fnv(fnv(h, x[i].to_bits().to_u64()), i))) }
+}
+
+priv fn empty_networks() -> Networks { Networks { sets: [], scripts: [], log: std.bytes.Bytes.new(), tower: "" } }
+
+/// Takes the networks out of their lock for one operation: a closure under the lock may not pass a
+/// caller's buffer on.
+priv fn take(state: Shared<Mutex<Option<Networks>>>) -> Networks {
+    let got = Shared.with_mutex(state) { mut m => std.mem.replace(mut m, .None) }
+    let .Some(n) = move got else { return empty_networks() }
+    n
+}
+
+priv fn put(state: Shared<Mutex<Option<Networks>>>, move n: Networks) {
+    let _ = Shared.with_mutex(state) { mut m => std.mem.replace(mut m, .Some(move n)) }
+}
+
+priv fn fresh(move scripts: Vec<Vec<i32>>) -> Shared<Mutex<Option<Networks>>> {
+    Shared.new_mutex(Option.Some(Networks { sets: [], scripts, log: std.bytes.Bytes.new(), tower: "" }))
+}
+
+/// The engine's log names a tower each time a stage asks for it, loaded or not.
+priv fn load(state: Shared<Mutex<Option<Networks>>>, tower: str) {
+    let n = take(state)
+    n.log.push_str("load the $tower\n")
+    n.tower = tower.clone()
+    put(state, move n)
+}
+
+priv fn unload(state: Shared<Mutex<Option<Networks>>>, tower: str) {
+    let n = take(state)
+    if n.tower == tower { n.tower = "" }
+    put(state, move n)
+}
+
+pub service NetworkLog { fn take_log() -> std.bytes.Bytes; }
+
+pub layer StandIn(move scripts: Vec<Vec<i32>>): yue.Backend, NetworkLog {
+    let state: Shared<Mutex<Option<Networks>>> = fresh(move scripts)
+    fn context() -> u64 { yue.CONTEXT }
+    fn set_fast_math(_on: bool) {}
+    fn load_ar() { load(state, "music tower") }
+    fn unload_ar() { unload(state, "music tower") }
+    fn load_nar() { load(state, "sound tower") }
+    fn unload_nar() { unload(state, "sound tower") }
+    fn load_vae() { load(state, "decoder") }
+    fn unload_vae() { unload(state, "decoder") }
+    fn kv_configure(sets: u64, _rows: u64) {
+        let n = take(state)
+        while n.sets.len() < sets { n.sets.push([]) }
+        n.sets.truncate(sets)
+        put(state, move n)
+    }
+    fn kv_len(set: u64) -> u64 {
+        let n = take(state)
+        let len = n.sets[set].len()
+        put(state, move n)
+        len
+    }
+    fn kv_trim(set: u64, len: u64) {
+        let n = take(state)
+        n.sets[set].truncate(len)
+        put(state, move n)
+    }
+    fn kv_copy(from: u64, to: u64) {
+        let n = take(state)
+        let row = n.sets[from].clone()
+        // The reference reads an equal prompt again instead: log what it does
+        n.log_forward(to, 0, row)
+        n.sets[to] = move row
+        put(state, move n)
+    }
+    fn kv_free() {
+        let n = take(state)
+        n.sets.clear()
+        put(state, move n)
+    }
+    fn ar_forward(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) {
+        let n = take(state)
+        assert n.tower == "music tower"
+        n.forward(set, tokens, row0, mut logits)
+        put(state, move n)
+    }
+    fn ar_forward_batch(tokens: [i32], sets: [u64], row0: u64, mut logits: [f32]) {
+        let n = take(state)
+        assert n.tower == "music tower"
+        n.step(tokens, sets, row0, mut logits)
+        put(state, move n)
+    }
+    fn ar_forward_each(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) {
+        let n = take(state)
+        assert n.tower == "music tower" && tokens.len() >= 1 && tokens.len() <= yue.EACH_MOST
+        n.each(set, tokens, row0, mut logits)
+        put(state, move n)
+    }
+    fn timestep_shift() -> f32 { 1.0 }
+    fn nar_velocity(x: [f32], ar_len: u64, set: u64, t: f32, mut v: [f32]) {
+        let n = take(state)
+        assert n.tower == "sound tower"
+        n.velocity(x, ar_len, set, t, mut v)
+        put(state, move n)
+    }
+    fn vae_samples(frames: u64) -> u64 { frames * yue.HOP - 64 }
+    fn vae_decode(latents: [f32], mut audio: [f32]) {
+        let networks = take(state)
+        assert networks.tower == "decoder"
+        put(state, move networks)
+        let n: u64 = audio.len() / 2
+        for c in 0u64..2u64 {
+            for i in 0..n {
+                let x: u64 = latents[i / 1920 * 64 + i % 64].to_bits().to_u64()
+                audio[c * n + i] = signed_unit(scramble(fnv(fnv(x, i), c))) * 1.3
+            }
+        }
+    }
+    fn take_log() -> std.bytes.Bytes {
+        let n = take(state)
+        let log = std.mem.replace(mut n.log, std.bytes.Bytes.new())
+        put(state, move n)
+        log
+    }
+}

@@ -1,0 +1,307 @@
+/// The order the reference leaves equal scores in.
+///
+/// It sorts candidates with libc++'s `std::partial_sort` and `std::sort`, which are not stable, so
+/// which of two equal scores comes first follows from their exact steps (Apple's libc++ of LLVM 22).
+/// These are those steps, for "higher score first". [[Sampler.distribution]] only needs them when
+/// two candidates tie.
+namespace yue
+
+/// A token that can still be drawn, and its score.
+@derive(Copy, Eq)
+pub struct Candidate {
+    pub id: i32
+    pub score: f32
+}
+
+@inline
+priv fn before(a: Candidate, b: Candidate) -> bool { a.score > b.score }
+
+@inline
+priv fn swap_at(mut v: [Candidate], i: u64, j: u64) {
+    let t = v[i]
+    v[i] = v[j]
+    v[j] = t
+}
+
+/// `__sift_down` over the heap `v[first..first + len]`.
+priv fn sift_down(mut v: [Candidate], first: u64, len: u64, from: u64) {
+    if len < 2 || (len - 2) / 2 < from { return }
+    let start = from
+    let child: u64 = 2 * start + 1
+    if child + 1 < len && before(v[first + child], v[first + child + 1]) { child += 1 }
+    if before(v[first + child], v[first + start]) { return }
+    let top = v[first + start]
+    while true {
+        v[first + start] = v[first + child]
+        start = child
+        if (len - 2) / 2 < child { break }
+        child = 2 * child + 1
+        if child + 1 < len && before(v[first + child], v[first + child + 1]) { child += 1 }
+        if before(v[first + child], top) { break }
+    }
+    v[first + start] = top
+}
+
+/// `__sift_up` of the last element of the heap `v[first..first + len]`.
+priv fn sift_up(mut v: [Candidate], first: u64, len: u64) {
+    if len < 2 { return }
+    let parent: u64 = (len - 2) / 2
+    let last: u64 = len - 1
+    if !before(v[first + parent], v[first + last]) { return }
+    let t = v[first + last]
+    while true {
+        v[first + last] = v[first + parent]
+        last = parent
+        if parent == 0 { break }
+        parent = (parent - 1) / 2
+        if !before(v[first + parent], t) { break }
+    }
+    v[first + last] = t
+}
+
+/// `__pop_heap`: the root goes to the end, by way of Floyd's descent.
+priv fn pop_heap(mut v: [Candidate], first: u64, len: u64) {
+    if len < 2 { return }
+    let top = v[first]
+    let hole: u64 = 0
+    let child: u64 = 0
+    while true {
+        child = 2 * child + 1
+        if child + 1 < len && before(v[first + child], v[first + child + 1]) { child += 1 }
+        v[first + hole] = v[first + child]
+        hole = child
+        if child > (len - 2) / 2 { break }
+    }
+    if hole == len - 1 {
+        v[first + hole] = top
+    } else {
+        v[first + hole] = v[first + len - 1]
+        v[first + len - 1] = top
+        sift_up(mut v, first, hole + 1)
+    }
+}
+
+/// `std::partial_sort(first, middle, last)`.
+priv fn partial_sort(mut v: [Candidate], first: u64, middle: u64, last: u64) {
+    if first == middle { return }
+    let len: u64 = middle - first
+    if len > 1 {
+        let start: u64 = (len - 2) / 2 + 1
+        while start > 0 {
+            start -= 1
+            sift_down(mut v, first, len, start)
+        }
+    }
+    for i in middle..last {
+        if before(v[i], v[first]) {
+            swap_at(mut v, i, first)
+            sift_down(mut v, first, len, 0)
+        }
+    }
+    let n = len
+    while n > 1 {
+        pop_heap(mut v, first, n)
+        n -= 1
+    }
+}
+
+priv fn sort3(mut v: [Candidate], x: u64, y: u64, z: u64) {
+    if !before(v[y], v[x]) {
+        if !before(v[z], v[y]) { return }
+        swap_at(mut v, y, z)
+        if before(v[y], v[x]) { swap_at(mut v, x, y) }
+        return
+    }
+    if before(v[z], v[y]) {
+        swap_at(mut v, x, z)
+        return
+    }
+    swap_at(mut v, x, y)
+    if before(v[z], v[y]) { swap_at(mut v, y, z) }
+}
+
+priv fn sort4(mut v: [Candidate], a: u64, b: u64, c: u64, d: u64) {
+    sort3(mut v, a, b, c)
+    if !before(v[d], v[c]) { return }
+    swap_at(mut v, c, d)
+    if !before(v[c], v[b]) { return }
+    swap_at(mut v, b, c)
+    if before(v[b], v[a]) { swap_at(mut v, a, b) }
+}
+
+priv fn sort5(mut v: [Candidate], a: u64, b: u64, c: u64, d: u64, e: u64) {
+    sort4(mut v, a, b, c, d)
+    if !before(v[e], v[d]) { return }
+    swap_at(mut v, d, e)
+    if !before(v[d], v[c]) { return }
+    swap_at(mut v, c, d)
+    if !before(v[c], v[b]) { return }
+    swap_at(mut v, b, c)
+    if before(v[b], v[a]) { swap_at(mut v, a, b) }
+}
+
+/// Moves `v[i]` left past every element it goes before, stopping at `floor`.
+@inline
+priv fn insert_left(mut v: [Candidate], floor: u64, i: u64) {
+    let t = v[i]
+    let j = i
+    while j > floor && before(t, v[j - 1]) {
+        v[j] = v[j - 1]
+        j -= 1
+    }
+    v[j] = t
+}
+
+/// `__insertion_sort_incomplete`: gives up after eight insertions; whether the range is sorted.
+priv fn insertion_sort_incomplete(mut v: [Candidate], first: u64, last: u64) -> bool {
+    match last - first {
+        0 | 1 => return true
+        2 => {
+            if before(v[last - 1], v[first]) { swap_at(mut v, first, last - 1) }
+            return true
+        }
+        3 => {
+            sort3(mut v, first, first + 1, last - 1)
+            return true
+        }
+        4 => {
+            sort4(mut v, first, first + 1, first + 2, last - 1)
+            return true
+        }
+        5 => {
+            sort5(mut v, first, first + 1, first + 2, first + 3, last - 1)
+            return true
+        }
+        _ => {}
+    }
+    sort3(mut v, first, first + 1, first + 2)
+    let count: u32 = 0
+    for i in first + 3..last {
+        if before(v[i], v[i - 1]) {
+            insert_left(mut v, first, i)
+            count += 1
+            if count == 8 { return i + 1 == last }
+        }
+    }
+    true
+}
+
+/// `__partition_with_equals_on_right`: where the pivot landed, and whether nothing had to move.
+priv fn partition_right(mut v: [Candidate], begin: u64, end: u64) -> (u64, bool) {
+    let pivot = v[begin]
+    let first = begin + 1
+    let last = end
+    while before(v[first], pivot) { first += 1 }
+    if begin == first - 1 {
+        while first < last {
+            last -= 1
+            if before(v[last], pivot) { break }
+        }
+    } else {
+        last -= 1
+        while !before(v[last], pivot) { last -= 1 }
+    }
+    let already = first >= last
+    while first < last {
+        swap_at(mut v, first, last)
+        first += 1
+        while before(v[first], pivot) { first += 1 }
+        last -= 1
+        while !before(v[last], pivot) { last -= 1 }
+    }
+    let at: u64 = first - 1
+    if begin != at { v[begin] = v[at] }
+    v[at] = pivot
+    (at, already)
+}
+
+/// `__partition_with_equals_on_left`: the first element after the ones equal to the pivot.
+priv fn partition_left(mut v: [Candidate], begin: u64, end: u64) -> u64 {
+    let pivot = v[begin]
+    let first = begin
+    let last = end
+    if before(pivot, v[last - 1]) {
+        first += 1
+        while !before(pivot, v[first]) { first += 1 }
+    } else {
+        first += 1
+        while first < last && !before(pivot, v[first]) { first += 1 }
+    }
+    if first < last {
+        last -= 1
+        while before(pivot, v[last]) { last -= 1 }
+    }
+    while first < last {
+        swap_at(mut v, first, last)
+        first += 1
+        while !before(pivot, v[first]) { first += 1 }
+        last -= 1
+        while before(pivot, v[last]) { last -= 1 }
+    }
+    let at: u64 = first - 1
+    if begin != at { v[begin] = v[at] }
+    v[at] = pivot
+    first
+}
+
+/// `__introsort` over `v[from..to]`.
+priv fn introsort(mut v: [Candidate], from: u64, to: u64, depth_left: u64, leftmost_range: bool) {
+    let first = from
+    let last = to
+    let depth = depth_left
+    let leftmost = leftmost_range
+    while true {
+        let len: u64 = last - first
+        if len < 6 {
+            let _ = insertion_sort_incomplete(mut v, first, last)
+            return
+        }
+        if len < 24 {
+            // The unguarded variant stops at an element before `first` that is never greater
+            for i in first + 1..last { insert_left(mut v, if leftmost { first } else { first - 1 }, i) }
+            return
+        }
+        if depth == 0 {
+            partial_sort(mut v, first, last, last)
+            return
+        }
+        depth -= 1
+        let half: u64 = len / 2
+        if len > 128 {
+            sort3(mut v, first, first + half, last - 1)
+            sort3(mut v, first + 1, first + half - 1, last - 2)
+            sort3(mut v, first + 2, first + half + 1, last - 3)
+            sort3(mut v, first + half - 1, first + half, first + half + 1)
+            swap_at(mut v, first, first + half)
+        } else {
+            sort3(mut v, first + half, first, last - 1)
+        }
+        if !leftmost && !before(v[first - 1], v[first]) {
+            first = partition_left(mut v, first, last)
+            continue
+        }
+        let (at, already) = partition_right(mut v, first, last)
+        if already {
+            let left_done = insertion_sort_incomplete(mut v, first, at)
+            if insertion_sort_incomplete(mut v, at + 1, last) {
+                if left_done { return }
+                last = at
+                continue
+            }
+            if left_done {
+                first = at + 1
+                continue
+            }
+        }
+        introsort(mut v, first, at, depth, leftmost)
+        leftmost = false
+        first = at + 1
+    }
+}
+
+/// `std::sort` over all of `v`.
+priv fn sort_candidates(mut v: [Candidate]) {
+    let n = v.len()
+    if n < 2 { return }
+    introsort(mut v, 0, n, 2 * (63 - n.leading_zeros()), true)
+}

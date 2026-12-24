@@ -1,0 +1,253 @@
+/// What the window shows, and what can happen in it.
+namespace app
+
+@derive(Copy, Eq)
+pub enum AreaId { Style, Lyrics, Score }
+
+@derive(Copy, Eq)
+pub enum FieldId { CfgMusic, CfgLyrics, ScoreSampling { i: u64 }, MusicSampling { i: u64 }, Steps, Retries, LmSeed, Seed, Search, Chord }
+
+@derive(Copy, Eq)
+pub enum Switch { SameLyrics, KeepSeeds, Guard, Fast }
+
+@derive(Copy, Eq)
+pub enum Sheet { None, Songs, Models }
+
+pub enum Msg {
+    /// Time to look after the helpers and the player.
+    Tick
+    Resized { w: f32, h: f32 }
+    Typed { area: AreaId, grid: Grid, event: ui.InputEvent }
+    Edited { field: FieldId, text: str }
+    Pro { on: bool }
+    PickModel { model: Model }
+    PickWeights { weights: Weights }
+    PickDecoder { decoder: Decoder }
+    PickSolver { name: str }
+    PickMode { name: str }
+    ApplyPreset { i: u64 }
+    Flip { what: Switch }
+    NewSeed { sound: bool }
+    SetDuration { seconds: f32 }
+    InsertTag { tag: str }
+    ShowWords
+    ShowGroup { group: str }
+    AddWord { tag: str }
+    TakeWord { tag: str }
+    Open { sheet: Sheet }
+    PickLanguage { language: str }
+    PickSong { i: u64 }
+    WriteScore
+    MakeSong
+    Cancel
+    Retry
+    Transpose { by: i64 }
+    UndoScore
+    ClearScore
+    EditChord { name: str }
+    KeepChord
+    DropChord
+    Play { id: str }
+    SeekTo { id: str, ratio: f32 }
+    SeekBy { id: str, seconds: f64 }
+    SaveWav { id: str }
+    SaveMp3 { id: str }
+    SaveJson { id: str }
+    NewTake { id: str }
+    Reuse { id: str }
+    Reveal { id: str }
+    AskDelete { id: str }
+    Delete { id: str }
+    MoreTakes
+    Download { file: u64 }
+    DownloadMissing
+    StopDownload
+    Locate { file: u64 }
+    Reset
+    Hush
+    /// Write the settings.
+    Save
+    /// The engine has had nothing to do for a while: give its memory back.
+    Rest
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Pending, Active, Done, Failed }
+
+/// A stage of a run. The times are of the monotonic clock.
+@derive(Copy)
+pub struct StageRun { pub stage: Stage, pub phase: Phase, pub done: u64, pub total: u64, pub began: u64, pub ended: u64 }
+
+@derive(Eq, Show)
+pub enum Ending { Live, Done, Stopped, Failed { why: str } }
+
+/// A song or a score being made, or the last one.
+pub struct Run {
+    pub stages: Vec<StageRun>
+    pub began: u64
+    pub ended: u64
+    pub ending: Ending
+    pub score: str
+    pub notes: Vec<str>
+    pub job: Job
+    /// Another song was picked meanwhile: a score that still comes is not for it.
+    pub unwanted: bool = false
+    /// The take it will be, but for what is only known at the end.
+    pub draft: Take
+}
+
+/// Files being fetched, one after another.
+pub struct Fetch {
+    pub queue: Vec<u64>
+    /// Bytes there are of the first.
+    pub bytes: u64
+    /// It is complete and its checksum is being made.
+    pub checking: bool
+    /// Bytes there were when it began, and when: for the speed.
+    pub from: u64
+    pub began: u64
+    /// Why it stopped, or empty.
+    pub why: str
+    pub output: std.bytes.Bytes
+}
+
+/// An MP3 being written.
+pub struct Encoding { pub id: str, pub percent: u64, pub output: std.bytes.Bytes }
+
+pub struct State {
+    pub set: Settings
+    pub style: Area
+    pub lyrics: Area
+    pub score: Area
+    pub w: f32
+    pub h: f32
+    pub now: u64
+    pub sheet: Sheet
+    /// Something the person should know, until the next thing they do about it.
+    pub notice: str
+    pub words: Vec<Word>
+    pub full_words: bool
+    pub words_open: bool
+    /// The full vocabulary is being fetched.
+    pub words_coming: bool
+    pub group: str
+    pub suggestions: Vec<str>
+    pub songs: Vec<Song>
+    pub song_index: Vec<str>
+    pub found_songs: Vec<u64>
+    pub search: str
+    pub language: str
+    /// The chord being changed, or empty.
+    pub chord: str
+    pub chord_text: str
+    pub run: Option<Run>
+    pub engine_output: std.bytes.Bytes
+    pub takes: Vec<Take>
+    pub shown_takes: u64
+    /// The take in the player, or empty.
+    pub loaded: str
+    pub playing: bool
+    pub position: f64
+    pub asked_delete: str
+    pub encoding: Option<Encoding>
+    pub files: Vec<Found>
+    pub fetch: Option<Fetch>
+    /// When the settings last changed, 0 when they are saved.
+    pub changed: u64
+    /// Since when the engine has had nothing to do, 0 when it is not running.
+    pub idle: u64
+}
+
+pub const TAKES_AT_ONCE: u64 = 12
+
+/// The window as it opens: the saved settings and takes.
+pub fn State.open() -> State needs { std.sys.Env, std.sys.Fs } {
+    let set = Settings.load(std.sys.Fs.read_text(std.path.join(home(), "settings.json")) ?? "")
+    let s = State {
+        style: Area.of(set.style)
+        lyrics: Area.of(set.lyrics)
+        score: Area.of(set.score)
+        set: move set
+        w: 1240.0
+        h: 860.0
+        now: std.perf.now_ns()
+        sheet: .None
+        notice: ""
+        words: starter_vocabulary()
+        full_words: false
+        words_open: false
+        words_coming: false
+        group: ""
+        suggestions: []
+        songs: []
+        song_index: []
+        found_songs: []
+        search: ""
+        language: ""
+        chord: ""
+        chord_text: ""
+        run: .None
+        engine_output: std.bytes.Bytes.new()
+        takes: load_takes()
+        shown_takes: TAKES_AT_ONCE
+        loaded: ""
+        playing: false
+        position: 0.0
+        asked_delete: ""
+        encoding: .None
+        files: []
+        fetch: .None
+        changed: 0
+        idle: 0
+    }
+    s.look_for_files()
+    s.load_words()
+    s
+}
+
+pub fn State.look_for_files(mut s: State) needs { std.sys.Env, std.sys.Fs } { s.files = [find_file(i, s.set.located) for i in 0..FILES] }
+
+pub fn words_path() -> str needs { std.sys.Env } { std.path.join(home(), "ftw-vocabulary.json") }
+
+/// Takes the full vocabulary if it was downloaded.
+pub fn State.load_words(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(words_path()) catch { std.sys.IoError { .. } | std.Malformed { .. } => return }
+    if read_vocabulary(text) is .Some(words) {
+        s.words = words.clone()
+        s.full_words = true
+    }
+}
+
+pub fn State.busy(s: State) -> bool { if s.run is .Some(r) { r.ending == .Live } else { false } }
+
+/// The weights a run would use: simple mode takes the ones that were checked.
+pub fn State.weights(s: State) -> Weights { if s.set.pro { s.set.weights } else { checked_weights(s.set.model) } }
+
+pub fn State.decoder(s: State) -> Decoder { if s.set.pro { s.set.decoder } else if s.set.model == .Better { .Ruach } else { .Map } }
+
+/// The files a run needs: weights, then decoder.
+pub fn State.needed(s: State) -> [u64; 2] { [weights_file(s.set.model, s.weights()), decoder_file(s.decoder())] }
+
+/// The needed files that are not here.
+pub fn State.missing(s: State) -> Vec<u64> { [i for i in s.needed() if !(s.files[i] is .Here { .. })] }
+
+/// Bytes still to download for a run.
+pub fn State.to_download(s: State) -> u64 {
+    let n: u64 = 0
+    for i in s.missing() {
+        // more than all of it is thrown away
+        let there: u64 = if s.files[i] is .Part { bytes } && bytes <= model_file(i).size { bytes } else { 0 }
+        n += model_file(i).size.saturating_sub(there)
+    }
+    n
+}
+
+pub fn State.path_of(s: State, file: u64) -> str { if s.files[file] is .Here { path } { path.clone() } else { "" } }
+
+pub fn State.take(s: State, id: str) -> Option<Take> { s.takes.find { t => t.id == id } }
+
+/// Whether files are coming, not only wanted.
+pub fn State.fetching(s: State) -> bool { if s.fetch is .Some(f) { f.why.is_empty() } else { false } }
+
+/// The score on show: the one being written, else the form's.
+pub fn State.planning(s: State) -> bool { if s.run is .Some(r) { r.job.plan && r.ending == .Live } else { false } }

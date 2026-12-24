@@ -1,0 +1,336 @@
+/// `yue.Backend` on the GPU: the towers, the cache and the decoder behind the pipeline's service.
+namespace engine
+
+/// Apple's math library, which the C++ engine's CPU code calls. Blood's own functions round some
+/// results differently.
+pub shareable extern service SystemMath {
+    fn c_expf(x: f32) -> f32 = "expf";
+    fn c_logf(x: f32) -> f32 = "logf";
+    fn c_powf(x: f32, y: f32) -> f32 = "powf";
+    fn c_exp(x: f64) -> f64 = "exp";
+}
+
+/// `yue.Libm` on the system's math library.
+pub layer SystemLibm: yue.Libm needs { SystemMath, TimeMath } {
+    fn expf(x: f32) -> f32 { SystemMath.c_expf(x) }
+    fn logf(x: f32) -> f32 { SystemMath.c_logf(x) }
+    fn powf(x: f32, y: f32) -> f32 { SystemMath.c_powf(x, y) }
+    fn exp(x: f64) -> f64 { SystemMath.c_exp(x) }
+    fn sincosf(x: f32) -> (f32, f32) {
+        let r = TimeMath.sincosf(x)
+        (r.sin, r.cos)
+    }
+}
+
+/// Everything resident on the GPU. The model file stays mapped for as long as this lives, and at
+/// most one tower or decoder is loaded.
+pub linear struct State {
+    priv gpu: Gpu
+    priv weights: Weights
+    priv config: Config
+    priv decoder_path: Option<str>
+    priv cache: Cache
+    priv ar: Option<Ar>
+    priv nar: Option<Nar>
+    priv decoder: Option<Decoder>
+    priv fast: bool
+}
+
+/// Opens the GPU and the model file, and checks that it has all of both towers and that the decoder's
+/// file is one: a song would otherwise find out after minutes of work. Without a decoder the state can
+/// write scores and music only.
+pub fn State.open(kernels: str, model: str, decoder: Option<str>) -> State needs { metal.Sys, std.sys.Fs } fails { Error } {
+    if decoder is .Some(path) { check_decoder(path)? }
+    let gpu = Gpu.open(kernels, false)?
+    errdefer Gpu.close(move gpu)
+    let weights = Weights.open(gpu.device, model)?
+    errdefer Weights.close(move weights, gpu.device)
+    let config = Config.read(weights)?
+    check_model(weights, config)?
+    let cache = Cache.open(gpu, config)
+    State { gpu, weights, config, decoder_path: decoder.clone(), cache, ar: .None, nar: .None, decoder: .None, fast: false }
+}
+
+pub fn State.close(move s: State) needs { metal.Sys } {
+    s.drop_towers()
+    let State { gpu, weights, cache, ar, nar, decoder, .. } = s
+    // these are empty by now, which the compiler can't know
+    if move ar is .Some(a) { a.free(gpu) }
+    if move nar is .Some(n) { n.free(gpu) }
+    if move decoder is .Some(v) { v.close(gpu.device) }
+    Cache.close(move cache, gpu)
+    Weights.close(move weights, gpu.device)
+    Gpu.close(move gpu)
+}
+
+/// Lets the music tower finish what it runs or has made ready. The cache may change after it. Fails if the
+/// last step did.
+priv fn State.settle(mut s: State) needs { metal.Sys } fails { Error } {
+    let .Some(a) = std.mem.replace(mut s.ar, .None) else { return }
+    let done = try a.settle()
+    s.keep_ar(move a)
+    if done is .Err(e) { fail Error { message: e.message.clone() } }
+}
+
+/// The model's tokenizer, from the vocabulary in its file.
+pub fn State.tokenizer(s: State) -> yue.Tokenizer needs { metal.Sys } fails { Error } {
+    let .Some((tokens, count)) = s.weights.text_list("tokenizer.ggml.tokens") else { fail Error { message: "the model file has no vocabulary" } }
+    let .Some((merges, merge_count)) = s.weights.text_list("tokenizer.ggml.merges") else { fail Error { message: "the model file has no merges" } }
+    yue.Tokenizer.from_gguf(tokens, count, merges, merge_count) catch { e => fail Error { message: "the model's vocabulary: ${e.message()}" } }
+}
+
+priv fn State.drop_towers(mut s: State) needs { metal.Sys } {
+    if std.mem.replace(mut s.ar, .None) is .Some(a) { a.free(s.gpu) }
+    if std.mem.replace(mut s.nar, .None) is .Some(n) { n.free(s.gpu) }
+    if std.mem.replace(mut s.decoder, .None) is .Some(v) { v.close(s.gpu.device) }
+}
+
+priv fn State.keep_ar(mut s: State, move a: Ar) needs { metal.Sys } {
+    if std.mem.replace(mut s.ar, .Some(move a)) is .Some(other) { other.free(s.gpu) }
+}
+
+priv fn State.keep_nar(mut s: State, move n: Nar) needs { metal.Sys } {
+    if std.mem.replace(mut s.nar, .Some(move n)) is .Some(other) { other.free(s.gpu) }
+}
+
+priv fn State.keep_decoder(mut s: State, move v: Decoder) needs { metal.Sys } {
+    if std.mem.replace(mut s.decoder, .Some(move v)) is .Some(other) { other.close(s.gpu.device) }
+}
+
+priv fn State.load_ar(mut s: State) needs { metal.Sys, std.sys.Fs, yue.Monitor } fails { Error } {
+    if s.ar.is_some() { return }
+    s.drop_towers()
+    let a = Ar.load(mut s.gpu, s.weights)?
+    if a.note() is .Some(text) { yue.Monitor.event(.Note { text }) }
+    s.keep_ar(move a)
+}
+
+priv fn State.load_nar(mut s: State) needs { metal.Sys } fails { Error } {
+    if s.nar.is_some() { return }
+    s.settle()?
+    s.drop_towers()
+    let n = Nar.load(s.gpu, s.weights)?
+    s.keep_nar(move n)
+}
+
+priv fn State.load_decoder(mut s: State) needs { metal.Sys, CMath, std.sys.Fs, std.tasks.Tasks, yue.Monitor } fails { Error } {
+    if s.decoder.is_some() { return }
+    s.settle()?
+    s.drop_towers()
+    let .Some(path) = s.decoder_path.clone() else { fail Error { message: "no decoder was named" } }
+    let v = Decoder.open(s.gpu.device, mut s.gpu.kernels, path)?
+    if v.note() is .Some(text) { yue.Monitor.event(.Note { text }) }
+    s.keep_decoder(move v)
+}
+
+priv fn State.forward(mut s: State, set: u64, tokens: [i32], row0: u64, mut logits: [f32]) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let .Some(a) = std.mem.replace(mut s.ar, .None) else { fail Error { message: "the music tower is not loaded" } }
+    let rows = logits.len()
+    let done = try a.forward(mut s.gpu, mut s.cache, set, tokens, row0, rows, mut logits)
+    s.keep_ar(move a)
+    if done is .Err(e) { fail Error { message: e.message.clone() } }
+}
+
+priv fn State.step(mut s: State, tokens: [i32], sets: [u64], row0: u64, mut logits: [f32]) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    if tokens.len() == 0 || sets.len() != tokens.len() { fail Error { message: "a step takes one token for each of its sets" } }
+    for i in 0..sets.len() {
+        if sets[i] < i || sets[i] - i != sets[0] { fail Error { message: "the streams of a step must be neighbouring sets" } }
+    }
+    let .Some(a) = std.mem.replace(mut s.ar, .None) else { fail Error { message: "the music tower is not loaded" } }
+    let rows = logits.len() / tokens.len()
+    let done = try a.decode(mut s.gpu, mut s.cache, sets[0], tokens, row0, rows, mut logits)
+    s.keep_ar(move a)
+    if done is .Err(e) { fail Error { message: e.message.clone() } }
+}
+
+/// Several tokens of one set, with the logits of each.
+priv fn State.each(mut s: State, set: u64, tokens: [i32], row0: u64, mut logits: [f32]) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    if tokens.len() == 0 || logits.len() % tokens.len() != 0 { fail Error { message: "${logits.len()} logits are not as many for each of ${tokens.len()} tokens" } }
+    let .Some(a) = std.mem.replace(mut s.ar, .None) else { fail Error { message: "the music tower is not loaded" } }
+    let rows = logits.len() / tokens.len()
+    let done = try a.extend(mut s.gpu, mut s.cache, set, tokens, row0, rows, mut logits)
+    s.keep_ar(move a)
+    if done is .Err(e) { fail Error { message: e.message.clone() } }
+}
+
+priv fn State.velocity(mut s: State, x: [f32], ar_len: u64, set: u64, t: f32, mut v: [f32]) needs { metal.Sys, TimeMath, std.sys.Fs, yue.Monitor } fails { Error } {
+    let .Some(n) = std.mem.replace(mut s.nar, .None) else { fail Error { message: "the sound tower is not loaded" } }
+    let asked = s.fast && !n.no_fast
+    if !n.set_fast(mut s.gpu, s.fast) && asked {
+        yue.Monitor.event(.Note { text: "fast mode cannot run the sound stage here: the exact kernels do" })
+    }
+    let done = try n.velocity(mut s.gpu, mut s.cache, x, x.len() / 64, ar_len, set, t, mut v)
+    s.keep_nar(move n)
+    if done is .Err(e) { fail Error { message: e.message.clone() } }
+}
+
+/// Decodes the latents into `audio`, unless the monitor stops it between two tiles: then it answers
+/// no, and `audio` is as it was.
+priv fn State.decode(mut s: State, latents: [f32], mut audio: [f32]) -> bool needs { metal.Sys, std.sys.Fs, yue.Monitor } fails { Error } {
+    let frames = latents.len() / 64
+    if latents.len() == 0 || latents.len() % 64 != 0 || audio.len() != 2 * samples_of(frames) {
+        fail Error { message: "${latents.len()} latents and ${audio.len()} samples do not belong together" }
+    }
+    let .Some(v) = std.mem.replace(mut s.decoder, .None) else { fail Error { message: "the decoder is not loaded" } }
+    let made = try v.decode(s.gpu.device, mut s.gpu.kernels, latents, frames, TILE_FRAMES) { done, total =>
+        yue.Monitor.event(.Progress { stage: .Decode, done, total })
+        !yue.Monitor.cancelled()
+    }
+    s.keep_decoder(move v)
+    match made {
+        .Ok(.Some(samples)) => {
+            if samples.len() != audio.len() { fail Error { message: "the decoder made ${samples.len()} samples, not ${audio.len()}" } }
+            let _ = std.slice.copy_from(mut audio, samples)
+            true
+        }
+        .Ok(.None) => false
+        .Err(e) => fail Error { message: e.message.clone() }
+    }
+}
+
+/// Audio samples a channel gets from `frames` latent frames.
+priv fn samples_of(frames: u64) -> u64 { if frames == 0 { 0 } else { frames * 1920 - 64 } }
+
+/// Shapes the cache. The sound tower and the decoder, which a stopped run or the last song may have
+/// left, go first: nothing needs them before the cache is written again, and it may need their room.
+priv fn State.configure(mut s: State, sets: u64, rows: u64) needs { metal.Sys } fails { Error } {
+    if std.mem.replace(mut s.nar, .None) is .Some(n) { n.free(s.gpu) }
+    if std.mem.replace(mut s.decoder, .None) is .Some(v) { v.close(s.gpu.device) }
+    s.settle()?
+    s.cache.configure(s.gpu, sets, rows)?
+}
+
+/// Takes the state out for one operation. The pipeline makes one call at a time, so it is there.
+priv fn lift(cell: Shared<Mutex<Option<State>>>) -> State {
+    loop {
+        let got = Shared.with_mutex(cell) { mut m => std.mem.replace(mut m, .None) }
+        if move got is .Some(s) { break s }
+    }
+}
+
+priv fn lower_into(cell: Shared<Mutex<Option<State>>>, move s: State) needs { metal.Sys } {
+    let was = Shared.with_mutex(cell) { mut m => std.mem.replace(mut m, .Some(move s)) }
+    // nothing was there: it was taken out before
+    if move was is .Some(other) { State.close(move other) }
+}
+
+priv fn shut(move cell: Shared<Mutex<Option<State>>>) needs { metal.Sys } {
+    Shared.release_mutex_with(move cell) { move held =>
+        if move held is .Some(s) { State.close(move s) }
+    }
+}
+
+priv fn hold(move s: State) -> Shared<Mutex<Option<State>>> { Shared.new_mutex(Option.Some(move s)) }
+
+/// The result of an operation that the monitor cannot stop, with its failure in the pipeline's
+/// terms.
+priv fn settle(done: Result<(), Error>) fails { yue.Error } {
+    if done is .Err(e) { fail yue.Error.Engine { why: e.message.clone() } }
+}
+
+/// The networks on this machine's GPU.
+pub layer OnGpu(move state: State): yue.Backend needs { metal.Sys, CMath, TimeMath, std.sys.Fs, std.tasks.Tasks, yue.Monitor } {
+    let cell: Shared<Mutex<Option<State>>> = hold(move state)
+    defer shut(move cell)
+
+    fn context() -> u64 { CONTEXT }
+    fn set_fast_math(on: bool) {
+        let s = lift(cell)
+        s.fast = on
+        lower_into(cell, move s)
+    }
+    fn load_ar() fails { yue.Error } {
+        let s = lift(cell)
+        let done = try s.load_ar()
+        lower_into(cell, move s)
+        settle(done)?
+    }
+    fn unload_ar() {}
+    fn load_nar() fails { yue.Error } {
+        let s = lift(cell)
+        let done = try s.load_nar()
+        lower_into(cell, move s)
+        settle(done)?
+    }
+    fn unload_nar() {}
+    fn load_vae() fails { yue.Error } {
+        let s = lift(cell)
+        let done = try s.load_decoder()
+        lower_into(cell, move s)
+        settle(done)?
+    }
+    fn unload_vae() {}
+    fn kv_configure(sets: u64, rows: u64) fails { yue.Error } {
+        let s = lift(cell)
+        let done = try s.configure(sets, rows)
+        lower_into(cell, move s)
+        settle(done)?
+    }
+    fn kv_len(set: u64) -> u64 {
+        let s = lift(cell)
+        let n = if set < s.cache.sets { s.cache.length(set) } else { 0 }
+        lower_into(cell, move s)
+        n
+    }
+    fn kv_trim(set: u64, len: u64) {
+        let s = lift(cell)
+        if set < s.cache.sets { s.cache.trim(set, len) }
+        lower_into(cell, move s)
+    }
+    fn kv_copy(from: u64, to: u64) fails { yue.Error } {
+        let s = lift(cell)
+        let held = from < s.cache.sets && to < s.cache.sets
+        let done = try s.settle()
+        if held && done.is_ok() { s.cache.copy_set(from, to) }
+        lower_into(cell, move s)
+        settle(done)?
+        if !held { fail .Engine { why: "the cache does not hold sets $from and $to" } }
+    }
+    fn kv_free() {
+        let s = lift(cell)
+        // the cache is thrown away: whether its last step failed does not matter
+        let _ = try s.settle()
+        s.cache.clear(s.gpu)
+        lower_into(cell, move s)
+    }
+    fn ar_forward(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) fails { yue.Error } {
+        let s = lift(cell)
+        let done = try s.forward(set, tokens, row0, mut logits)
+        lower_into(cell, move s)
+        settle(done)?
+    }
+    fn ar_forward_batch(tokens: [i32], sets: [u64], row0: u64, mut logits: [f32]) fails { yue.Error } {
+        let s = lift(cell)
+        let done = try s.step(tokens, sets, row0, mut logits)
+        lower_into(cell, move s)
+        settle(done)?
+    }
+    fn ar_forward_each(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) fails { yue.Error } {
+        let s = lift(cell)
+        let done = try s.each(set, tokens, row0, mut logits)
+        lower_into(cell, move s)
+        settle(done)?
+    }
+    fn timestep_shift() -> f32 {
+        let s = lift(cell)
+        let shift = s.config.timestep_shift
+        lower_into(cell, move s)
+        shift
+    }
+    fn nar_velocity(x: [f32], ar_len: u64, set: u64, t: f32, mut v: [f32]) fails { yue.Error } {
+        let s = lift(cell)
+        let done = try s.velocity(x, ar_len, set, t, mut v)
+        lower_into(cell, move s)
+        settle(done)?
+    }
+    fn vae_samples(frames: u64) -> u64 { samples_of(frames) }
+    fn vae_decode(latents: [f32], mut audio: [f32]) fails { yue.Error } {
+        let s = lift(cell)
+        let done = try s.decode(latents, mut audio)
+        lower_into(cell, move s)
+        match done {
+            .Ok(whole) => if !whole { fail .Cancelled }
+            .Err(e) => fail yue.Error.Engine { why: e.message.clone() }
+        }
+    }
+}

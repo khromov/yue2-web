@@ -1,0 +1,108 @@
+/// The `yue2` command: `yue2 generate ...` makes a song, `yue2 plan ...` its score alone, and
+/// `yue2 probe lm|nar|vae|script ...` runs one stage of the engine for the parity suite.
+namespace cli2
+
+priv const USAGE: str = """
+usage:
+  yue2 generate --model FILE --vae FILE --request FILE [--out song.wav] [--fast-math]
+                [--duration S] [--steps N] [--seed N] [--lm-seed N]
+                [--tokens FILE] [--latent FILE] [--score FILE] [--timings FILE]
+  yue2 plan     --model FILE --request FILE [--out score.abc] [--lm-seed N] [--fast-math]
+  yue2 probe    lm | nar | vae | script ... (for the parity suite)
+"""
+
+/// What went wrong, in words for the person at the terminal.
+@derive(Eq, Show)
+pub struct Error { pub message: str }
+
+/// The command line after the command itself: `--flag value` pairs, and `--switch` alone.
+pub struct Flags {
+    priv values: Map<str, str>
+    priv switches: Set<str>
+}
+
+pub fn Flags.parse(args: [str]) -> Flags fails { Error } {
+    let f = Flags { values: Map.new(), switches: Set.new() }
+    let i: u64 = 0
+    while i < args.len() {
+        let name = args[i]
+        if !name.starts_with("--") { fail Error { message: "what is \"$name\"?" } }
+        if name == "--fast-math" {
+            let _ = f.switches.insert(name.clone())
+            i += 1
+        } else {
+            if i + 1 >= args.len() { fail Error { message: "$name needs a value" } }
+            if f.values.contains(name) { fail Error { message: "$name is given twice" } }
+            f.values.insert(name.clone(), args[i + 1].clone())
+            i += 2
+        }
+    }
+    f
+}
+
+/// Fails on a flag that is not among `known`: a misspelt one would be ignored otherwise.
+pub fn Flags.expect(f: Flags, known: [str]) fails { Error } {
+    for name in f.values.keys_view() {
+        if !(known.any { k => k == name }) { fail Error { message: "there is no flag $name here" } }
+    }
+}
+
+pub fn Flags.has(f: Flags, name: str) -> bool { f.switches.contains(name) }
+
+pub fn Flags.find(f: Flags, name: str) -> Option<str> { f.values.lookup(name) }
+
+pub fn Flags.text(f: Flags, name: str) -> str fails { Error } {
+    let .Some(v) = f.values.lookup(name) else { fail Error { message: "$name is missing" } }
+    v
+}
+
+pub fn Flags.count(f: Flags, name: str) -> u64 fails { Error } {
+    let v = f.text(name)?
+    std.num.parse_u64(v) catch { _ => fail Error { message: "$name $v is not a whole number" } }
+}
+
+pub fn Flags.whole(f: Flags, name: str) -> i64 fails { Error } {
+    let v = f.text(name)?
+    std.num.parse_i64(v) catch { _ => fail Error { message: "$name $v is not a whole number" } }
+}
+
+pub fn Flags.number(f: Flags, name: str) -> f64 fails { Error } {
+    let v = f.text(name)?
+    std.num.parse_f64(v) catch { _ => fail Error { message: "$name $v is not a number" } }
+}
+
+/// The shader folder: `$YUE2_KERNELS`, else `kernels/ggml` beside the executable, else under the
+/// current folder.
+pub fn kernels_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("YUE2_KERNELS") is .Some(dir) && dir.len() > 0 { return dir }
+    let program = std.sys.Process.self_path() ?? ""
+    let beside = std.path.join(std.path.parent(program) ?? ".", "kernels/ggml")
+    if std.sys.Fs.exists(beside) ?? false { beside } else { "kernels/ggml" }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, metal.Sys, engine.TimeMath, engine.CMath, engine.SystemMath, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let done = try {
+            if args.len() > 0 && args[0] == "generate" { return finish(try { generate(Flags.parse(args[1..args.len()])?)? }) }
+            if args.len() > 0 && args[0] == "plan" { return finish(try { plan(Flags.parse(args[1..args.len()])?)? }) }
+            if args.len() < 2 || args[0] != "probe" { fail Error { message: USAGE } }
+            let rest = args[2..args.len()]
+            match args[1] {
+                "lm" => probe_lm(Flags.parse(rest)?)?
+                "nar" => probe_nar(Flags.parse(rest)?)?
+                "script" => probe_script(Flags.parse(rest)?)?
+                "vae" => { return probe_vae(rest.to_vec()) }
+                other => fail Error { message: "there is no probe \"$other\"" }
+            }
+        }
+        finish(done)
+    }
+}
+
+/// The exit status, with what went wrong on stderr.
+priv fn finish(done: Result<(), Error>) -> u8 needs { std.sys.Stdio } {
+    let .Err(e) = done else { return 0 }
+    std.sys.Stdio.eprintln("yue2: ${e.message}")
+    1
+}

@@ -1,0 +1,66 @@
+namespace exact
+
+/// The stand-in velocity of `../reference/solve.cpp`.
+@overflow(wrap)
+priv fn velocity(x: [f32], raw: f32, calls: u64, mut v: [f32]) {
+    for i in 0..x.len() {
+        let h = fnv(fnv(fnv(fnv(FNV, x[i].to_bits().to_u64()), raw.to_bits().to_u64()), calls), i)
+        h = h ^ (h >> 29)
+        h = h * 0xBF58_476D_1CE4_E5B9
+        v[i] = signed_unit(h)
+    }
+}
+
+@overflow(wrap)
+pub fn solve(mut out: Shard, cases: u64) needs { yue.Libm } {
+    let solvers: [yue.Solver; 4] = [.Multistep, .Midpoint, .Heun, .Euler]
+    for c in 0..cases {
+        if !out.mine(c) { continue }
+        let g = Gen { s: c * 7919 + 99 }
+        let frames = 1 + g.below(40)
+        let steps = 1 + g.below(70)
+        let solver = solvers[c % 4]
+        let seed: i64 = if g.below(3) == 0 { g.next().to_i64() } else { g.below(5000).to_i64() - 100 }
+        let x: Vec<f32> = Vec.filled(frames * 64, 0.0)
+        yue.fill_noise(mut x.view_of_mut(), seed)
+        let noise = hash_floats(x)
+        let calls: u64 = 0
+        yue.solve(mut x.view_of_mut(), solver, steps, { _ => () }) { x, raw, mut v =>
+            calls += 1
+            velocity(x, raw, calls, mut v)
+        }
+        out.begin("solve $c")
+        out.out.push_str("${solver.name()}, $frames frames, $steps steps: noise ${hex(noise)}, latents ${hex(hash_floats(x))}, $calls calls\n")
+    }
+    for n in 16u64..200u64 {
+        if !out.mine(n) { continue }
+        let x: Vec<f32> = Vec.filled(n, 0.0)
+        yue.fill_noise(mut x.view_of_mut(), (n * 7919 * 7919 * 7919).to_i64())
+        out.begin("noise $n")
+        out.out.push_str("${hex(hash_floats(x))}\n")
+    }
+    for c in 0..5 * cases {
+        if !out.mine(c) { continue }
+        let g = Gen { s: c * 104729 + 7 }
+        let t: f32 = g.below(1000001).to_f32() / 1000000.0
+        let shift: f32 = if c % 2 == 1 { 1.0 } else { std.f32.fma(g.below(100).to_f32(), 0.03, 1.0) }
+        let raw = yue.logit_clamped(t)
+        let time = yue.network_time(raw, shift)
+        let f: [f32; 256] = [0.0; 256]
+        yue.time_features(time, mut f)
+        out.begin("time $c")
+        out.out.push_str("raw ${hex32(raw.to_bits())}, time ${hex32(time.to_bits())}, features ${hex(hash_floats(f))}\n")
+    }
+    let shapes: [(u64, u64); 4] = [(3, 2048), (1502, 2048), (12002, 2048), (77, 64)]
+    for k in 0u64..4u64 {
+        if !out.mine(k) { continue }
+        let (frames, hidden) = shapes[k]
+        let f: Vec<f32> = Vec.filled(frames * hidden, 0.0)
+        // In two pieces, as an engine may
+        let cut: u64 = frames / 3 * hidden
+        yue.frame_features(0, hidden, mut f.slice_mut(0, cut))
+        yue.frame_features(frames / 3, hidden, mut f.slice_mut(cut, frames * hidden))
+        out.begin("frames ${frames}x$hidden")
+        out.out.push_str("${hex(hash_floats(f))}\n")
+    }
+}

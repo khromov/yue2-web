@@ -1,0 +1,177 @@
+namespace yue
+
+/// splitmix64, which the C++ program that made the goldens shares.
+@derive(Copy)
+priv struct Gen { s: u64 }
+
+@overflow(wrap)
+priv fn next(mut g: Gen) -> u64 {
+    g.s += 0x9E37_79B9_7F4A_7C15
+    let z = g.s
+    z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    z ^ (z >> 31)
+}
+
+priv fn below(mut g: Gen, n: u64) -> u64 { next(mut g) % n }
+
+@overflow(wrap)
+priv fn fnv(h: u64, x: u64) -> u64 { (h ^ x) * 0x100_0000_01B3 }
+
+priv const FNV: u64 = 0xcbf2_9ce4_8422_2325
+
+/// The token and the hash of the candidates of random case `c`: any phase, one to three streams,
+/// logits coarse enough to tie in a third of the cases, and settings across the protocol's range.
+@overflow(wrap)
+priv fn random_case(c: u64) -> (i32, u64, u64) needs { Libm } fails { BadLogits } {
+    let g = Gen { s: c * 1000003 + 17 }
+    let phase: Phase = if below(mut g, 4) == 0 { .Score } else { .Music }
+    let w = phase.window()
+    let streams = 1 + below(mut g, 3)
+    let levels: u32 = if below(mut g, 3) == 0 { 64u32 << below(mut g, 8).to_u32() } else { 1u32 << 24u32 }
+    let span: f32 = (1 + below(mut g, 40)).to_f32()
+    let st: Vec<Vec<f32>> = []
+    for _ in 0..streams {
+        let v = Vec.with_capacity<f32>(w.rows)
+        for _ in 0..w.rows {
+            let x = (next(mut g) >> 32).to_u32() % levels
+            v.push(std.f32.fma(x.to_f32() / levels.to_f32(), span, - (span * 0.5)))
+        }
+        st.push(move v)
+    }
+    let temps: [f32; 8] = [0.0, 0.7, 0.92, 0.98, 1.0, 1.7, 5.0, 0.05]
+    let tps: [f32; 6] = [0.95, 0.9, 1.0, 0.5, 0.99, 0.01]
+    let tks: [i32; 10] = [30, 50, 100, 1, 2, 7, 24, 129, 500, 40000]
+    let reps: [f32; 5] = [1.0, 1.005, 1.2, 1.3, 0.8]
+    let wins: [i32; 3] = [1, 50, 100]
+    let s = Sampling {
+        temperature: temps[below(mut g, 8)]
+        top_p: tps[below(mut g, 6)]
+        top_k: tks[below(mut g, 10)]
+        repetition_penalty: reps[below(mut g, 5)]
+        penalty_window: wins[below(mut g, 3)]
+        min_tokens: below(mut g, 3).to_i32() * 100
+        max_tokens: 9000
+    }
+    let step = below(mut g, 300)
+    let history: Vec<i32> = []
+    let spread = 1 + below(mut g, 200)
+    let written = below(mut g, 150)
+    for _ in 0..written { history.push(w.lo + (below(mut g, spread) * 131 % (w.hi - w.lo).to_u64()).to_i32()) }
+    let scales: [f32; 4] = [2.4, 2.0, 1.6, 1.01]
+    let cfg = scales[below(mut g, 4)]
+    let lyrics = scales[below(mut g, 4)]
+    let seed: i64 = if below(mut g, 3) == 0 { next(mut g).to_i64() } else { below(mut g, 1000).to_i64() }
+    let mixed: Vec<f32> = Vec.filled(w.rows, 0.0)
+    if streams == 3 {
+        mix_dual_guidance(mut mixed.view_of_mut(), st[0], st[1], st[2], cfg, lyrics)
+    } else if streams == 2 {
+        mix_guidance(mut mixed.view_of_mut(), st[0], st[1], cfg)
+    } else {
+        mixed = st[0].clone()
+    }
+    let sampler = Sampler.new()
+    let token = sampler.sample(mixed, s, history, step, phase, seed)?
+    let h = FNV
+    for k in sampler.candidates() { h = fnv(fnv(h, k.id.to_u32().to_u64()), k.score.to_bits().to_u64()) }
+    (token, sampler.candidates().len(), h)
+}
+
+test "draws the reference's tokens, equal scores included" {
+    // Case, token, candidates and their hash from yue2.cpp's sampling.h
+    let goldens: [(u64, i32, u64, u64); 9] = [
+        (3, 167982, 128, 0x0fd0cf0d5f385615)
+        (60, 115856, 40000, 0x459dbe991951eba2)
+        (160, 132957, 90, 0x20f1a4d6775d7a1c)
+        (208, 160532, 13, 0x3102cce19de1b21f)
+        (366, 153881, 6, 0x28b41a3c08e4bff0)
+        (585, 162589, 59, 0xc929dd0198fb3172)
+        (789, 160353, 136, 0x818d20103053dce5)
+        (1108, 179151, 96, 0xbcda932cb9d091e5)
+        (1317, 180803, 128, 0x1d7b83b6a9a7370c)
+    ]
+    provide { Libm.Pure } {
+        for (c, token, n, hash) in goldens {
+            let got = random_case(c)?
+            assert got == (token, n, hash)
+        }
+    }
+}
+
+test "philox gives the reference's words" {
+    assert philox(Philox4 { x: 5, y: 0, z: 151900, w: 0 }, 42, 0)
+        == Philox4 { x: 3088211486, y: 745372663, z: 3928799940, w: 2021612592 }
+    assert philox(Philox4 { x: 0xffff_ffff, y: 1, z: 151853, w: 0 }, 0xffff_fff9, 0xffff_ffff)
+        == Philox4 { x: 1396135195, y: 1053494399, z: 317416734, w: 207598475 }
+}
+
+test "the end token waits for its floor" {
+    let logits: Vec<f32> = Vec.filled(Phase.Music.window().rows, 0.0)
+    logits[0] = 50.0
+    logits[7] = 20.0
+    let s = Sampling { min_tokens: 5, ..MUSIC_SAMPLING }
+    let sampler = Sampler.new()
+    provide { Libm.Pure } {
+        assert sampler.sample(logits, s, [], 4, .Music, 1)? == CODEC_OFFSET + 6
+        assert sampler.sample(logits, s, [], 5, .Music, 1)? == MUSIC_END
+    }
+}
+
+test "a NaN among the logits is refused, and an infinity is not" {
+    let logits: Vec<f32> = Vec.filled(Phase.Music.window().rows, 0.0)
+    let sampler = Sampler.new()
+    provide { Libm.Pure } {
+        logits[32000] = - std.f32.INFINITY
+        assert (try sampler.sample(logits, MUSIC_SAMPLING, [], 0, .Music, 1)).is_ok()
+        logits[32000] = std.f32.NAN
+        assert (try sampler.sample(logits, MUSIC_SAMPLING, [], 3, .Music, 1)) == .Err(BadLogits { step: 3 })
+        // The end token's row counts only once it may be drawn
+        logits[32000] = 0.0
+        logits[0] = std.f32.NAN
+        assert (try sampler.sample(logits, MUSIC_SAMPLING, [], 3, .Music, 1)).is_ok()
+        assert (try sampler.sample(logits, MUSIC_SAMPLING, [], 750, .Music, 1)).is_err()
+    }
+}
+
+test "a NaN the penalty makes is refused" {
+    let s = Sampling { repetition_penalty: 0.3, penalty_window: 100, ..MUSIC_SAMPLING }
+    let sampler = Sampler.new()
+    provide { Libm.Pure } {
+        // 0.3 to the hundredth is 0 as a float, and 0 / 0 is a NaN: first in the top-k heap, then in it
+        for code in [0i32, 5, 20000] {
+            let logits: Vec<f32> = Vec.filled(Phase.Music.window().rows, 0.0)
+            let history: Vec<i32> = Vec.filled(100, CODEC_OFFSET + code)
+            for t in [0.0f32, 0.92] {
+                let r = try sampler.sample(logits, Sampling { temperature: t, ..s }, history, 100, .Music, 1)
+                assert r == .Err(BadLogits { step: 100 })
+            }
+            // Any other logit over 0 is an infinity, which can be drawn
+            logits[1 + code.to_u64()] = 0.5
+            assert sampler.sample(logits, s, history, 100, .Music, 1)? == CODEC_OFFSET + code
+        }
+    }
+}
+
+test "a draw allocates nothing once warm" {
+    let rows = Phase.Music.window().rows
+    let logits: Vec<f32> = [(i * 7919 % 32768).to_f32() * 0.001 for i in 0..rows]
+    let history: Vec<i32> = [CODEC_OFFSET + (i % 60).to_i32() for i in 0u64..500u64]
+    let sampler = Sampler.new()
+    provide { Libm.Pure } {
+        let _ = sampler.sample(logits, MUSIC_SAMPLING, history, 0, .Music, 1)?
+        let before = std.perf.heap_allocs()
+        for step in 1u64..20u64 {
+            let _ = sampler.sample(logits, MUSIC_SAMPLING, history, step, .Music, 1)?
+        }
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "the protocol bounds the settings" {
+    assert SCORE_SAMPLING.is_valid() && MUSIC_SAMPLING.is_valid()
+    assert !(Sampling { temperature: 5.1, ..MUSIC_SAMPLING }).is_valid()
+    assert !(Sampling { temperature: std.f32.NAN, ..MUSIC_SAMPLING }).is_valid()
+    assert !(Sampling { top_p: 0.0, ..MUSIC_SAMPLING }).is_valid()
+    assert !(Sampling { penalty_window: 101, ..MUSIC_SAMPLING }).is_valid()
+    assert !(Sampling { min_tokens: 12001, ..MUSIC_SAMPLING }).is_valid()
+}

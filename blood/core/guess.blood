@@ -1,0 +1,93 @@
+/// Guesses how a text goes on, for [[Backend.ar_forward_each]]: scores repeat themselves, so what
+/// followed the last few tokens the last time they were written will often follow them again.
+///
+/// A guess only decides how many tokens one forward reads. Each token is still drawn from the
+/// model's logits, so a wrong guess costs time and nothing else.
+namespace yue
+
+/// The most tokens one [[Backend.ar_forward_each]] reads: as many as the matrix kernels for a few rows
+/// take while reading the weights once.
+pub const EACH_MOST: u64 = 8
+
+/// The shortest repetition that counts, and the longest that is looked at. In scores a single token
+/// comes back everywhere: three guesses in four after one are wrong.
+priv const LEAST_MATCH: u64 = 2
+priv const MOST_MATCH: u64 = 12
+
+/// What a right guess is taken to be worth, in rows read for nothing.
+priv const RIGHT_IS_WORTH: i64 = 4
+
+/// How far back a repetition is looked for. Scores are shorter; a longer text must not cost more and
+/// more.
+priv const LOOK_BACK: u64 = 8192
+
+/// The most rows of credit good guesses can build up.
+priv const MOST_CREDIT: i64 = 32
+
+/// Tokens written without a guess when the credit is gone, at first and at the most.
+priv const FIRST_REST: u64 = 16
+priv const LONGEST_REST: u64 = 256
+
+@derive(Copy)
+pub struct Guesser {
+    // rows that may still be wasted before guessing stops for a while
+    priv credit: i64
+    // tokens left to write without guessing, and how many it will be the next time
+    priv rest: u64
+    priv span: u64
+}
+
+pub fn Guesser.new() -> Guesser { Guesser { credit: MOST_CREDIT / 2, rest: 0, span: FIRST_REST } }
+
+/// Where in `text` its last tokens stood before, and how many of them did: the longest repetition
+/// and of those the latest. The place is that of the token after them.
+priv fn last_time(text: [i32]) -> (u64, u64) {
+    let n = text.len()
+    let place: u64 = 0
+    let longest: u64 = 0
+    if n < 2 { return (place, longest) }
+    let last = text[n - 1]
+    let i: u64 = n - 1
+    let least = std.num.max(n, LOOK_BACK) - LOOK_BACK
+    while i > least && longest < MOST_MATCH {
+        i -= 1
+        if text[i] != last { continue }
+        let same: u64 = 1
+        while same < MOST_MATCH && same <= i && text[i - same] == text[n - 1 - same] { same += 1 }
+        if same > longest {
+            longest = same
+            place = i + 1
+        }
+    }
+    (place, longest)
+}
+
+/// Writes a guess at the tokens after `text` to `out`, and gives its length: at most `out`'s, and 0
+/// when nothing is worth guessing. A guess is as long as the repetition it rests on.
+pub fn Guesser.guess(g: Guesser, text: [i32], mut out: [i32]) -> u64 {
+    if g.rest > 0 || out.len() == 0 { return 0 }
+    let (place, same) = last_time(text)
+    if same < LEAST_MATCH { return 0 }
+    let n = std.num.min(same, out.len())
+    // a guess that runs past the end of the text goes on with itself, as the text would
+    for i in 0..n { out[i] = if place + i < text.len() { text[place + i] } else { out[place + i - text.len()] } }
+    n
+}
+
+/// Takes in what became of a forward: of `guessed` tokens the first `right` were drawn, and `written`
+/// tokens in all.
+pub fn Guesser.learn(mut g: Guesser, guessed: u64, right: u64, written: u64) {
+    if g.rest > 0 {
+        g.rest -= std.num.min(g.rest, written)
+        if g.rest == 0 { g.credit = MOST_CREDIT / 2 }
+        return
+    }
+    if guessed == 0 { return }
+    g.credit = std.num.min(g.credit + RIGHT_IS_WORTH * right.to_i64() - guessed.to_i64(), MOST_CREDIT)
+    // only a forward that was worth it ends the growth of the rests
+    if RIGHT_IS_WORTH * right.to_i64() >= guessed.to_i64() { g.span = FIRST_REST }
+    if g.credit < 0 {
+        g.rest = g.span
+        g.span = std.num.min(2 * g.span, LONGEST_REST)
+    }
+}

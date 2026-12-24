@@ -1,0 +1,143 @@
+namespace app
+
+priv const SCORE: str = """
+X:1
+M:4/4
+L:1/8
+Q:1/4=84
+K:Dm
+"Dm" A2 AG F2 E2 | "C/E" ^c4- c2 z2 | "^slow" [DFA]2 d' D, % "G" no
+w: la la "C"
+"Dm" =B2 _e2 |]
+"""
+
+test "chords are counted in the order they come, without remarks, comments and words" {
+    assert chords_of(SCORE) == [Chord { name: "Dm", uses: 2 }, Chord { name: "C/E", uses: 1 }]
+    assert chords_of("").is_empty()
+    assert chords_of("K:C\n\"C").is_empty()
+}
+
+test "a chord is replaced in the music only" {
+    let s = replace_chord(SCORE, "Dm", "F6")
+    assert s.contains("\"F6\" A2") && s.contains("\"F6\" =B2") && s.contains("K:Dm") && !s.contains("\"Dm\"")
+    assert replace_chord(SCORE, "C", "G") == SCORE
+}
+
+test "headers" {
+    assert header_field(SCORE, "K") == "Dm" && header_field(SCORE, "Q") == "1/4=84" && header_field(SCORE, "T") == ""
+}
+
+test "up a tone from D minor to E minor" {
+    let s = transpose(SCORE, 2)
+    assert s.contains("K:Em")
+    assert s.contains("\"Em\" B2 BA G2 F2 | \"D/F#\" ^d4- d2 z2 | \"^slow\" [EGB]2 e' E, % \"G\" no")
+    assert s.contains("w: la la \"C\"")
+    assert s.contains("\"Em\" ^c2 =f2 |]")
+}
+
+test "down a semitone crosses the octave" {
+    assert transpose("K:C\nC c B, |", -1) == "K:B\nB, B A, |"
+    assert transpose("K:C\nB b |", 1) == "K:Db\nc c' |"
+}
+
+test "keys with modes and clefs, and keys inside a line" {
+    assert transpose("K:Ador\nA ^F", 3) == "K:Cdor\nc =A"
+    assert transpose("K:G clef=bass\nF", 2) == "K:A clef=bass\nG"
+    assert transpose("K:Bb\nB [K:F] B", 2) == "K:C\nc [K:G] c"
+}
+
+test "letters of other alphabets are no notes" {
+    assert transpose("K:C\n\"C/Е\" C", 2) == "K:D\n\"C/Е\" D"
+    assert transpose("K:До\nC", 2) == "K:До\nD"
+    assert transpose("K:C\n[K: G] F G", 2) == "K:D\n[K: A] G A"
+}
+
+test "remarks and signs are left alone, chords of every kind are not" {
+    assert chords_of("K:C\n\"Coda\" C \"Fine\" D \"D.C. al Fine\" E \"Bridge\" F \"Bass\" G |").is_empty()
+    assert transpose("K:C\n+fermata+ C !accent! D \"Coda\" E |", 2) == "K:D\n+fermata+ D !accent! E \"Coda\" F |"
+    for chord in ["C", "Dm", "F#m7b5", "Bbmaj7", "Gsus4", "C6/9", "G7(b9)", "D/F#", "Eadd9", "Adim", "E+", "Co7", "Am7/G"] { assert chords_of("K:C\n\"$chord\" C |").len() == 1 }
+    assert transpose("K:C\n\"Db\" C |", 1) == "K:Db\n\"D\" D |" && transpose("K:C\n\"G#\" C |", 6).contains("\"D\"")
+    assert transpose("K:G middle=B\n\"G\" G B |", 1) == "K:Ab middle=B\n\"Ab\" A c |"
+    assert header_field("K:Dm % minor", "K") == "Dm" && header_field("K:", "K") == ""
+}
+
+test "a clef in the middle leaves the key as it is" {
+    assert transpose("K:F\nF G A B | [K:clef=bass] F, G, A, B, |", 1) == "K:F#\nF G A B | [K:clef=bass] F, G, A, B, |"
+    // no triple flats, and a note keeps its sound to the end of the bar
+    assert transpose("K:B\n\"Gb\" _G2 G | G |", 2) == "K:Db\n\"Ab\" _A2 A | B |"
+}
+
+test "without a key the notes say themselves how they sound" {
+    for abc in ["X:1\nC D E F G A B c | F ^F F _B B |", "K:none\nC D E F | ^C C", "K:\nC D E F B, |"] {
+        for by in -7..=7i64 { assert sound(transpose(abc, by)) == [x + by for x in sound(abc)] }
+    }
+}
+
+/// Semitones of the notes of a score above middle C, with the signature's and the bar's signs: an
+/// independent reading, to check the moved notes by their sound.
+priv fn sound(abc: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let signs: [i64; 7] = [0; 7]
+    let held: Map<i64, i64> = Map.new()
+    for line in abc.split("\n") {
+        if line.starts_with("K:") {
+            // the major keys and the minor ones by name
+            let names = "Cb Gb Db Ab Eb Bb F C G D A E B F# C# "
+            let minors = "Abm Ebm Bbm Fm Cm Gm Dm Am Em Bm F#m C#m G#m D#m A#m "
+            let key = "${line[2..line.len()].clone()} "
+            let list = if key.contains("m") { minors } else { names }
+            let n: i64 = -7
+            for k in list.split(" ") {
+                if "$k " == key { break }
+                n += 1
+            }
+            // none of them: no signature
+            if n > 7 { n = 0 }
+            signs = [0; 7]
+            let sharps: [u64; 7] = [3, 0, 4, 1, 5, 2, 6]
+            for i in 0..n.abs().to_u64() {
+                if n > 0 { signs[sharps[i]] = 1 } else { signs[sharps[6 - i]] = -1 }
+            }
+            continue
+        }
+        let i: u64 = 0
+        let sign: Option<i64> = .None
+        while i < line.len() {
+            let b = line.byte(i)
+            i += 1
+            if b == '|' { held.clear() }
+            if b == '^' { sign = .Some((sign ?? 0) + 1) }
+            if b == '_' { sign = .Some((sign ?? 0) - 1) }
+            if b == '=' { sign = .Some(0) }
+            let low = b >= 'A' && b <= 'G'
+            if !low && !(b >= 'a' && b <= 'g') { continue }
+            let letter = "CDEFGAB".find(std.text.ascii_upper_str(line[i - 1..i].clone())) ?? 0
+            let octave: i64 = if low { 0 } else { 1 }
+            while i < line.len() && (line.byte(i) == ',' || line.byte(i) == '\'') {
+                octave += if line.byte(i) == ',' { -1 } else { 1 }
+                i += 1
+            }
+            let place = octave * 7 + letter.to_i64()
+            if sign is .Some(s) { held.insert(place, s) }
+            sign = .None
+            let steps: [i64; 7] = [0, 2, 4, 5, 7, 9, 11]
+            out.push(octave * 12 + steps[letter] + (held.lookup(place) ?? signs[letter]))
+        }
+    }
+    out
+}
+
+test "every note of every key sounds as many semitones away" {
+    let notes = "C D E F G A B c d' e f g a b | ^C _D =E ^F _G =A _B | ^c c =c | _b' ^g, D, | _G G A _A A | ^^F F ^E E |"
+    for key in ["C", "G", "D", "A", "E", "B", "F#", "F", "Bb", "Eb", "Ab", "Db", "Gb", "Am", "Em", "Bm", "F#m", "C#m", "G#m", "Dm", "Gm", "Cm", "Fm", "Bbm", "Ebm"] {
+        let abc = "K:$key\n$notes"
+        let from = sound(abc)
+        for by in -7..=7i64 {
+            let to = sound(transpose(abc, by))
+            assert to.len() == from.len()
+            let text = transpose(abc, by)
+            assert !text.contains("___") && !text.contains("^^^")
+            for i in 0..from.len() { assert to[i] == from[i] + by }
+        }
+    }
+}

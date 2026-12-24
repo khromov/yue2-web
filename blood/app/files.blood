@@ -1,0 +1,65 @@
+/// Where things are on this Mac.
+namespace app
+
+/// A file that comes with the app: `kernels/ggml` or `app/assets`, looked for in the `blood` folder
+/// the program was built in, beside the program, and in the current folder. `YUE2_BLOOD` names
+/// another place.
+pub fn resource(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let roots: Vec<str> = []
+    if std.sys.Env.var("YUE2_BLOOD") is .Some(dir) && !dir.is_empty() { roots.push(dir.clone()) }
+    let beside = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    roots.push(std.path.join(beside, ".."))
+    roots.push(beside)
+    roots.push(".")
+    roots.push("blood")
+    for root in roots {
+        let path = std.path.normalize(std.path.join(root, name))
+        if std.sys.Fs.exists(path) ?? false { return path }
+    }
+    name.clone()
+}
+
+/// The folder of the settings, the takes and the models. `YUE2_HOME` names another.
+pub fn home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("YUE2_HOME") is .Some(dir) && !dir.is_empty() { return dir }
+    std.path.join(std.sys.home_dir() ?? ".", "Library/Application Support/YuE2")
+}
+
+/// Where a model file is kept once it is downloaded: laid out as the model mirrors of the web app.
+pub fn download_path(f: ModelFile) -> str needs { std.sys.Env } { std.path.join(std.path.join(home(), "models"), "${f.repo}/${f.path}") }
+
+/// What there is of a model file.
+@derive(Eq, Show)
+pub enum Found {
+    /// All of it, at this path.
+    Here { path: str }
+    /// The start of a download.
+    Part { bytes: u64 }
+    Missing
+}
+
+pub fn size_of(path: str) -> Option<u64> needs { std.sys.Fs } {
+    // follows a link, as a model folder may hold links to another disk
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { std.sys.IoError { .. } => return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    let n = std.sys.Fs.size(fd) catch { std.sys.IoError { .. } => return .None }
+    .Some(n)
+}
+
+/// Looks for a file where the person said it is, then in the app's folder, then in the folders of
+/// `YUE2_MODELS`. A file of another size is not the one.
+pub fn find_file(i: u64, located: [Located]) -> Found needs { std.sys.Env, std.sys.Fs } {
+    let f = model_file(i)
+    let places: Vec<str> = [l.path.clone() for l in located if l.file == i]
+    places.push(download_path(f))
+    for root in (std.sys.Env.var("YUE2_MODELS") ?? "").split(":") {
+        if !root.is_empty() { places.push(std.path.join(root, "${f.repo}/${f.path}")) }
+    }
+    for path in places {
+        if size_of(path) is .Some(n) && n == f.size { return .Here { path: path.clone() } }
+    }
+    match size_of("${download_path(f)}.part") {
+        .Some(bytes) => if bytes > 0 { Found.Part { bytes } } else { Found.Missing }
+        .None => .Missing
+    }
+}

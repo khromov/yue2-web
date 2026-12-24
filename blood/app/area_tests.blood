@@ -1,0 +1,175 @@
+namespace app
+
+priv fn grid(cols: u64, rows: u64) -> Grid { Grid { cols, rows, cell: 8.0, line: 20.0, pad: 10.0 } }
+
+priv fn rows_of(text: str, cols: u64) -> Vec<str> { [text[r.from..r.to].clone() for r in wrap(text, cols)] }
+
+test "text wraps after a space, in the middle of a word that is too long, and at newlines" {
+    assert rows_of("", 10) == [""]
+    assert rows_of("one two three", 8) == ["one two ", "three"]
+    assert rows_of("abcdefghij", 4) == ["abcd", "efgh", "ij"]
+    assert rows_of("a\n\nb\n", 10) == ["a", "", "b", ""]
+    // a space over the edge hangs there
+    assert rows_of("abcd efgh", 4) == ["abcd ", "efgh"]
+}
+
+test "wide characters take two cells and marks none" {
+    assert rows_of("日本語", 4) == ["日本", "語"]
+    assert width("e\u{301}x", 0, 4) == 2
+    assert rows_of("a bcd日", 4) == ["a ", "bcd", "日"]
+    assert after("e\u{301}x", 0) == 3 && before("e\u{301}x", 3) == 0
+}
+
+test "typing, erasing and undoing by words" {
+    let a = Area.of("")
+    let g = grid(20, 5)
+    for s in ["h", "e", "y", " ", "y", "o", "u"] { a.insert(s) }
+    assert a.text == "hey you" && a.caret == 7
+    a.step_back()
+    assert a.text == "hey "
+    a.step_back()
+    a.step_back()
+    assert a.text == ""
+    a.step_forward()
+    assert a.text == "hey"
+    a.erase(.Left, g)
+    a.erase(.Left, g)
+    assert a.text == "h"
+    a.step_back()
+    assert a.text == "hey"
+    a.erase(.WordLeft, g)
+    assert a.text == ""
+}
+
+test "what is pasted is cleaned and replaces the selection" {
+    let a = Area.of("one two")
+    a.anchor = 4
+    a.insert("a\r\nb\rc\td\u{7}")
+    assert a.text == "one a\nb\nc  d" && a.caret == a.text.len()
+}
+
+test "moving over wrapped rows keeps the column" {
+    // rows: "one two " "three" "" "four fiv"
+    let a = Area.of("one two three\n\nfour fiv")
+    let g = grid(8, 5)
+    a.caret = 6
+    a.anchor = 6
+    a.travel(.Down, false, g)
+    assert a.caret == 13
+    a.travel(.Down, false, g)
+    assert a.caret == 14
+    a.travel(.Down, false, g)
+    assert a.caret == 21
+    a.travel(.Up, false, g)
+    a.travel(.Up, false, g)
+    a.travel(.Up, false, g)
+    assert a.caret == 6
+    a.travel(.Up, false, g)
+    assert a.caret == 0
+    a.travel(.LineEnd, false, g)
+    assert a.caret == 7
+    a.travel(.TextEnd, true, g)
+    assert a.selected() == " three\n\nfour fiv"
+    a.travel(.Left, false, g)
+    assert a.caret == 7 && a.selected() == ""
+}
+
+test "clicks find letters, words and lines" {
+    let a = Area.of("sing it\nout loud")
+    let g = grid(20, 5)
+    a.press(10.0 + 8.0 * 5.4, 10.0 + 25.0, 1, false, g)
+    assert a.caret == 13
+    a.press(10.0 + 8.0 * 1.0, 12.0, 2, false, g)
+    assert a.selected() == "sing"
+    a.press(10.0 + 8.0 * 1.0, 35.0, 3, false, g)
+    assert a.selected() == "out loud"
+    // outside the text
+    a.press(-50.0, -50.0, 1, false, g)
+    assert a.caret == 0
+    a.press(5000.0, 5000.0, 1, false, g)
+    assert a.caret == a.text.len()
+}
+
+test "the end of a row that is cut within a word is on that row" {
+    let a = Area.of("abcdefgh")
+    let g = grid(4, 5)
+    a.travel(.TextStart, false, g)
+    a.travel(.LineEnd, false, g)
+    assert a.caret == 4 && a.row(wrap(a.text, 4)) == 0
+    a.travel(.LineStart, false, g)
+    assert a.caret == 0
+    a.travel(.LineEnd, false, g)
+    a.travel(.Down, false, g)
+    assert a.caret == 8
+    a.travel(.Up, false, g)
+    a.insert("X")
+    assert a.text == "abcdXefgh"
+    // past the right edge of the first row
+    a.press(300.0, 12.0, 1, false, g)
+    assert a.caret == 4 && a.row(wrap(a.text, 4)) == 0
+}
+
+test "words end at punctuation of every script" {
+    let g = grid(40, 5)
+    let a = Area.of("one—two «Привіт» it’s")
+    a.travel(.TextStart, false, g)
+    a.travel(.WordRight, false, g)
+    assert a.caret == 3
+    a.travel(.WordRight, false, g)
+    a.travel(.WordRight, true, g)
+    assert a.selected() == " «Привіт"
+    a.travel(.TextEnd, false, g)
+    a.travel(.WordLeft, true, g)
+    assert a.selected() == "it’s"
+}
+
+test "Shift and a double click grow the selection from where it began" {
+    let g = grid(40, 5)
+    let a = Area.of("one two three")
+    a.anchor = 10
+    a.press(10.0 + 8.0, 12.0, 2, true, g)
+    assert a.anchor == 10 && a.selected() == "one two th"
+}
+
+test "the view follows the caret" {
+    let a = Area.of("1\n2\n3\n4\n5\n6")
+    let g = grid(20, 3)
+    a.follow(g)
+    assert a.top == 60.0 && a.most_top(g) == 60.0
+    a.travel(.TextStart, false, g)
+    a.follow(g)
+    assert a.top == 0.0
+}
+
+test "a section tag gets a line of its own" {
+    let a = Area.of("")
+    a.insert_tag("[Verse]")
+    assert a.text == "[Verse]\n"
+    a.insert("la la")
+    a.insert_tag("[Chorus]")
+    assert a.text == "[Verse]\nla la\n\n[Chorus]\n"
+}
+
+test "every edit leaves the caret at a character" (seed: u64) {
+    let a = Area.of("Привіт, світе 日本 e\u{301}!\n[Verse]\nla")
+    let g = grid(7, 3)
+    let x = seed * 0x9e37_79b9 + 1
+    for _ in 0..200 {
+        x = (x ^ (x >> 7)) % 0xffff_fff1 * 48271 % 0xffff_fff1
+        match x % 9 {
+            0 => a.insert("ж")
+            1 => a.erase(.Left, g)
+            2 => a.erase(.Right, g)
+            3 => a.travel(.Up, x % 2 == 0, g)
+            4 => a.travel(.Down, x % 2 == 0, g)
+            5 => a.travel(.WordLeft, x % 2 == 0, g)
+            6 => a.press((x % 90).to_f32(), (x % 70).to_f32(), x % 3 + 1, false, g)
+            7 => a.step_back()
+            _ => a.travel(.LineEnd, false, g)
+        }
+        a.follow(g)
+        assert a.text.is_char_boundary(a.caret) && a.text.is_char_boundary(a.anchor)
+        let rows = wrap(a.text, g.cols)
+        for r in rows { assert width(a.text, r.from, r.from + a.text[r.from..r.to].clone().trim().len()) <= 7 }
+    }
+}

@@ -1,0 +1,300 @@
+/// A recorded list of dispatches, encoded again each time it runs. Barriers are placed while
+/// recording, wherever a dispatch touches memory an earlier one since the last barrier wrote (or
+/// writes memory one read), so independent dispatches overlap on the GPU.
+namespace metal;
+
+/// Bytes of a kernel's argument struct, laid out as C lays them out.
+pub struct Args { priv bytes: std.bytes.Bytes, priv align: u64 }
+
+pub fn Args.new() -> Args { Args { bytes: std.bytes.Bytes.new(), align: 1 } }
+
+priv fn Args.pad(mut a: Args, n: u64) {
+    while a.bytes.len() % n != 0 { a.bytes.push_byte(0) }
+    a.align = std.num.max(a.align, n)
+}
+
+@inline pub fn Args.i16(mut a: Args, v: i64) { a.pad(2); a.bytes.push_u16_le(v.to_i16().to_u16()) }
+@inline pub fn Args.i32(mut a: Args, v: u64) { a.pad(4); a.bytes.push_u32_le(v.to_u32()) }
+@inline pub fn Args.int(mut a: Args, v: i64) { a.pad(4); a.bytes.push_u32_le(v.to_i32().cast_unsigned()) }
+@inline pub fn Args.u64(mut a: Args, v: u64) { a.pad(8); a.bytes.push_u64_le(v) }
+@inline pub fn Args.flag(mut a: Args, v: bool) { a.bytes.push_byte(if v { 1 } else { 0 }) }
+@inline pub fn Args.f32(mut a: Args, v: f32) { a.pad(4); a.bytes.push_u32_le(v.to_bits()) }
+
+/// The struct's bytes, padded to its size in C.
+pub fn Args.to_bytes(a: Args) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(a.bytes)
+    while out.len() % a.align != 0 { out.push_byte(0) }
+    out
+}
+
+@derive(Copy) priv struct Bind { obj: Option<Obj>, offset: u64, index: u32 }
+@derive(Copy) priv struct Range { from: u64, to: u64 }
+
+priv struct Op {
+    pipeline: Obj
+    groups: Size3
+    threads: Size3
+    bind_from: u32
+    bind_to: u32
+    bytes_from: u32
+    bytes_to: u32
+    threadgroup_memory: u32
+    buffers: u32
+    set_pipeline: bool
+    barrier: bool
+}
+
+pub struct Program {
+    priv ops: Vec<Op>
+    priv binds: Vec<Bind>
+    priv bytes: std.bytes.Bytes
+    // what the dispatches since the last barrier read and wrote; unknown once finished
+    priv read: Vec<Range>
+    priv written: Vec<Range>
+    priv finished: bool
+    // the encoder's state at this point, so a repeated binding is left out
+    priv bound: [Bind; 16]
+    priv pipeline: Option<Obj>
+}
+
+priv fn same(a: Option<Obj>, b: Option<Obj>) -> bool {
+    if a is .Some(x) && b is .Some(y) { x.raw == y.raw } else { false }
+}
+
+priv fn no_bind() -> Bind { Bind { obj: .None, offset: 0, index: 0 } }
+
+pub fn Program.new() -> Program {
+    Program {
+        ops: []
+        binds: []
+        bytes: std.bytes.Bytes.new()
+        read: []
+        written: []
+        finished: false
+        bound: [no_bind(); 16]
+        pipeline: .None
+    }
+}
+
+/// Forgets every dispatch, keeping the memory.
+pub fn Program.clear(mut p: Program) {
+    p.ops.clear()
+    p.binds.clear()
+    p.bytes.clear()
+    p.read.clear()
+    p.written.clear()
+    p.finished = false
+    p.bound = [no_bind(); 16]
+    p.pipeline = .None
+}
+
+/// Lets go of what only recording needs, for a program that is kept to run again. Recording can go on
+/// after it: the next dispatch waits for all before it.
+pub fn Program.finish(mut p: Program) {
+    p.read = []
+    p.written = []
+    p.finished = p.ops.len() > 0
+}
+
+pub fn Program.len(p: Program) -> u64 { p.ops.len() }
+
+/// Whether the dispatch recorded last waits for the ones before it.
+pub fn Program.after_barrier(p: Program) -> bool { p.ops.len() > 0 && p.ops[p.ops.len() - 1].barrier }
+
+/// A kernel's buffer argument: where, how many bytes it may touch, and whether it writes them.
+@derive(Copy)
+pub struct Arg { pub at: Region, pub bytes: u64, pub writes: bool }
+
+@inline pub fn Arg.read(at: Region, bytes: u64) -> Arg { Arg { at, bytes, writes: false } }
+@inline pub fn Arg.write(at: Region, bytes: u64) -> Arg { Arg { at, bytes, writes: true } }
+
+priv fn hits(ranges: [Range], r: Range) -> bool {
+    for x in ranges {
+        if x.from < r.to && r.from < x.to { return true }
+    }
+    false
+}
+
+/// Records one dispatch. The argument struct goes to index 0 and the buffers to 1, 2, ...
+pub fn Program.dispatch(
+    mut p: Program,
+    pipeline: Pipeline,
+    args: Args,
+    buffers: [Arg],
+    threadgroup_memory: u64,
+    groups: Size3,
+    threads: Size3,
+) requires buffers.len() < 16 && threadgroup_memory % 16 == 0 {
+    let barrier = p.finished
+    p.finished = false
+    for a in buffers {
+        let from = a.at.base + a.at.offset
+        let r = Range { from, to: from + a.bytes }
+        if hits(p.written, r) || (a.writes && hits(p.read, r)) { barrier = true }
+    }
+    if barrier {
+        p.read.clear()
+        p.written.clear()
+    }
+    for a in buffers {
+        let from = a.at.base + a.at.offset
+        let r = Range { from, to: from + a.bytes }
+        if a.writes { p.written.push(r) } else { p.read.push(r) }
+    }
+    let bytes_from = p.bytes.len()
+    p.bytes.push_bytes(args.bytes)
+    while p.bytes.len() % args.align != 0 || p.bytes.len() % 4 != 0 { p.bytes.push_byte(0) }
+    let bytes_to = p.bytes.len()
+    while p.bytes.len() % 8 != 0 { p.bytes.push_byte(0) }
+    let bind_from = p.binds.len()
+    for i in 0..buffers.len() {
+        let a = buffers[i]
+        let b = Bind { obj: .Some(a.at.obj), offset: a.at.offset, index: (i + 1).to_u32() }
+        let was = p.bound[i + 1]
+        if !same(was.obj, b.obj) || was.offset != b.offset {
+            p.binds.push(b)
+            p.bound[i + 1] = b
+        }
+    }
+    p.ops.push(Op {
+        pipeline: pipeline.obj
+        groups
+        threads
+        bind_from: bind_from.to_u32()
+        bind_to: p.binds.len().to_u32()
+        bytes_from: bytes_from.to_u32()
+        bytes_to: bytes_to.to_u32()
+        threadgroup_memory: threadgroup_memory.to_u32()
+        buffers: buffers.len().to_u32()
+        set_pipeline: !same(p.pipeline, .Some(pipeline.obj))
+        barrier
+    })
+    p.pipeline = .Some(pipeline.obj)
+}
+
+/// The program's dispatches in the text format of the reference's traces (blood/parity/README.md), as
+/// one encoder. `k` made its kernels, and `label` names a function constant by its index.
+pub fn Program.describe(p: Program, k: Kernels, label: |u64| -> str) -> str {
+    let names = kernel_names(k, label)
+    let out = std.bytes.Bytes.new()
+    out.push_str("encoder\n")
+    let bound: [Bind; 16] = [no_bind(); 16]
+    for op in p.ops {
+        if op.barrier { out.push_str("barrier\n") }
+        for i in op.bind_from.to_u64()..op.bind_to.to_u64() { bound[p.binds[i].index.to_u64()] = p.binds[i] }
+        let name = names.lookup(op.pipeline.raw) ?? "unknown"
+        let (from, to) = (op.bytes_from.to_u64(), op.bytes_to.to_u64())
+        out.push_str("  pipeline $name\n  bytes 0 ${to - from} ")
+        for i in from..to { out.push_hex(p.bytes.byte(i).to_u64(), 2, .Lower) }
+        out.push_str("\n")
+        for i in 1..op.buffers.to_u64() + 1 {
+            let raw = if bound[i].obj is .Some(o) { o.raw } else { 0 }
+            out.push_str("  buffer $i $raw+${bound[i].offset}\n")
+        }
+        if op.threadgroup_memory > 0 { out.push_str("  tgmem 0 ${op.threadgroup_memory}\n") }
+        let (g, t) = (op.groups, op.threads)
+        out.push_str("  dispatch ${g.w} ${g.h} ${g.d} / ${t.w} ${t.h} ${t.d}\n")
+    }
+    out.to_str() ?? ""
+}
+
+/// Work handed to the GPU. The buffers it uses must stay until it is waited for.
+pub linear struct Pending { priv cb: Obj }
+
+/// A count the GPU raises between two command buffers and the CPU can read at any time.
+@derive(Copy)
+pub struct Event { priv obj: Obj }
+
+pub fn Device.event(d: Device) -> Event needs { Sys } fails { Error } { Event { obj: given(Sys.new_event(d.obj), "shared event")? } }
+
+pub fn Event.release(e: Event) needs { Sys } { Sys.release(e.obj) }
+
+/// A count of an event.
+@derive(Copy)
+pub struct Mark { pub event: Event, pub value: u64 }
+
+/// A program ready for the GPU, which does not have it yet. The buffers it uses must stay until it is
+/// dropped, or waited for once committed.
+pub linear struct Encoded { priv cb: Obj }
+
+/// Encodes the program, which raises the event of `then` to its value when it is done. What the program
+/// reads from memory is read when it runs, not now.
+pub fn Device.encode(d: Device, p: Program, then: Option<Mark>) -> Encoded needs { Sys } fails { Error } {
+    let token = Sys.pool_push()
+    defer Sys.pool_pop(token)
+    let cb = given(Sys.command_buffer(d.queue), "command buffer")?
+    let enc = given(Sys.encoder(cb, 1), "command encoder")?
+    let bytes: [u8] = p.bytes
+    for op in p.ops {
+        if op.barrier { Sys.barrier(enc, 1) }
+        if op.set_pipeline { Sys.set_pipeline(enc, op.pipeline) }
+        for i in op.bind_from.to_u64()..op.bind_to.to_u64() {
+            let b = p.binds[i]
+            let .Some(obj) = b.obj else { continue }
+            Sys.set_buffer(enc, obj, b.offset, b.index.to_u64())
+        }
+        let from = op.bytes_from.to_u64()
+        let to = op.bytes_to.to_u64()
+        if to > from { Sys.set_bytes(enc, bytes[from..to], to - from, 0) }
+        if op.threadgroup_memory > 0 { Sys.set_threadgroup_memory(enc, op.threadgroup_memory.to_u64(), 0) }
+        Sys.dispatch(enc, op.groups, op.threads)
+    }
+    Sys.end_encoding(enc)
+    if then is .Some(m) { Sys.signal_event(cb, m.event.obj, m.value) }
+    Encoded { cb: Sys.retain(cb) }
+}
+
+/// Hands it to the GPU, after everything handed over before.
+pub fn Encoded.commit(move e: Encoded) -> Pending needs { Sys } {
+    let Encoded { cb } = e
+    Sys.commit(cb)
+    Pending { cb }
+}
+
+/// Forgets it: the GPU never sees it.
+pub fn Encoded.drop(move e: Encoded) needs { Sys } {
+    let Encoded { cb } = e
+    Sys.release(cb)
+}
+
+/// Encodes the program and hands it to the GPU without waiting. Submissions run in order.
+pub fn Device.submit(d: Device, p: Program) -> Pending needs { Sys } fails { Error } { Encoded.commit(move d.encode(p, .None)?) }
+
+/// Waits until the GPU has raised the event of `m`, which `w` does last. The processor sleeps for `sleep`
+/// microseconds and then asks all the time, so it hears of it sooner than through [[Pending.wait]]. That
+/// must still be called, for the work's failure and before its buffers go. False when the work ended without
+/// raising the event.
+pub fn Pending.watch(w: Pending, m: Mark, sleep: u64) -> bool needs { Sys } {
+    if sleep > 0 { let _ = Sys.c_usleep(std.num.min(sleep, 1000000).to_u32()) }
+    let asked: u64 = 0
+    while Sys.event_value(m.event.obj) < m.value {
+        asked += 1
+        // completed or failed: the event is not coming, unless it came just now
+        if asked % 256 == 0 && Sys.status(w.cb) >= 4 { return Sys.event_value(m.event.obj) >= m.value }
+    }
+    true
+}
+
+/// What to say of work that ended with error `code` of Metal's command buffers.
+priv fn stopped(code: i64, why: str) -> str {
+    // MTLCommandBufferErrorOutOfMemory
+    if code == 8 { "$NO_MEMORY: the GPU stopped: $why" } else { "the GPU stopped: $why" }
+}
+
+/// Waits for the work and gives the seconds the GPU spent on it.
+pub fn Pending.wait(move w: Pending) -> f64 needs { Sys } fails { Error } {
+    let Pending { cb } = w
+    let token = Sys.pool_push()
+    defer Sys.pool_pop(token)
+    defer Sys.release(cb)
+    Sys.wait(cb)
+    if Sys.status(cb) != 4 {
+        let .Some(e) = Sys.error(cb) else { fail Error { message: "the GPU stopped: no reason given" } }
+        fail Error { message: stopped(Sys.error_code(e), error_text(e.raw)) }
+    }
+    Sys.gpu_end(cb) - Sys.gpu_start(cb)
+}
+
+/// Runs the program and waits for it.
+pub fn Device.run(d: Device, p: Program) -> f64 needs { Sys } fails { Error } { Pending.wait(move d.submit(p)?)? }

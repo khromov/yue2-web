@@ -1,0 +1,1250 @@
+[
+	{
+		"sec": "verse1",
+		"line": "In a crypt of C plus plus the old engine lay",
+		"word": "In",
+		"start": 2.881713462922966,
+		"end": 3.021814254859611,
+		"score": 0.7722989320755005
+	},
+	{
+		"sec": "verse1",
+		"line": "In a crypt of C plus plus the old engine lay",
+		"word": "a",
+		"start": 3.0818574514038874,
+		"end": 3.1018718502519795,
+		"score": 0.0002954349620267749
+	},
+	{
+		"sec": "verse1",
+		"line": "In a crypt of C plus plus the old engine lay",
+		"word": "crypt",
+		"start": 3.1619150467962562,
+		"end": 3.6222462203023755,
+		"score": 0.3731680681114085
+	},
+	{
+		"sec": "verse1",
+		"line": "In a crypt of C plus plus the old engine lay",
+		"word": "of",
+		"start": 3.7423326133909285,
+		"end": 3.8824334053275735,
+		"score": 0.056881336495280266
+	},
+	{
+		"sec": "verse1",
+		"line": "In a crypt of C plus plus the old engine lay",
+		"word": "C",
+		"start": 3.9825053995680344,
+		"end": 4.0025197984161265,
+		"score": 0.08149749040603638
+	},
+	{
+		"sec": "verse1",
+		"line": "In a crypt of C plus plus the old engine lay",
+		"word": "plus",
+		"start": 4.382793376529877,
+		"end": 4.68300935925126,
+		"score": 0.232513832510449
+	},
+	{
+		"sec": "verse1",
+		"line": "In a crypt of C plus plus the old engine lay",
+		"word": "plus",
+		"start": 4.7830813534917205,
+		"end": 5.143340532757379,
+		"score": 0.3056442951783538
+	},
+	{
+		"sec": "verse1",
+		"line": "In a crypt of C plus plus the old engine lay",
+		"word": "the",
+		"start": 5.223398128149748,
+		"end": 5.363498920086393,
+		"score": 0.1953262505121529
+	},
+	{
+		"sec": "verse1",
+		"line": "In a crypt of C plus plus the old engine lay",
+		"word": "old",
+		"start": 5.763786897048236,
+		"end": 6.3642188624910006,
+		"score": 0.4011974632740021
+	},
+	{
+		"sec": "verse1",
+		"line": "In a crypt of C plus plus the old engine lay",
+		"word": "engine",
+		"start": 6.544348452123829,
+		"end": 7.3849532037437005,
+		"score": 0.6704699074228605
+	},
+	{
+		"sec": "verse1",
+		"line": "In a crypt of C plus plus the old engine lay",
+		"word": "lay",
+		"start": 8.005399568034557,
+		"end": 8.50575953923686,
+		"score": 0.3421359340039392
+	},
+	{
+		"sec": "verse1",
+		"line": "Its kernels still humming, its headers decayed",
+		"word": "Its",
+		"start": 9.266306695464362,
+		"end": 9.466450683945284,
+		"score": 0.6924009720484415
+	},
+	{
+		"sec": "verse1",
+		"line": "Its kernels still humming, its headers decayed",
+		"word": "kernels",
+		"start": 9.566522678185745,
+		"end": 10.247012239020878,
+		"score": 0.35870374299702235
+	},
+	{
+		"sec": "verse1",
+		"line": "Its kernels still humming, its headers decayed",
+		"word": "still",
+		"start": 10.307055435565154,
+		"end": 10.907487401007918,
+		"score": 0.6432937622070313
+	},
+	{
+		"sec": "verse1",
+		"line": "Its kernels still humming, its headers decayed",
+		"word": "humming,",
+		"start": 11.187688984881209,
+		"end": 11.94823614110871,
+		"score": 0.684190146625042
+	},
+	{
+		"sec": "verse1",
+		"line": "Its kernels still humming, its headers decayed",
+		"word": "its",
+		"start": 12.148380129589633,
+		"end": 12.68876889848812,
+		"score": 0.24064332246780396
+	},
+	{
+		"sec": "verse1",
+		"line": "Its kernels still humming, its headers decayed",
+		"word": "headers",
+		"start": 12.76882649388049,
+		"end": 13.509359251259898,
+		"score": 0.45507894004029886
+	},
+	{
+		"sec": "verse1",
+		"line": "Its kernels still humming, its headers decayed",
+		"word": "decayed",
+		"start": 13.609431245500359,
+		"end": 15.150539956803454,
+		"score": 0.3186449606104621
+	},
+	{
+		"sec": "verse1",
+		"line": "I opened the coffin and read every line",
+		"word": "I",
+		"start": 15.951115910727141,
+		"end": 15.971130309575233,
+		"score": 0.4698980748653412
+	},
+	{
+		"sec": "verse1",
+		"line": "I opened the coffin and read every line",
+		"word": "opened",
+		"start": 16.151259899208064,
+		"end": 16.77170626349892,
+		"score": 0.5656694290519226
+	},
+	{
+		"sec": "verse1",
+		"line": "I opened the coffin and read every line",
+		"word": "the",
+		"start": 16.811735061195105,
+		"end": 17.011879049676025,
+		"score": 0.03399968504284819
+	},
+	{
+		"sec": "verse1",
+		"line": "I opened the coffin and read every line",
+		"word": "coffin",
+		"start": 17.53225341972642,
+		"end": 18.392872570194385,
+		"score": 0.40435451126601646
+	},
+	{
+		"sec": "verse1",
+		"line": "I opened the coffin and read every line",
+		"word": "and",
+		"start": 18.593016558675306,
+		"end": 19.09337652987761,
+		"score": 0.3804568772514661
+	},
+	{
+		"sec": "verse1",
+		"line": "I opened the coffin and read every line",
+		"word": "read",
+		"start": 19.273506119510436,
+		"end": 19.653779697624188,
+		"score": 0.4900351664982736
+	},
+	{
+		"sec": "verse1",
+		"line": "I opened the coffin and read every line",
+		"word": "every",
+		"start": 19.75385169186465,
+		"end": 20.174154067674586,
+		"score": 0.5309661611914634
+	},
+	{
+		"sec": "verse1",
+		"line": "I opened the coffin and read every line",
+		"word": "line",
+		"start": 20.774586033117348,
+		"end": 21.555147588192945,
+		"score": 0.5596296208677813
+	},
+	{
+		"sec": "verse1",
+		"line": "And whispered to Yue, your songs will be mine",
+		"word": "And",
+		"start": 22.07552195824334,
+		"end": 22.235637149028076,
+		"score": 0.21226254183178148
+	},
+	{
+		"sec": "verse1",
+		"line": "And whispered to Yue, your songs will be mine",
+		"word": "whispered",
+		"start": 22.375737940964722,
+		"end": 23.076241900647947,
+		"score": 0.40073276610605213
+	},
+	{
+		"sec": "verse1",
+		"line": "And whispered to Yue, your songs will be mine",
+		"word": "to",
+		"start": 23.17631389488841,
+		"end": 23.356443484521236,
+		"score": 0.1146257184445858
+	},
+	{
+		"sec": "verse1",
+		"line": "And whispered to Yue, your songs will be mine",
+		"word": "Yue,",
+		"start": 23.976889848812093,
+		"end": 24.7174226061915,
+		"score": 0.2310255623112122
+	},
+	{
+		"sec": "verse1",
+		"line": "And whispered to Yue, your songs will be mine",
+		"word": "your",
+		"start": 24.797480201583873,
+		"end": 25.317854571634268,
+		"score": 0.274676743967575
+	},
+	{
+		"sec": "verse1",
+		"line": "And whispered to Yue, your songs will be mine",
+		"word": "songs",
+		"start": 25.578041756659466,
+		"end": 26.018358531317492,
+		"score": 0.5567851185798645
+	},
+	{
+		"sec": "verse1",
+		"line": "And whispered to Yue, your songs will be mine",
+		"word": "will",
+		"start": 26.058387329013676,
+		"end": 26.27854571634269,
+		"score": 0.0023082318912202027
+	},
+	{
+		"sec": "verse1",
+		"line": "And whispered to Yue, your songs will be mine",
+		"word": "be",
+		"start": 26.398632109431244,
+		"end": 26.53873290136789,
+		"score": 0.3475227701710537
+	},
+	{
+		"sec": "verse1",
+		"line": "And whispered to Yue, your songs will be mine",
+		"word": "mine",
+		"start": 27.19920806335493,
+		"end": 27.85968322534197,
+		"score": 0.7087482750648633
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "Port",
+		"start": 28.781652661064427,
+		"end": 29.021988795518208,
+		"score": 0.06909349875058979
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "it",
+		"start": 29.04201680672269,
+		"end": 29.1421568627451,
+		"score": 0.03216300252825022
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "to",
+		"start": 29.202240896358546,
+		"end": 29.342436974789916,
+		"score": 0.05270753242075443
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "Blood,",
+		"start": 29.5827731092437,
+		"end": 30.0233893557423,
+		"score": 0.0847657392732799
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "let",
+		"start": 30.04341736694678,
+		"end": 30.223669467787115,
+		"score": 0.06161145151903232
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "it",
+		"start": 30.26372549019608,
+		"end": 30.323809523809526,
+		"score": 0.04650251311250031
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "run",
+		"start": 30.423949579831934,
+		"end": 30.664285714285715,
+		"score": 0.04658107707897822
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "through",
+		"start": 30.784453781512607,
+		"end": 31.064845938375353,
+		"score": 0.07682156379866813
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "the",
+		"start": 31.205042016806722,
+		"end": 31.265126050420168,
+		"score": 0.00963173961887757
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "Metal",
+		"start": 31.265126050420168,
+		"end": 31.705742296918768,
+		"score": 0.08531293403357268
+	},
+	{
+		"sec": "chorus1",
+		"line": "Colder than iron and black as a petal",
+		"word": "Colder",
+		"start": 32.006162464986,
+		"end": 32.52689075630252,
+		"score": 0.22537463849099973
+	},
+	{
+		"sec": "chorus1",
+		"line": "Colder than iron and black as a petal",
+		"word": "than",
+		"start": 32.64705882352941,
+		"end": 33.00756302521008,
+		"score": 0.13977100374177098
+	},
+	{
+		"sec": "chorus1",
+		"line": "Colder than iron and black as a petal",
+		"word": "iron",
+		"start": 33.00756302521008,
+		"end": 33.247899159663866,
+		"score": 0.06355979014188051
+	},
+	{
+		"sec": "chorus1",
+		"line": "Colder than iron and black as a petal",
+		"word": "and",
+		"start": 33.30798319327731,
+		"end": 33.50826330532213,
+		"score": 0.19114221694568792
+	},
+	{
+		"sec": "chorus1",
+		"line": "Colder than iron and black as a petal",
+		"word": "black",
+		"start": 33.588375350140055,
+		"end": 34.008963585434174,
+		"score": 0.09664643369615078
+	},
+	{
+		"sec": "chorus1",
+		"line": "Colder than iron and black as a petal",
+		"word": "as",
+		"start": 34.089075630252104,
+		"end": 34.22927170868348,
+		"score": 0.17489556223154068
+	},
+	{
+		"sec": "chorus1",
+		"line": "Colder than iron and black as a petal",
+		"word": "a",
+		"start": 34.28935574229692,
+		"end": 34.3093837535014,
+		"score": 0.061357591301202774
+	},
+	{
+		"sec": "chorus1",
+		"line": "Colder than iron and black as a petal",
+		"word": "petal",
+		"start": 34.38949579831933,
+		"end": 34.9703081232493,
+		"score": 0.09504699259996414
+	},
+	{
+		"sec": "chorus1",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "Sixty",
+		"start": 35.07044817927171,
+		"end": 35.51106442577031,
+		"score": 0.009282528003677726
+	},
+	{
+		"sec": "chorus1",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "have",
+		"start": 35.6312324929972,
+		"end": 36.01176470588236,
+		"score": 0.16930114780552685
+	},
+	{
+		"sec": "chorus1",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "risen,",
+		"start": 36.05182072829132,
+		"end": 36.39229691876751,
+		"score": 0.40845848321914674
+	},
+	{
+		"sec": "chorus1",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "not",
+		"start": 36.41232492997199,
+		"end": 36.65266106442577,
+		"score": 0.0372498839472731
+	},
+	{
+		"sec": "chorus1",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "one",
+		"start": 36.85294117647059,
+		"end": 37.03319327731093,
+		"score": 0.22951747787495455
+	},
+	{
+		"sec": "chorus1",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "byte",
+		"start": 37.0532212885154,
+		"end": 37.45378151260504,
+		"score": 0.13947801865288056
+	},
+	{
+		"sec": "chorus1",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "is",
+		"start": 37.51386554621849,
+		"end": 37.57394957983193,
+		"score": 0.14755801251158118
+	},
+	{
+		"sec": "chorus1",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "lost",
+		"start": 37.63403361344538,
+		"end": 38.134733893557424,
+		"score": 0.206787851289846
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "Port",
+		"start": 38.39509803921569,
+		"end": 38.7155462184874,
+		"score": 0.12503973813727498
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "it",
+		"start": 38.79565826330532,
+		"end": 38.91582633053221,
+		"score": 0.0475196884945035
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "to",
+		"start": 38.955882352941174,
+		"end": 39.076050420168066,
+		"score": 0.12390831857919693
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "Blood,",
+		"start": 39.19621848739496,
+		"end": 39.53669467787115,
+		"score": 0.0853192533715628
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "and",
+		"start": 39.576750700280115,
+		"end": 39.75700280112045,
+		"score": 0.14279496173063913
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "I'll",
+		"start": 39.75700280112045,
+		"end": 39.937254901960785,
+		"score": 0.011248472495935857
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "pay",
+		"start": 40.01736694677871,
+		"end": 40.23767507002801,
+		"score": 0.1947497551639875
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "what",
+		"start": 40.31778711484594,
+		"end": 40.61820728291316,
+		"score": 0.12613223743392155
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "it",
+		"start": 40.65826330532213,
+		"end": 40.73837535014006,
+		"score": 0.12454492063261569
+	},
+	{
+		"sec": "chorus1",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "costs",
+		"start": 40.7984593837535,
+		"end": 41.87997198879552,
+		"score": 0.15316942548379303
+	},
+	{
+		"sec": "verse2",
+		"line": "The registers spilled and the queries all bled",
+		"word": "The",
+		"start": 41.640942562592045,
+		"end": 41.72106038291605,
+		"score": 0.03054093134899934
+	},
+	{
+		"sec": "verse2",
+		"line": "The registers spilled and the queries all bled",
+		"word": "registers",
+		"start": 41.86126656848306,
+		"end": 42.18173784977909,
+		"score": 0.05506738841844102
+	},
+	{
+		"sec": "verse2",
+		"line": "The registers spilled and the queries all bled",
+		"word": "spilled",
+		"start": 42.3219440353461,
+		"end": 42.822680412371135,
+		"score": 0.1602307204157114
+	},
+	{
+		"sec": "verse2",
+		"line": "The registers spilled and the queries all bled",
+		"word": "and",
+		"start": 42.90279823269514,
+		"end": 43.06303387334315,
+		"score": 0.2314429966111978
+	},
+	{
+		"sec": "verse2",
+		"line": "The registers spilled and the queries all bled",
+		"word": "the",
+		"start": 43.20324005891016,
+		"end": 43.34344624447717,
+		"score": 0.27248203195631504
+	},
+	{
+		"sec": "verse2",
+		"line": "The registers spilled and the queries all bled",
+		"word": "queries",
+		"start": 43.964359351988215,
+		"end": 45.22621502209131,
+		"score": 0.30964554304123987
+	},
+	{
+		"sec": "verse2",
+		"line": "The registers spilled and the queries all bled",
+		"word": "all",
+		"start": 45.32636229749632,
+		"end": 45.46656848306333,
+		"score": 0.1260885747615248
+	},
+	{
+		"sec": "verse2",
+		"line": "The registers spilled and the queries all bled",
+		"word": "bled",
+		"start": 45.54668630338733,
+		"end": 46.4279823269514,
+		"score": 0.4824493205815088
+	},
+	{
+		"sec": "verse2",
+		"line": "I stitched up the memory and raised it from dead",
+		"word": "I",
+		"start": 47.769955817378495,
+		"end": 47.7899852724595,
+		"score": 0.4022665023803711
+	},
+	{
+		"sec": "verse2",
+		"line": "I stitched up the memory and raised it from dead",
+		"word": "stitched",
+		"start": 47.930191458026506,
+		"end": 48.43092783505155,
+		"score": 0.4477038197219372
+	},
+	{
+		"sec": "verse2",
+		"line": "I stitched up the memory and raised it from dead",
+		"word": "up",
+		"start": 48.511045655375554,
+		"end": 48.671281296023565,
+		"score": 0.4570149886421859
+	},
+	{
+		"sec": "verse2",
+		"line": "I stitched up the memory and raised it from dead",
+		"word": "the",
+		"start": 48.791458026509574,
+		"end": 48.93166421207658,
+		"score": 0.2830322797720631
+	},
+	{
+		"sec": "verse2",
+		"line": "I stitched up the memory and raised it from dead",
+		"word": "memory",
+		"start": 49.57260677466863,
+		"end": 50.59410898379971,
+		"score": 0.26170132448896766
+	},
+	{
+		"sec": "verse2",
+		"line": "I stitched up the memory and raised it from dead",
+		"word": "and",
+		"start": 50.79440353460972,
+		"end": 51.07481590574374,
+		"score": 0.21253991740134856
+	},
+	{
+		"sec": "verse2",
+		"line": "I stitched up the memory and raised it from dead",
+		"word": "raised",
+		"start": 51.19499263622975,
+		"end": 51.63564064801178,
+		"score": 0.3660988042441507
+	},
+	{
+		"sec": "verse2",
+		"line": "I stitched up the memory and raised it from dead",
+		"word": "it",
+		"start": 51.715758468335785,
+		"end": 51.835935198821794,
+		"score": 0.27142518758773804
+	},
+	{
+		"sec": "verse2",
+		"line": "I stitched up the memory and raised it from dead",
+		"word": "from",
+		"start": 51.9561119293078,
+		"end": 52.617083946980856,
+		"score": 0.7879532277584076
+	},
+	{
+		"sec": "verse2",
+		"line": "I stitched up the memory and raised it from dead",
+		"word": "dead",
+		"start": 52.79734904270987,
+		"end": 53.85891016200294,
+		"score": 0.39675779512617737
+	},
+	{
+		"sec": "bridge",
+		"line": "Fuse, multiply, add",
+		"word": "Fuse,",
+		"start": 54.38057663125949,
+		"end": 55.141729893778454,
+		"score": 0.389233654626878
+	},
+	{
+		"sec": "bridge",
+		"line": "Fuse, multiply, add",
+		"word": "multiply,",
+		"start": 55.181790591805765,
+		"end": 55.98300455235205,
+		"score": 0.4836886681150645
+	},
+	{
+		"sec": "bridge",
+		"line": "Fuse, multiply, add",
+		"word": "add",
+		"start": 56.06312594840668,
+		"end": 57.46525037936267,
+		"score": 0.2563303057880451
+	},
+	{
+		"sec": "bridge",
+		"line": "Round it wrong and the song goes mad",
+		"word": "Round",
+		"start": 57.60546282245827,
+		"end": 57.84582701062215,
+		"score": 0.2520393423503265
+	},
+	{
+		"sec": "bridge",
+		"line": "Round it wrong and the song goes mad",
+		"word": "it",
+		"start": 57.90591805766313,
+		"end": 57.94597875569044,
+		"score": 0.03715866568381898
+	},
+	{
+		"sec": "bridge",
+		"line": "Round it wrong and the song goes mad",
+		"word": "wrong",
+		"start": 58.00606980273141,
+		"end": 58.36661608497724,
+		"score": 0.5974586910645788
+	},
+	{
+		"sec": "bridge",
+		"line": "Round it wrong and the song goes mad",
+		"word": "and",
+		"start": 58.44673748103187,
+		"end": 58.58694992412747,
+		"score": 0.5492585400740305
+	},
+	{
+		"sec": "bridge",
+		"line": "Round it wrong and the song goes mad",
+		"word": "the",
+		"start": 58.58694992412747,
+		"end": 58.64704097116844,
+		"score": 0.05170134792570025
+	},
+	{
+		"sec": "bridge",
+		"line": "Round it wrong and the song goes mad",
+		"word": "song",
+		"start": 58.76722306525038,
+		"end": 58.96752655538695,
+		"score": 0.6446935459971428
+	},
+	{
+		"sec": "bridge",
+		"line": "Round it wrong and the song goes mad",
+		"word": "goes",
+		"start": 59.007587253414265,
+		"end": 59.147799696509864,
+		"score": 0.3837818820611574
+	},
+	{
+		"sec": "bridge",
+		"line": "Round it wrong and the song goes mad",
+		"word": "mad",
+		"start": 59.207890743550834,
+		"end": 60.28952959028832,
+		"score": 0.45069997509320575
+	},
+	{
+		"sec": "bridge",
+		"line": "Fuse, multiply, add",
+		"word": "Fuse,",
+		"start": 60.770257966616086,
+		"end": 61.53141122913505,
+		"score": 0.3299031591741368
+	},
+	{
+		"sec": "bridge",
+		"line": "Fuse, multiply, add",
+		"word": "multiply,",
+		"start": 61.59150227617602,
+		"end": 62.37268588770865,
+		"score": 0.5116608522366732
+	},
+	{
+		"sec": "bridge",
+		"line": "Fuse, multiply, add",
+		"word": "add",
+		"start": 62.45280728376328,
+		"end": 64.01517450682853,
+		"score": 0.26963326583305997
+	},
+	{
+		"sec": "bridge",
+		"line": "Blood is the only tongue I have",
+		"word": "Blood",
+		"start": 64.01517450682853,
+		"end": 64.23550834597876,
+		"score": 0.20044099936494603
+	},
+	{
+		"sec": "bridge",
+		"line": "Blood is the only tongue I have",
+		"word": "is",
+		"start": 64.27556904400606,
+		"end": 64.37572078907435,
+		"score": 0.6271252930164337
+	},
+	{
+		"sec": "bridge",
+		"line": "Blood is the only tongue I have",
+		"word": "the",
+		"start": 64.43581183611532,
+		"end": 64.51593323216996,
+		"score": 0.1526369278629621
+	},
+	{
+		"sec": "bridge",
+		"line": "Blood is the only tongue I have",
+		"word": "only",
+		"start": 64.85644916540213,
+		"end": 65.07678300455235,
+		"score": 0.471276385942474
+	},
+	{
+		"sec": "bridge",
+		"line": "Blood is the only tongue I have",
+		"word": "tongue",
+		"start": 65.15690440060698,
+		"end": 65.47738998482549,
+		"score": 0.45245326711197514
+	},
+	{
+		"sec": "bridge",
+		"line": "Blood is the only tongue I have",
+		"word": "I",
+		"start": 65.55751138088011,
+		"end": 65.57754172989378,
+		"score": 0.0022750517819076777
+	},
+	{
+		"sec": "bridge",
+		"line": "Blood is the only tongue I have",
+		"word": "have",
+		"start": 65.57754172989378,
+		"end": 67.11987860394537,
+		"score": 0.20374092902056873
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "Port",
+		"start": 67.2011611030479,
+		"end": 67.46153846153847,
+		"score": 0.12132954027038068
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "it",
+		"start": 67.46153846153847,
+		"end": 67.54165457184325,
+		"score": 0.04299277998507023
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "to",
+		"start": 67.60174165457185,
+		"end": 67.74194484760523,
+		"score": 0.16846824437379837
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "Blood,",
+		"start": 67.9822931785196,
+		"end": 68.32278664731496,
+		"score": 0.065488435421139
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "let",
+		"start": 68.42293178519594,
+		"end": 68.64325108853411,
+		"score": 0.1868087137117982
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "it",
+		"start": 68.64325108853411,
+		"end": 68.82351233671989,
+		"score": 0.06798193766735494
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "run",
+		"start": 68.86357039187229,
+		"end": 69.08388969521046,
+		"score": 0.10272627502369384
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "through",
+		"start": 69.18403483309145,
+		"end": 69.444412191582,
+		"score": 0.08940095774180788
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "the",
+		"start": 69.444412191582,
+		"end": 69.5044992743106,
+		"score": 0.018707728013396263
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, let it run through the Metal",
+		"word": "Metal",
+		"start": 69.64470246734398,
+		"end": 70.14542815674892,
+		"score": 0.15956406788900496
+	},
+	{
+		"sec": "chorus2",
+		"line": "Colder than iron and black as a petal",
+		"word": "Colder",
+		"start": 70.38577648766329,
+		"end": 70.74629898403484,
+		"score": 0.10492855442377429
+	},
+	{
+		"sec": "chorus2",
+		"line": "Colder than iron and black as a petal",
+		"word": "than",
+		"start": 70.80638606676344,
+		"end": 71.0467343976778,
+		"score": 0.24253032449632883
+	},
+	{
+		"sec": "chorus2",
+		"line": "Colder than iron and black as a petal",
+		"word": "iron",
+		"start": 71.40725689404935,
+		"end": 71.64760522496373,
+		"score": 0.27241902000969276
+	},
+	{
+		"sec": "chorus2",
+		"line": "Colder than iron and black as a petal",
+		"word": "and",
+		"start": 71.70769230769231,
+		"end": 71.88795355587808,
+		"score": 0.2193807220707337
+	},
+	{
+		"sec": "chorus2",
+		"line": "Colder than iron and black as a petal",
+		"word": "black",
+		"start": 71.98809869375907,
+		"end": 72.40870827285922,
+		"score": 0.15430274251848458
+	},
+	{
+		"sec": "chorus2",
+		"line": "Colder than iron and black as a petal",
+		"word": "as",
+		"start": 72.48882438316402,
+		"end": 72.62902757619739,
+		"score": 0.24830710142850876
+	},
+	{
+		"sec": "chorus2",
+		"line": "Colder than iron and black as a petal",
+		"word": "a",
+		"start": 72.68911465892599,
+		"end": 72.70914368650219,
+		"score": 0.2703965902328491
+	},
+	{
+		"sec": "chorus2",
+		"line": "Colder than iron and black as a petal",
+		"word": "petal",
+		"start": 72.80928882438317,
+		"end": 73.20986937590712,
+		"score": 0.15550405285321175
+	},
+	{
+		"sec": "chorus2",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "Sixty",
+		"start": 73.47024673439768,
+		"end": 74.03105950653121,
+		"score": 0.07076961027341895
+	},
+	{
+		"sec": "chorus2",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "have",
+		"start": 74.03105950653121,
+		"end": 74.41161103047897,
+		"score": 0.15139310085214674
+	},
+	{
+		"sec": "chorus2",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "risen,",
+		"start": 74.43164005805515,
+		"end": 74.81219158200291,
+		"score": 0.4168198585510254
+	},
+	{
+		"sec": "chorus2",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "not",
+		"start": 74.8722786647315,
+		"end": 75.17271407837447,
+		"score": 0.06133579214413961
+	},
+	{
+		"sec": "chorus2",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "one",
+		"start": 75.23280116110305,
+		"end": 75.43309143686503,
+		"score": 0.22578060999512672
+	},
+	{
+		"sec": "chorus2",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "byte",
+		"start": 75.45312046444123,
+		"end": 75.87373004354137,
+		"score": 0.08549862877407577
+	},
+	{
+		"sec": "chorus2",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "is",
+		"start": 75.91378809869377,
+		"end": 75.97387518142236,
+		"score": 0.09965342935174704
+	},
+	{
+		"sec": "chorus2",
+		"line": "Sixty have risen, not one byte is lost",
+		"word": "lost",
+		"start": 76.07402031930334,
+		"end": 76.75500725689406,
+		"score": 0.14865892159286886
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "Port",
+		"start": 76.79506531204645,
+		"end": 77.155587808418,
+		"score": 0.14450024371035397
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "it",
+		"start": 77.1756168359942,
+		"end": 77.31582002902758,
+		"score": 0.11621402623131871
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "to",
+		"start": 77.33584905660378,
+		"end": 77.45602322206096,
+		"score": 0.16616041399538517
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "Blood,",
+		"start": 77.57619738751815,
+		"end": 77.93671988388971,
+		"score": 0.08961113709956407
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "and",
+		"start": 77.9767779390421,
+		"end": 78.21712626995647,
+		"score": 0.04062946575383345
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "I'll",
+		"start": 78.23715529753267,
+		"end": 78.33730043541365,
+		"score": 0.005729528038500575
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "pay",
+		"start": 78.37735849056604,
+		"end": 78.63773584905661,
+		"score": 0.17573576544721922
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "what",
+		"start": 78.7178519593614,
+		"end": 78.97822931785197,
+		"score": 0.1814310795161873
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "it",
+		"start": 79.05834542815676,
+		"end": 79.13846153846154,
+		"score": 0.17886149138212204
+	},
+	{
+		"sec": "chorus2",
+		"line": "Port it to Blood, and I'll pay what it costs",
+		"word": "costs",
+		"start": 79.17851959361394,
+		"end": 79.93962264150944,
+		"score": 0.13470606803894042
+	},
+	{
+		"sec": "outro",
+		"line": "Byte for byte, vein for vein",
+		"word": "Byte",
+		"start": 79.94071428571428,
+		"end": 80.30111607142857,
+		"score": 0.09553273968049325
+	},
+	{
+		"sec": "outro",
+		"line": "Byte for byte, vein for vein",
+		"word": "for",
+		"start": 80.38120535714286,
+		"end": 80.64149553571428,
+		"score": 0.48741398255030316
+	},
+	{
+		"sec": "outro",
+		"line": "Byte for byte, vein for vein",
+		"word": "byte,",
+		"start": 80.78165178571429,
+		"end": 81.28220982142857,
+		"score": 0.26314218901097775
+	},
+	{
+		"sec": "outro",
+		"line": "Byte for byte, vein for vein",
+		"word": "vein",
+		"start": 81.56252232142857,
+		"end": 81.86285714285714,
+		"score": 0.3916676351800561
+	},
+	{
+		"sec": "outro",
+		"line": "Byte for byte, vein for vein",
+		"word": "for",
+		"start": 81.96296875,
+		"end": 82.22325892857143,
+		"score": 0.45559120178222656
+	},
+	{
+		"sec": "outro",
+		"line": "Byte for byte, vein for vein",
+		"word": "vein",
+		"start": 82.34339285714286,
+		"end": 82.80390625,
+		"score": 0.36166846193373203
+	},
+	{
+		"sec": "outro",
+		"line": "Only the Blood remains",
+		"word": "Only",
+		"start": 83.26441964285713,
+		"end": 83.5046875,
+		"score": 0.656748466193676
+	},
+	{
+		"sec": "outro",
+		"line": "Only the Blood remains",
+		"word": "the",
+		"start": 83.60479910714285,
+		"end": 83.72493303571429,
+		"score": 0.7229563395182291
+	},
+	{
+		"sec": "outro",
+		"line": "Only the Blood remains",
+		"word": "Blood",
+		"start": 83.96520089285714,
+		"end": 84.70602678571429,
+		"score": 0.584455415699631
+	},
+	{
+		"sec": "outro",
+		"line": "Only the Blood remains",
+		"word": "remains",
+		"start": 84.8261607142857,
+		"end": 88.08979910714285,
+		"score": 0.6825357829885823
+	}
+]

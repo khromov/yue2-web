@@ -1,0 +1,84 @@
+/// The MP3 encoder's process: `yue2-app mp3 song.wav out.mp3 title comment`. It writes how many
+/// hundredths are done, one number a line, and an error in words if it cannot.
+namespace app
+
+@derive(Eq, Show)
+pub struct BadWav { pub why: str }
+
+/// The samples of a WAV the engine wrote, one list a channel.
+pub fn read_wav(b: [u8]) -> (Vec<f32>, Vec<f32>, u64) fails { BadWav } {
+    if b.len() < 12 || b[0..4] != b"RIFF" || b[8..12] != b"WAVE" { fail BadWav { why: "it is not a WAV file" } }
+    let at: u64 = 12
+    let rate: u64 = 0
+    let bits: u64 = 0
+    let float = false
+    while at + 8 <= b.len() {
+        let size = std.bytes.load_u32_le(b, at + 4).to_u64()
+        let body = at + 8
+        if b[at..at + 4] == b"fmt " && body + 16 <= b.len() {
+            let kind = std.bytes.load_u16_le(b, body)
+            // an extensible header names the format in its last field
+            let kind = if kind == 0xfffe && body + 26 <= b.len() { std.bytes.load_u16_le(b, body + 24) } else { kind }
+            if kind != 1 && kind != 3 { fail BadWav { why: "its samples are of an unknown kind" } }
+            float = kind == 3
+            if std.bytes.load_u16_le(b, body + 2) != 2 { fail BadWav { why: "it is not stereo" } }
+            rate = std.bytes.load_u32_le(b, body + 4).to_u64()
+            bits = std.bytes.load_u16_le(b, body + 14).to_u64()
+        } else if b[at..at + 4] == b"data" {
+            let wide = bits / 8
+            if rate == 0 || !((float && wide == 4) || (!float && (wide == 2 || wide == 3))) { fail BadWav { why: "its samples are of an unknown kind" } }
+            let n = std.num.min(size, b.len() - body) / (2 * wide)
+            let left: Vec<f32> = Vec.with_capacity(n)
+            let right: Vec<f32> = Vec.with_capacity(n)
+            for i in 0..n {
+                left.push(read_sample(b, body + 2 * wide * i, wide))
+                right.push(read_sample(b, body + 2 * wide * i + wide, wide))
+            }
+            return (left, right, rate)
+        }
+        // chunks start at even places
+        at = body + size + size % 2
+    }
+    fail BadWav { why: "it has no samples" }
+}
+
+priv fn read_sample(b: [u8], at: u64, wide: u64) -> f32 {
+    if wide == 4 { return std.f32.from_bits(std.bytes.load_u32_le(b, at)) }
+    if wide == 2 {
+        let u = std.bytes.load_u16_le(b, at).to_i32()
+        return (if u >= 32768 { u - 65536 } else { u }).to_f32() / 32768.0
+    }
+    let u = b[at].to_i32() + b[at + 1].to_i32() * 256 + b[at + 2].to_i32() * 65536
+    (if u >= 8388608 { u - 16777216 } else { u }).to_f32() / 8388608.0
+}
+
+priv fn encode_file(args: [str]) needs { lame.Sys, std.sys.Fs, std.sys.Stdio } fails { BadWav, lame.Error, std.sys.IoError } {
+    let wav = std.sys.Fs.read(args[0])?
+    let (left, right, rate) = read_wav(wav)?
+    let told: u64 = 0
+    let total = left.len()
+    let music = lame.encode(left, right, rate) { done =>
+        let now = done * 100 / total
+        if now > told {
+            told = now
+            let _ = try std.sys.Stdio.write_out("$now\n")
+        }
+    }?
+    let out = lame.tag(args[2], args[3])
+    out.push_bytes(music)
+    std.sys.Fs.write_atomic(args[1], out)?
+}
+
+pub fn encode_mp3(args: [str]) -> u8 needs { lame.Sys, std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 4 { return 2 }
+    let why = try {
+        encode_file(args)?
+        return 0
+    } catch {
+        BadWav { why } => "The song's file cannot be read: $why."
+        lame.Error { message } => "$message."
+        std.sys.IoError { .. } => "The MP3 could not be written there."
+    }
+    let _ = try std.sys.Stdio.write_out("$why\n")
+    1
+}

@@ -1,0 +1,136 @@
+namespace yue
+
+/// The networks: weights, the KV cache, and the forward passes of the music tower (AR), the sound
+/// tower (NAR) and the decoder (VAE). Everything else of a song happens in this package, so two
+/// backends that compute the same numbers make the same song.
+///
+/// Calls come one at a time and in the order of [[generate]]. Operations write into buffers the
+/// caller owns, whose lengths say how much is wanted; an operation never keeps one.
+///
+/// An implementation keeps its state in a `Shared<Mutex<Option<State>>>` and takes it out for the
+/// length of an operation: a closure under the lock may not pass a caller's `mut` slice on.
+///
+/// The cache holds up to three *sets*, one token sequence for each guidance stream. It outlives the
+/// towers: the sound tower reads what the music tower wrote into set 0.
+pub service Backend {
+    /// Rows the model's context holds.
+    fn context() -> u64;
+    /// Allows kernels that change how floats round, and nothing else. Off, every operation gives
+    /// the reference's bits. Takes effect with the next forward.
+    fn set_fast_math(on: bool) fails { Error };
+
+    /// Loads a tower or the decoder. Loading what is loaded already does nothing.
+    ///
+    /// A run needs one of the three at a time: a backend may drop the others whenever it loads one,
+    /// and one with memory to spare may keep them, or load the next one early. A run may begin with
+    /// anything loaded, because a plan, a failure or a cancelled run leaves its tower where it is.
+    fn load_ar() fails { Error };
+    /// The run is done with it. As for the other two, unloading what is not loaded does nothing.
+    fn unload_ar();
+    fn load_nar() fails { Error };
+    fn unload_nar();
+    fn load_vae() fails { Error };
+    fn unload_vae();
+
+    /// Makes the cache hold `sets` sets of at least `rows` rows, and gives further sets back. Sets it
+    /// held before keep their rows; new ones are empty. More rows than the context has are an error.
+    fn kv_configure(sets: u64, rows: u64) fails { Error };
+    /// Rows written to a set.
+    fn kv_len(set: u64) -> u64;
+    /// Drops the rows of a set from `len` on.
+    fn kv_trim(set: u64, len: u64);
+    /// Copies the rows and the length of a set over another.
+    fn kv_copy(from: u64, to: u64) fails { Error };
+    fn kv_free();
+
+    /// Appends `tokens` to a set. `logits` gets the last token's, for the vocabulary's rows from
+    /// `row0` on; when it is empty none are wanted, and the LM head need not run.
+    fn ar_forward(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) fails { Error };
+    /// Appends `tokens[i]` to set `sets[i]`, one token each. `logits` gets as many rows for each
+    /// token, one token after another, or is empty as in [[Backend.ar_forward]].
+    ///
+    /// The reference runs the streams of a step as one batch, and its kernels round by the batch's
+    /// size, so exact mode must not split it.
+    fn ar_forward_batch(tokens: [i32], sets: [u64], row0: u64, mut logits: [f32]) fails { Error };
+
+    /// Appends 1 to [[EACH_MOST]] `tokens` to a set, as [[Backend.ar_forward]] does, and gives the
+    /// logits of every one of them: `logits` gets as many rows for each, one token after another, or
+    /// is empty.
+    ///
+    /// Several tokens in one forward round differently than one after another do, so this is for
+    /// fast mode only.
+    fn ar_forward_each(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) fails { Error };
+
+    /// The `timestep_shift` of the model's configuration.
+    fn timestep_shift() -> f32;
+    /// The velocity of the flow at `x`, `[frames, 64]`, into `v`. The latent block attends to rows
+    /// `0..ar_len` of a set. `t` is the flow time the network's features are made from
+    /// ([[time_features]]).
+    ///
+    /// The rows from `ar_len` on are the network's to work in: what the set held there is dropped.
+    /// It needs `frames + 2` of them, which [[Backend.kv_configure]] should have asked for.
+    fn nar_velocity(x: [f32], ar_len: u64, set: u64, t: f32, mut v: [f32]) fails { Error };
+
+    /// Audio samples a channel gets from `frames` latent frames.
+    fn vae_samples(frames: u64) -> u64;
+    /// Decodes `[frames, 64]` latents to 48 kHz stereo, planar: the left channel, then the right.
+    ///
+    /// It takes long enough for a backend to ask [[Monitor.cancelled]] on the way. One that stops for
+    /// it fails with `.Cancelled`: to return is to say that all of `audio` is written.
+    fn vae_decode(latents: [f32], mut audio: [f32]) fails { Error };
+}
+
+/// What a run is busy with.
+@derive(Copy, Eq)
+pub enum Stage {
+    LoadAr
+    /// Writing the score.
+    Score
+    /// Writing the music's tokens, or reading a replay's.
+    Music
+    LoadNar
+    /// Solving the flow.
+    Sound
+    LoadVae
+    /// Decoding the audio.
+    Decode
+}
+
+pub fn Stage.label(s: Stage) -> str {
+    match s {
+        .LoadAr => "Loading the music tower"
+        .Score => "Writing the score"
+        .Music => "Writing the music"
+        .LoadNar => "Loading the sound tower"
+        .Sound => "Making the sound"
+        .LoadVae => "Loading the decoder"
+        .Decode => "Decoding the audio"
+    }
+}
+
+/// What [[Monitor]] is told while a song is made.
+pub enum Event {
+    /// A stage begins.
+    Begin { stage: Stage }
+    /// `done` of at most `total` tokens or network evaluations are done.
+    Progress { stage: Stage, done: u64, total: u64 }
+    /// The score's text, as the model writes it.
+    ScoreText { text: str }
+    /// The score so far was broken; it is written again from the beginning.
+    ScoreAgain { attempt: u64, why: str }
+    /// Something the user should know: a limit that changed the song, an odd score.
+    Note { text: str }
+}
+
+/// Watches a run, and can stop it.
+pub shareable service Monitor default Monitor.Silent {
+    fn event(e: Event);
+    /// Asked before every token and every step of the solver.
+    fn cancelled() -> bool;
+}
+
+/// Hears nothing and never stops a run.
+pub layer Monitor.Silent: Monitor {
+    fn event(_e: Event) {}
+    fn cancelled() -> bool { false }
+}

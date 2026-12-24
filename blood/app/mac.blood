@@ -1,0 +1,141 @@
+/// What the app asks of macOS itself: playing a song, and the clipboard.
+namespace app
+
+pub shareable extern service Mac {
+    @objc_class("NSString")
+    fn ns_string() -> metal.Obj;
+    @objc_class("NSURL")
+    fn ns_url() -> metal.Obj;
+    @objc_class("AVAudioPlayer")
+    fn audio_player() -> metal.Obj;
+    @objc_class("NSPasteboard")
+    fn ns_pasteboard() -> metal.Obj;
+
+    @objc("alloc")
+    fn alloc(cls: metal.Obj) -> metal.Obj;
+    @objc("release")
+    fn release(o: metal.Obj);
+    @objc("initWithBytes:length:encoding:")
+    fn init_string(o: metal.Obj, @ptr bytes: [u8], len: u64, encoding: u64) -> Option<metal.Obj>;
+    @objc("UTF8String")
+    fn utf8(o: metal.Obj) -> std.ffi.CStr;
+
+    @objc("fileURLWithPath:")
+    fn file_url(cls: metal.Obj, path: metal.Obj) -> metal.Obj;
+    @objc("initWithContentsOfURL:error:")
+    fn init_player(o: metal.Obj, url: metal.Obj, mut err: u64) -> Option<metal.Obj>;
+    @objc("prepareToPlay")
+    fn prepare(p: metal.Obj) -> bool;
+    @objc("play")
+    fn play(p: metal.Obj) -> bool;
+    @objc("pause")
+    fn pause(p: metal.Obj);
+    @objc("isPlaying")
+    fn is_playing(p: metal.Obj) -> bool;
+    @objc("currentTime")
+    fn time(p: metal.Obj) -> f64;
+    @objc("setCurrentTime:")
+    fn set_time(p: metal.Obj, seconds: f64);
+
+    @objc("generalPasteboard")
+    fn general(cls: metal.Obj) -> metal.Obj;
+    @objc("clearContents")
+    fn clear(p: metal.Obj) -> i64;
+    @objc("setString:forType:")
+    fn set_string(p: metal.Obj, text: metal.Obj, kind: metal.Obj) -> bool;
+    @objc("stringForType:")
+    fn string_for(p: metal.Obj, kind: metal.Obj) -> Option<metal.Obj>;
+
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush";
+    fn pool_pop(token: u64) = "objc_autoreleasePoolPop";
+}
+
+priv const UTF8: u64 = 4
+
+/// An owned NSString.
+priv fn ns(s: str) -> metal.Obj needs { Mac } {
+    let b = std.bytes.of_str(s)
+    // text that is no UTF-8 cannot be: a `str` always is
+    Mac.init_string(Mac.alloc(Mac.ns_string()), b, b.len(), UTF8) ?? Mac.alloc(Mac.ns_string())
+}
+
+/// The clipboard's text.
+pub service Clipboard {
+    fn copy(text: str);
+    fn paste() -> Option<str>;
+}
+
+pub layer MacClipboard: Clipboard needs { Mac } {
+    fn copy(text: str) {
+        let pool = Mac.pool_push()
+        defer Mac.pool_pop(pool)
+        let board = Mac.general(Mac.ns_pasteboard())
+        let kind = ns("public.utf8-plain-text")
+        let s = ns(text)
+        let _ = Mac.clear(board)
+        let _ = Mac.set_string(board, s, kind)
+        Mac.release(s)
+        Mac.release(kind)
+    }
+    fn paste() -> Option<str> {
+        let pool = Mac.pool_push()
+        defer Mac.pool_pop(pool)
+        let kind = ns("public.utf8-plain-text")
+        defer Mac.release(kind)
+        let s = Mac.string_for(Mac.general(Mac.ns_pasteboard()), kind)?
+        let text = Mac.utf8(s).to_str() catch { std.Malformed { .. } => return .None }
+        .Some(text)
+    }
+}
+
+/// Plays one song at a time.
+pub service Speaker {
+    /// Loads a WAV file, at its start and silent; false when it cannot be played.
+    fn open(path: str) -> bool;
+    fn play();
+    fn pause();
+    fn playing() -> bool;
+    /// Seconds from the start.
+    fn position() -> f64;
+    fn seek(seconds: f64);
+    fn close();
+}
+
+priv fn lose(cell: Shared<Mutex<Option<metal.Obj>>>) needs { Mac } {
+    let was = Shared.with_mutex(cell) { mut p => std.mem.replace(mut p, .None) }
+    if was is .Some(old) {
+        Mac.pause(old)
+        Mac.release(old)
+    }
+}
+
+priv fn player(cell: Shared<Mutex<Option<metal.Obj>>>) -> Option<metal.Obj> { Shared.with_mutex(cell) { mut p => p } }
+
+priv fn hush(move cell: Shared<Mutex<Option<metal.Obj>>>) needs { Mac } {
+    lose(cell)
+    Shared.release_mutex(move cell)
+}
+
+pub layer MacSpeaker: Speaker needs { Mac } {
+    let cell: Shared<Mutex<Option<metal.Obj>>> = Shared.new_mutex(Option<metal.Obj>.None)
+    defer hush(move cell)
+
+    fn open(path: str) -> bool {
+        lose(cell)
+        let pool = Mac.pool_push()
+        defer Mac.pool_pop(pool)
+        let name = ns(path)
+        defer Mac.release(name)
+        let err: u64 = 0
+        let .Some(p) = Mac.init_player(Mac.alloc(Mac.audio_player()), Mac.file_url(Mac.ns_url(), name), mut err) else { return false }
+        let _ = Mac.prepare(p)
+        Shared.with_mutex(cell) { mut slot => slot = .Some(p) }
+        true
+    }
+    fn play() { if player(cell) is .Some(p) { let _ = Mac.play(p) } }
+    fn pause() { if player(cell) is .Some(p) { Mac.pause(p) } }
+    fn playing() -> bool { if player(cell) is .Some(p) { Mac.is_playing(p) } else { false } }
+    fn position() -> f64 { if player(cell) is .Some(p) { Mac.time(p) } else { 0.0 } }
+    fn seek(seconds: f64) { if player(cell) is .Some(p) { Mac.set_time(p, seconds) } }
+    fn close() { lose(cell) }
+}

@@ -1,0 +1,29 @@
+namespace yue
+
+/// The prompt's text between its special tokens, which show as `<n>`.
+priv fn shown(t: Tokenizer, ids: [i32]) -> str {
+    let out = std.bytes.Bytes.new()
+    for id in ids {
+        if id >= EOD { out.push_str("<$id>") } else { out.push_bytes(t.piece(id)) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv const FULL: str = "Generate a chord-annotated ABC transcription, then generate music with codec tokens from the given conditions."
+priv const MELODY: str = "Generate a melody-only ABC transcription without chord symbols, then generate music with codec tokens from the given conditions."
+priv const DIRECT: str = "Generate music with codec tokens from the given conditions."
+
+test "prompts hold the text as written between their special tokens" {
+    let t = small_tokenizer()?
+    assert shown(t, score_prompt(t, .Full, "folk", "[Verse]\nla ")) == "<151643>$FULL\n[Tags]\nfolk\n[Lyrics]\n[Verse]\nla \n<151847>"
+    assert shown(t, music_prompt(t, .Melody, "", "a", [1, 2])) == "<151643>$MELODY\n[Tags]\n\n[Lyrics]\na\n<151847>\"#<151848><151851>"
+    // Direct mode has an empty place for the score, which the unconditional stream lacks
+    assert shown(t, score_prompt(t, .Off, "s", "l")) == "<151643>$DIRECT\n[Tags]\ns\n[Lyrics]\nl\n<151847><151848><151851>"
+    assert music_prompt(t, .Off, "s", "l", [1, 2]) == score_prompt(t, .Off, "s", "l")
+}
+
+test "the unconditional stream keeps the instruction and the score" {
+    let t = small_tokenizer()?
+    assert shown(t, negative_prompt(t, .Full, [1, 2])) == "<151643>$FULL<151847>\"#<151848><151851>"
+    assert shown(t, negative_prompt(t, .Off, [])) == "<151643>$DIRECT<151851>"
+}
