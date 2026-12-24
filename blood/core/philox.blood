@@ -1,0 +1,46 @@
+namespace yue
+
+/// Four 32-bit words of a Philox counter or its output.
+@derive(Copy, Eq)
+pub struct Philox4 {
+    pub x: u32
+    pub y: u32
+    pub z: u32
+    pub w: u32
+}
+
+priv const PHILOX_M0: u64 = 0xD251_1F53
+priv const PHILOX_M1: u64 = 0xCD9E_8D57
+priv const PHILOX_W0: u32 = 0x9E37_79B9
+priv const PHILOX_W1: u32 = 0xBB67_AE85
+
+/// Philox4x32-10, the counter-based generator cuRAND draws tokens with. `k0` and `k1` are the low
+/// and high words of the seed.
+@overflow(wrap)
+pub fn philox(ctr: Philox4, k0: u32, k1: u32) -> Philox4 {
+    let c = ctr
+    let a = k0
+    let b = k1
+    for _ in 0u32..10u32 {
+        let p0: u64 = PHILOX_M0 * c.x.to_u64()
+        let p1: u64 = PHILOX_M1 * c.z.to_u64()
+        c = Philox4 {
+            x: (p1 >> 32).to_u32() ^ c.y ^ a
+            y: p1.to_u32()
+            z: (p0 >> 32).to_u32() ^ c.w ^ b
+            w: p0.to_u32()
+        }
+        a += PHILOX_W0
+        b += PHILOX_W1
+    }
+    c
+}
+
+/// 1 / 2^32
+priv const INV_2POW32: f32 = 2.328_306_4e-10
+
+/// cuRAND's float of one Philox word, in (0, 1].
+@inline
+pub fn curand_uniform(word: u32) -> f32 {
+    std.f32.fma(word.to_f32(), INV_2POW32, INV_2POW32 * 0.5)
+}

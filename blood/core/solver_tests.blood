@@ -1,0 +1,86 @@
+namespace yue
+
+/// `dx/dt = x`, whose solution at t = 0 from 1 at t = 1 is 1/e.
+priv fn solve_decay(solver: Solver, steps: u64) -> (f32, u64) needs { Libm } {
+    let x: [f32; 5] = [1.0; 5]
+    let calls: u64 = 0
+    solve(mut x, solver, steps, { _ => () }) { x, _, mut v =>
+        calls += 1
+        for i in 0..x.len() { v[i] = x[i] }
+    }
+    assert x[0] == x[4]
+    (x[0], calls)
+}
+
+test "each solver runs the network as often as it says and nears the answer by its order" {
+    let answer: f32 = 0.367_879_44
+    provide { Libm.Pure } {
+        let (euler, n1) = solve_decay(.Euler, 50)
+        let (multi, n2) = solve_decay(.Multistep, 50)
+        let (heun, n3) = solve_decay(.Heun, 50)
+        let (mid, n4) = solve_decay(.Midpoint, 50)
+        assert n1 == 50 && n2 == 50 && n3 == 99 && n4 == 100
+        assert n3 == Solver.Heun.evaluations(50) && n4 == Solver.Midpoint.evaluations(50)
+        assert (euler - answer).abs() > 0.003 && (euler - answer).abs() < 0.005
+        assert (multi - answer).abs() < 0.0005 && (heun - answer).abs() < 0.0005 && (mid - answer).abs() < 0.0001
+    }
+}
+
+test "one step is one evaluation for all but the midpoint" {
+    provide { Libm.Pure } {
+        for solver in [Solver.Euler, Solver.Multistep, Solver.Heun, Solver.Midpoint] {
+            let (_, calls) = solve_decay(solver, 1)
+            assert calls == solver.evaluations(1) && calls == (if solver == .Midpoint { 2 } else { 1 })
+        }
+    }
+}
+
+test "the grid runs from pure noise and never asks for t = 0" {
+    let raw: Vec<f32> = []
+    let x: [f32; 1] = [0.0]
+    provide { Libm.Pure } {
+        solve(mut x, .Heun, 4, { _ => () }) { _, t, mut v =>
+            raw.push(t)
+            v[0] = 0.0
+        }
+        assert raw.len() == 7 && raw[0] == 20.0
+        assert raw[1] == raw[2] && raw[2] == logit_clamped(0.75) && raw[6] == logit_clamped(0.25)
+    }
+}
+
+@derive(Copy)
+priv struct Stop { step: u64 }
+
+test "a failing step stops the solver" {
+    let x: [f32; 1] = [1.0]
+    provide { Libm.Pure } {
+        let r = try solve(mut x, .Euler, 10, { step => if step == 3 { fail Stop { step } } }) { _, _, mut v => v[0] = 1.0 }
+        assert r is .Err(e) && e.step == 3
+        assert (x[0] - 0.7).abs() < 0.0001
+    }
+}
+
+test "raw timesteps saturate and map back to the grid" {
+    provide { Libm.Pure } {
+        assert logit_clamped(1.0) == 20.0 && logit_clamped(0.0) == -20.0 && logit_clamped(0.5) == 0.0
+        assert network_time(0.0, 1.0) == 0.5
+        assert (network_time(logit_clamped(0.3), 1.0) - 0.3).abs() < 0.0001
+        // shift s maps t to s t / (1 + (s - 1) t)
+        assert (network_time(0.0, 3.0) - 0.75).abs() < 0.0001
+        let f: [f32; 256] = [0.0; 256]
+        time_features(0.0, mut f)
+        assert f[0] == 1.0 && f[127] == 1.0 && f[128] == 0.0 && f[255] == 0.0
+    }
+}
+
+test "frame features may be filled piece by piece" {
+    let whole: Vec<f32> = Vec.filled(6 * 8, 0.0)
+    let parts: Vec<f32> = Vec.filled(6 * 8, 0.0)
+    provide { Libm.Pure } {
+        frame_features(0, 8, mut whole.view_of_mut())
+        frame_features(0, 8, mut parts.slice_mut(0, 16))
+        frame_features(2, 8, mut parts.slice_mut(16, 48))
+        assert whole == parts
+        assert whole[0] == 0.0 && whole[1] == 1.0 && whole[8] == std.f32.sin(1.0)
+    }
+}

@@ -1,0 +1,9 @@
+namespace yue
+
+test "each phase's window is its content and its end token, side by side" {
+    let s = Phase.Score.window()
+    assert s.row0 == 0 && s.rows == ABC_END.to_u64() + 1
+    let m = Phase.Music.window()
+    assert m.row0 == MUSIC_END.to_u64() && m.lo == MUSIC_END + 1
+    assert m.row0 + m.rows == m.hi.to_u64()
+}

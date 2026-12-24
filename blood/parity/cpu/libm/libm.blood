@@ -1,0 +1,25 @@
+namespace libm
+
+@derive(Copy)
+@repr(C)
+pub struct SinCos { pub sine: f32, pub cosine: f32 }
+
+pub shareable extern service CMath {
+    fn c_expf(x: f32) -> f32 = "expf";
+    fn c_logf(x: f32) -> f32 = "logf";
+    fn c_powf(x: f32, y: f32) -> f32 = "powf";
+    fn c_exp(x: f64) -> f64 = "exp";
+    fn c_sincosf(x: f32) -> SinCos = "__sincosf_stret";
+}
+
+/// What the reference calls.
+pub layer System: yue.Libm needs { CMath } {
+    fn expf(x: f32) -> f32 { CMath.c_expf(x) }
+    fn logf(x: f32) -> f32 { CMath.c_logf(x) }
+    fn powf(x: f32, y: f32) -> f32 { CMath.c_powf(x, y) }
+    fn exp(x: f64) -> f64 { CMath.c_exp(x) }
+    fn sincosf(x: f32) -> (f32, f32) {
+        let r = CMath.c_sincosf(x)
+        (r.sine, r.cosine)
+    }
+}

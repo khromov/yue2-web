@@ -1,0 +1,715 @@
+namespace yue
+
+/// Networks that follow a script. The cache is the list of tokens fed to each set, and every
+/// answer is made from it alone, so a token fed late, twice or to the wrong set changes the song.
+priv struct Puppet {
+    sets: Vec<Vec<i32>>
+    /// Scores to write, by the seed's draw: the first is written on the first plan, and so on.
+    /// With none the scores are left to chance: see [[toss]].
+    scores: Vec<Vec<i32>>
+    plans: u64
+    /// Music tokens before the end token's logit rises.
+    music: u64
+    log: Vec<str>
+    /// Rows each set was made for.
+    rows: u64
+    /// What is loaded. Like a backend short of memory it holds one at a time.
+    tower: str
+}
+
+priv fn puppet(move scores: Vec<Vec<i32>>, music: u64) -> Shared<Mutex<Option<Puppet>>> {
+    Shared.new_mutex(Option.Some(Puppet { sets: [], scores, plans: 0, music, log: [], rows: 0, tower: "" }))
+}
+
+priv fn lift(state: Shared<Mutex<Option<Puppet>>>) -> Puppet {
+    let got = Shared.with_mutex(state) { mut m => std.mem.replace(mut m, .None) }
+    let .Some(p) = move got else { return Puppet { sets: [], scores: [], plans: 0, music: 0, log: [], rows: 0, tower: "" } }
+    p
+}
+
+priv fn lower_into(state: Shared<Mutex<Option<Puppet>>>, move p: Puppet) {
+    let _ = Shared.with_mutex(state) { mut m => std.mem.replace(mut m, .Some(move p)) }
+}
+
+priv fn note(state: Shared<Mutex<Option<Puppet>>>, line: str) {
+    let p = lift(state)
+    p.log.push(line.clone())
+    lower_into(state, move p)
+}
+
+/// Loads what is not loaded yet, in the place of what is.
+priv fn load_tower(state: Shared<Mutex<Option<Puppet>>>, name: str) {
+    let p = lift(state)
+    if p.tower != name {
+        p.log.push("load $name")
+        p.tower = name.clone()
+    }
+    lower_into(state, move p)
+}
+
+priv fn unload_tower(state: Shared<Mutex<Option<Puppet>>>, name: str) {
+    let p = lift(state)
+    if p.tower == name {
+        p.log.push("unload $name")
+        p.tower = ""
+    }
+    lower_into(state, move p)
+}
+
+/// How many tokens of the music, or of the score, a set holds, and where they begin.
+priv fn written_after(set: [i32], opener: i32) -> Option<u64> {
+    let i = set.len()
+    while i > 0 {
+        i -= 1
+        if set[i] == opener { return .Some(i + 1) }
+    }
+    .None
+}
+
+priv fn answer(p: Puppet, set: u64, row0: u64, mut logits: [f32]) {
+    for x in mut logits { x = 0.0 }
+    let tokens = p.sets[set].view_of()
+    let phase: Phase = if row0 == 0 { .Score } else { .Music }
+    let from = written_after(tokens, if phase == .Score { ABC_START } else { MUSIC_START }) ?? 0
+    let n: u64 = tokens.len() - from
+    if phase == .Score && p.scores.is_empty() {
+        toss(tokens, from, mut logits)
+    } else if phase == .Score {
+        let script: view Vec<i32> = p.scores[std.num.min(p.plans, p.scores.len()) - 1]
+        logits[(if n < script.len() { script[n] } else { ABC_END }).to_u64()] = 90.0
+    } else {
+        // Depends on the set's whole contents
+        let sum: u64 = 0
+        for id in tokens { sum = (sum * 31 + id.to_u64()) % 32768 }
+        logits[if n < p.music { 1 + sum } else { 0 }] = 90.0
+    }
+}
+
+/// Makes a score of six kinds of token that repeats itself, but never for sure: the last two tokens
+/// favour one, all tokens together favour another, and the seed's draw decides. It ends after some
+/// forty tokens.
+priv fn toss(tokens: [i32], from: u64, mut logits: [f32]) {
+    let h: u64 = 7
+    for id in tokens { h = (h * 48271 + id.to_u64()) % 2147483647 }
+    let n = tokens.len()
+    let last = if n > from + 1 { (tokens[n - 1] * 5 + tokens[n - 2]).to_u64() } else { 0 }
+    for k in 0u64..6u64 {
+        h = (h * 48271) % 2147483647
+        logits[65 + k] = 20.0 + (h % 1000).to_f32() * 0.002
+    }
+    logits[65 + last % 6] += 3.0
+    logits[ABC_END.to_u64()] = if h % 40 == 0 { 26.0 } else { 17.0 }
+}
+
+pub service PuppetStrings {
+    fn log() -> Vec<str>;
+    fn set(i: u64) -> Vec<i32>;
+}
+
+priv layer Backend.Puppet(move scores: Vec<Vec<i32>>, music: u64): Backend, PuppetStrings {
+    let state: Shared<Mutex<Option<Puppet>>> = puppet(move scores, music)
+    fn context() -> u64 { 4096 }
+    fn set_fast_math(on: bool) { if on { note(state, "fast") } }
+    fn load_ar() { load_tower(state, "ar") }
+    fn unload_ar() { unload_tower(state, "ar") }
+    fn load_nar() { load_tower(state, "nar") }
+    fn unload_nar() { unload_tower(state, "nar") }
+    fn load_vae() { load_tower(state, "vae") }
+    fn unload_vae() { unload_tower(state, "vae") }
+    fn kv_configure(sets: u64, rows: u64) {
+        let p = lift(state)
+        while p.sets.len() < sets { p.sets.push([]) }
+        if sets < p.sets.len() { p.log.push("keep $sets") }
+        p.sets.truncate(sets)
+        p.rows = rows
+        lower_into(state, move p)
+        assert rows <= 4096
+    }
+    fn kv_len(set: u64) -> u64 { set_of(state, set).len() }
+    fn kv_trim(set: u64, len: u64) {
+        let p = lift(state)
+        p.sets[set].truncate(len)
+        lower_into(state, move p)
+    }
+    fn kv_copy(from: u64, to: u64) {
+        let p = lift(state)
+        p.log.push("copy $from to $to")
+        let row = p.sets[from].clone()
+        p.sets[to] = move row
+        lower_into(state, move p)
+    }
+    fn kv_free() { note(state, "free") }
+    fn ar_forward(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) {
+        let p = lift(state)
+        assert p.tower == "ar"
+        if row0 == 0 && set == 0 { p.plans += 1 }
+        p.log.push("read ${tokens.len()} into $set at ${p.sets[set].len()}")
+        for id in tokens { p.sets[set].push(id) }
+        if logits.len() > 0 { answer(p, set, row0, mut logits) }
+        lower_into(state, move p)
+    }
+    fn ar_forward_batch(tokens: [i32], sets: [u64], row0: u64, mut logits: [f32]) {
+        let p = lift(state)
+        assert p.tower == "ar"
+        let rows: u64 = logits.len() / tokens.len()
+        for i in 0..tokens.len() {
+            p.sets[sets[i]].push(tokens[i])
+            if rows > 0 { answer(p, sets[i], row0, mut logits[i * rows..(i + 1) * rows]) }
+        }
+        lower_into(state, move p)
+    }
+    fn ar_forward_each(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) {
+        let p = lift(state)
+        assert p.tower == "ar" && tokens.len() >= 1 && tokens.len() <= EACH_MOST
+        assert p.sets[set].len() + tokens.len() <= p.rows
+        p.log.push("each ${tokens.len()}")
+        let rows: u64 = logits.len() / tokens.len()
+        for i in 0..tokens.len() {
+            p.sets[set].push(tokens[i])
+            if rows > 0 { answer(p, set, row0, mut logits[i * rows..(i + 1) * rows]) }
+        }
+        lower_into(state, move p)
+    }
+    fn timestep_shift() -> f32 { 1.0 }
+    fn nar_velocity(x: [f32], ar_len: u64, set: u64, t: f32, mut v: [f32]) {
+        assert tower_of(state) == "nar"
+        let row = set_of(state, set)
+        assert row.len() == ar_len && row[ar_len - 1] == MUSIC_END
+        // the network works in the rows after them, and the other sets are gone by now
+        let p = lift(state)
+        let (rows, sets) = (p.rows, p.sets.len())
+        lower_into(state, move p)
+        assert sets == 1 && ar_len + x.len() / 64 + 2 <= rows
+        assert t > 0.0 && t <= 1.0
+        for i in 0..x.len() { v[i] = x[i] - (row[ar_len - 2 - i / 64] % 7).to_f32() }
+    }
+    fn vae_samples(frames: u64) -> u64 { frames * HOP - 64 }
+    fn vae_decode(latents: [f32], mut audio: [f32]) {
+        assert tower_of(state) == "vae"
+        for i in 0..audio.len() { audio[i] = latents[i % latents.len()] * 0.1 }
+    }
+    fn log() -> Vec<str> {
+        let p = lift(state)
+        let log = std.mem.replace(mut p.log, [])
+        lower_into(state, move p)
+        log
+    }
+    fn set(i: u64) -> Vec<i32> { set_of(state, i) }
+}
+
+priv fn set_of(state: Shared<Mutex<Option<Puppet>>>, i: u64) -> Vec<i32> {
+    let p = lift(state)
+    let row = if i < p.sets.len() { p.sets[i].clone() } else { [] }
+    lower_into(state, move p)
+    row
+}
+
+priv fn tower_of(state: Shared<Mutex<Option<Puppet>>>) -> str {
+    let p = lift(state)
+    let tower = p.tower.clone()
+    lower_into(state, move p)
+    tower
+}
+
+/// Stops a run at its `limit`-th question.
+priv layer Monitor.Impatient(limit: u64): Monitor {
+    let asked: Shared<Atomic<u64>> = Shared.new_atomic(0u64)
+    fn event(_e: Event) {}
+    fn cancelled() -> bool { Shared.with(asked) { a => a.fetch_add(1, .SeqCst) + 1 >= limit } }
+}
+
+/// Decodes in four tiles, and asks before each whether to go on.
+priv layer Backend.Tiled: Backend needs { Backend, Monitor } {
+    fn vae_decode(latents: [f32], mut audio: [f32]) fails { Error } {
+        for tile in 0u64..4u64 {
+            if Monitor.cancelled() { fail .Cancelled }
+            audio[tile] = 1.0
+        }
+        Backend.vae_decode(latents, mut audio)?
+    }
+    ..
+}
+
+/// Keeps what a run says.
+priv layer Monitor.Diary: Monitor, DiaryPages {
+    let pages: Shared<Mutex<Vec<str>>> = Shared.new_mutex<Vec<str>>([])
+    fn event(e: Event) {
+        let line = match e {
+            .Begin(stage) => "begin ${stage.label()}"
+            .Progress { .. } => ""
+            .ScoreText(text) => "text $text"
+            .ScoreAgain { attempt, why } => "again $attempt: $why"
+            .Note(text) => "note $text"
+        }
+        if line.len() > 0 { Shared.with_mutex(pages) { mut v => v.push(line.clone()) } }
+    }
+    fn cancelled() -> bool { false }
+    fn read() -> Vec<str> { Shared.with_mutex(pages) { mut v => v.clone() } }
+}
+
+pub service DiaryPages { fn read() -> Vec<str>; }
+
+/// Keeps every event, and stops the run at its `limit`-th question.
+priv layer Monitor.Ledger(limit: u64): Monitor, DiaryPages {
+    let pages: Shared<Mutex<Vec<str>>> = Shared.new_mutex<Vec<str>>([])
+    let asked: Shared<Atomic<u64>> = Shared.new_atomic(0u64)
+    fn event(e: Event) {
+        let line = match e {
+            .Begin(stage) => "begin ${stage.label()}"
+            .Progress { stage, done, total } => "${stage.label()} $done of $total"
+            .ScoreText(text) => "text $text"
+            .ScoreAgain { attempt, why } => "again $attempt: $why"
+            .Note(text) => "note $text"
+        }
+        Shared.with_mutex(pages) { mut v => v.push(line.clone()) }
+    }
+    fn cancelled() -> bool { Shared.with(asked) { a => a.fetch_add(1, .SeqCst) + 1 >= limit } }
+    fn read() -> Vec<str> { Shared.with_mutex(pages) { mut v => std.mem.replace(mut v, []) } }
+}
+
+priv const GOOD: str = "M:4/4\nL:1/16\nK:C\nQ:1/4=60\nV: Vocal\nc16|"
+priv const BROKEN: str = "K:H\nc|"
+
+priv fn quick_request() -> Request {
+    let r = Request.new()
+    r.style = "folk"
+    r.lyrics = "[Verse]\nla"
+    r.lm_seed = 1
+    r.seed = 2
+    r.steps = 3
+    r.solver = .Multistep
+    r.cfg_scale = 1.0
+    r.score_sampling = Sampling { min_tokens: 0, max_tokens: 200, ..SCORE_SAMPLING }
+    r.music_sampling = Sampling { min_tokens: 0, max_tokens: 50, repetition_penalty: 1.0, ..MUSIC_SAMPLING }
+    r
+}
+
+test "a song's stages, in order, and the cache the sound reads" {
+    let t = small_tokenizer()?
+    let score = t.encode(GOOD)
+    let prompt = music_prompt(t, .Full, "folk", "[Verse]\nla", score)
+    provide { Libm.Pure, Backend.Puppet([score.clone()], 5), Monitor.Silent } {
+        let r = quick_request()
+        let s = generate(r, t, RunOptions {})?
+        let score_len = score_prompt(t, .Full, "folk", "[Verse]\nla").len()
+        assert PuppetStrings.log() == [
+            "load ar", "read $score_len into 0 at 0", "read ${prompt.len()} into 0 at 0", "unload ar", "load nar", "unload nar", "free", "load vae", "unload vae"
+        ]
+        assert s.score == std.bytes.of_str(GOOD) && s.codes.len() == 5 && !s.truncated
+        assert s.latents.len() == 5 * 64 && s.audio.len() == 2 * (5 * 1920 - 64)
+        // The prompt, the codes and the end token, each once
+        let held = PuppetStrings.set(0)
+        assert held.len() == prompt.len() + 6 && held.view_of()[..prompt.len()].to_vec() == prompt
+        assert [id - CODEC_OFFSET for id in held.view_of()[prompt.len()..prompt.len() + 5]] == s.codes
+        assert held[held.len() - 1] == MUSIC_END
+    }
+}
+
+test "a budget that runs out still closes the cache" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([t.encode(GOOD)], 100), Monitor.Silent } {
+        let r = quick_request()
+        r.duration = 0.4
+        let s = generate(r, t, RunOptions {})?
+        let held = PuppetStrings.set(0)
+        assert s.codes.len() == 10 && s.truncated
+        assert held[held.len() - 1] == MUSIC_END && held[held.len() - 2] == s.codes[9] + CODEC_OFFSET
+    }
+}
+
+test "a replay makes the same sound without writing" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([t.encode(GOOD)], 7), Monitor.Silent } {
+        let r = quick_request()
+        r.cfg_scale = 2.0
+        let s = generate(r, t, RunOptions {})?
+        let _ = PuppetStrings.log()
+        let again = Request.parse(r.replay_json(s.score, s.codes))?
+        let u = generate(again, t, RunOptions {})?
+        assert u.codes == s.codes && u.latents == s.latents && u.audio == s.audio && u.score == s.score
+        assert PuppetStrings.log()[..3].to_vec() == ["load ar", "read ${s.codes.len() + 1 + music_prompt(t, .Full, "folk", "[Verse]\nla", t.encode(GOOD)).len()} into 0 at 0", "unload ar"]
+        // Without its score the replay follows none
+        again.abc = ""
+        assert generate(again, t, RunOptions {})?.score.len() == 0
+    }
+}
+
+test "guidance decodes two or three streams, each from its own prompt" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([t.encode(GOOD)], 4), Monitor.Silent } {
+        let r = quick_request()
+        r.mode = .Off
+        r.cfg_scale = 2.4
+        let n = music_prompt(t, .Off, "folk", "[Verse]\nla", []).len()
+        let u = negative_prompt(t, .Off, []).len()
+        let _ = generate(r, t, RunOptions {})?
+        assert PuppetStrings.log()[..4].to_vec() == ["load ar", "read $n into 0 at 0", "read $u into 1 at 0", "keep 1"]
+        r.cfg_lyrics = 1.6
+        let _ = generate(r, t, RunOptions {})?
+        assert PuppetStrings.log()[..5].to_vec() == ["load ar", "read $n into 0 at 0", "read $u into 1 at 0", "read ${n - 10} into 2 at 0", "keep 1"]
+        // With no lyrics the third prompt is the first: it is copied, and fast mode drops the stream
+        r.lyrics = ""
+        let exact = generate(r, t, RunOptions {})?
+        assert PuppetStrings.log()[3] == "copy 0 to 2"
+        let fast = generate(r, t, RunOptions { fast_math: true })?
+        assert PuppetStrings.log()[..5].to_vec() == ["fast", "load ar", "read ${n - 10} into 0 at 0", "read $u into 1 at 0", "keep 1"]
+        assert exact.codes == fast.codes
+    }
+}
+
+test "fast mode reads the score's cache on, and makes the same song on exact networks" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([t.encode(GOOD)], 6), Monitor.Silent } {
+        let r = quick_request()
+        let exact = generate(r, t, RunOptions {})?
+        let held = PuppetStrings.set(0)
+        let _ = PuppetStrings.log()
+        let fast = generate(r, t, RunOptions { fast_math: true })?
+        assert PuppetStrings.set(0) == held
+        assert exact.codes == fast.codes && exact.latents == fast.latents
+        let kept = music_prompt(t, .Full, "folk", "[Verse]\nla", t.encode(GOOD)).len() - 1
+        let log = PuppetStrings.log()
+        assert log.contains("read 1 into 0 at $kept")
+        // the score is short of repetitions, but has some
+        assert log.contains("each 1") && log.contains("each 3")
+    }
+}
+
+/// What a plan leaves: the score, how it ended, the cache, and all that was said on the way.
+priv struct PlanTrace { ids: Vec<i32>, truncated: bool, retry_seed: Option<i64>, tries: Vec<PlanTry>, held: Vec<i32>, said: Vec<str>, forwards: u64 }
+
+priv fn trace_plan(r: Request, t: Tokenizer, fast_math: bool) -> PlanTrace needs { Backend, PuppetStrings, Libm, Monitor, DiaryPages } fails { Error } {
+    let _ = PuppetStrings.log()
+    let _ = DiaryPages.read()
+    let p = plan(r, t, RunOptions { fast_math })?
+    let forwards: u64 = 0
+    for line in PuppetStrings.log() {
+        if line.starts_with("each") { forwards += 1 }
+    }
+    PlanTrace { ids: move p.ids, truncated: p.truncated, retry_seed: p.retry_seed, tries: move p.tries, held: PuppetStrings.set(0), said: DiaryPages.read(), forwards }
+}
+
+/// Plans both ways and compares everything but the number of forwards, which it gives.
+priv fn check_fast_plan(r: Request, t: Tokenizer) -> (u64, u64) needs { Backend, PuppetStrings, Libm, Monitor, DiaryPages, std.test.Asserts } fails { Error } {
+    let exact = trace_plan(r, t, false)?
+    let fast = trace_plan(r, t, true)?
+    assert fast.ids == exact.ids && fast.truncated == exact.truncated && fast.retry_seed == exact.retry_seed && fast.tries == exact.tries
+    assert fast.held == exact.held && fast.held[fast.held.len() - 1] == ABC_END
+    assert fast.said == exact.said
+    assert exact.forwards == 0
+    (exact.ids.len(), fast.forwards)
+}
+
+test "fast mode writes a repetitive score in fewer forwards, wherever it ends" {
+    let t = small_tokenizer()?
+    // it stops in the middle of a bar that was written before, so the end comes where a guess goes on
+    let score = "${GOOD}c4d4|e4f4|c4d4|e4f4|c4d4|e4f4|c4d4|e4"
+    let whole = t.encode(score).len()
+    provide { Libm.Pure, Backend.Puppet([t.encode(score)], 3), Monitor.Ledger(std.u64.MAX) } {
+        let r = quick_request()
+        let (tokens, forwards) = check_fast_plan(r, t)?
+        assert tokens == whole && 4 * forwards < 3 * tokens
+    }
+    // a scrap of one, with every budget: they run out before, inside and after guesses
+    let scrap = t.encode("c4|c4|c4|c4|c4")
+    let whole = scrap.len()
+    provide { Libm.Pure, Backend.Puppet([scrap], 3), Monitor.Ledger(std.u64.MAX) } {
+        let r = quick_request()
+        r.score_guard = false
+        for most in 1..whole + 2 {
+            r.score_sampling.max_tokens = most.to_i32()
+            let (n, made) = check_fast_plan(r, t)?
+            assert n == std.num.min(most, whole) && made <= n + 1
+        }
+    }
+}
+
+test "fast mode plans again as exact mode does" {
+    let t = small_tokenizer()?
+    let broken = "K:H\nc4c4c4c4|c4c4c4c4|c4c4c4c4|c4c4c4c4|"
+    let good = "${GOOD}c4c4c4c4|c4c4c4c4|c4c4c4c4|"
+    provide { Libm.Pure, Backend.Puppet([t.encode(broken), t.encode(broken), t.encode(good)], 3), Monitor.Ledger(std.u64.MAX) } {
+        let r = quick_request()
+        r.plan_retries = 2
+        // each way takes the scripts' three plans, so the fast one gets a backend of its own
+        let exact = trace_plan(r, t, false)?
+        assert exact.tries.len() == 2 && exact.retry_seed == .Some(3)
+        provide { Backend.Puppet([t.encode(broken), t.encode(broken), t.encode(good)], 3) } {
+            let fast = trace_plan(r, t, true)?
+            assert fast.ids == exact.ids && fast.tries == exact.tries && fast.retry_seed == .Some(3)
+            assert fast.held == exact.held && fast.said == exact.said
+            assert fast.forwards < exact.ids.len() + 2 * t.encode(broken).len()
+        }
+    }
+}
+
+/// How a plan went, for one way of making it: what it left or why it stopped, all that was said, and
+/// the lengths of its forwards.
+priv struct Attempt { plan: Result<PlanTrace, Error>, said: Vec<str>, reads: Vec<u64> }
+
+/// Plans on a model that leaves the score to chance, until the monitor's `limit`-th question.
+priv fn attempt(r: Request, t: Tokenizer, fast_math: bool, limit: u64) -> Attempt needs { Libm } {
+    provide { Backend.Puppet([], 3), Monitor.Ledger(limit) } {
+        let got = try plan(r, t, RunOptions { fast_math })
+        let said = DiaryPages.read()
+        let reads: Vec<u64> = []
+        for line in PuppetStrings.log() {
+            if line.starts_with("each ") { reads.push(line.byte(5).to_u64() - 48) }
+        }
+        let held = PuppetStrings.set(0)
+        match move got {
+            .Ok(p) => Attempt { plan: .Ok(PlanTrace { ids: move p.ids, truncated: p.truncated, retry_seed: p.retry_seed, tries: move p.tries, held, said: [], forwards: 0 }), said, reads }
+            .Err(e) => Attempt { plan: .Err(move e), said, reads }
+        }
+    }
+}
+
+test "fast mode draws what exact mode draws when guesses are right by chance" (seed: u64) {
+    let t = small_tokenizer()?
+    let x = seed * 7919 + 1
+    // tokens written, forwards made, tokens guessed and those of them that were right
+    let (written, forwards, guessed, right) = (0u64, 0u64, 0u64, 0u64)
+    let (whole, cut, broken, stopped) = (0u64, 0u64, 0u64, 0u64)
+    provide { Libm.Pure } {
+        for round in 0u64..40u64 {
+            let of: Vec<u64> = []
+            for _ in 0..8 {
+                x = (x * 48271) % 2147483647
+                of.push(x)
+            }
+            let r = quick_request()
+            r.lm_seed = of[0].to_i64()
+            r.score_guard = round % 2 == 1
+            r.plan_retries = (of[1] % 3).to_i32()
+            let most: u64 = 1 + of[2] % 90
+            r.score_sampling = Sampling {
+                temperature: ([0.0f32, 0.7, 1.0, 2.0])[of[3] % 4]
+                top_k: ([1i32, 4, 30])[of[4] % 3]
+                repetition_penalty: ([1.0f32, 1.005, 1.2])[of[5] % 3]
+                penalty_window: ([1i32, 7, 100])[of[6] % 3]
+                min_tokens: (if round % 3 == 0 { most / 2 } else { 0 }).to_i32()
+                max_tokens: most.to_i32()
+                ..SCORE_SAMPLING
+            }
+            let limit = if round % 4 < 2 { std.u64.MAX } else { 1 + of[7] % (most + 6) }
+            let exact = attempt(r, t, false, limit)
+            let fast = attempt(r, t, true, limit)
+            assert fast.said == exact.said && exact.reads.is_empty()
+            match exact.plan {
+                .Ok(want) => {
+                    assert fast.plan is .Ok(_)
+                    let .Ok(got) = fast.plan else { return }
+                    assert got.ids == want.ids && got.truncated == want.truncated && got.tries == want.tries && got.retry_seed == want.retry_seed
+                    assert got.held == want.held
+                    if want.truncated { cut += 1 } else { whole += 1 }
+                    let rows: u64 = 0
+                    for n in fast.reads { rows += n }
+                    written += got.ids.len()
+                    forwards += fast.reads.len()
+                    // the last forward reads what no guess has read
+                    let last: u64 = if got.truncated { 2 } else { 1 }
+                    guessed += rows - last + 1 - fast.reads.len()
+                    right += got.ids.len() + 1 - fast.reads.len() - (last - 1)
+                }
+                .Err(why) => {
+                    assert fast.plan is .Err(other) && other == why
+                    if why == .Cancelled { stopped += 1 } else { broken += 1 }
+                }
+            }
+        }
+    }
+    // all of it happened, and guesses went both ways
+    assert whole > 0 && cut > 0 && broken > 0 && stopped > 0
+    assert 0 < right && right < guessed && forwards < written
+}
+
+test "a fast plan stops wherever it is told to" {
+    let t = small_tokenizer()?
+    let score = "${GOOD}z16|z16|z16|"
+    let n = t.encode(score).len()
+    let stops: u64 = 0
+    for limit in [1u64, 2, 3, 4, n - 9, n - 8, n - 7, n - 6, n, n + 1, n + 2, n + 3, n + 4, n + 5] {
+        provide { Libm.Pure, Backend.Puppet([t.encode(score)], 3), Monitor.Ledger(limit) } {
+            let got = try plan(quick_request(), t, RunOptions { fast_math: true })
+            let written: u64 = 0
+            for line in DiaryPages.read() {
+                if line.starts_with("Writing the score") { written += 1 }
+            }
+            if got is .Err(.Cancelled) {
+                stops += 1
+                // asked before the load, the prompt and every token
+                assert written == std.num.min(limit - 1 - std.num.min(limit - 1, 2), n) && PuppetStrings.log().contains("free")
+            } else {
+                assert got.is_ok() && written == n
+            }
+        }
+    }
+    assert stops >= 11
+}
+
+test "a broken score is planned again on the next seeds, and said" {
+    let t = small_tokenizer()?
+    let fault = "the key line is not a key (K:H); no meter (M:); no note length (L:)"
+    provide { Libm.Pure, Backend.Puppet([t.encode(BROKEN), t.encode(BROKEN), t.encode(GOOD)], 3), Monitor.Diary } {
+        let r = quick_request()
+        r.plan_retries = 2
+        let s = generate(r, t, RunOptions {})?
+        assert s.tries == [PlanTry { seed: 1, why: fault.clone() }, PlanTry { seed: 2, why: fault.clone() }] && s.retry_seed == .Some(3)
+        let pages = DiaryPages.read()
+        assert pages[0] == "begin Loading the music tower" && pages[1] == "begin Writing the score"
+        assert pages.contains("again 1: $fault") && pages.contains("again 2: $fault")
+    }
+}
+
+test "a score that stays broken stops the run" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([t.encode(BROKEN)], 3), Monitor.Silent } {
+        let r = quick_request()
+        let e = try generate(r, t, RunOptions {})
+        assert e is .Err(.BrokenScore { tries, .. }) && tries.len() == 0
+        assert PuppetStrings.log().contains("free")
+        r.plan_retries = 1
+        let again = try generate(r, t, RunOptions {})
+        assert again is .Err(.BrokenScore { tries, .. }) && tries.len() == 2
+        // Unguarded it is sung as written; mended, with the header the model learnt
+        r.score_guard = false
+        assert generate(r, t, RunOptions {})?.score == std.bytes.of_str(BROKEN)
+        r.abc = "c|"
+        assert generate(r, t, RunOptions {})?.score == b"c|"
+    }
+}
+
+test "a header at fault is mended when the request asks" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([t.encode("K:C\nV:1\nc4|")], 3), Monitor.Silent } {
+        let r = quick_request()
+        r.score_fill = true
+        let s = generate(r, t, RunOptions {})?
+        assert s.score == std.bytes.of_str("M:4/4\nL:1/16\nK:C\nV:1\nc4|") && s.warning.starts_with("header filled")
+    }
+}
+
+test "a plan alone stops after the score" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([t.encode(GOOD)], 3), Monitor.Silent } {
+        let r = quick_request()
+        r.plan_only = true
+        let s = generate(r, t, RunOptions {})?
+        assert s.score == std.bytes.of_str(GOOD) && s.codes.len() == 0 && s.audio.len() == 0
+        assert PuppetStrings.log().contains("load nar") == false
+    }
+}
+
+test "a run stops wherever it is told to, and frees the cache" {
+    let t = small_tokenizer()?
+    let song = t.encode(GOOD)
+    // Asked before each load, prompt, token and step: 56 times, from the first load to the last
+    for limit in [1u64, 2, 3, 20, 43, 44, 50, 52, 53, 55, 56] {
+        provide { Libm.Pure, Backend.Puppet([song.clone()], 5), Monitor.Impatient(limit) } {
+            let r = quick_request()
+            assert (try generate(r, t, RunOptions {})) is .Err(.Cancelled)
+            let log = PuppetStrings.log()
+            assert log[log.len() - 1] == "free"
+        }
+    }
+    provide { Libm.Pure, Backend.Puppet([song.clone()], 5), Monitor.Impatient(57) } {
+        assert (try generate(quick_request(), t, RunOptions {})).is_ok()
+    }
+}
+
+test "a run may begin with anything loaded" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([t.encode(GOOD)], 5), Monitor.Silent } {
+        let r = quick_request()
+        let want = generate(r, t, RunOptions {})?
+        for tower in ["ar", "nar", "vae"] {
+            match tower {
+                "ar" => Backend.load_ar()?
+                "nar" => Backend.load_nar()?
+                _ => Backend.load_vae()?
+            }
+            let _ = PuppetStrings.log()
+            assert generate(r, t, RunOptions {})?.codes == want.codes
+            assert (PuppetStrings.log()[0] == "load ar") == (tower != "ar")
+        }
+        // A plan leaves the music tower for the song that may follow, which does not load it again
+        let _ = plan(r, t, RunOptions {})?
+        let _ = PuppetStrings.log()
+        assert generate(r, t, RunOptions {})?.latents == want.latents
+        assert !PuppetStrings.log().contains("load ar")
+    }
+}
+
+test "a run after one that stopped in any stage is as good as the first" {
+    let t = small_tokenizer()?
+    // Stopped in the score, in the music, in the sound and before the decoder
+    for limit in [20u64, 46, 54, 56] {
+        provide { Libm.Pure, Backend.Puppet([t.encode(GOOD)], 5) } {
+            let r = quick_request()
+            provide { Monitor.Impatient(limit) } { assert (try generate(r, t, RunOptions {})) is .Err(.Cancelled) }
+            provide { Monitor.Silent } {
+                let s = generate(r, t, RunOptions {})?
+                assert s.codes.len() == 5 && s.audio.len() == 2 * (5 * 1920 - 64)
+            }
+        }
+    }
+}
+
+test "a run stopped while it decodes is no song, and leaves the next one unharmed" {
+    let t = small_tokenizer()?
+    // The 56 questions of the stages before, then one for each tile
+    for limit in [57u64, 58, 60] {
+        provide { Libm.Pure, Backend.Puppet([t.encode(GOOD)], 5) } {
+            let r = quick_request()
+            provide { Monitor.Impatient(limit), Backend.Tiled } {
+                assert (try generate(r, t, RunOptions {})) is .Err(.Cancelled)
+                let log = PuppetStrings.log()
+                assert log.contains("load vae") && !log.contains("unload vae") && log[log.len() - 1] == "free"
+            }
+            provide { Monitor.Silent } { assert generate(r, t, RunOptions {})?.audio.len() == 2 * (5 * 1920 - 64) }
+        }
+    }
+    provide { Libm.Pure, Backend.Puppet([t.encode(GOOD)], 5), Monitor.Impatient(61), Backend.Tiled } {
+        assert (try generate(quick_request(), t, RunOptions {})).is_ok()
+    }
+}
+
+test "a prompt without room for the sound is refused before its budget is spoken of" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([[]], 1000), Monitor.Diary } {
+        let r = quick_request()
+        r.mode = .Off
+        let base = music_prompt(t, .Off, r.style, r.lyrics, []).len()
+        // One row for a token and one for the end token, and none for the sound
+        for _ in 0..4094 - base { r.lyrics.push("a") }
+        assert (try generate(r, t, RunOptions {})) is .Err(.BadRequest(why)) && why.contains("leave the sound no room")
+        r.lyrics.push("a")
+        assert (try generate(r, t, RunOptions {})) is .Err(.BadRequest(why)) && why.contains("leaves no room")
+        for page in DiaryPages.read() { assert !page.starts_with("note ") }
+    }
+}
+
+test "a prompt that fills the context is refused, and one that nearly does shortens the song" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([[]], 1000), Monitor.Diary } {
+        let r = quick_request()
+        r.mode = .Off
+        r.music_sampling.max_tokens = 500
+        for _ in 0u64..3900u64 { r.lyrics.push("a") }
+        let base = music_prompt(t, .Off, r.style, r.lyrics, []).len()
+        let s = generate(r, t, RunOptions {})?
+        assert s.codes.len() == (4096 - base - 3) / 2 && s.truncated
+        assert DiaryPages.read().contains("note the music is held to ${s.codes.len()} tokens: one window of the sound tower")
+        for _ in 0..4096 - base { r.lyrics.push("a") }
+        assert (try generate(r, t, RunOptions {})) is .Err(.BadRequest(why)) && why.contains("leaves no room")
+    }
+}
+
+test "unresolved seeds are refused" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([[]], 1), Monitor.Silent } {
+        let r = quick_request()
+        r.seed = -1
+        assert (try generate(r, t, RunOptions {})) is .Err(.BadRequest(_))
+    }
+}

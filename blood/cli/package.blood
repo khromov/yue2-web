@@ -1,0 +1,13 @@
+/// The `yue2` command.
+Package {
+    name: "cli2"
+    entry: "cli2.main"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Scheduler, .Random]
+    deps: [
+        Dep { name: "engine", caps: [.Fs, .Clock], allow_ffi: true }
+        Dep { name: "yue" }
+        Dep { name: "metal", caps: [.Fs], allow_ffi: true }
+    ]
+    // it calls no C itself, but it wires layers that do
+    ffi: Ffi {}
+}

@@ -1,0 +1,140 @@
+/// WAV files as the reference writes them (yue2.cpp `audio-io.h`).
+namespace yue
+
+@derive(Copy, Eq)
+pub enum WavFormat {
+    /// 16-bit PCM.
+    S16
+    /// 24-bit PCM.
+    S24
+    /// 32-bit float.
+    F32
+}
+
+pub fn WavFormat.name(f: WavFormat) -> str {
+    match f {
+        .S16 => "wav16"
+        .S24 => "wav24"
+        .F32 => "wav32"
+    }
+}
+
+pub fn WavFormat.from_name(name: str) -> Option<WavFormat> {
+    match name {
+        "wav16" => .Some(.S16)
+        "wav24" => .Some(.S24)
+        "wav32" => .Some(.F32)
+        _ => .None
+    }
+}
+
+/// The gain that brings a song whose peak is past full scale down to it, and 1 for any other. Only
+/// the PCM formats apply it: they carry the decoder's own level otherwise.
+pub fn fit_gain(audio: [f32]) -> f32 {
+    let lanes = std.simd.f32x4.splat(0.0)
+    let n = audio.len()
+    let i: u64 = 0
+    while i + 4 <= n {
+        let a = std.simd.f32x4.abs(std.simd.f32x4.load_slice(audio, i))
+        // An infinity or a NaN is written as silence, so it counts for nothing here
+        lanes = std.simd.f32x4.select((a < std.simd.f32x4.splat(std.f32.INFINITY)) & (a > lanes), a, lanes)
+        i += 4
+    }
+    let peak = std.simd.f32x4.reduce_max(lanes)
+    while i < n {
+        let a = audio[i].abs()
+        if a < std.f32.INFINITY && a > peak { peak = a }
+        i += 1
+    }
+    if peak <= 1.0 { 1.0 } else { 1.0 / peak }
+}
+
+/// Encodes 48 kHz stereo, planar (`[left..., right...]`), as a whole WAV file. Samples that are
+/// not numbers become silence.
+pub fn encode_wav(audio: [f32], format: WavFormat) -> Vec<u8> requires audio.len() % 2 == 0 {
+    let frames: u64 = audio.len() / 2
+    let width: u64 = match format {
+        .S16 => 2
+        .S24 => 3
+        .F32 => 4
+    }
+    let data: u64 = frames * 2 * width
+    let out: Vec<u8> = Vec.with_capacity(44 + (frames + 4) * 8)
+    out.push_str("RIFF")
+    out.push_u32_le((36 + data).to_u32())
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(if format == .F32 { 3 } else { 1 })
+    out.push_u16_le(2)
+    out.push_u32_le(SAMPLE_RATE.to_u32())
+    out.push_u32_le((SAMPLE_RATE * 2 * width).to_u32())
+    out.push_u16_le((2 * width).to_u16())
+    out.push_u16_le((8 * width).to_u16())
+    out.push_str("data")
+    out.push_u32_le(data.to_u32())
+    let left = audio[..frames]
+    let right = audio[frames..]
+    // Whole blocks of four frames are written, eight bytes a frame at most: the excess is cut
+    out.resize_u8(44 + (frames + 4) * 8, 0)
+    match format {
+        .S16 => write_s16(mut out, left, right, fit_gain(audio))
+        .S24 => write_s24(mut out, left, right, fit_gain(audio))
+        .F32 => write_f32(mut out, left, right)
+    }
+    out.truncate(44 + data)
+    out
+}
+
+/// `x * gain`, silent when not a number, held to full scale and scaled to integers.
+@inline
+priv fn quantize(x: simd<f32, 4>, gain: simd<f32, 4>, scale: f32) -> simd<i32, 4> {
+    let finite = std.simd.f32x4.abs(x) < std.simd.f32x4.splat(std.f32.INFINITY)
+    let level = std.simd.f32x4.select(finite, x, std.simd.f32x4.splat(0.0)) * gain
+    std.simd.f32x4.to_i32(std.simd.f32x4.clamp(level, -1.0, 1.0) * std.simd.f32x4.splat(scale))
+}
+
+/// Four samples of a channel from `at`; past its end, silence.
+@inline
+priv fn load_padded(xs: [f32], at: u64) -> simd<f32, 4> {
+    if at + 4 <= xs.len() { return std.simd.f32x4.load_slice(xs, at) }
+    let tail: [f32; 4] = [0.0; 4]
+    for i in at..xs.len() { tail[i - at] = xs[i] }
+    std.simd.f32x4.from_array(tail)
+}
+
+priv fn write_s16(mut out: Vec<u8>, left: [f32], right: [f32], gain: f32) {
+    let g = std.simd.f32x4.splat(gain)
+    let body = out.slice_mut(44, out.len())
+    let at: u64 = 0
+    while at < left.len() {
+        let l = std.simd.i32x4.to_array(quantize(load_padded(left, at), g, 32767.0))
+        let r = std.simd.i32x4.to_array(quantize(load_padded(right, at), g, 32767.0))
+        let words: [i32; 4] = [0; 4]
+        for i in 0u64..4u64 { words[i] = (l[i] & 0xffff) | (r[i] << 16) }
+        std.simd.i32x4.store(std.simd.i32x4.from_array(words), mut body, at * 4)
+        at += 4
+    }
+}
+
+priv fn write_s24(mut out: Vec<u8>, left: [f32], right: [f32], gain: f32) {
+    let g = std.simd.f32x4.splat(gain)
+    let at: u64 = 0
+    while at < left.len() {
+        let l = std.simd.i32x4.to_array(quantize(load_padded(left, at), g, 8388607.0))
+        let r = std.simd.i32x4.to_array(quantize(load_padded(right, at), g, 8388607.0))
+        for i in 0u64..4u64 {
+            let frame: u64 = (l[i].to_u32() & 0xff_ffff).to_u64() | ((r[i].to_u32() & 0xff_ffff).to_u64() << 24)
+            // Eight bytes at once: the last two are the next frame's, written after
+            out.put_u64_le(44 + (at + i) * 6, frame)
+        }
+        at += 4
+    }
+}
+
+priv fn write_f32(mut out: Vec<u8>, left: [f32], right: [f32]) {
+    for i in 0..left.len() {
+        let l = if left[i].is_finite() { left[i] } else { 0.0 }
+        let r = if right[i].is_finite() { right[i] } else { 0.0 }
+        out.put_u64_le(44 + i * 8, l.to_bits().to_u64() | (r.to_bits().to_u64() << 32))
+    }
+}

@@ -1,0 +1,263 @@
+/// The backbone's shape and its KV cache. The cache is separate from the weights: the music tower
+/// fills it and the sound tower reads it.
+namespace engine
+
+/// Rows the models' context holds.
+pub const CONTEXT: u64 = 24576
+
+/// The most sets a cache holds.
+pub const MAX_SETS: u64 = 8
+
+@derive(Copy, Eq)
+pub struct Config {
+    pub vocab: u64
+    pub hidden: u64
+    pub inner: u64
+    pub heads: u64
+    pub kv_heads: u64
+    pub head_dim: u64
+    pub layers: u64
+    pub latent_dim: u64
+    pub rope_base: f32
+    pub eps: f32
+    pub timestep_shift: f32
+    /// The LM head is the embedding table: the file has no matrix of its own for it.
+    pub tied: bool
+}
+
+/// What follows `"key":` where the key first occurs in the text, wherever that is: the C++ looks its
+/// settings up so, and finds `rope_theta` inside a nested object too.
+priv fn setting(json: str, key: str) -> Option<str> {
+    let quoted = "\"$key\""
+    let at = json.find(quoted) catch { std.NotFound { .. } => return .None }
+    let colon = json.find_from(":", at + quoted.len()) catch { std.NotFound { .. } => return .None }
+    .Some(json[colon + 1..json.len()].trim())
+}
+
+/// The number a setting starts with, or `usual` if the text leaves it out.
+priv fn number_setting(json: str, key: str, usual: f64) -> f64 fails { Error } {
+    let .Some(text) = setting(json, key) else { return usual }
+    let n: u64 = 0
+    let bytes: [u8] = text
+    while n < bytes.len() && ((bytes[n] >= '0' && bytes[n] <= '9') || std.bytes.of_str("+-.eE").contains(bytes[n])) { n += 1 }
+    std.num.parse_f64(text[0..n]) catch { _ => fail Error { message: "the model's config has no number for $key" } }
+}
+
+/// A setting that counts something: a whole number from 1 to `most`.
+priv fn count_setting(json: str, key: str, usual: u64, most: u64) -> u64 fails { Error } {
+    let x = number_setting(json, key, usual.to_f64())?
+    if !(x >= 1.0 && x <= most.to_f64()) || x != std.f64.floor(x) {
+        fail Error { message: "the model's config has $x for $key, which the engine cannot use" }
+    }
+    x.to_u64()
+}
+
+/// The backbone's config from the file, with YuE2-3B's values for what it leaves out.
+pub fn Config.read(w: Weights) -> Config fails { Error } { Config.parse(w.text("yue2.config_json") ?? "")? }
+
+/// The config in `json`, which must be one the engine's kernels can run.
+pub fn Config.parse(json: str) -> Config fails { Error } {
+    let c = Config {
+        vocab: count_setting(json, "vocab_size", 184704, 16777216)?
+        hidden: count_setting(json, "hidden_size", 2048, 65536)?
+        inner: count_setting(json, "intermediate_size", 6144, 262144)?
+        heads: count_setting(json, "num_attention_heads", 16, 1024)?
+        kv_heads: count_setting(json, "num_key_value_heads", 8, 1024)?
+        head_dim: count_setting(json, "head_dim", 128, 65536)?
+        layers: count_setting(json, "num_hidden_layers", 28, 64)?
+        latent_dim: count_setting(json, "latent_dim", 64, 65536)?
+        rope_base: number_setting(json, "rope_theta", 1000000.0)?.to_f32()
+        eps: number_setting(json, "rms_norm_eps", 0.000001)?.to_f32()
+        timestep_shift: number_setting(json, "timestep_shift", 1.0)?.to_f32()
+        tied: setting(json, "tie_word_embeddings") is .Some(v) && v.starts_with("true")
+    }
+    if c.heads % c.kv_heads != 0 { fail Error { message: "the model's ${c.heads} attention heads do not share its ${c.kv_heads} key heads evenly" } }
+    // the attention kernels are made for one size, and the decoders for one kind of latents
+    if c.head_dim != 128 { fail Error { message: "the model's attention heads are ${c.head_dim} wide: the engine runs 128 only" } }
+    if c.latent_dim != 64 { fail Error { message: "the model's latents have ${c.latent_dim} values a frame: the engine runs 64 only" } }
+    c
+}
+
+/// Keys and values of every layer as float16, for a few independent sequences ("sets"). Each set
+/// has its own length. A tensor is `[head_dim, rows, kv_heads, sets]`, as in the reference.
+pub linear struct Cache {
+    // keys of layer `l` at `2 l`, its values at `2 l + 1`; none while the cache is empty. Each has
+    // its own buffer, so that a change of shape never holds more than one of them twice
+    priv tensors: Vec<metal.Buffer>
+    priv layers: u64
+    priv heads: u64
+    priv dim: u64
+    pub sets: u64
+    pub rows: u64
+    priv len: [u64; 8]
+    // rows from 0 that hold finite values. An attention window is padded past the length, and what
+    // it reads there is hidden by the mask only if it is not a NaN
+    priv clean: [u64; 8]
+    /// Changes whenever the memory moves: a recorded program is good for one version. No two caches
+    /// of one [[Gpu]] ever have the same.
+    pub version: u64
+}
+
+/// An empty cache for the backbone `c`.
+pub fn Cache.open(g: Gpu, c: Config) -> Cache {
+    Cache {
+        tensors: Vec.new_linear()
+        layers: c.layers
+        heads: c.kv_heads
+        dim: c.head_dim
+        sets: 0
+        rows: 0
+        len: [0; 8]
+        clean: [0; 8]
+        version: next_version(g)
+    }
+}
+
+pub fn Cache.close(move c: Cache, g: Gpu) needs { metal.Sys } {
+    let Cache { tensors, .. } = c
+    tensors.drain_with { move b => g.device.free(move b) }
+}
+
+/// Gives all memory back: the cache is as [[Cache.open]] made it.
+pub fn Cache.clear(mut c: Cache, g: Gpu) needs { metal.Sys } {
+    let tensors = std.mem.replace(mut c.tensors, Vec.new_linear())
+    tensors.drain_with { move b => g.device.free(move b) }
+    c.sets = 0
+    c.rows = 0
+    c.len = [0; 8]
+    c.clean = [0; 8]
+    c.version = next_version(g)
+}
+
+/// Fails unless the cache has the layers and heads of the backbone `b`.
+priv fn check_fit(c: Cache, b: Config) fails { Error } {
+    if c.layers != b.layers || c.heads != b.kv_heads || c.dim != b.head_dim {
+        fail Error { message: "the cache has ${c.layers} layers of ${c.heads} heads, the model ${b.layers} of ${b.kv_heads}" }
+    }
+}
+
+/// Bytes of one row of one head.
+@inline priv fn Cache.row(c: Cache) -> u64 { 2 * c.dim }
+
+/// Bytes from one set to the next within a tensor of `rows` rows.
+@inline priv fn Cache.stride(c: Cache, rows: u64) -> u64 { c.row() * rows * c.heads }
+
+/// Bytes a cache of this shape takes.
+pub fn Cache.bytes_for(c: Cache, sets: u64, rows: u64) -> u64 { 2 * c.layers * sets * c.stride(rows) }
+
+/// The rows a cache gets for a need of `n`: whole windows of 256, within the context.
+priv fn rows_for(n: u64) -> u64 fails { Error } {
+    if n > CONTEXT { fail Error { message: "$n rows are more than the context of $CONTEXT holds" } }
+    std.num.min(std.num.max(pad_to(n, 256), 256), CONTEXT)
+}
+
+/// The first `rows` rows of sets `first .. first + sets` in tensor `t`.
+priv fn Cache.view(c: Cache, t: u64, first: u64, sets: u64, rows: u64) -> View {
+    let all = c.tensors.view_linear()
+    View.strided(
+        all[t].region(first * c.stride(c.rows)),
+        .F16,
+        [c.dim, rows, c.heads, sets],
+        [2, c.row(), c.row() * c.rows, c.stride(c.rows)],
+    )
+}
+
+pub fn Cache.keys(c: Cache, layer: u64, first: u64, sets: u64, rows: u64) -> View requires first + sets <= c.sets && rows <= c.rows { c.view(2 * layer, first, sets, rows) }
+
+pub fn Cache.values(c: Cache, layer: u64, first: u64, sets: u64, rows: u64) -> View requires first + sets <= c.sets && rows <= c.rows { c.view(2 * layer + 1, first, sets, rows) }
+
+/// Rows written to `set`.
+pub fn Cache.length(c: Cache, set: u64) -> u64 { c.len[set] }
+
+/// Drops the rows of `set` from `len` on.
+pub fn Cache.trim(mut c: Cache, set: u64, len: u64) { c.len[set] = std.num.min(c.len[set], len) }
+
+/// Makes the cache `sets` sets of at least `rows` rows (in whole windows of 256), giving further sets
+/// back. The rows that fit are kept.
+///
+/// When there is no memory for it the cache is left empty: it can be configured again.
+pub fn Cache.configure(mut c: Cache, g: Gpu, sets: u64, rows: u64) needs { metal.Sys } fails { Error } {
+    let need = rows_for(rows)?
+    if sets == c.sets && need <= c.rows { return }
+    c.reshape(g, sets, need)?
+}
+
+/// Makes the cache exactly `sets` sets of `rows` rows (in whole windows of 256), giving back the
+/// rest. As [[Cache.configure]] otherwise.
+pub fn Cache.keep(mut c: Cache, g: Gpu, sets: u64, rows: u64) needs { metal.Sys } fails { Error } {
+    let need = rows_for(rows)?
+    if sets == c.sets && need == c.rows { return }
+    c.reshape(g, sets, need)?
+}
+
+priv fn Cache.reshape(mut c: Cache, g: Gpu, sets: u64, rows: u64) needs { metal.Sys } fails { Error } {
+    if sets == 0 || sets > MAX_SETS { fail Error { message: "a cache holds 1 to $MAX_SETS sequences, not $sets" } }
+    let len: [u64; 8] = [0; 8]
+    for s in 0..std.num.min(sets, c.sets) { len[s] = std.num.min(c.len[s], rows) }
+    // one tensor after another: the old one goes before the next new one comes
+    for t in 0..2 * c.layers {
+        let fresh = g.buffer(sets * c.stride(rows)) catch {
+            Error { message } => {
+                c.clear(g)
+                fail Error { message }
+            }
+        }
+        if c.sets == 0 {
+            c.tensors.push_linear(move fresh)
+            continue
+        }
+        for s in 0..std.num.min(sets, c.sets) {
+            for h in 0..c.heads {
+                let to = s * c.stride(rows) + h * rows * c.row()
+                let from = s * c.stride(c.rows) + h * c.rows * c.row()
+                fresh.copy_from(to, c.tensors.view_linear()[t], from, len[s] * c.row())
+            }
+        }
+        g.device.free(move std.mem.replace(mut c.tensors[t], move fresh))
+    }
+    c.sets = sets
+    c.rows = rows
+    c.len = len
+    c.clean = len
+    c.version = next_version(g)
+}
+
+/// Copies set `src` into set `dst`, length included.
+pub fn Cache.copy_set(mut c: Cache, src: u64, dst: u64) needs { metal.Sys } requires src < c.sets && dst < c.sets {
+    if src == dst { return }
+    let n = c.len[src]
+    for b in c.tensors.view_linear() {
+        for h in 0..c.heads {
+            let at = h * c.rows * c.row()
+            b.copy_from(dst * c.stride(c.rows) + at, b, src * c.stride(c.rows) + at, n * c.row())
+        }
+    }
+    c.len[dst] = n
+    c.clean[dst] = std.num.max(c.clean[dst], n)
+}
+
+/// The keys an attention over the first `n` rows reads: whole windows of 256, so that a recorded
+/// decode step stays good for 256 steps.
+pub fn Cache.window(c: Cache, n: u64) -> u64 { std.num.min(pad_to(n, 256), c.rows) }
+
+/// Zeroes the rows of `set` up to `window` that nothing has written, except those before `n`: a
+/// forward is about to write these. It ends in [[Cache.wrote]] or [[Cache.spoiled]].
+pub fn Cache.clear_tail(c: Cache, set: u64, n: u64, window: u64) needs { metal.Sys } {
+    let from = std.num.max(c.clean[set], n)
+    if from >= window { return }
+    for b in c.tensors.view_linear() {
+        for h in 0..c.heads {
+            b.zero(set * c.stride(c.rows) + (h * c.rows + from) * c.row(), (window - from) * c.row())
+        }
+    }
+}
+
+/// A forward has written `n` rows more to `set`, after [[Cache.clear_tail]] up to `window`.
+pub fn Cache.wrote(mut c: Cache, set: u64, n: u64, window: u64) {
+    c.len[set] += n
+    c.clean[set] = std.num.max(c.clean[set], window)
+}
+
+/// What the rows of `set` past its length hold is not known: a forward failed there, or the sound
+/// tower used them. They are zeroed before the music tower reads them again.
+pub fn Cache.spoiled(mut c: Cache, set: u64) { c.clean[set] = std.num.min(c.clean[set], c.len[set]) }

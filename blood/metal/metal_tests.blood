@@ -1,0 +1,276 @@
+namespace metal;
+
+priv const DOUBLE: str = """
+#include <metal_stdlib>
+using namespace metal;
+constant int FC_add [[function_constant(0)]];
+struct args_t { int n; ulong k; };
+kernel void twice(constant args_t & a, device const float * x, device float * y, uint i [[thread_position_in_grid]]) {
+    if ((int) i < a.n) { y[i] = 2.0f * x[i] + FC_add + (float) a.k; }
+}
+"""
+
+test "a program records once, runs twice and orders dependent dispatches" {
+    provide { Sys } {
+        let d = Device.open()?
+        defer Device.close(move d)
+        let lib = Library.compile(d, DOUBLE, [])?
+        defer Library.close(move lib)
+        let p = lib.pipeline(d, "twice", [.Int { index: 0, value: 1 }])?
+        let b = d.buffer(4096)?
+        defer d.free(move b)
+        let x: [f32] = [1.0, 2.0, 3.0, 4.0]
+        b.write_f32(0, x)
+        let prog = Program.new()
+        for i in 0u64..3u64 {
+            let a = Args.new()
+            a.i32(4)
+            a.u64(10)
+            prog.dispatch(p, a, [.read(b.region(i * 256), 16), .write(b.region((i + 1) * 256), 16)], 0, Size3 { w: 1, h: 1, d: 1 }, Size3 { w: 4, h: 1, d: 1 })
+        }
+        let _ = d.run(prog)?
+        let y: [f32; 4] = [0.0; 4]
+        b.read_f32(768, mut y)
+        assert y[0] == 85.0 && y[3] == 109.0
+        b.write_f32(0, [0.0, 0.0, 0.0, 0.0])
+        let _ = d.run(prog)?
+        b.read_f32(768, mut y)
+        assert y[0] == 77.0
+        p.release()
+    }
+}
+
+test "a broken shader says why" {
+    provide { Sys } {
+        let d = Device.open()?
+        defer Device.close(move d)
+        let said = try {
+            let lib = Library.compile(d, "kernel void oops(", [])?
+            Library.close(move lib)
+            ""
+        } catch { Error { message } => message }
+        assert said.contains("did not compile")
+    }
+}
+
+test "every ggml shader the engine uses compiles, with a kernel of each" {
+    provide { Sys, std.sys.Host } {
+        let d = Device.open()?
+        defer Device.close(move d)
+        let k = Kernels.open("kernels/ggml")
+        defer Kernels.close(move k)
+        let a = k.get(d, "norm.metal", "kernel_rms_norm_mul_f32_4", [])?
+        let b = k.get(d, "norm.metal", "kernel_rms_norm_mul_f32_4", [])?
+        assert a.max_threads == b.max_threads && a.max_threads >= 512
+        let _ = k.get(d, "quantize.metal", "kernel_get_rows_q8_0", [])?
+        if d.has_tensor {
+            let _ = k.get(d, "fa_tensor.metal", "kernel_flash_attn_ext_tensor_f16_dk128_dv128", [
+                .Bool { index: 2200, value: true }
+                .Bool { index: 2201, value: false }
+                .Bool { index: 2202, value: false }
+                .Bool { index: 2203, value: false }
+            ])?
+        }
+    }
+}
+
+test "pads arguments as C does and fills with a pattern" {
+    let a = Args.new()
+    a.i32(1)
+    a.u64(2)
+    a.flag(true)
+    let raw = a.to_bytes()
+    assert raw.len() == 24 && raw.byte(0) == 1 && raw.byte(8) == 2 && raw.byte(16) == 1 && raw.byte(17) == 0
+    provide { Sys } {
+        let d = Device.open()?
+        defer Device.close(move d)
+        assert d.family >= 7
+        let b = d.buffer(64)?
+        defer d.free(move b)
+        b.zero(0, 64)
+        b.fill(2, [0, 252, 0, 252], 6)
+        let got: [u8; 10] = [9; 10]
+        b.read(0, mut got)
+        assert got[1] == 0 && got[2] == 0 && got[3] == 252 && got[7] == 252 && got[8] == 0
+        assert b.region(8).address() - b.region(0).address() == 8
+    }
+}
+
+priv fn times(factor: str) -> str {
+    """
+#include <metal_stdlib>
+using namespace metal;
+constant int FC_add [[function_constant(0)]];
+struct args_t { int n; };
+kernel void scale(constant args_t & a, device const float * x, device float * y, uint i [[thread_position_in_grid]]) {
+    if ((int) i < a.n) { y[i] = $factor * x[i] + FC_add; }
+}
+"""
+}
+
+test "kernels of the same name in two files are two kernels, and so are constants of two types" {
+    provide { Sys, std.sys.MemFs } {
+        let d = Device.open()?
+        defer Device.close(move d)
+        std.sys.write_text("two.metal", times("2.0f"))?
+        std.sys.write_text("three.metal", times("3.0f"))?
+        let k = Kernels.open("")
+        defer Kernels.close(move k)
+        let b = d.buffer(64)?
+        defer d.free(move b)
+        for (file, want) in [("two.metal", 15.0f32), ("three.metal", 22.0f32), ("two.metal", 15.0f32)] {
+            let p = k.get(d, file, "scale", [.Int { index: 0, value: 1 }])?
+            let a = Args.new()
+            a.i32(1)
+            let prog = Program.new()
+            b.write_f32(0, [7.0])
+            prog.dispatch(p, a, [.read(b.region(0), 4), .write(b.region(16), 4)], 0, Size3 { w: 1, h: 1, d: 1 }, Size3 { w: 1, h: 1, d: 1 })
+            let _ = d.run(prog)?
+            let y: [f32; 1] = [0.0]
+            b.read_f32(16, mut y)
+            assert y[0] == want
+        }
+        // the shader declares an int, so Metal refuses a short: the kernel made with the int must not answer
+        assert (try k.get(d, "two.metal", "scale", [.Short { index: 0, value: 1 }])).is_err()
+    }
+}
+
+test "matrix units are given up where shaders for them do not compile" {
+    provide { Sys, std.sys.Host } {
+        let d = Device.open()?
+        defer Device.close(move d)
+        let had = d.has_tensor
+        check_units(mut d, UNITS_PROBE)
+        assert d.has_tensor == had
+        // a shader that does not compile, then one without the kernel
+        for broken in ["kernel void dummy_kernel(", "#include <metal_stdlib>\n"] {
+            d.has_tensor = true
+            check_units(mut d, broken)
+            assert !d.has_tensor
+        }
+        // the kernels of older GPUs then build
+        let k = Kernels.open("kernels/ggml")
+        defer Kernels.close(move k)
+        let _ = k.get(d, "mul_mm.metal", "kernel_mul_mm_f32_f32", [
+            .Bool { index: 700, value: false }
+            .Bool { index: 701, value: true }
+            .Short { index: 702, value: 1 }
+            .Short { index: 703, value: 1 }
+            .Short { index: 704, value: 1 }
+            .Short { index: 705, value: 1 }
+        ])?
+        d.has_tensor = false
+        check_units(mut d, UNITS_PROBE)
+        assert !d.has_tensor
+    }
+}
+
+test "running out of memory is an error that says so" {
+    // what Metal answers when it has no room for a command buffer or an encoder
+    let nothing = try given(.None, "command buffer")
+    let .Err(e) = nothing else {
+        assert false
+        return
+    }
+    assert e.is_out_of_memory() && e.message.contains("command buffer")
+    assert Error { message: stopped(8, "Insufficient Memory") }.is_out_of_memory()
+    assert !(Error { message: stopped(2, "Timeout") }.is_out_of_memory())
+    provide { Sys } {
+        let d = Device.open()?
+        defer Device.close(move d)
+        assert d.max_buffer > 1073741824
+        d.max_buffer = 4096
+        let large = try d.buffer(4097)
+        match move large {
+            .Ok(b) => {
+                d.free(move b)
+                assert false
+            }
+            .Err(e) => { assert e.is_out_of_memory() }
+        }
+        let small = d.buffer(4096)?
+        d.free(move small)
+    }
+}
+
+test "a finished program keeps no lists, waits before going on, and describes itself" {
+    provide { Sys, std.sys.MemFs } {
+        let d = Device.open()?
+        defer Device.close(move d)
+        std.sys.write_text("two.metal", times("2.0f"))?
+        let k = Kernels.open("")
+        defer Kernels.close(move k)
+        let p = k.get(d, "two.metal", "scale", [.Int { index: 0, value: 1 }])?
+        let b = d.buffer(256)?
+        defer d.free(move b)
+        let a = Args.new()
+        a.i32(1)
+        let one = Size3 { w: 1, h: 1, d: 1 }
+        let prog = Program.new()
+        prog.dispatch(p, a, [.read(b.region(0), 4), .write(b.region(16), 4)], 32, one, one)
+        prog.finish()
+        assert prog.read.cap() == 0 && prog.written.cap() == 0 && !prog.after_barrier()
+        // it reads what the first wrote, which the lists no longer say
+        prog.dispatch(p, a, [.read(b.region(16), 4), .write(b.region(32), 4)], 0, one, one)
+        assert prog.after_barrier()
+        // and this one touches nothing the second does
+        prog.dispatch(p, a, [.read(b.region(0), 4), .write(b.region(48), 4)], 0, one, one)
+        assert !prog.after_barrier()
+        b.write_f32(0, [7.0])
+        for i in 0..2 {
+            let _ = d.run(prog)?
+            let y: [f32; 1] = [0.0]
+            b.read_f32(32, mut y)
+            assert y[0] == 31.0
+        }
+        let lines = prog.describe(k) { index => "add$index" }.trim().lines()
+        assert lines.len() == 18
+        assert lines[0] == "encoder" && lines[1] == "  pipeline scale_add0=1"
+        assert lines[2] == "  bytes 0 4 01000000"
+        assert lines[3].starts_with("  buffer 1 ") && lines[3].ends_with("+0") && lines[4].ends_with("+16")
+        assert lines[5] == "  tgmem 0 32" && lines[6] == "  dispatch 1 1 1 / 1 1 1" && lines[7] == "barrier"
+        // bindings the encoder already has are written out again
+        assert lines[10].ends_with("+16") && lines[11].ends_with("+32") && lines[16].ends_with("+48")
+        prog.clear()
+        prog.dispatch(p, a, [.read(b.region(0), 4), .write(b.region(16), 4)], 0, one, one)
+        assert !prog.after_barrier()
+    }
+}
+
+test "an encoded program reads its inputs when it runs, tells of its end, and may be dropped" {
+    provide { Sys } {
+        let d = Device.open()?
+        defer Device.close(move d)
+        let lib = Library.compile(d, DOUBLE, [])?
+        defer Library.close(move lib)
+        let p = lib.pipeline(d, "twice", [.Int { index: 0, value: 0 }])?
+        defer p.release()
+        let b = d.buffer(256)?
+        defer d.free(move b)
+        let e = d.event()?
+        defer e.release()
+        let a = Args.new()
+        a.i32(1)
+        a.u64(0)
+        let one = Size3 { w: 1, h: 1, d: 1 }
+        let prog = Program.new()
+        prog.dispatch(p, a, [.read(b.region(0), 4), .write(b.region(16), 4)], 0, one, one)
+        let y: [f32; 1] = [0.0]
+        for i in 1u64..5u64 {
+            // the one before this is never run
+            let dropped = d.encode(prog, .Some(Mark { event: e, value: 2 * i - 1 }))?
+            dropped.drop()
+            let kept = d.encode(prog, .Some(Mark { event: e, value: 2 * i }))?
+            b.write_f32(0, [i.to_f32()])
+            let pending = kept.commit()
+            assert pending.watch(Mark { event: e, value: 2 * i }, if i == 2 { 2000 } else { 0 })
+            b.read_f32(16, mut y)
+            assert y[0] == 2.0 * i.to_f32()
+            let _ = pending.wait()?
+        }
+        // work that ends without a word is not waited for for ever
+        let silent = d.submit(prog)?
+        assert !silent.watch(Mark { event: e, value: 100 }, 0)
+        let _ = silent.wait()?
+    }
+}

@@ -1,0 +1,116 @@
+/// The parts that work on text: tokenizer, requests, score guard, and the replays of finished songs.
+namespace exact
+
+/// Reads a vocabulary: a `.tiktoken` file, or `STEM.tokens` and `STEM.merges`, the elements of a
+/// GGUF's two string arrays as they lie in it, each after its count.
+pub fn load_tokenizer(path: str) -> yue.Tokenizer needs { std.sys.Fs } fails { std.sys.IoError, yue.BadVocabulary, std.NotFound } {
+    if path.ends_with(".tiktoken") { return yue.Tokenizer.from_tiktoken(std.sys.Fs.read(path)?)? }
+    let words = std.sys.Fs.read("$path.tokens")?
+    let merges = std.sys.Fs.read("$path.merges")?
+    yue.Tokenizer.from_gguf(words.view_of()[8..], leading_count(words)?, merges.view_of()[8..], leading_count(merges)?)?
+}
+
+priv fn leading_count(data: [u8]) -> u64 fails { std.NotFound } {
+    let r = std.bytes.Reader.new(data)
+    let .Some(n) = r.u64_le() else { fail std.NotFound {} }
+    n
+}
+
+pub fn tokenizer(mut out: Shard, t: yue.Tokenizer, texts: str, decodes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = split_texts(std.sys.Fs.read(texts)?)
+    for i in 0..all.len() {
+        if !out.mine(i) { continue }
+        let ids = t.encode(all[i])
+        out.begin("$i")
+        for id in ids {
+            out.out.push_i64(id.to_i64())
+            out.out.push_byte(' ')
+        }
+        out.out.push_str("\nback ${hex(hash_bytes(t.decode(ids)))}\n")
+    }
+    for c in 0..decodes {
+        if !out.mine(c) { continue }
+        let g = Gen { s: c * 31337 + 5 }
+        let ids: Vec<i32> = []
+        let n = g.below(20)
+        for _ in 0..n { ids.push(g.below(151860).to_i32()) }
+        out.begin("decode $c")
+        out.out.push_str("${hex(hash_bytes(t.decode(ids)))}\n")
+    }
+}
+
+@overflow(wrap)
+pub fn request(mut out: Shard, requests: str, floats: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = split_texts(std.sys.Fs.read(requests)?)
+    for i in 0..all.len() {
+        if !out.mine(i) { continue }
+        out.begin("$i")
+        let said = try {
+            let r = yue.Request.parse(all[i])?
+            r.replay_json(b"", r.tokens)
+        } catch { e => if e.message().contains("JSON") { "MALFORMED" } else { "REFUSED ${e.message()}" } }
+        out.out.push_str(said)
+    }
+    for c in 0..floats {
+        if !out.mine(c) { continue }
+        let g = Gen { s: c * 65537 + 77 }
+        let f = std.f32.from_bits((g.next() >> 32).to_u32())
+        if c % 3 == 0 { f = g.below(2000000).to_f32() / 1000.0 }
+        let r = yue.Request.new()
+        r.duration = f
+        out.begin("float $c")
+        out.out.push_str(r.replay_json(b"", []))
+    }
+}
+
+pub fn guard(mut out: Shard, scores: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = split_texts(std.sys.Fs.read(scores)?)
+    for i in 0..all.len() {
+        if !out.mine(i) { continue }
+        let v = yue.judge_score(all[i])
+        let l = yue.score_length(all[i])
+        let floor = yue.floor_for_plan(750 + (i * 7 % 12000).to_i32(), l.seconds)
+        out.begin("$i")
+        out.out.push_str("seconds ${hex(l.seconds.to_bits())}, ${l.bars} bars, bpm ${hex(l.bpm.to_bits())}, ")
+        out.out.push_str("floors $floor ${yue.floor_for_plan(100, l.seconds)}, filled ${hex(hash_bytes(yue.fill_score_header(all[i])))}\n")
+        out.out.push_str("fault [${v.fault}]\nwarning [${v.warning}]\n")
+    }
+}
+
+pub fn wav(mut out: Shard, files: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let formats: [yue.WavFormat; 3] = [.S16, .S24, .F32]
+    for f in 0..files.len() {
+        for k in 0u64..3u64 {
+            if !out.mine((f + 4) * 3 + k) { continue }
+            let file = yue.encode_wav(read_floats(files[f])?, formats[k])
+            out.begin("$f ${formats[k].name()}")
+            out.out.push_str("${file.len()} bytes, ${hex(hash_bytes(file))}, ")
+            for b in file.view_of()[..std.num.min(file.len(), 80)] { out.out.push_hex(b.to_u64(), 2, .Lower) }
+            out.out.push_str("\n")
+        }
+    }
+}
+
+/// Songs yue-synth has made: for each `REQUEST SCORE TOKENS`, how long their prompts are and the replay
+/// it wrote beside the song. SCORE names no file for a song without one.
+pub fn songs(mut out: Shard, t: yue.Tokenizer, files: [str]) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for i in 0..files.len() / 3 {
+        if !out.mine(i) { continue }
+        let score: Vec<u8> = if std.sys.Fs.exists(files[i * 3 + 1])? { std.sys.Fs.read(files[i * 3 + 1])? } else { [] }
+        let tokens = std.sys.Fs.read_text(files[i * 3 + 2])?
+        let json = std.sys.Fs.read(files[i * 3])?
+        out.begin("$i")
+        try {
+            let r = yue.Request.parse(json)?
+            let mode: yue.ScoreMode = if score.len() == 0 { .Off } else { r.mode }
+            // The engine's log has the prompts of the stages it ran
+            if r.tokens.len() == 0 {
+                if mode != .Off && r.abc.len() == 0 {
+                    out.out.push_str("score prompt ${yue.score_prompt(t, mode, r.style, r.lyrics).len()}\n")
+                }
+                out.out.push_str("music prompt ${yue.music_prompt(t, mode, r.style, r.lyrics, t.encode(score)).len()}\n")
+            }
+            out.out.push_str("${r.replay_json(score, yue.parse_tokens(tokens)?)}\n")
+        } catch { e => out.out.push_str("REFUSED ${e.message()}\n") }
+    }
+}

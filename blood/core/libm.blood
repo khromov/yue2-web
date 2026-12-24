@@ -1,0 +1,27 @@
+namespace yue
+
+/// The C library's math functions, named as in C.
+///
+/// The reference calls the system's libm, and its songs depend on the last bit of what that
+/// answers. [[Libm.Pure]] computes with Blood's own `std`, which rounds differently on some inputs,
+/// so exact mode needs a layer that calls the system's libm. This package cannot hold it: it uses
+/// no FFI. There is no default layer, because the wrong one gives another song without a word.
+pub shareable service Libm {
+    fn expf(x: f32) -> f32;
+    fn logf(x: f32) -> f32;
+    fn powf(x: f32, y: f32) -> f32;
+    /// `(sinf(x), cosf(x))` as the reference gets them. Its compiler merges the two calls into
+    /// `__sincosf_stret`, whose last bit differs from `sinf`'s and `cosf`'s on about one input in
+    /// eighty, so a layer for Apple's libm must call that function.
+    fn sincosf(x: f32) -> (f32, f32);
+    fn exp(x: f64) -> f64;
+}
+
+/// [[Libm]] on Blood's `std`: within one unit in the last place, for tests and fast mode.
+pub layer Libm.Pure: Libm {
+    fn expf(x: f32) -> f32 { std.f32.exp(x) }
+    fn logf(x: f32) -> f32 { std.f32.ln(x) }
+    fn powf(x: f32, y: f32) -> f32 { std.f32.pow(x, y) }
+    fn sincosf(x: f32) -> (f32, f32) { std.f32.sin_cos(x) }
+    fn exp(x: f64) -> f64 { std.f64.exp(x) }
+}

@@ -1,0 +1,335 @@
+/// The token sampler of the two writing stages (yue2.cpp `sampling.h`).
+///
+/// A stage samples from its own slice of the vocabulary. Its end token is banned below a floor of
+/// emitted tokens, the ids of a sliding window are penalized by how often they occur in it, then
+/// top-k (ties kept) and the nucleus cut the candidates. The draw is `torch.multinomial`'s at an
+/// equal seed: the largest `p / Exp(1)`, each candidate's exponential coming from its own Philox
+/// counter `(step, id)`.
+namespace yue
+
+/// The sampling settings of one stage.
+@derive(Copy, Eq)
+pub struct Sampling {
+    pub temperature: f32
+    pub top_p: f32
+    pub top_k: i32
+    pub repetition_penalty: f32
+    pub penalty_window: i32
+    pub min_tokens: i32
+    pub max_tokens: i32
+}
+
+/// The engine's defaults for the score.
+pub const SCORE_SAMPLING: Sampling = Sampling {
+    temperature: 0.98
+    top_p: 0.95
+    top_k: 50
+    repetition_penalty: 1.005
+    penalty_window: 100
+    min_tokens: 200
+    max_tokens: 6144
+}
+
+/// The engine's defaults for the music.
+pub const MUSIC_SAMPLING: Sampling = Sampling {
+    temperature: 0.92
+    top_p: 0.95
+    top_k: 100
+    repetition_penalty: 1.3
+    penalty_window: 100
+    min_tokens: 750
+    max_tokens: 12000
+}
+
+/// Whether the settings are within the protocol's bounds.
+pub fn Sampling.is_valid(s: Sampling) -> bool {
+    s.temperature >= 0.0 && s.temperature <= 5.0 && s.top_p > 0.0 && s.top_p <= 1.0 && s.top_k >= 1
+        && s.repetition_penalty > 0.0 && s.penalty_window >= 1 && s.penalty_window <= 100
+        && s.min_tokens >= 0 && s.min_tokens <= s.max_tokens && s.max_tokens >= 1
+}
+
+/// The logits held a NaN, or the penalty made one: no token can be drawn from them.
+@derive(Copy, Eq)
+pub struct BadLogits { pub step: u64 }
+
+/// Draws tokens. It keeps its buffers between calls, so after the first token of a stage a draw
+/// allocates nothing.
+pub struct Sampler {
+    /// Penalized, tempered scores: the phase's content in order, then its end token.
+    priv scores: Vec<f32>
+    /// Min-heap of the `k` best scores seen.
+    priv heap: Vec<f32>
+    /// The surviving candidates, best first.
+    priv kept: Vec<Candidate>
+    /// `exp(score - best)` of each survivor.
+    priv weights: Vec<f64>
+    /// Every candidate, for the reference's order when scores tie.
+    priv all: Vec<Candidate>
+}
+
+pub fn Sampler.new() -> Sampler {
+    Sampler { scores: [], heap: [], kept: [], weights: [], all: [] }
+}
+
+/// The candidates [[Sampler.distribution]] kept, best first.
+pub fn Sampler.candidates(s: Sampler) -> [Candidate] { s.kept.view_of() }
+
+/// Samples one token: [[Sampler.distribution]], then [[Sampler.draw]].
+pub fn Sampler.sample(
+    mut s: Sampler,
+    logits: [f32],
+    sampling: Sampling,
+    history: [i32],
+    step: u64,
+    phase: Phase,
+    seed: i64,
+) -> i32 needs { Libm } fails { BadLogits } {
+    s.distribution(logits, sampling, history, step, phase)?
+    s.draw(seed, step)
+}
+
+/// Computes the candidates that survive the phase's slice, the end token's floor, the penalty,
+/// the temperature, top-k and the nucleus. Temperature 0 keeps the best one alone.
+///
+/// `logits` holds the phase's window of rows. `history` holds the content ids this stage has
+/// written, `step` how many tokens it has drawn.
+pub fn Sampler.distribution(
+    mut s: Sampler,
+    logits: [f32],
+    sampling: Sampling,
+    history: [i32],
+    step: u64,
+    phase: Phase,
+) needs { Libm } fails { BadLogits } {
+    let w = phase.window()
+    let content: u64 = (w.hi - w.lo).to_u64()
+    let with_end = step >= sampling.min_tokens.to_u64()
+    let n: u64 = if with_end { content + 1 } else { content }
+    let from: u64 = w.lo.to_u64() - w.row0
+    let end_row: u64 = w.end.to_u64() - w.row0
+    let t = sampling.temperature
+    let tempered = t != 0.0 && t != 1.0
+
+    if s.scores.len() < content + 1 { s.scores = Vec.filled(content + 1, 0.0) }
+    let ok = scale_scores(mut s.scores.slice_mut(0, content), logits[from..from + content], if tempered { t } else { 1.0 })
+    let end_logit = logits[end_row]
+    s.scores[content] = if tempered { end_logit / t } else { end_logit }
+    if !ok || (with_end && end_logit.is_nan()) { fail BadLogits { step } }
+
+    if sampling.repetition_penalty != 1.0 {
+        let window: u64 = sampling.penalty_window.to_u64()
+        let recent = if history.len() > window { history[history.len() - window..] } else { history[..] }
+        for i in 0..recent.len() {
+            let id = recent[i]
+            // The window holds at most a hundred ids: count each at its first place in it
+            let freq: u32 = 0
+            let first = i
+            for j in 0..recent.len() {
+                if recent[j] == id {
+                    if freq == 0 { first = j }
+                    freq += 1
+                }
+            }
+            if first < i { continue }
+            let alpha = Libm.powf(sampling.repetition_penalty, freq.to_f32())
+            let at: u64 = (id - w.lo).to_u64()
+            let raw = logits[from + at]
+            let penalized = if raw < 0.0 { raw * alpha } else { raw / alpha }
+            // A small penalty over many repeats comes down to 0, and 0 / 0 is no number
+            if penalized.is_nan() { fail BadLogits { step } }
+            s.scores[at] = if tempered { penalized / t } else { penalized }
+        }
+    }
+
+    s.kept.clear()
+    if t == 0.0 {
+        s.keep_best(n, w)
+        return
+    }
+    s.keep_top(n, sampling.top_k.to_u64(), w)
+    s.weigh()
+    if sampling.top_p < 1.0 { s.cut_nucleus(sampling.top_p.to_f64()) }
+}
+
+/// Draws one of the candidates. `index` is the stage's draw count so far.
+pub fn Sampler.draw(s: Sampler, seed: i64, index: u64) -> i32 needs { Libm } {
+    let n = s.kept.len()
+    let sum: f64 = 0.0
+    for i in 0..n { sum += s.weights[i] }
+    let k0: u32 = seed.to_u64().to_u32()
+    let k1: u32 = (seed.to_u64() >> 32).to_u32()
+    let best = s.kept[0].id
+    let ratio: f32 = -1.0
+    for i in 0..n {
+        let id = s.kept[i].id
+        let word = philox(Philox4 { x: index.to_u32(), y: (index >> 32).to_u32(), z: id.to_u32(), w: 0 }, k0, k1).x
+        let p: f32 = (s.weights[i] / sum).to_f32()
+        let e: f32 = - Libm.logf(curand_uniform(word))
+        let c = p / e
+        if c > ratio {
+            ratio = c
+            best = id
+        }
+    }
+    best
+}
+
+/// `out[i] = logits[i] / t`; false when a logit is NaN.
+priv fn scale_scores(mut out: [f32], logits: [f32], t: f32) -> bool {
+    let n = out.len()
+    let d = std.simd.f32x4.splat(t)
+    // `x - x` is 0 for every number, so a NaN here is a NaN (or an infinity) there
+    let odd = std.simd.f32x4.splat(0.0)
+    let i: u64 = 0
+    while i + 16 <= n {
+        let a = std.simd.f32x4.load_slice(logits, i)
+        let b = std.simd.f32x4.load_slice(logits, i + 4)
+        let c = std.simd.f32x4.load_slice(logits, i + 8)
+        let e = std.simd.f32x4.load_slice(logits, i + 12)
+        std.simd.f32x4.store_slice(a / d, mut out, i)
+        std.simd.f32x4.store_slice(b / d, mut out, i + 4)
+        std.simd.f32x4.store_slice(c / d, mut out, i + 8)
+        std.simd.f32x4.store_slice(e / d, mut out, i + 12)
+        odd = odd + ((a - a) + (b - b)) + ((c - c) + (e - e))
+        i += 16
+    }
+    let clean = std.simd.f32x4.reduce_add(odd) == 0.0
+    while i < n {
+        out[i] = logits[i] / t
+        if logits[i].is_nan() { return false }
+        i += 1
+    }
+    if clean { return true }
+    for x in logits {
+        if x.is_nan() { return false }
+    }
+    true
+}
+
+/// The largest of `xs[i..i + 16]`.
+@inline
+priv fn max16(xs: [f32], i: u64) -> f32 {
+    let a = std.simd.f32x4.max(std.simd.f32x4.load_slice(xs, i), std.simd.f32x4.load_slice(xs, i + 4))
+    let b = std.simd.f32x4.max(std.simd.f32x4.load_slice(xs, i + 8), std.simd.f32x4.load_slice(xs, i + 12))
+    std.simd.f32x4.reduce_max(std.simd.f32x4.max(a, b))
+}
+
+@inline
+priv fn id_at(i: u64, w: PhaseWindow) -> i32 {
+    let content: u64 = (w.hi - w.lo).to_u64()
+    if i < content { w.lo + i.to_i32() } else { w.end }
+}
+
+/// Keeps the first of the best scores alone.
+priv fn Sampler.keep_best(mut s: Sampler, n: u64, w: PhaseWindow) needs { Libm } {
+    let best: u64 = 0
+    for i in 1..n {
+        if s.scores[i] > s.scores[best] { best = i }
+    }
+    s.kept.push(Candidate { id: id_at(best, w), score: s.scores[best] })
+    s.weigh()
+}
+
+/// Keeps every candidate at or above the `top_k`-th score, best first.
+priv fn Sampler.keep_top(mut s: Sampler, n: u64, top_k: u64, w: PhaseWindow) {
+    let k = std.num.min(top_k, n)
+    if s.heap.len() < k { s.heap = Vec.filled(k, 0.0) }
+    let threshold = kth_largest(s.scores.view_of()[..n], mut s.heap.slice_mut(0, k))
+    let i: u64 = 0
+    while i < n {
+        if i + 16 <= n && max16(s.scores, i) < threshold {
+            i += 16
+            continue
+        }
+        let stop = std.num.min(i + 16, n)
+        while i < stop {
+            let x = s.scores[i]
+            if x >= threshold { s.kept.push(Candidate { id: id_at(i, w), score: x }) }
+            i += 1
+        }
+    }
+    sort_candidates(mut s.kept.view_of_mut())
+    let tied = for j in 1..s.kept.len() {
+        if s.kept[j].score == s.kept[j - 1].score { break true }
+    } else {
+        false
+    }
+    if tied { s.reorder_ties(n, k, threshold, w) }
+}
+
+/// Orders the candidates as the reference's two sorts leave them, which matters between equals.
+priv fn Sampler.reorder_ties(mut s: Sampler, n: u64, k: u64, threshold: f32, w: PhaseWindow) {
+    s.all.clear()
+    s.all.reserve(n)
+    for i in 0..n { s.all.push(Candidate { id: id_at(i, w), score: s.scores[i] }) }
+    partial_sort(mut s.all.view_of_mut(), 0, k, n)
+    s.kept.clear()
+    for c in s.all {
+        if c.score >= threshold { s.kept.push(c) }
+    }
+    sort_candidates(mut s.kept.view_of_mut())
+}
+
+/// The `heap.len()`-th largest of `xs`, counting equals. `heap` is scratch.
+priv fn kth_largest(xs: [f32], mut heap: [f32]) -> f32 {
+    let k = heap.len()
+    let n = xs.len()
+    for i in 0..k {
+        let x = xs[i]
+        let at = i
+        while at > 0 && heap[(at - 1) / 2] > x {
+            heap[at] = heap[(at - 1) / 2]
+            at = (at - 1) / 2
+        }
+        heap[at] = x
+    }
+    let i = k
+    while i < n {
+        if i + 16 <= n && max16(xs, i) <= heap[0] {
+            i += 16
+            continue
+        }
+        let stop = std.num.min(i + 16, n)
+        while i < stop {
+            let x = xs[i]
+            if x > heap[0] { replace_root(mut heap, x) }
+            i += 1
+        }
+    }
+    heap[0]
+}
+
+@inline
+priv fn replace_root(mut heap: [f32], x: f32) {
+    let k = heap.len()
+    let at: u64 = 0
+    while 2 * at + 1 < k {
+        let child: u64 = 2 * at + 1
+        if child + 1 < k && heap[child + 1] < heap[child] { child += 1 }
+        if heap[child] >= x { break }
+        heap[at] = heap[child]
+        at = child
+    }
+    heap[at] = x
+}
+
+priv fn Sampler.weigh(mut s: Sampler) needs { Libm } {
+    s.weights.clear()
+    let top = s.kept[0].score
+    for c in s.kept { s.weights.push(Libm.exp((c.score - top).to_f64())) }
+}
+
+/// Drops the candidates past the nucleus: those that come after more than `top_p` of the mass.
+priv fn Sampler.cut_nucleus(mut s: Sampler, top_p: f64) {
+    let sum: f64 = 0.0
+    for x in s.weights { sum += x }
+    let cumulative: f64 = 0.0
+    for i in 0..s.weights.len() {
+        if i > 0 && cumulative > top_p {
+            s.kept.truncate(i)
+            s.weights.truncate(i)
+            return
+        }
+        cumulative += s.weights[i] / sum
+    }
+}

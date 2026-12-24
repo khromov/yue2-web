@@ -1,0 +1,61 @@
+namespace yue
+
+priv const HEAD: str = "X:1\nT:\nM:4/4\nL:1/16\nQ:1/4=72\nV: Vocal clef=treble name=\"Vocal Melody\" snm=\"Vocal\"\nV: Ins clef=treble name=\"Ins Melody\" snm=\"Inst.\"\n"
+priv const BODY: str = "V: Vocal\n\"Dm\"z16|z16|\nV: Ins\nd16|a16|\n"
+
+test "a whole score passes" {
+    assert judge_score("${HEAD}K:Dm\n$BODY") == ScoreVerdict { fault: "", warning: "" }
+}
+
+test "a missing key line alone is a warning, and beside another fault it stops the run" {
+    assert judge_score("$HEAD$BODY") == ScoreVerdict { fault: "", warning: NO_KEY_WARNING }
+    assert judge_score("X:1\nL:1/16\n$BODY").fault == "no key line (K:); no meter (M:)"
+    assert judge_score("") == ScoreVerdict { fault: "no key line (K:); no meter (M:); no note length (L:)", warning: "" }
+}
+
+test "each fault is named with the value it found" {
+    assert judge_score("M:4\nL:16\nQ:fast\nK:H\nc|").fault
+        == "the key line is not a key (K:H); the meter is not a meter (M:4); the note length is not one (L:16); the tempo is not a tempo (Q:fast)"
+    assert judge_score("${HEAD}K:Dm\nd4|::::z16|").fault == "colons in a run of 4"
+    assert judge_score("${HEAD}K:Em\n\"Ea4g2f2e8-|\"Am\"c4d4e8|").fault == "a chord symbol swallowed notes (\"Ea4g2f2e8-|\")"
+    assert judge_score("${HEAD}K:C\n\"C7(b9)\"c4\"Am7b5\"d4\"Cadd9\"e4\"Gaug7\"g4|").fault == ""
+}
+
+test "a score without a note is odd, not broken" {
+    assert judge_score("${HEAD}K:C\nV: Vocal\n\"Am\"z16|Z4|") == ScoreVerdict { fault: "", warning: NO_NOTE_WARNING }
+    assert judge_score("$HEAD\nZ|").warning == "$NO_KEY_WARNING; $NO_NOTE_WARNING"
+}
+
+test "a score lasts as long as its longest voice" {
+    // Four quarters a bar at 72 a minute: the vocal holds two bars, the instrument five
+    let l = score_length("${HEAD}K:Dm\nV: Vocal\nz16|z16|\nV: Ins\nd16|Z4|\n")
+    assert l.bars == 5 && l.bpm == 72.0 && (l.seconds - 20.0 * 60.0 / 72.0).abs() < 1.0e-9
+    // Dotted, halved and dangling lengths, an inline field and a decoration that hold no notes
+    let m = score_length("L:1/8\nQ:60\nV:1\n!accent!c3/2d/e//[K:Em]f'|\"unclosed c8|\n")
+    assert m.bars == 2 && m.seconds == (1.5 + 0.5 + 0.25 + 1.0) / 2.0 + 4.0
+    assert score_length("K:C\nV:1\nc8|").seconds == -1.0
+    assert score_length("Q:60\nc8|").bars == 0
+    assert score_length("Q:60\nV:1\nZ1234567890123|").bars == 9999
+}
+
+test "the music's floor never passes the score's end" {
+    assert floor_for_plan(12000, 265.9) == 6397
+    assert floor_for_plan(12000, 20.0) == 750
+    assert floor_for_plan(200, 20.0) == 200
+    assert floor_for_plan(12000, -1.0) == 12000
+}
+
+priv fn filled(abc: str) -> str { std.text.from_utf8_lossy(fill_score_header(abc)) }
+
+test "a broken header gets what the model learnt" {
+    assert filled("X:1\nT:\nc4|") == "X:1\nM:4/4\nL:1/16\nT:\nK:C\nc4|"
+    assert filled("M:9\nL:1/8\nK:G\nc4|\n") == "M:4/4\nL:1/8\nK:G\nc4|\n"
+    assert filled("c4|") == "M:4/4\nL:1/16\nK:C\nc4|"
+    // Nothing to mend, nothing to sing, or a key that is there but wrong
+    for same in ["M:4/4\nL:1/16\nK:C\nc|", "words\n", ""] { assert filled(same) == same }
+    assert filled("K:H\nc|") == "M:4/4\nL:1/16\nK:H\nc|"
+}
+
+test "a broken plan is drawn again on the next seeds" {
+    assert replan_seed(1000, 0) == 1000 && replan_seed(1000, 2) == 1002
+}

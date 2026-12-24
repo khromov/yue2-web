@@ -1,0 +1,17 @@
+/// Metal for the engine: device, buffers, shader libraries, pipelines and recorded programs.
+Package {
+    name: "metal"
+    caps: [.Fs]
+    test_caps: [.Fs, .Env, .Clock]
+    ffi: Ffi {
+        symbols: ["*"]
+        macos: Link {
+            c_sources: ["csrc/objc_image.c"]
+            frameworks: ["Foundation", "Metal"]
+        }
+    }
+    batches: [
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["metal/*_tests.blood"] }
+        Batch { name: "metal", include: ["metal/*.blood"] }
+    ]
+}

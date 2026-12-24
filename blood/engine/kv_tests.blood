@@ -1,0 +1,182 @@
+namespace engine;
+
+priv fn small() -> Config {
+    Config {
+        vocab: 8
+        hidden: 8
+        inner: 8
+        heads: 2
+        kv_heads: 2
+        head_dim: 4
+        layers: 2
+        latent_dim: 4
+        rope_base: 10000.0
+        eps: 0.000001
+        timestep_shift: 1.0
+        tied: false
+    }
+}
+
+/// Where row `i` of head `h` lies in tensor `t` of `set`.
+priv fn place(c: Cache, t: u64, set: u64, h: u64, i: u64) -> u64 {
+    let v = if t % 2 == 0 { c.keys(t / 2, set, 1, 1) } else { c.values(t / 2, set, 1, 1) }
+    v.at.offset + h * v.nb[2] + i * v.nb[1]
+}
+
+/// Fills the first `n` rows of `set` with numbers that say where they are.
+priv fn write_rows(mut c: Cache, set: u64, n: u64) needs { metal.Sys } {
+    for t in 0..2 * c.layers {
+        for h in 0..c.heads {
+            for i in 0..n {
+                let mark: [i32; 2] = [(t * 1000000 + set * 100000 + h * 10000 + i).to_i32(), 7]
+                c.tensors.view_linear()[t].write_i32(place(c, t, set, h, i), mark)
+            }
+        }
+    }
+    c.wrote(set, n, n)
+}
+
+/// Whether row `i` of `set` still holds what [[write_rows]] wrote for set `was`.
+priv fn holds(c: Cache, set: u64, was: u64, i: u64) -> bool needs { metal.Sys } {
+    for t in 0..2 * c.layers {
+        for h in 0..c.heads {
+            let mark: [i32; 2] = [0, 0]
+            c.tensors.view_linear()[t].read_i32(place(c, t, set, h, i), mut mark)
+            if mark[0].to_u64() != t * 1000000 + was * 100000 + h * 10000 + i || mark[1] != 7 { return false }
+        }
+    }
+    true
+}
+
+test "a cache keeps its rows when it changes shape" {
+    provide { metal.Sys } {
+        let g = Gpu.open("", false)?
+        defer Gpu.close(move g)
+        let c = Cache.open(g, small())
+        defer Cache.close(move c, g)
+        c.configure(g, 2, 300)?
+        assert c.sets == 2 && c.rows == 512 && c.length(0) == 0
+        write_rows(mut c, 0, 300)
+        write_rows(mut c, 1, 20)
+        let version = c.version
+        c.configure(g, 2, 100)?
+        assert c.version == version && c.rows == 512
+        c.configure(g, 3, 600)?
+        assert c.version != version && c.sets == 3 && c.rows == 768
+        assert c.length(0) == 300 && c.length(1) == 20 && c.length(2) == 0
+        assert holds(c, 0, 0, 0) && holds(c, 0, 0, 299) && holds(c, 1, 1, 19)
+        c.copy_set(0, 2)
+        assert c.length(2) == 300 && holds(c, 2, 0, 299)
+        c.trim(2, 5)
+        assert c.length(2) == 5
+        c.keep(g, 1, 200)?
+        assert c.sets == 1 && c.rows == 256 && c.length(0) == 256 && holds(c, 0, 0, 255)
+    }
+}
+
+test "rows nothing has written are zeroed before an attention reads them" {
+    provide { metal.Sys } {
+        let g = Gpu.open("", false)?
+        defer Gpu.close(move g)
+        let c = Cache.open(g, small())
+        defer Cache.close(move c, g)
+        c.configure(g, 1, 512)?
+        fill_with_nan(c, 0, 512)
+        assert c.window(1) == 256 && c.window(256) == 256 && c.window(257) == 512
+        // a forward of 10 rows writes these itself
+        c.clear_tail(0, 10, 256)
+        assert is_nan(c, 0, 9) && first_value(c, 0, 10) == 0.0 && first_value(c, 0, 255) == 0.0 && is_nan(c, 0, 256)
+        c.wrote(0, 10, 256)
+        // what is clean is not zeroed again
+        fill_with_nan(c, 20, 21)
+        c.clear_tail(0, 11, 256)
+        assert is_nan(c, 0, 20)
+        // the sound tower leaves its own values past the length
+        c.spoiled(0)
+        c.clear_tail(0, 11, 256)
+        assert first_value(c, 0, 20) == 0.0
+    }
+}
+
+/// Writes not-a-numbers to rows `from .. to` of set 0.
+priv fn fill_with_nan(c: Cache, from: u64, to: u64) needs { metal.Sys } {
+    let nan: [f32; 2] = [std.f32.NAN; 2]
+    for t in 0..2 * c.layers {
+        for h in 0..c.heads {
+            for i in from..to { c.tensors.view_linear()[t].write_f32(place(c, t, 0, h, i), nan) }
+        }
+    }
+}
+
+/// What the first four bytes of row `i` of the first layer's values hold.
+priv fn first_value(c: Cache, set: u64, i: u64) -> f32 needs { metal.Sys } {
+    let got: [f32; 1] = [0.0]
+    c.tensors.view_linear()[1].read_f32(place(c, 1, set, 0, i), mut got)
+    got[0]
+}
+
+priv fn is_nan(c: Cache, set: u64, i: u64) -> bool needs { metal.Sys } { first_value(c, set, i).is_nan() }
+
+test "a cache gives sets back, and is never larger than the context" {
+    provide { metal.Sys } {
+        let g = Gpu.open("", false)?
+        defer Gpu.close(move g)
+        let c = Cache.open(g, small())
+        defer Cache.close(move c, g)
+        c.configure(g, 3, 300)?
+        write_rows(mut c, 0, 300)
+        c.configure(g, 2, 300)?
+        assert c.sets == 2 && c.rows == 512 && holds(c, 0, 0, 299)
+        // what the sound asks for after guided music
+        c.configure(g, 1, 700)?
+        assert c.sets == 1 && c.rows == 768 && c.length(0) == 300 && holds(c, 0, 0, 299)
+        let version = c.version
+        let said = try {
+            c.configure(g, 1, CONTEXT + 1)?
+            ""
+        } catch { Error { message } => message }
+        assert said.contains("24577 rows are more than the context") && c.version == version && c.length(0) == 300
+        let sets = try c.keep(g, 9, 10)
+        assert sets.is_err()
+        c.configure(g, 1, CONTEXT)?
+        assert c.rows == CONTEXT && holds(c, 0, 0, 299)
+        c.clear(g)
+        assert c.sets == 0 && c.rows == 0 && c.length(0) == 0 && c.version != version
+    }
+}
+
+test "no two caches of a device have the same version" {
+    provide { metal.Sys } {
+        let g = Gpu.open("", false)?
+        defer Gpu.close(move g)
+        let versions: Set<u64> = Set.new()
+        for _ in 0..3 {
+            let c = Cache.open(g, small())
+            defer Cache.close(move c, g)
+            assert versions.insert(c.version)
+            c.configure(g, 1, 10)?
+            assert versions.insert(c.version)
+        }
+    }
+}
+
+test "settings are read where the C++ finds them, and refused when no kernel can run them" {
+    let nested = Config.parse("{\"num_hidden_layers\": 38, \"rope_parameters\": {\"rope_theta\": 10000, \"rope_type\": \"default\"}, \"rms_norm_eps\":1e-05}")?
+    assert nested.layers == 38 && nested.rope_base == 10000.0 && nested.eps == 0.00001f32 && nested.hidden == 2048 && !nested.tied
+    assert Config.parse("{\"tie_word_embeddings\": true}")?.tied
+    assert Config.parse("")?.vocab == 184704
+    for bad in [
+        "{\"num_attention_heads\":0}"
+        "{\"num_key_value_heads\":0}"
+        "{\"num_attention_heads\":16,\"num_key_value_heads\":7}"
+        "{\"hidden_size\":-5}"
+        "{\"hidden_size\":null}"
+        "{\"hidden_size\":99999999999999999999}"
+        "{\"num_hidden_layers\":65}"
+        "{\"head_dim\":64}"
+        "{\"latent_dim\":128}"
+    ] {
+        let got = try Config.parse(bad)
+        assert got.is_err()
+    }
+}

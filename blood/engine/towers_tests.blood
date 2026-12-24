@@ -1,0 +1,518 @@
+// The towers on a backbone of two small layers with random weights, made here. Whether the numbers
+// are the reference's is the parity suite's business: these tests are about what may not change them.
+namespace engine
+
+priv const TINY_CONFIG: str = "{\"hidden_size\":256,\"intermediate_size\":512,\"num_hidden_layers\":2,\"num_attention_heads\":2,\"num_key_value_heads\":1,\"vocab_size\":64,\"tie_word_embeddings\":false,\"rope_parameters\":{\"rope_theta\":10000}}"
+
+/// A model file in the making, with what is to be wrong about it.
+priv struct Tiny {
+    config: str
+    /// A tensor to leave out.
+    without: str
+    /// A tensor to write with ggml's type number `raw`, as float data where that is a type of floats.
+    other: str
+    raw: u32
+    header: std.bytes.Bytes
+    data: std.bytes.Bytes
+    count: u64
+    noise: u64
+}
+
+priv fn tiny() -> Tiny {
+    Tiny {
+        config: TINY_CONFIG
+        without: ""
+        other: ""
+        raw: 0
+        header: std.bytes.Bytes.new()
+        data: std.bytes.Bytes.new()
+        count: 0
+        noise: 1
+    }
+}
+
+/// The next random number, below 2^32.
+@overflow(wrap)
+priv fn next_random(mut t: Tiny) -> u64 {
+    t.noise = t.noise * 6364136223846793005 + 1442695040888963407
+    t.noise >> 32
+}
+
+/// A random number from -1 to 1.
+priv fn Tiny.unit(mut t: Tiny) -> f32 { (next_random(mut t) % 2001).to_f32() / 1000.0f32 - 1.0f32 }
+
+priv fn Tiny.add(mut t: Tiny, name: str, columns: u64, rows: u64, raw: u32, middle: f32) {
+    if name == t.without { return }
+    let ty = if name == t.other { t.raw } else { raw }
+    t.header.push_u64_le(name.len())
+    t.header.push_str(name)
+    t.header.push_u32_le(if rows > 1 { 2 } else { 1 })
+    t.header.push_u64_le(columns)
+    if rows > 1 { t.header.push_u64_le(rows) }
+    t.header.push_u32_le(ty)
+    t.header.push_u64_le(t.data.len())
+    t.count += 1
+    for _ in 0..rows {
+        if ty == 8 {
+            for _ in 0..columns / 32 {
+                // the scale, 0.0008 as float16, and 32 signed bytes
+                t.data.push_u16_le(4750)
+                for _ in 0..4 {
+                    let bits = next_random(mut t) << 32 | next_random(mut t)
+                    t.data.push_u64_le(bits)
+                }
+            }
+        } else {
+            for _ in 0..columns {
+                let x = (middle + 0.1f32 * t.unit()).to_bits()
+                if ty == 0 { t.data.push_u32_le(x) } else { t.data.push_u16_le((x >> 16).to_u16()) }
+            }
+        }
+    }
+    while t.data.len() % 32 != 0 { t.data.push_byte(0) }
+}
+
+/// The whole file.
+priv fn build(move asked: Tiny) -> Vec<u8> {
+    let t = move asked
+    t.add("model.embed_tokens.weight", 256, 64, 8, 0.0)
+    t.add("lm_head.weight", 256, 64, 8, 0.0)
+    t.add("model.norm.weight", 256, 1, 0, 1.0)
+    for i in 0..2 {
+        for nar in ["", "nar_"] {
+            let at = "model.layers.$i.$nar"
+            t.add("${at}input_layernorm.weight", 256, 1, 0, 1.0)
+            t.add("$at${if nar == "" { "post_attention_layernorm" } else { "pre_mlp_layernorm" }}.weight", 256, 1, 0, 1.0)
+            t.add("${at}self_attn.q_norm.weight", 128, 1, 0, 1.0)
+            t.add("${at}self_attn.k_norm.weight", 128, 1, 0, 1.0)
+            t.add("${at}self_attn.k_proj.weight", 256, 128, 8, 0.0)
+            t.add("${at}self_attn.o_proj.weight", 256, 256, 8, 0.0)
+            t.add("${at}self_attn.q_proj.weight", 256, 256, 8, 0.0)
+            t.add("${at}self_attn.v_proj.weight", 256, 128, 8, 0.0)
+            t.add("${at}mlp.gate_proj.weight", 256, 512, 8, 0.0)
+            t.add("${at}mlp.up_proj.weight", 256, 512, 8, 0.0)
+            t.add("${at}mlp.down_proj.weight", 512, 256, 8, 0.0)
+        }
+    }
+    t.add("vae2llm.weight", 64, 256, 8, 0.0)
+    t.add("vae2llm.bias", 256, 1, 0, 0.0)
+    t.add("llm2vae.weight", 256, 64, 8, 0.0)
+    t.add("llm2vae.bias", 64, 1, 0, 0.0)
+    t.add("time_embedder.mlp.0.weight", 256, 256, 8, 0.0)
+    t.add("time_embedder.mlp.0.bias", 256, 1, 0, 0.0)
+    t.add("time_embedder.mlp.2.weight", 256, 256, 8, 0.0)
+    t.add("time_embedder.mlp.2.bias", 256, 1, 0, 0.0)
+    let out = std.bytes.Bytes.new()
+    out.push_str("GGUF")
+    out.push_u32_le(3)
+    out.push_u64_le(t.count)
+    out.push_u64_le(1)
+    let key = "yue2.config_json"
+    out.push_u64_le(key.len())
+    out.push_str(key)
+    out.push_u32_le(8)
+    out.push_u64_le(t.config.len())
+    out.push_str(t.config)
+    out.push_bytes(t.header)
+    while out.len() % 32 != 0 { out.push_byte(0) }
+    out.push_bytes(t.data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Writes `file` where only this test looks, opens it and gives the weights. The mapping outlives the
+/// name.
+priv fn open_bytes(g: Gpu, file: Vec<u8>) -> Weights needs { metal.Sys, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("yue2-tiny")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let path = dir.join("tiny.gguf")?
+    std.sys.Fs.write(path, file)?
+    Weights.open(g.device, path)?
+}
+
+/// Why the engine turns `file` down, or nothing if it takes it.
+priv fn refusal(g: Gpu, file: Vec<u8>) -> str needs { metal.Sys, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    try {
+        let w = open_bytes(g, file)?
+        defer Weights.close(move w, g.device)
+        check_model(w, Config.read(w)?)?
+        ""
+    } catch {
+        Error { message } => message
+        _ => ?
+    }
+}
+
+/// The logits of a prefill and three decode steps of two sets, and a velocity after them.
+priv fn play(mut a: Ar, mut n: Nar, mut g: Gpu, mut kv: Cache, from: i32) -> Vec<f32> needs { metal.Sys, std.sys.Fs, TimeMath } fails { Error } {
+    let all: Vec<f32> = []
+    let out: Vec<f32> = Vec.filled(128, 0.0f32)
+    for s in 0..2 {
+        kv.trim(s, 0)
+        let ids: Vec<i32> = [(i * 7 + from + s.to_i32()) % 64 for i in 0i32..(if s == 0 { 40i32 } else { 25i32 })]
+        let _ = a.forward(mut g, mut kv, s, ids, 0, 64, mut out)?
+        for x in out[0..64] { all.push(x) }
+    }
+    for i in 0i32..3i32 {
+        let _ = a.decode(mut g, mut kv, 0, [i + from, i + 9], 0, 64, mut out)?
+        for x in out { all.push(x) }
+    }
+    let x: Vec<f32> = [(i % 13).to_f32() * 0.1f32 for i in 0u64..1920u64]
+    let v: Vec<f32> = Vec.filled(30 * 64, 0.0f32)
+    let _ = n.velocity(mut g, mut kv, x, 30, 41, 0, 0.5, mut v)?
+    for y in v { all.push(y) }
+    all
+}
+
+/// The two towers and an empty cache of one tiny model.
+priv linear struct Rig { g: Gpu, w: Weights, a: Ar, n: Nar, kv: Cache }
+
+priv fn open_rig() -> Rig needs { metal.Sys, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    let g = Gpu.open("kernels/ggml", false)?
+    errdefer Gpu.close(move g)
+    let w = open_bytes(g, build(tiny()))?
+    errdefer Weights.close(move w, g.device)
+    let a = Ar.load(mut g, w)?
+    errdefer Ar.free(move a, g)
+    let n = Nar.load(g, w)?
+    let kv = Cache.open(g, a.config)
+    Rig { g, w, a, n, kv }
+}
+
+priv fn close_rig(move r: Rig) needs { metal.Sys } {
+    let Rig { g, w, a, n, kv } = r
+    kv.close(g)
+    n.free(g)
+    a.free(g)
+    Weights.close(move w, g.device)
+    Gpu.close(move g)
+}
+
+priv fn same_bits(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].to_bits() != b[i].to_bits() { return false }
+    }
+    true
+}
+
+test "a program recorded for a closed cache is not run on the next one" {
+    provide { metal.Sys, TimeMath, std.sys.Host } {
+        let r = open_rig()?
+        defer close_rig(move r)
+        r.kv.configure(r.g, 2, 100)?
+        let first = play(mut r.a, mut r.n, mut r.g, mut r.kv, 3)?
+        assert finite(first)
+        let other = play(mut r.a, mut r.n, mut r.g, mut r.kv, 5)?
+        assert !same_bits(first, other)
+        // the same towers, another cache of another shape
+        let next = Cache.open(r.g, r.a.config)
+        std.mem.replace(mut r.kv, move next).close(r.g)
+        r.kv.configure(r.g, 2, 700)?
+        assert same_bits(play(mut r.a, mut r.n, mut r.g, mut r.kv, 3)?, first)
+        // and the same cache, emptied and made again
+        r.kv.clear(r.g)
+        r.kv.configure(r.g, 3, 300)?
+        assert same_bits(play(mut r.a, mut r.n, mut r.g, mut r.kv, 3)?, first)
+    }
+}
+
+/// Overwrites every row of the cache from `from` on with not-a-numbers, as a failed forward may.
+priv fn poison(kv: Cache, from: u64) needs { metal.Sys } {
+    for b in kv.tensors.view_linear() {
+        for s in 0..kv.sets {
+            for h in 0..kv.heads {
+                b.fill((s * kv.heads + h) * kv.rows * 256 + from * 256, [255, 127, 255, 127], (kv.rows - from) * 256)
+            }
+        }
+    }
+}
+
+test "a forward that fails leaves the cache as good as it was" {
+    provide { metal.Sys, TimeMath, std.sys.Host } {
+        let r = open_rig()?
+        defer close_rig(move r)
+        r.kv.configure(r.g, 2, 300)?
+        poison(r.kv, 0)
+        let want = play(mut r.a, mut r.n, mut r.g, mut r.kv, 3)?
+        assert finite(want)
+        r.kv.clear(r.g)
+        r.kv.configure(r.g, 2, 300)?
+        poison(r.kv, 0)
+        // a device without its shaders can record nothing
+        let blind = Gpu.open("no/such/folder", false)?
+        defer Gpu.close(move blind)
+        let ids: Vec<i32> = [i % 64 for i in 0i32..40i32]
+        let out: Vec<f32> = Vec.filled(128, 0.0f32)
+        assert (try r.a.forward(mut blind, mut r.kv, 0, ids, 0, 64, mut out)).is_err()
+        assert (try r.a.decode(mut blind, mut r.kv, 0, [1, 2], 0, 64, mut out)).is_err()
+        assert r.kv.length(0) == 0 && r.kv.clean[0] == 0 && r.kv.clean[1] == 0
+        assert same_bits(play(mut r.a, mut r.n, mut r.g, mut r.kv, 3)?, want)
+        // latents that are not numbers: three evaluations, and rows full of what came of them
+        let x: Vec<f32> = Vec.filled(200 * 64, std.f32.NAN)
+        let v: Vec<f32> = Vec.filled(200 * 64, 0.0f32)
+        assert (try r.n.velocity(mut r.g, mut r.kv, x, 200, 30, 0, 0.5, mut v)).is_err()
+        assert r.kv.length(0) == 30
+        assert same_bits(play(mut r.a, mut r.n, mut r.g, mut r.kv, 3)?, want)
+    }
+}
+
+test "a tower turns down calls it cannot do" {
+    provide { metal.Sys, TimeMath, std.sys.Host } {
+        let r = open_rig()?
+        defer close_rig(move r)
+        r.kv.configure(r.g, 2, 100)?
+        let out: Vec<f32> = Vec.filled(128, 0.0f32)
+        let ids: [i32; 2] = [1, 2]
+        let _ = r.a.forward(mut r.g, mut r.kv, 0, ids, 60, 4, mut out)?
+        let none: [i32; 0] = []
+        assert (try r.a.forward(mut r.g, mut r.kv, 0, none, 0, 4, mut out)).is_err()
+        assert (try r.a.decode(mut r.g, mut r.kv, 0, none, 0, 4, mut out)).is_err()
+        assert (try r.a.forward(mut r.g, mut r.kv, 2, ids, 0, 4, mut out)).is_err()
+        assert (try r.a.forward(mut r.g, mut r.kv, std.u64.MAX, ids, 0, 4, mut out)).is_err()
+        assert (try r.a.decode(mut r.g, mut r.kv, 1, ids, 0, 4, mut out)).is_err()
+        assert (try r.a.forward(mut r.g, mut r.kv, 0, ids, 60, 5, mut out)).is_err()
+        assert (try r.a.forward(mut r.g, mut r.kv, 0, ids, std.u64.MAX, 5, mut out)).is_err()
+        assert (try r.a.decode(mut r.g, mut r.kv, 0, ids, 0, 65, mut out)).is_err()
+        assert (try r.a.forward(mut r.g, mut r.kv, 0, [1, 64], 0, 4, mut out)).is_err()
+        assert (try r.a.forward(mut r.g, mut r.kv, 0, [1, -1], 0, 4, mut out)).is_err()
+        assert r.kv.length(0) == 2 && r.kv.length(1) == 0
+        let v: [f32; 128] = [0.0; 128]
+        let x: [f32; 128] = [0.0; 128]
+        assert (try r.n.velocity(mut r.g, mut r.kv, x, 2, 3, 0, 0.5, mut v)).is_err()
+        assert (try r.n.velocity(mut r.g, mut r.kv, x, 1, 2, 0, 0.5, mut v)).is_err()
+        assert (try r.n.velocity(mut r.g, mut r.kv, x, 2, 2, 2, 0.5, mut v)).is_err()
+        assert (try r.n.velocity(mut r.g, mut r.kv, x, std.u64.MAX, 2, 0, 0.5, mut v)).is_err()
+        // a cache made for another backbone
+        let other = Cache.open(r.g, Config { layers: 3, ..r.a.config })
+        defer other.close(r.g)
+        other.configure(r.g, 1, 100)?
+        assert (try r.a.forward(mut r.g, mut other, 0, ids, 0, 4, mut out)).is_err()
+        assert (try r.a.decode(mut r.g, mut other, 0, [1], 0, 4, mut out)).is_err()
+        assert (try r.n.velocity(mut r.g, mut other, x, 2, 2, 0, 0.5, mut v)).is_err()
+    }
+}
+
+test "a model the engine cannot run is turned down when it is opened, with the reason" {
+    provide { metal.Sys, std.sys.Host } {
+        let g = Gpu.open("", false)?
+        defer Gpu.close(move g)
+        assert refusal(g, build(tiny()))? == ""
+        // the head: missing, of a type without kernels, or the embedding table on purpose
+        let t = Tiny { without: "lm_head.weight", ..tiny() }
+        assert refusal(g, build(move t))?.contains("no tensor lm_head.weight")
+        t = Tiny { other: "lm_head.weight", raw: 13, ..tiny() }
+        assert refusal(g, build(move t))?.contains("lm_head.weight has a type the engine cannot use")
+        t = Tiny { without: "lm_head.weight", config: TINY_CONFIG.replace("false", "true"), ..tiny() }
+        assert refusal(g, build(move t))? == ""
+        // shapes that are not the config's
+        t = Tiny { config: TINY_CONFIG.replace("\"vocab_size\":64", "\"vocab_size\":65"), ..tiny() }
+        assert refusal(g, build(move t))?.contains("model.embed_tokens.weight is 256 by 64")
+        t = Tiny { config: TINY_CONFIG.replace("\"num_hidden_layers\":2", "\"num_hidden_layers\":3"), ..tiny() }
+        assert refusal(g, build(move t))?.contains("no tensor model.layers.2.")
+        t = Tiny { config: TINY_CONFIG.replace("\"num_hidden_layers\":2", "\"num_hidden_layers\":1"), ..tiny() }
+        assert refusal(g, build(move t))?.contains("more layers than the 1")
+        t = Tiny { config: TINY_CONFIG.replace("\"num_key_value_heads\":1", "\"num_key_value_heads\":2"), ..tiny() }
+        assert refusal(g, build(move t))?.contains("k_proj.weight is 256 by 128")
+        // half precision and floats, but for the projection that is too narrow for Q6_K
+        for raw in [0u32, 1u32, 30u32] {
+            t = Tiny { other: "model.layers.1.mlp.down_proj.weight", raw, ..tiny() }
+            assert refusal(g, build(move t))?.contains("the engine runs Q8_0 and Q6_K files")
+        }
+        t = Tiny { other: "vae2llm.weight", raw: 30, ..tiny() }
+        assert refusal(g, build(move t))? == ""
+        // the sound tower's half is looked at too
+        t = Tiny { without: "model.layers.1.nar_self_attn.o_proj.weight", ..tiny() }
+        assert refusal(g, build(move t))?.contains("no tensor model.layers.1.nar_self_attn.o_proj.weight")
+    }
+}
+
+test "a model file that ends early is turned down when it is opened" {
+    provide { metal.Sys, std.sys.Host } {
+        let g = Gpu.open("", false)?
+        defer Gpu.close(move g)
+        let whole = build(tiny())
+        for left in [1u64, 40u64, 100000u64, whole.len() - 200, whole.len() - 1000, whole.len() - 30] {
+            let file = whole.clone()
+            file.truncate(left)
+            assert refusal(g, file)?.contains("cannot be used")
+        }
+    }
+}
+
+test "a step like the one before allocates nothing" {
+    provide { metal.Sys, TimeMath, std.sys.Host } {
+        let r = open_rig()?
+        defer close_rig(move r)
+        r.kv.configure(r.g, 2, 100)?
+        let _ = play(mut r.a, mut r.n, mut r.g, mut r.kv, 3)?
+        let out: Vec<f32> = Vec.filled(128, 0.0f32)
+        let x: Vec<f32> = Vec.filled(30 * 64, 0.5f32)
+        let v: Vec<f32> = Vec.filled(30 * 64, 0.0f32)
+        let _ = r.a.decode(mut r.g, mut r.kv, 0, [1, 2], 0, 64, mut out)?
+        let before = std.perf.heap_allocs()
+        let _ = r.a.decode(mut r.g, mut r.kv, 0, [3, 4], 0, 64, mut out)?
+        assert std.perf.heap_allocs() == before
+        let _ = r.n.velocity(mut r.g, mut r.kv, x, 30, 40, 0, 0.5, mut v)?
+        before = std.perf.heap_allocs()
+        let _ = r.n.velocity(mut r.g, mut r.kv, x, 30, 40, 0, 0.25, mut v)?
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "a trace shows a step again each time it runs" {
+    provide { metal.Sys, TimeMath, std.sys.Host } {
+        let r = open_rig()?
+        defer close_rig(move r)
+        r.kv.configure(r.g, 2, 100)?
+        let want = play(mut r.a, mut r.n, mut r.g, mut r.kv, 3)?
+        assert r.g.traced().len() == 0
+        r.g.tracing = true
+        assert same_bits(play(mut r.a, mut r.n, mut r.g, mut r.kv, 3)?, want)
+        // two prefills, three steps that are one recording, and an evaluation recorded before
+        let text = std.bytes.to_str(r.g.traced())?
+        assert text.split("encoder\n").len() - 1 == 6
+        let steps = text.split("encoder\n")
+        assert steps[3] == steps[4] && steps[4] == steps[5] && steps[3] != steps[2]
+        assert text.split("  dispatch ").len() - 1 == 2 * r.a.prefill.len() + 3 * r.a.steps[0].program.len() + r.n.program.len()
+    }
+}
+
+/// `tokens` appended to set 0 in steps of the given sizes: the logits of all of them.
+priv fn extend_by(mut r: Rig, tokens: [i32], sizes: [u64]) -> Vec<f32> needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let all: Vec<f32> = Vec.filled(tokens.len() * 64, 0.0f32)
+    let at: u64 = 0
+    for n in sizes {
+        let _ = r.a.extend(mut r.g, mut r.kv, 0, tokens[at..at + n], 0, 64, mut all.slice_mut(at * 64, (at + n) * 64))?
+        at += n
+    }
+    assert at == tokens.len()
+    all
+}
+
+/// The largest difference between two sets of logits, as a share of the largest logit.
+priv fn apart(a: [f32], b: [f32]) -> f32 {
+    let most: f32 = 0.0
+    let top: f32 = 0.0
+    for i in 0..a.len() {
+        most = std.f32.max(most, (a[i] - b[i]).abs())
+        top = std.f32.max(top, a[i].abs())
+    }
+    most / top
+}
+
+test "tokens read together give the logits they give one by one, but for rounding" {
+    provide { metal.Sys, TimeMath, std.sys.Host } {
+        let r = open_rig()?
+        defer close_rig(move r)
+        r.kv.configure(r.g, 2, 700)?
+        let out: Vec<f32> = Vec.filled(128, 0.0f32)
+        // so that the tokens go over the border of a window, at 256 rows
+        let prompt: Vec<i32> = [(i * 7) % 64 for i in 0i32..240i32]
+        let tokens: Vec<i32> = [(i * i + 3) % 64 for i in 0i32..36i32]
+        let _ = r.a.forward(mut r.g, mut r.kv, 0, prompt, 0, 64, mut out)?
+        let one: Vec<f32> = []
+        for t in tokens {
+            let _ = r.a.decode(mut r.g, mut r.kv, 0, [t], 0, 64, mut out)?
+            for x in out[0..64] { one.push(x) }
+        }
+        // one token is the same step both ways
+        r.kv.trim(0, 240)
+        let ones: Vec<u64> = Vec.filled(36, 1u64)
+        assert same_bits(extend_by(mut r, tokens, ones)?, one)
+        let sizes: Vec<Vec<u64>> = [[8, 8, 8, 8, 4], [1, 2, 3, 4, 5, 6, 7, 8]]
+        for some in sizes {
+            r.kv.trim(0, 240)
+            let got = extend_by(mut r, tokens, some)?
+            assert r.kv.length(0) == 276 && finite(got) && apart(one, got) < 0.001
+        }
+    }
+}
+
+test "wrong guesses leave no trace in the cache" {
+    provide { metal.Sys, TimeMath, std.sys.Host } {
+        let r = open_rig()?
+        defer close_rig(move r)
+        r.kv.configure(r.g, 1, 700)?
+        let out: Vec<f32> = Vec.filled(512, 0.0f32)
+        let prompt: Vec<i32> = [(i * 5) % 64 for i in 0i32..252i32]
+        let want: Vec<f32> = []
+        for wrong in [[9i32, 9, 9, 9], [1i32, 20, 33, 60], [63i32, 0, 5, 11]] {
+            r.kv.trim(0, 0)
+            let _ = r.a.forward(mut r.g, mut r.kv, 0, prompt, 0, 0, mut out)?
+            // of five tokens read, two are kept
+            let _ = r.a.extend(mut r.g, mut r.kv, 0, [7, 8, wrong[0], wrong[1], wrong[2]], 0, 64, mut out)?
+            r.kv.trim(0, 254)
+            let got: Vec<f32> = []
+            for n in [3u64, 1u64, 5u64] {
+                let ids: Vec<i32> = [(i * 3 + 1).to_i32() for i in 0..n]
+                let _ = r.a.extend(mut r.g, mut r.kv, 0, ids, 0, 64, mut out)?
+                for x in out[0..n * 64] { got.push(x) }
+            }
+            if want.is_empty() { want = move got } else { assert same_bits(got, want) }
+        }
+    }
+}
+
+test "steps of any length allocate nothing once each was recorded" {
+    provide { metal.Sys, TimeMath, std.sys.Host } {
+        let r = open_rig()?
+        defer close_rig(move r)
+        r.kv.configure(r.g, 1, 700)?
+        let out: Vec<f32> = Vec.filled(512, 0.0f32)
+        let ids: [i32; 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+        let prompt: Vec<i32> = Vec.filled(250, 3i32)
+        let _ = r.a.forward(mut r.g, mut r.kv, 0, prompt, 0, 0, mut out)?
+        let before: u64 = 0
+        for round in 0..3 {
+            if round == 1 { before = std.perf.heap_allocs() }
+            for n in 1u64..9u64 {
+                // below the border of a window, then above
+                for from in [250u64, 247u64, 262u64] {
+                    if from > r.kv.length(0) { let _ = r.a.extend(mut r.g, mut r.kv, 0, ids, 0, 0, mut out)? }
+                    r.kv.trim(0, std.num.min(from, 250))
+                    let _ = r.a.extend(mut r.g, mut r.kv, 0, ids[0..n], 0, 64, mut out)?
+                }
+            }
+        }
+        assert std.perf.heap_allocs() == before
+        assert (try r.a.extend(mut r.g, mut r.kv, 0, [1, 2, 3, 4, 5, 6, 7, 8, 9], 0, 1, mut out)).is_err()
+    }
+}
+
+/// A play of steps of many shapes on two sets, with every step's logits. With `alone` each step is
+/// recorded anew and finds the memory of the steps as if it were the first.
+priv fn mixed_steps(mut r: Rig, alone: bool) -> Vec<f32> needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let all: Vec<f32> = []
+    let out: Vec<f32> = Vec.filled(512, 0.0f32)
+    let ids: Vec<i32> = [(i * 11 + 2) % 64 for i in 0i32..40i32]
+    for set in 0u64..2u64 {
+        r.kv.trim(set, 0)
+        let _ = r.a.forward(mut r.g, mut r.kv, set, ids[0..30 - 20 * set], 0, 0, mut out)?
+    }
+    // tokens for a set, or one for each of the two; then what is kept of a set
+    let plays: Vec<(u64, u64, u64)> = [(0, 5, 99), (2, 2, 99), (0, 1, 20), (0, 1, 99), (1, 3, 99), (2, 2, 4), (1, 8, 99), (2, 2, 99), (0, 8, 7), (0, 2, 99), (2, 2, 99)]
+    for (what, n, keep) in plays {
+        if alone {
+            r.a.steps.clear()
+            r.a.mask_window = 0
+        }
+        if what == 2 {
+            let _ = r.a.decode(mut r.g, mut r.kv, 0, [7, 9], 0, 64, mut out)?
+        } else {
+            let _ = r.a.extend(mut r.g, mut r.kv, what, ids[0..n], 0, 64, mut out)?
+        }
+        for x in out[0..n * 64] { all.push(x) }
+        r.kv.trim(what % 2, keep)
+    }
+    all
+}
+
+test "steps of different shapes do not see each other's masks" {
+    provide { metal.Sys, TimeMath, std.sys.Host } {
+        let r = open_rig()?
+        defer close_rig(move r)
+        r.kv.configure(r.g, 2, 100)?
+        let want = mixed_steps(mut r, true)?
+        assert finite(want) && same_bits(mixed_steps(mut r, false)?, want)
+    }
+}

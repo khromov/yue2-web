@@ -1,0 +1,702 @@
+/// The decoder's kernels, dispatched as ggml dispatches them: the same function constants, argument
+/// structs and threadgroup sizes. Every matrix here is float32.
+///
+/// Two kernels are this port's own, and give the bits of the ggml ones they stand in for: see
+/// [[OwnKernels]]. [[DecoderOps.prove]] tries them on the GPU at hand before they are used.
+namespace engine;
+
+/// Channel after channel of samples, ggml's `[T, C]`: channel `c` starts `c * stride` floats in.
+@derive(Copy)
+pub struct Plane { pub at: metal.Region, pub stride: u64 }
+
+/// The plane from sample `from` of every channel on.
+@inline
+pub fn Plane.from_row(p: Plane, from: u64) -> Plane { Plane { at: p.at.at(from * 4), stride: p.stride } }
+
+/// Bytes from the first to the last of `rows` samples in `channels` channels.
+priv fn Plane.span(p: Plane, rows: u64, channels: u64) -> u64 { ((channels - 1) * p.stride + rows) * 4 }
+
+/// The kernels that need no choice, each built once.
+pub struct DecoderOps {
+    priv own: OwnKernels
+    /// Why some of the port's own kernels are not used, though this GPU should run them.
+    priv missing: Option<str>
+    priv unfold: metal.Pipeline
+    priv copy: metal.Pipeline
+    priv snake: metal.Pipeline
+    priv fold: metal.Pipeline
+    priv add_channel: metal.Pipeline
+    priv add: metal.Pipeline
+    priv add_4: metal.Pipeline
+}
+
+priv fn add_constants(broadcast: bool) -> [metal.Constant; 4] {
+    [
+        .Short { index: 1300, value: 0 }
+        .Short { index: 1301, value: 1 }
+        .Bool { index: 1302, value: false }
+        .Bool { index: 1303, value: broadcast }
+    ]
+}
+
+pub fn DecoderOps.open(d: metal.Device, mut k: metal.Kernels) -> DecoderOps needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let own = NO_KERNELS
+    let found = try own_kernels(d, mut k, mut own)
+    let o = DecoderOps {
+        own: NO_KERNELS
+        missing: found.err().map { move e => e.message }
+        unfold: k.get(d, "conv.metal", "kernel_im2col_f32", [])?
+        copy: k.get(d, "quantize.metal", "kernel_cpy_f32_f32", [])?
+        snake: k.get(d, "misc.metal", "kernel_snake_f32", [])?
+        fold: k.get(d, "conv.metal", "kernel_col2im_1d_f32", [])?
+        add_channel: k.get(d, "binbcast.metal", "kernel_bin_fuse_f32_f32_f32", add_constants(true))?
+        add: k.get(d, "binbcast.metal", "kernel_bin_fuse_f32_f32_f32", add_constants(false))?
+        add_4: k.get(d, "binbcast.metal", "kernel_bin_fuse_f32_f32_f32_4", add_constants(false))?
+    }
+    let proven = try o.prove(d, mut k, own)
+    if proven is .Err(e) { o.missing = .Some(e.message.clone()) }
+    o
+}
+
+/// A kernel for each window the decoders' convolutions have: one sample, and seven.
+@derive(Copy)
+priv struct ByWindow { one: metal.Pipeline, seven: metal.Pipeline }
+
+priv fn ByWindow.pick(b: ByWindow, window: u64) -> Option<metal.Pipeline> {
+    match window {
+        1 => .Some(b.one)
+        7 => .Some(b.seven)
+        _ => .None
+    }
+}
+
+/// Kernels of `kernels/fast/decoder.metal` for a convolution's input, which give the bits of ggml's. ggml
+/// unfolds the input into a matrix first, with a threadgroup for every sample and channel: 99% of the
+/// decoder's threadgroups, and half of what it writes. Without one of them ggml's do its work.
+priv struct OwnKernels {
+    /// The same matrix, 256 samples and channels a threadgroup.
+    unfold: Option<ByWindow>
+    /// ggml's matrix product for the matrix units, but it reads the input where it is: no matrix.
+    conv: Option<ByWindow>
+}
+
+priv const NO_KERNELS: OwnKernels = OwnKernels { unfold: .None, conv: .None }
+
+/// The threads in a group of each.
+priv const UNFOLD_GROUP: metal.Size3 = metal.Size3 { w: 8, h: 32, d: 1 }
+priv const CONV_GROUP: metal.Size3 = metal.Size3 { w: 32, h: 4, d: 1 }
+
+/// Builds the port's own kernels into `own`. Fails at the first that does not build here or is not this
+/// program's: shaders are read when the program runs, and those of another build could be wrong without an
+/// error.
+priv fn own_kernels(d: metal.Device, mut k: metal.Kernels, mut own: OwnKernels) needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let version = decoder_version(d, mut k)?
+    if version != FAST_VERSION { fail metal.Error { message: "the decoder's shaders have version $version, not $FAST_VERSION" } }
+    own.unfold = .Some(for_windows(d, mut k, "decoder_unfold", UNFOLD_GROUP)?)
+    if d.has_tensor { own.conv = .Some(for_windows(d, mut k, "decoder_conv", CONV_GROUP)?) }
+}
+
+/// The convolutions the port's own kernels are tried on: window, dilation, channels in and out, and samples.
+/// They cover each window and dilation of the decoders, both ends of the input, and tiles of 64 rows by 128
+/// columns that are full and that are not. All channel counts are multiples of 64, as in the decoders, so a
+/// row of the matrix is a multiple of 32.
+priv const TRIALS: [(u64, u64, u64, u64, u64); 5] = [(7, 1, 64, 64, 77), (7, 3, 64, 64, 77), (7, 9, 64, 192, 141), (1, 1, 64, 64, 77), (1, 1, 128, 192, 77)]
+
+/// GPU memory for all of [[TRIALS]].
+priv const TRIAL_BYTES: u64 = 4194304
+
+/// What a trial writes: `bytes` by one of the port's own kernels, and as many by ggml's.
+@derive(Copy)
+priv struct Pair { of_conv: bool, own: u64, ggml: u64, bytes: u64 }
+
+/// Takes the kernels of `own` into use, each only if it gives ggml's bits for [[TRIALS]] on this GPU. Where
+/// they were tested they do, but the shader compiler of another chip or macOS could round one of the two
+/// differently, and a song would no longer be the reference's without anyone knowing. Fails if one is left
+/// out.
+priv fn DecoderOps.prove(
+    mut o: DecoderOps,
+    d: metal.Device,
+    mut k: metal.Kernels,
+    own: OwnKernels,
+) needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    if own.unfold.is_none() { return }
+    // until the end `o` has ggml's kernels alone
+    let ours = o.clone()
+    ours.own = own.clone()
+    let b = d.buffer(TRIAL_BYTES)?
+    defer d.free(move b)
+    let end: u64 = 0
+    let state: u32 = 1
+    let pairs: Vec<Pair> = []
+    let p = metal.Program.new()
+    for (kernel, dilation, from, to, rows) in TRIALS {
+        let w = Window { kernel, dilation, padding: (kernel - 1) / 2 * dilation }
+        let n = kernel * from
+        // every channel holds values of one kind
+        let x_at = trial_place(mut end, rows * from)
+        let samples = [trial_value(mut state, i / rows % KINDS) for i in 0..rows * from]
+        b.write_f32(x_at, samples)
+        let x = Plane { at: b.region(x_at), stride: rows }
+        let matrix = trial_pair(b, mut end, false, n * rows)
+        ours.unfold(mut p, x, rows, from, w, 0, rows, b.region(matrix.own))
+        o.unfold(mut p, x, rows, from, w, 0, rows, b.region(matrix.ggml))
+        pairs.push(matrix)
+        if !ours.reads_input(w, from, to) { continue }
+        // most outputs add up channels of one kind, so that no large value hides what became of a small one
+        let w_at = trial_place(mut end, n * to)
+        let weights = [
+            {
+                let (col, channel) = (i / n, i % n / kernel)
+                let v = trial_value(mut state, col / (KINDS + 1) % KINDS)
+                if col % (KINDS + 1) == KINDS || col % (KINDS + 1) == channel % KINDS { v } else { 0.0f32 }
+            } for i in 0..n * to
+        ]
+        b.write_f32(w_at, weights)
+        let result = trial_pair(b, mut end, true, rows * to)
+        ours.conv(mut p, x, rows, from, w, 0, rows, b.region(w_at), to, Plane { at: b.region(result.own), stride: rows })
+        Product.pick(d, mut k, n, rows, to)?.run(mut p, b.region(matrix.ggml), b.region(w_at), rows, to, Plane { at: b.region(result.ggml), stride: rows })
+        pairs.push(result)
+    }
+    let _ = d.run(p)?
+    let wrong = [q.of_conv for q in pairs if !q.agrees(b)]
+    if !wrong.contains(false) { o.own.unfold = own.unfold }
+    if !wrong.contains(true) { o.own.conv = own.conv }
+    if wrong.len() > 0 { fail metal.Error { message: "its own round differently on this GPU" } }
+}
+
+/// Room for `values` floats after `end` bytes, which it moves on.
+priv fn trial_place(mut end: u64, values: u64) -> u64 {
+    let at = end
+    end = (at + values * 4 + 255) / 256 * 256
+    at
+}
+
+/// Room for `values` floats from either kernel. What neither of them writes counts as a difference.
+priv fn trial_pair(b: metal.Buffer, mut end: u64, of_conv: bool, values: u64) -> Pair needs { metal.Sys } {
+    let pair = Pair { of_conv, own: trial_place(mut end, values), ggml: trial_place(mut end, values), bytes: values * 4 }
+    b.fill(pair.own, [255, 255, 255, 255], pair.bytes)
+    b.zero(pair.ggml, pair.bytes)
+    pair
+}
+
+priv fn Pair.agrees(q: Pair, b: metal.Buffer) -> bool needs { metal.Sys } {
+    let own = std.Vec.zeroed_u8(q.bytes)
+    let ggml = std.Vec.zeroed_u8(q.bytes)
+    b.read(q.own, mut own)
+    b.read(q.ggml, mut ggml)
+    own == ggml
+}
+
+/// The kinds of values of [[trial_value]].
+priv const KINDS: u64 = 4
+
+/// The next value of a fixed row of random ones, of a kind that two kernels could treat differently when
+/// they round it to half precision or add it up.
+priv fn trial_value(mut state: u32, kind: u64) -> f32 {
+    let r = next_bits(mut state)
+    let (sign, size, low) = (r & 2147483648, (r >> 23) & 15, r & 8388607)
+    std.f32.from_bits(sign | match kind {
+        // 2^-12 to 2^4
+        0 => ((115 + size) << 23) | low
+        // the same, halfway between two halves
+        1 => ((115 + size) << 23) | (low & 8380416) | 4096
+        // too small for a normal half, from 2^-25 on, some halfway between two; or for a normal float
+        2 => if size < 11 { ((102 + size) << 23) | (if r & 134217728 == 0 { low } else { halfway(size, low) }) } else { low }
+        // zeros of either sign
+        _ => 0
+    })
+}
+
+/// The fraction of a float from 2^(size - 25) on, near `low`, that lies halfway between two of the smallest
+/// halves, which are 2^-24 apart.
+priv fn halfway(size: u32, low: u32) -> u32 { if size == 0 { 0 } else { ((low >> (23 - size)) | 1) << (23 - size) } }
+
+priv fn next_bits(mut state: u32) -> u32 {
+    state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+    let x = state ^ (state >> 15)
+    x = x.wrapping_mul(2246822519)
+    x ^ (x >> 13)
+}
+
+/// The version the decoder's shaders say they have.
+priv fn decoder_version(d: metal.Device, mut k: metal.Kernels) -> i32 needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let kernel = k.get(d, DECODER_SHADERS, "decoder_version", [])?
+    let out = d.buffer(16)?
+    defer d.free(move out)
+    out.zero(0, 16)
+    let p = metal.Program.new()
+    p.dispatch(kernel, metal.Args.new(), [.write(out.region(0), 4)], 0, size(1, 1, 1), size(1, 1, 1))
+    let _ = d.run(p)?
+    let said: [i32; 1] = [0]
+    out.read_i32(0, mut said)
+    said[0]
+}
+
+priv const DECODER_SHADERS: str = "../fast/decoder.metal"
+
+/// `function` for each window, able to run `group` threads together.
+priv fn for_windows(d: metal.Device, mut k: metal.Kernels, function: str, group: metal.Size3) -> ByWindow needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let one = k.get(d, DECODER_SHADERS, function, [.Int { index: 0, value: 1 }])?
+    let seven = k.get(d, DECODER_SHADERS, function, [.Int { index: 0, value: 7 }])?
+    if std.num.min(one.max_threads, seven.max_threads) < group.w * group.h { fail metal.Error { message: "$function cannot run enough threads together" } }
+    ByWindow { one, seven }
+}
+
+@inline
+priv fn size(w: u64, h: u64, d: u64) -> metal.Size3 { metal.Size3 { w, h, d } }
+
+@inline
+priv fn ceil_div(a: u64, b: u64) -> u64 { (a + b - 1) / b }
+
+/// A one-dimensional convolution's window over its input.
+@derive(Copy)
+pub struct Window { pub kernel: u64, pub dilation: u64, pub padding: u64 }
+
+/// The kernel that does a convolution from `from` to `to` channels without unfolding its input: where ggml
+/// would take its product for the matrix units.
+priv fn DecoderOps.conv_kernel(o: DecoderOps, w: Window, from: u64, to: u64) -> Option<metal.Pipeline> {
+    if product_kind(w.kernel * from, to) != .Matrix { return .None }
+    let .Some(kernels) = o.own.conv else { return .None }
+    kernels.pick(w.kernel)
+}
+
+/// Whether [[DecoderOps.conv]] can do a convolution from `from` to `to` channels.
+pub fn DecoderOps.reads_input(o: DecoderOps, w: Window, from: u64, to: u64) -> bool { o.conv_kernel(w, from, to).is_some() }
+
+/// The argument struct of both of [[OwnKernels]].
+priv fn conv_args(x: Plane, length: u64, channels: u64, w: Window, from: u64, rows: u64, cols: u64) -> metal.Args {
+    let a = metal.Args.new()
+    for n in [length, x.stride, channels, w.dilation] { a.i32(n) }
+    a.int(from.to_i64() - w.padding.to_i64())
+    a.i32(rows)
+    a.i32(cols)
+    a
+}
+
+/// Output samples `from..from + rows` of a convolution before its bias, `rows` a channel, without the
+/// matrix that [[DecoderOps.unfold]] makes: the bits are those of the [[Product]] with it. `x` holds
+/// `length` samples a channel, and `weights` a row of `kernel * channels` for each of `cols` channels of
+/// the output. The output must lie outside the input.
+///
+/// A threadgroup makes 64 rows by 128 columns, as in ggml's, so a part must start on a multiple of 64.
+pub fn DecoderOps.conv(
+    o: DecoderOps,
+    mut p: metal.Program,
+    x: Plane,
+    length: u64,
+    channels: u64,
+    w: Window,
+    from: u64,
+    rows: u64,
+    weights: metal.Region,
+    cols: u64,
+    to: Plane,
+)
+    requires o.reads_input(w, channels, cols) && from % 64 == 0 && to.stride == rows
+    requires to.at.address() + to.span(rows, cols) <= x.at.address() || x.at.address() + x.span(length, channels) <= to.at.address()
+{
+    let .Some(kernel) = o.conv_kernel(w, channels, cols) else { return }
+    p.dispatch(
+        kernel
+        conv_args(x, length, channels, w, from, rows, cols)
+        [
+            .read(x.at, x.span(length, channels)),
+            .read(weights, w.kernel * channels * cols * 4),
+            .write(to.at, to.span(rows, cols)),
+        ]
+        4096
+        size(ceil_div(cols, 128), ceil_div(rows, 64), 1)
+        CONV_GROUP
+    )
+}
+
+/// Lays out the inputs of `rows` output samples from `from` on as the columns of a matrix
+/// `[kernel * channels, rows]` (IM2COL). `x` holds `length` samples a channel.
+pub fn DecoderOps.unfold(
+    o: DecoderOps,
+    mut p: metal.Program,
+    x: Plane,
+    length: u64,
+    channels: u64,
+    w: Window,
+    from: u64,
+    rows: u64,
+    to: metal.Region,
+) {
+    let buffers: [metal.Arg; 2] = [.read(x.at, x.span(length, channels)), .write(to, channels * w.kernel * rows * 4)]
+    if o.own.unfold is .Some(own) && own.pick(w.kernel) is .Some(kernel) {
+        let g = UNFOLD_GROUP
+        p.dispatch(
+            kernel
+            conv_args(x, length, channels, w, from, rows, 0)
+            buffers
+            0
+            size(ceil_div(channels, g.w), ceil_div(rows, g.h), 1)
+            g
+        )
+        return
+    }
+    let a = metal.Args.new()
+    a.u64(x.stride * channels)
+    a.u64(x.stride)
+    a.i32(length)
+    a.i32(1)
+    a.i32(channels * w.kernel)
+    a.i32(1)
+    a.i32(0)
+    // a later part of the output is the same convolution with less padding in front
+    a.int(w.padding.to_i64() - from.to_i64())
+    a.i32(0)
+    a.i32(w.dilation)
+    a.i32(0)
+    a.i32(1)
+    a.i32(1)
+    a.i32(w.kernel)
+    a.i32(w.kernel)
+    p.dispatch(
+        o.unfold
+        a
+        buffers
+        0
+        size(channels, 1, rows)
+        size(1, 1, w.kernel)
+    )
+}
+
+/// `rows` samples of every channel of `x`, channel by sample instead of sample by channel (CONT of a
+/// transposed view).
+pub fn DecoderOps.transpose(o: DecoderOps, mut p: metal.Program, x: Plane, rows: u64, channels: u64, to: metal.Region) {
+    let row = x.stride * 4
+    let a = metal.Args.new()
+    for n in [channels, channels, rows, 1, 1] { a.u64(n) }
+    for n in [row, 4, row * channels, row * channels] { a.u64(n) }
+    for n in [channels, rows, 1, 1] { a.u64(n) }
+    for n in [4u64, channels * 4, channels * rows * 4, channels * rows * 4] { a.u64(n) }
+    let threads = std.num.min(channels * rows, 256)
+    let per_group: u64 = 1
+    if threads > channels {
+        per_group = ceil_div(threads, channels)
+        threads = channels
+        if per_group * threads > 256 { per_group -= 1 }
+    }
+    let parts = if per_group == 1 { ceil_div(channels, threads) } else { 1 }
+    p.dispatch(
+        o.copy
+        a
+        [.read(x.at, x.span(rows, channels)), .write(to, channels * rows * 4)]
+        0
+        size(parts * (rows + per_group - 1) / per_group, 1, 1)
+        size(threads, per_group, 1)
+    )
+}
+
+/// The snake activation `x + sin(a x)^2 / b`, with `a` and `1 / b` a value a channel. `to` may be `x`.
+pub fn DecoderOps.snake(
+    o: DecoderOps,
+    mut p: metal.Program,
+    x: metal.Region,
+    a: metal.Region,
+    inv_b: metal.Region,
+    rows: u64,
+    channels: u64,
+    to: metal.Region,
+) {
+    let g = metal.Args.new()
+    g.i32(rows)
+    g.i32(channels)
+    let n = rows * channels
+    p.dispatch(
+        o.snake
+        g
+        [.read(x, n * 4), .read(a, channels * 4), .read(inv_b, channels * 4), .write(to, n * 4)]
+        0
+        size(ceil_div(n, 256), 1, 1)
+        size(256, 1, 1)
+    )
+}
+
+/// Adds up the overlapping columns of a transposed convolution (COL2IM_1D): `columns` columns of
+/// `kernel` samples in each of `channels` channels, `stride` samples apart, the first `skip` dropped.
+pub fn DecoderOps.fold(
+    o: DecoderOps,
+    mut p: metal.Program,
+    columns_at: metal.Region,
+    columns: u64,
+    kernel: u64,
+    stride: u64,
+    channels: u64,
+    skip: u64,
+    rows: u64,
+    to: metal.Region,
+) {
+    let a = metal.Args.new()
+    for n in [columns, rows, channels, kernel, kernel * channels, stride, skip] { a.i32(n) }
+    p.dispatch(
+        o.fold
+        a
+        [.read(columns_at, columns * kernel * channels * 4), .write(to, rows * channels * 4)]
+        0
+        size(ceil_div(rows * channels, 256), 1, 1)
+        size(256, 1, 1)
+    )
+}
+
+priv fn DecoderOps.add_to(
+    o: DecoderOps,
+    mut p: metal.Program,
+    x: Plane,
+    y: Plane,
+    y_rows: u64,
+    rows: u64,
+    channels: u64,
+    to: Plane,
+) {
+    let one_value = y_rows == 1
+    // four at a time only where every row starts on 16 bytes
+    let by_4 = !one_value && rows % 4 == 0 && [x, y, to].all { q => q.stride % 4 == 0 && q.at.offset % 16 == 0 }
+    let scale: u64 = if by_4 { 4 } else { 1 }
+    let a = metal.Args.new()
+    for (q, n) in [(x, rows), (y, y_rows), (to, rows)] {
+        let row = q.stride * 4
+        for e in [n / scale, channels, 1, 1] { a.i32(e) }
+        for b in [4u64, row, row * channels, row * channels] { a.u64(b) }
+    }
+    for n in 0..9 { a.u64(0) }
+    let pipeline = if by_4 { o.add_4 } else if one_value { o.add_channel } else { o.add }
+    let most = std.num.min(pipeline.max_threads, 256)
+    let threads: u64 = 1
+    while threads * 2 < rows / scale && threads < most { threads *= 2 }
+    p.dispatch(
+        pipeline
+        a
+        [.read(x.at, x.span(rows, channels)), .read(y.at, y.span(y_rows, channels)), .write(to.at, to.span(rows, channels))]
+        0
+        size(channels, 1, 1)
+        size(threads, 1, 1)
+    )
+}
+
+/// `to = x + y`.
+pub fn DecoderOps.add(o: DecoderOps, mut p: metal.Program, x: Plane, y: Plane, rows: u64, channels: u64, to: Plane) {
+    o.add_to(mut p, x, y, rows, rows, channels, to)
+}
+
+/// `to = x + bias`, a value a channel.
+pub fn DecoderOps.add_bias(
+    o: DecoderOps,
+    mut p: metal.Program,
+    x: Plane,
+    bias: metal.Region,
+    rows: u64,
+    channels: u64,
+    to: Plane,
+) {
+    o.add_to(mut p, x, Plane { at: bias, stride: 1 }, 1, rows, channels, to)
+}
+
+/// What ggml calls the function constant `index` of a decoder kernel in the kernel's name.
+priv fn constant_name(index: u64) -> str {
+    let names: [str] = match index / 100 {
+        0 => ["window"]
+        6 => ["nsg", "nxpsg", "ne12", "r2", "r3", "split"]
+        7 => ["bci", "bco", "ne12", "ne13", "r2", "r3"]
+        13 => ["op", "nf", "rb", "cb"]
+        23 => ["nsg", "ne12", "r2", "r3", "ne00", "add"]
+        _ => []
+    }
+    let at = index % 100
+    if at < names.len() { names[at].clone() } else { "$index" }
+}
+
+/// How ggml multiplies `[n, rows]` by `[n, cols]` on this device: which kernel, and how many rows and
+/// columns of the result a threadgroup makes.
+///
+/// Kernels round differently, and the size of the product decides which one ggml takes. So a product
+/// done in parts is picked once, for all of it ([[Product.pick]]), and only fitted to each part
+/// ([[Product.part]]).
+@derive(Copy)
+pub struct Product {
+    priv kind: ProductKind
+    priv pipeline: metal.Pipeline
+    priv n: u64
+    priv rows_each: u64
+    priv cols_each: u64
+    priv simdgroups: u64
+    priv scratch: u64
+}
+
+@derive(Copy, Eq)
+priv enum ProductKind {
+    /// Matrix by matrix.
+    Matrix
+    /// Matrix by a few vectors, two rows a threadgroup.
+    Vector
+    /// Two to five columns.
+    Few
+    /// Six to sixteen columns, in 8 x 8 blocks.
+    Blocks
+}
+
+/// The kind of kernel ggml picks for float32 `[n, rows]` by float32 `[n, cols]` (`ggml_metal_op_mul_mat`).
+/// The rows have no say.
+priv fn product_kind(n: u64, cols: u64) -> ProductKind {
+    if n % 64 == 0 && cols >= 6 && cols <= 16 {
+        .Blocks
+    } else if n % 128 == 0 && cols >= 2 && cols <= 8 {
+        .Few
+    } else if n >= 64 && cols > 8 {
+        .Matrix
+    } else {
+        .Vector
+    }
+}
+
+/// The kernel ggml picks for float32 `[n, rows]` by float32 `[n, cols]`.
+pub fn Product.pick(
+    d: metal.Device,
+    mut k: metal.Kernels,
+    n: u64,
+    rows: u64,
+    cols: u64,
+) -> Product needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let kind = product_kind(n, cols)
+    if kind == .Blocks { return blocks_product(d, mut k, n, rows, cols)? }
+    if kind == .Few {
+        let per_simdgroup: u64 = if n % 256 == 0 && cols < 3 { 16 } else { 8 }
+        // six columns and more went to the blocks above
+        let cols_each = cols
+        let pipeline = k.get(d, "mul_mv.metal", "kernel_mul_mv_ext_f32_f32_r1_$cols_each", [
+            .Short { index: 600, value: 2 }
+            .Short { index: 601, value: per_simdgroup.to_i16() }
+            .Short { index: 602, value: 1 }
+            .Short { index: 603, value: 1 }
+            .Short { index: 604, value: 1 }
+        ])?
+        return Product { kind: .Few, pipeline, n, rows_each: 32 / per_simdgroup * 2, cols_each, simdgroups: 2, scratch: 0 }
+    }
+    if kind == .Matrix { return matrix_product(d, mut k, n, rows, cols)? }
+    let simdgroups: u64 = if n < 32 { 1 } else { std.num.min(4, ceil_div(n, 128)) }
+    let name = if n < 32 { "_short" } else if n % 4 == 0 { "_4" } else { "" }
+    let pipeline = k.get(d, "mul_mv.metal", "kernel_mul_mv_f32_f32$name", [
+        .Short { index: 600, value: simdgroups.to_i16() }
+        .Short { index: 602, value: 1 }
+        .Short { index: 603, value: 1 }
+        .Short { index: 604, value: 1 }
+        .Bool { index: 605, value: false }
+    ])?
+    let rows_each: u64 = if n < 32 { 32 } else { 2 }
+    let scratch: u64 = if n < 32 { 0 } else { 256 }
+    Product { kind: .Vector, pipeline, n, rows_each, cols_each: 1, simdgroups, scratch }
+}
+
+/// The same product for a part of its rows or columns: the same kernel, told where its result ends.
+pub fn Product.part(
+    m: Product,
+    d: metal.Device,
+    mut k: metal.Kernels,
+    rows: u64,
+    cols: u64,
+) -> Product needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    if m.kind == .Matrix { matrix_product(d, mut k, m.n, rows, cols)? } else { m }
+}
+
+priv fn matrix_product(
+    d: metal.Device,
+    mut k: metal.Kernels,
+    n: u64,
+    rows: u64,
+    cols: u64,
+) -> Product needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let (rows_each, cols_each): (u64, u64) = if d.has_tensor { (64, 128) } else { (64, 32) }
+    let ragged = rows % rows_each != 0 || cols % cols_each != 0
+    let pipeline = k.get(d, "mul_mm.metal", "kernel_mul_mm_f32_f32", [
+        .Bool { index: 700, value: n % 32 != 0 }
+        .Bool { index: 701, value: ragged }
+        .Short { index: 702, value: 1 }
+        .Short { index: 703, value: 1 }
+        .Short { index: 704, value: 1 }
+        .Short { index: 705, value: 1 }
+    ])?
+    let scratch: u64 = if d.has_tensor { 4096 } else if ragged { 8192 } else { 6144 }
+    Product { kind: .Matrix, pipeline, n, rows_each, cols_each, simdgroups: 4, scratch }
+}
+
+priv fn halve_to(n: u64, limit: u64) -> u64 {
+    let m = n
+    while m > 1 && m > limit { m /= 2 }
+    m
+}
+
+priv fn blocks_product(
+    d: metal.Device,
+    mut k: metal.Kernels,
+    n: u64,
+    rows: u64,
+    cols: u64,
+) -> Product needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let wide: u64 = if cols > 8 { 2 } else { 1 }
+    let most: u64 = if rows <= 64 { 32 } else if rows <= 6144 { 16 } else { 8 }
+    let simdgroups = halve_to(most, n / 64)
+    let tall = halve_to(4, std.num.min(16384 / (simdgroups * wide * 256), rows / 1024))
+    loop {
+        let pipeline = k.get(d, "mul_mv_mma.metal", "kernel_mul_mv_mma_f32_f32_nt${tall}_rt$wide", [
+            .Short { index: 2300, value: simdgroups.to_i16() }
+            .Short { index: 2301, value: 1 }
+            .Short { index: 2302, value: 1 }
+            .Short { index: 2303, value: 1 }
+            .Int { index: 2304, value: 0 }
+            .Bool { index: 2305, value: false }
+        ])?
+        if simdgroups == 1 || pipeline.max_threads >= simdgroups * 32 {
+            return Product {
+                kind: .Blocks
+                pipeline
+                n
+                rows_each: 8 * tall
+                cols_each: 8 * wide
+                simdgroups
+                scratch: simdgroups * tall * wide * 256
+            }
+        }
+        simdgroups /= 2
+    }
+}
+
+/// `to[r, c] = sum over i of a[i, r] * b[i, c]`, for `rows` rows of `a` and `cols` of `b`. Only the
+/// vector kernel can leave gaps between the columns of its result.
+pub fn Product.run(m: Product, mut p: metal.Program, a: metal.Region, b: metal.Region, rows: u64, cols: u64, to: Plane)
+    requires to.stride == rows || m.kind == .Vector
+{
+    let g = metal.Args.new()
+    let row = m.n * 4
+    if m.kind == .Matrix {
+        g.i32(m.n)
+        g.i32(1)
+        for v in [row, row * rows, row * rows] { g.u64(v) }
+        g.i32(1)
+        for v in [4u64, row, row * cols, row * cols] { g.u64(v) }
+        g.i32(rows)
+        g.i32(cols)
+    } else {
+        for v in [m.n, rows, 1] { g.i32(v) }
+        for v in [4u64, row, row * rows, row * rows] { g.u64(v) }
+        for v in [m.n, cols, 1] { g.i32(v) }
+        for v in [4u64, row, row * cols, row * cols] { g.u64(v) }
+        g.i32(to.stride)
+        g.i32(cols)
+        if m.kind == .Vector { g.i32(m.rows_each) }
+    }
+    g.i16(1)
+    g.i16(1)
+    let out: metal.Arg = .write(to.at, to.span(rows, cols))
+    let groups = size(ceil_div(rows, m.rows_each), ceil_div(cols, m.cols_each), 1)
+    let threads = size(32, m.simdgroups, 1)
+    let read_a: metal.Arg = .read(a, row * rows)
+    let read_b: metal.Arg = .read(b, row * cols)
+    match m.kind {
+        .Matrix => p.dispatch(m.pipeline, g, [read_a, read_b, out], m.scratch, size(groups.h, groups.w, 1), threads)
+        // the last argument is a residual this product does not add
+        .Blocks => p.dispatch(m.pipeline, g, [read_a, read_b, out, .read(to.at, 0)], m.scratch, groups, threads)
+        .Few | .Vector => p.dispatch(m.pipeline, g, [read_a, read_b, out], m.scratch, groups, threads)
+    }
+}

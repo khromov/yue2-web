@@ -1,0 +1,203 @@
+namespace engine;
+
+test "row sizes are ggml's" {
+    assert Type.Q8.row_bytes(2048) == 2176 && Type.Q6.row_bytes(2048) == 1680 && Type.Bf16.row_bytes(64) == 128
+}
+
+priv fn put_text(mut b: std.bytes.Bytes, s: str) {
+    b.push_u64_le(s.len())
+    b.push_str(s)
+}
+
+/// A model file with two vectors, written the way the YuE2 converter writes: `general.file_type` is
+/// a string there, which GGUF does not allow.
+priv fn tiny_file() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(2)
+    b.push_u64_le(3)
+    put_text(mut b, "general.file_type")
+    b.push_u32_le(8)
+    put_text(mut b, "Q6_K")
+    put_text(mut b, "tokenizer.ggml.tokens")
+    b.push_u32_le(9)
+    b.push_u32_le(8)
+    b.push_u64_le(2)
+    put_text(mut b, "a")
+    put_text(mut b, "bc")
+    put_text(mut b, "yue2.config_json")
+    b.push_u32_le(8)
+    put_text(mut b, "{\"num_hidden_layers\":38,\"rope_theta\":10000}")
+    let at: u64 = 0
+    for (name, kind) in [("wide", 0u32), ("narrow", 30u32)] {
+        put_text(mut b, name)
+        b.push_u32_le(1)
+        b.push_u64_le(4)
+        b.push_u32_le(kind)
+        b.push_u64_le(at)
+        at += 32
+    }
+    while b.len() % 32 != 0 { b.push_byte(0) }
+    for x in [1.0f32, 2.0f32, -3.0f32, 0.5f32] { b.push_u32_le(x.to_bits()) }
+    while b.len() % 32 != 0 { b.push_byte(0) }
+    for x in [1.0f32, 2.0f32, -3.0f32, 0.5f32] { b.push_u16_le((x.to_bits() >> 16).to_u16()) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "a model file gives its config and tensors, and narrow vectors are widened" {
+    provide { metal.Sys, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("yue2-weights")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("tiny.gguf")?
+        std.sys.Fs.write(path, tiny_file())?
+        let g = Gpu.open("", false)?
+        defer Gpu.close(move g)
+        let w = Weights.open(g.device, path)?
+        defer Weights.close(move w, g.device)
+        let c = Config.read(w)?
+        assert c.layers == 38 && c.rope_base == 10000.0 && c.hidden == 2048
+        assert w.find("nothing").is_none()
+        let wide = w.tensor("wide")?
+        assert w.floats(wide)[2] == -3.0
+        let narrow = w.tensor("narrow")?
+        assert narrow.ty == .Bf16 && vector_bytes(narrow) == 256 && vector_bytes(wide) == 0
+        let arena = Arena { buffer: g.buffer(256)?, used: 0 }
+        defer free_arena(move arena, g)
+        let _ = place_vector(mut arena, w, narrow)
+        let got: [f32; 4] = [0.0; 4]
+        arena.buffer.read_f32(0, mut got)
+        assert got[0] == 1.0 && got[1] == 2.0 && got[2] == -3.0 && got[3] == 0.5
+    }
+}
+
+test "rows that follow each other in the file are not copied" {
+    provide { metal.Sys } {
+        let g = Gpu.open("", false)?
+        defer Gpu.close(move g)
+        let b = g.buffer(256)?
+        let t = Tensor { at: b.region(0), ty: .Q8, dims: [32, 2, 1, 1], bytes: 68, offset: 0 }
+        assert joined_bytes([t, Tensor { offset: 68, ..t }]) == 0
+        assert joined_bytes([t, Tensor { offset: 96, ..t }]) == 256
+        g.device.free(move b)
+    }
+}
+
+/// A header with one metadata entry and one tensor entry, as given, in a file of 4 KB.
+priv fn header_of(meta: [u8], tensor: [u8], tensors: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(tensors)
+    b.push_u64_le(1)
+    b.push_bytes(meta)
+    b.push_bytes(tensor)
+    b.resize(4096, 0)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn meta_of(key: str, ty: u32, value: [u64]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, key)
+    b.push_u32_le(ty)
+    for v in value { b.push_u32_le((v % 4294967296).to_u32()) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn tensor_of(dims: [u64], ty: u32, offset: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, "t")
+    b.push_u32_le(dims.len().to_u32())
+    for d in dims { b.push_u64_le(d) }
+    b.push_u32_le(ty)
+    b.push_u64_le(offset)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Why the header is turned down, or "" when it is taken and "more" when more of the file is wanted.
+priv fn verdict(start: [u8], file: metal.Buffer) -> str {
+    try {
+        if read_header(start, file)?.is_some() { "" } else { "more" }
+    } catch { Error { message } => message }
+}
+
+test "a damaged header is an error, and is told from one that goes on" {
+    provide { metal.Sys } {
+        let g = Gpu.open("", false)?
+        defer Gpu.close(move g)
+        let file = g.buffer(4096)?
+        defer g.device.free(move file)
+        let fine = meta_of("general.alignment", 4, [32])
+        let whole = tensor_of([8, 4], 0, 0)
+        let good = header_of(fine, whole, 1)
+        assert verdict(good, file) == ""
+        for n in 0..90 { assert verdict(good.view_of()[0..n], file) == "more" }
+
+        for align in [0u64, 3u64, 48u64] {
+            assert verdict(header_of(meta_of("general.alignment", 4, [align]), whole, 1), file).contains("its alignment is $align")
+        }
+        assert verdict(header_of(meta_of("general.alignment", 10, [32, 0]), whole, 1), file).contains("alignment")
+        assert verdict(header_of(meta_of("x", 13, [0]), whole, 1), file).contains("unknown type 13")
+        // arrays: of numbers and of texts past the end of the file, of arrays, of no known type
+        assert verdict(header_of(meta_of("x", 9, [12, 0, 1073741824]), whole, 1), file).contains("counts more than it can hold")
+        assert verdict(header_of(meta_of("x", 9, [8, 4294967295, 4294967295]), whole, 1), file).contains("counts more than it can hold")
+        assert verdict(header_of(meta_of("x", 9, [9, 1, 0]), whole, 1), file).contains("array of the unknown type 9")
+        assert verdict(header_of(meta_of("x", 9, [77, 1, 0]), whole, 1), file).contains("array of the unknown type 77")
+        // tensors: too many of them, too many or impossible dimensions, places outside the file
+        assert verdict(header_of(fine, whole, std.u64.MAX), file).contains("counts more than it can hold")
+        assert verdict(header_of(fine, tensor_of([8, 1, 1, 1, 1], 0, 0), 1), file).contains("5 dimensions")
+        for dims in [[1099511627775u64, 1099511627776u64], [std.u64.MAX, 1u64], [0u64, 1u64], [8u64, 0u64]] {
+            assert verdict(header_of(fine, tensor_of(dims, 0, 0), 1), file).contains("impossible shape")
+        }
+        assert verdict(header_of(fine, tensor_of([100, 4], 8, 0), 1), file).contains("impossible shape")
+        assert verdict(header_of(fine, tensor_of([128, 4], 14, 0), 1), file).contains("impossible shape")
+        assert verdict(header_of(fine, tensor_of([8, 4], 0, std.u64.MAX - 31), 1), file).contains("cut short")
+        assert verdict(header_of(fine, tensor_of([8, 4], 0, 4096), 1), file).contains("cut short")
+        assert verdict(header_of(fine, tensor_of([1024, 1], 0, 0), 1), file).contains("cut short")
+        assert verdict(header_of(fine, tensor_of([8, 4], 0, 16), 1), file).contains("not aligned")
+        // a type the engine has no kernels for is no damage
+        assert verdict(header_of(fine, tensor_of([8, 4], 12, 0), 1), file) == ""
+
+        let old = good.clone()
+        old[4] = 1
+        assert verdict(old, file).contains("GGUF version 1")
+        old[0] = 0
+        assert verdict(old, file).contains("not a GGUF file")
+    }
+}
+
+test "no damage to a header stops the reader" (seed: u64) {
+    provide { metal.Sys } {
+        let g = Gpu.open("", false)?
+        defer Gpu.close(move g)
+        let whole = build(tiny())
+        let file = g.buffer(whole.len())?
+        defer g.device.free(move file)
+        assert verdict(whole, file) == ""
+        let dice = Tiny { noise: seed + 1, ..tiny() }
+        for _ in 0..400 {
+            // the header is the first 4 KB
+            let start = whole.view_of()[0..8192].to_vec()
+            let hits: u64 = 1 + next_random(mut dice) % 3
+            for _ in 0..hits {
+                let at = next_random(mut dice) % 4096
+                start[at] = (if next_random(mut dice) % 2 == 0 { next_random(mut dice) % 256 } else { 255 }).to_u8()
+            }
+            // any answer will do, as long as there is one
+            let said = verdict(start, file)
+            assert said.len() < 400
+        }
+    }
+}
+
+test "a header that never ends is given up, however long the file is" {
+    provide { metal.Sys, std.sys.Host } {
+        let g = Gpu.open("", false)?
+        defer Gpu.close(move g)
+        // metadata of nine million empty texts, all of them there: every length is a zero
+        let file = header_of(meta_of("x", 9, [8, 9000000, 0]), [], 0)
+        let rest: Vec<u8> = std.Vec.filled(LONGEST_HEADER + 16 * 1048576, 0u8)
+        file.append_copy(rest)
+        assert refusal(g, file)?.contains("its header is longer than 64 MB")
+    }
+}

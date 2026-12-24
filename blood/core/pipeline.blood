@@ -1,0 +1,590 @@
+/// From a request to a song, in the reference's order and with its seeds (yue2.cpp `generate.h` and
+/// `pipeline.h`): the model writes a score, then the music's tokens; the sound tower solves the flow
+/// from noise while it reads the tokens' cache; the decoder makes the audio.
+namespace yue
+
+/// How to run, which is not part of the song.
+@derive(Copy)
+pub struct RunOptions {
+    /// Lets the backend and the pipeline take ways that round differently. The song is another take
+    /// of the same seeds.
+    pub fast_math: bool = false
+}
+
+/// How long a stage took and what it did.
+@derive(Copy)
+pub struct StageTime {
+    pub stage: Stage
+    pub ns: u64
+    /// Tokens written, network evaluations or latent frames.
+    pub units: u64
+}
+
+/// A score the model wrote, or the one the request brought.
+pub struct Plan {
+    /// The score's text. When its budget cut it off, it may end inside a character.
+    pub score: Vec<u8>
+    /// Its token ids, which the music's prompt holds.
+    pub ids: Vec<i32>
+    /// The budget ran out before the score ended.
+    pub truncated: bool
+    /// What is odd about a score that is sung all the same, or empty.
+    pub warning: str
+    /// The plans the guard refused before this one.
+    pub tries: Vec<PlanTry>
+    /// The seed of the plan, when a broken one was written before it.
+    pub retry_seed: Option<i64>
+    pub times: Vec<StageTime>
+}
+
+pub struct Song {
+    /// Empty when the song has none. See [[Plan.score]].
+    pub score: Vec<u8>
+    /// Music codes, 25 a second, below [[CODEC_SIZE]].
+    pub codes: Vec<i32>
+    /// `[codes, 64]`
+    pub latents: Vec<f32>
+    /// 48 kHz stereo, planar: the left channel, then the right.
+    pub audio: Vec<f32>
+    /// A stage's budget ran out before its end token.
+    pub truncated: bool
+    pub warning: str
+    pub tries: Vec<PlanTry>
+    pub retry_seed: Option<i64>
+    pub times: Vec<StageTime>
+}
+
+/// What a writing stage wrote, its end token left out.
+priv struct Written {
+    tokens: Vec<i32>
+    truncated: bool
+}
+
+/// The buffers of the writing stages, and what the cache holds between them.
+priv struct Writer {
+    sampler: Sampler
+    logits: Vec<f32>
+    mixed: Vec<f32>
+    /// The tokens of set 0.
+    held: Vec<i32>
+}
+
+/// Writes the request's score and makes no music. The seeds must be resolved
+/// ([[Request.resolve_seeds]]). The music tower stays loaded, for the song that may follow.
+pub fn plan(r: Request, t: Tokenizer, options: RunOptions) -> Plan needs { Backend, Libm, Monitor } fails { Error } {
+    check_request(r)?
+    if r.mode == .Off || r.abc.len() > 0 {
+        fail .BadRequest { why: "plan_only needs full or melody mode and no supplied score" }
+    }
+    Backend.set_fast_math(options.fast_math)?
+    let w = Writer.new()
+    let times: Vec<StageTime> = []
+    let made = try {
+        load(.LoadAr, mut times)?
+        write_plan(r, t, mut w, mut times, options)?
+    } catch {
+        e => {
+            Backend.kv_free()
+            fail move e
+        }
+    }
+    Backend.kv_free()
+    made.times = move times
+    made
+}
+
+/// Makes the song a request asks for: plans its score, or takes the one it brings, writes the music
+/// or takes the replay's, and renders it. With `plan_only` the song is its score alone. The seeds
+/// must be resolved ([[Request.resolve_seeds]]).
+///
+/// On failure the cache is freed, and what was loaded stays loaded: see [[Backend]].
+pub fn generate(r: Request, t: Tokenizer, options: RunOptions) -> Song needs { Backend, Libm, Monitor } fails { Error } {
+    if r.plan_only {
+        let p = plan(r, t, options)?
+        return Song {
+            score: move p.score
+            codes: []
+            latents: []
+            audio: []
+            truncated: p.truncated
+            warning: move p.warning
+            tries: move p.tries
+            retry_seed: p.retry_seed
+            times: move p.times
+        }
+    }
+    check_request(r)?
+    Backend.set_fast_math(options.fast_math)?
+    try { make_song(r, t, options)? } catch {
+        e => {
+            Backend.kv_free()
+            fail move e
+        }
+    }
+}
+
+priv fn check_request(r: Request) fails { Error } {
+    r.validate()?
+    if r.lm_seed < 0 || r.seed < 0 { fail .BadRequest { why: "the seeds are not resolved" } }
+}
+
+priv fn make_song(r: Request, t: Tokenizer, options: RunOptions) -> Song needs { Backend, Libm, Monitor } fails { Error } {
+    let w = Writer.new()
+    let times: Vec<StageTime> = []
+    let replay = r.tokens.len() > 0
+    // A replay that brings no score is rendered without one: a score planned now would not be the
+    // one its codes follow
+    let mode: ScoreMode = if replay && r.abc.len() == 0 { .Off } else { r.mode }
+    if !replay { load(.LoadAr, mut times)? }
+
+    let p = if mode == .Off {
+        Plan.supplied("", [])
+    } else if r.abc.len() > 0 {
+        Plan.supplied(r.abc, t.encode(r.abc))
+    } else {
+        write_plan(r, t, mut w, mut times, options)?
+    }
+
+    let prompt = music_prompt(t, mode, r.style, r.lyrics, p.ids)
+    let context = Backend.context()
+    // One window of the sound tower holds the prompt, the codes and two rows for each of their
+    // frames: the music's budget keeps the song whole in it
+    let window: i64 = (context.to_i64() - prompt.len().to_i64() - 3) / 2
+    let no_room = "the prompt and score take ${prompt.len()} tokens and leave the sound no room in the context of $context"
+
+    let truncated = p.truncated
+    let codes: Vec<i32> = []
+    if replay {
+        if window < 1 { fail .BadRequest { why: no_room } }
+        let n = std.num.min(r.tokens.len(), window.to_u64())
+        if n < r.tokens.len() {
+            truncated = true
+            Monitor.event(.Note("the replay's ${r.tokens.len()} frames are cut to the $n one window of the sound tower holds"))
+        }
+        for i in 0..n { codes.push(r.tokens[i] + CODEC_OFFSET) }
+    } else {
+        let streams = Streams.new(r, t, mode, p.ids, prompt)
+        // Refused before anything is said of the budget
+        check_room(streams.longest(), context)?
+        if window < 1 { fail .BadRequest { why: no_room } }
+        let sampling = music_budget(r, p.score, mode, window.to_i32())
+        let from = begin(.Music)
+        let music = w.write(streams, sampling, r.lm_seed, .Music, options) { _ => () }?
+        times.push(StageTime { stage: .Music, ns: std.perf.now_ns() - from, units: music.tokens.len() })
+        truncated = truncated || music.truncated
+        codes = move music.tokens
+    }
+    if codes.len() == 0 { fail .BadRequest { why: "the music came out empty" } }
+
+    let latents: Vec<f32> = Vec.filled(codes.len() * LATENT_DIM, 0.0)
+    fill_noise(mut latents.view_of_mut(), r.seed)
+
+    // The sound tower reads set 0: the prompt, the codes and the end token. It works in the rows
+    // after them, one for each frame and two around those. The other sets go before it is loaded
+    let ar_len: u64 = prompt.len() + codes.len() + 1
+    Backend.kv_configure(1, ar_len + codes.len() + 2)?
+    if replay {
+        load(.LoadAr, mut times)?
+        let from = begin(.Music)
+        let sequence = move prompt
+        for id in codes { sequence.push(id) }
+        sequence.push(MUSIC_END)
+        Backend.kv_trim(0, 0)
+        let none: [f32; 0] = []
+        Backend.ar_forward(0, sequence, Phase.Music.window().row0, mut none)?
+        times.push(StageTime { stage: .Music, ns: std.perf.now_ns() - from, units: 0 })
+    }
+    Backend.unload_ar()
+    load(.LoadNar, mut times)?
+    render_sound(r, ar_len, mut latents, mut times)?
+    Backend.unload_nar()
+    Backend.kv_free()
+
+    load(.LoadVae, mut times)?
+    let from = begin(.Decode)
+    let audio: Vec<f32> = Vec.filled(2 * Backend.vae_samples(codes.len()), 0.0)
+    Backend.vae_decode(latents, mut audio.view_of_mut())?
+    times.push(StageTime { stage: .Decode, ns: std.perf.now_ns() - from, units: codes.len() })
+    Backend.unload_vae()
+
+    for id in mut codes { id -= CODEC_OFFSET }
+    Song {
+        score: move p.score
+        codes
+        latents
+        audio
+        truncated
+        warning: move p.warning
+        tries: move p.tries
+        retry_seed: p.retry_seed
+        times
+    }
+}
+
+priv fn begin(stage: Stage) -> u64 needs { Monitor } {
+    Monitor.event(.Begin(stage))
+    std.perf.now_ns()
+}
+
+priv fn load(stage: Stage, mut times: Vec<StageTime>) needs { Backend, Monitor } fails { Error } {
+    if Monitor.cancelled() { fail .Cancelled }
+    let from = begin(stage)
+    match stage {
+        .LoadAr => Backend.load_ar()?
+        .LoadNar => Backend.load_nar()?
+        _ => Backend.load_vae()?
+    }
+    times.push(StageTime { stage, ns: std.perf.now_ns() - from, units: 0 })
+}
+
+priv fn Plan.supplied(score: [u8], move ids: Vec<i32>) -> Plan {
+    Plan { score: score.to_vec(), ids, truncated: false, warning: "", tries: [], retry_seed: .None, times: [] }
+}
+
+/// The model writes the score, again on the next seeds while the guard finds it broken and retries
+/// are left.
+priv fn write_plan(r: Request, t: Tokenizer, mut w: Writer, mut times: Vec<StageTime>, options: RunOptions) -> Plan
+    needs { Backend, Libm, Monitor } fails { Error }
+{
+    let from = begin(.Score)
+    let streams = Streams.single(score_prompt(t, r.mode, r.style, r.lyrics))
+    let retries: i64 = if r.score_guard { std.num.clamp(r.plan_retries, 0, 8).to_i64() } else { 0 }
+    let tries: Vec<PlanTry> = []
+    let units: u64 = 0
+    let attempt: i64 = 0
+    while true {
+        let seed = replan_seed(r.plan_seed(), attempt)
+        let decoder = StreamDecoder.new()
+        let written = w.write(streams, r.score_sampling, seed, .Score, options) { id =>
+            let text = decoder.push(t, id)
+            if text.len() > 0 { Monitor.event(.ScoreText(text)) }
+        }?
+        let rest = decoder.finish()
+        if rest.len() > 0 { Monitor.event(.ScoreText(rest)) }
+        units += written.tokens.len()
+
+        let p = Plan.supplied(t.decode(written.tokens), move written.tokens)
+        p.truncated = written.truncated
+        let verdict = judge_score(p.score)
+        p.warning = verdict.warning.clone()
+        if r.score_fill && (verdict.fault.len() > 0 || verdict.warning.len() > 0) { p.fill_header(t, mut verdict) }
+        if verdict.fault.len() > 0 && attempt < retries {
+            tries.push(PlanTry { seed, why: verdict.fault.clone() })
+            attempt += 1
+            Monitor.event(.ScoreAgain { attempt: attempt.to_u64(), why: move verdict.fault })
+            continue
+        }
+        if verdict.fault.len() > 0 && r.score_guard {
+            if tries.len() > 0 { tries.push(PlanTry { seed, why: verdict.fault.clone() }) }
+            fail .BrokenScore { why: move verdict.fault, score: move p.score, tries: move tries }
+        }
+        if p.warning.len() > 0 { Monitor.event(.Note(p.warning.clone())) }
+        times.push(StageTime { stage: .Score, ns: std.perf.now_ns() - from, units })
+        p.tries = move tries
+        p.retry_seed = if attempt > 0 { .Some(seed) } else { .None }
+        return p
+    }
+    fail .Cancelled
+}
+
+/// Mends the header of a plan whose fault, or oddity, is there: it is sung when that makes it whole.
+priv fn Plan.fill_header(mut p: Plan, t: Tokenizer, mut verdict: ScoreVerdict) {
+    let filled = fill_score_header(p.score)
+    if filled == p.score { return }
+    let after = judge_score(filled)
+    if after.fault.len() > 0 || after.warning.len() > 0 { return }
+    p.ids = t.encode(filled)
+    p.score = move filled
+    p.warning = "header filled: M:4/4, L:1/16, K:C where they were missing or not values"
+    verdict.fault = ""
+}
+
+/// The music's sampling with its budget and its floor held to what was asked, to the score's length
+/// and to the window.
+priv fn music_budget(r: Request, score: [u8], mode: ScoreMode, window: i32) -> Sampling needs { Monitor } {
+    let s = r.music_sampling
+    if mode != .Off { s.min_tokens = floor_for_plan(s.min_tokens, score_length(score).seconds) }
+    let asked: i32 = (r.duration * FRAME_RATE.to_f32()).to_i32()
+    if asked > 0 && asked < s.max_tokens { s.max_tokens = asked }
+    if window < s.max_tokens {
+        s.max_tokens = window
+        Monitor.event(.Note("the music is held to $window tokens: one window of the sound tower"))
+    }
+    s.min_tokens = std.num.min(s.min_tokens, s.max_tokens)
+    s
+}
+
+/// The prompts of the guidance streams, decoded side by side: the conditional one, then the
+/// unconditional one, then the one without lyrics.
+priv struct Streams {
+    prompts: Vec<Vec<i32>>
+    cfg: f32
+    lyrics: f32
+}
+
+priv fn Streams.single(move prompt: Vec<i32>) -> Streams { Streams { prompts: [prompt], cfg: 1.0, lyrics: 1.0 } }
+
+priv fn Streams.new(r: Request, t: Tokenizer, mode: ScoreMode, score: [i32], prompt: Vec<i32>) -> Streams {
+    let cfg = if r.cfg_scale < 0.0 { DEFAULT_GUIDANCE } else { r.cfg_scale }
+    let lyrics = if r.cfg_lyrics < 0.0 { cfg } else { r.cfg_lyrics }
+    let s = Streams.single(prompt.clone())
+    s.cfg = cfg
+    s.lyrics = lyrics
+    if cfg != 1.0 || lyrics != cfg { s.prompts.push(negative_prompt(t, mode, score)) }
+    if lyrics != cfg { s.prompts.push(music_prompt(t, mode, r.style, "", score)) }
+    s
+}
+
+priv fn Streams.longest(s: Streams) -> u64 {
+    let n: u64 = 0
+    for p in s.prompts { n = std.num.max(n, p.len()) }
+    n
+}
+
+/// Fails when the longest prompt leaves no rows for one token and the end token.
+priv fn check_room(longest: u64, context: u64) fails { Error } {
+    if longest + 2 > context {
+        fail .BadRequest { why: "the prompt takes $longest tokens and leaves no room in the context of $context" }
+    }
+}
+
+priv fn Writer.new() -> Writer { Writer { sampler: Sampler.new(), logits: [], mixed: [], held: [] } }
+
+/// Reads the streams' prompts and writes tokens until the phase's end token or the budget. Set 0
+/// ends with the whole sequence, end token included, which the sound tower reads.
+priv fn Writer.write(
+    mut w: Writer,
+    streams: Streams,
+    asked: Sampling,
+    seed: i64,
+    phase: Phase,
+    options: RunOptions,
+    on_token: |i32| -> () from { on_token },
+) -> Written needs { Backend, Libm, Monitor } fails { Error } {
+    let context = Backend.context()
+    let longest = streams.longest()
+    check_room(longest, context)?
+    // The budget is cut to what fits beside the prompt, with a row for the end token
+    let s = asked
+    let room: u64 = context - longest - 1
+    if s.max_tokens.to_u64() > room {
+        s.max_tokens = room.to_i32()
+        s.min_tokens = std.num.min(s.min_tokens, s.max_tokens)
+        Monitor.event(.Note("the budget is cut to $room tokens: the prompt fills the rest of the context"))
+    }
+    let budget: u64 = s.max_tokens.to_u64()
+
+    let window = phase.window()
+    let rows = window.rows
+    let n = streams.prompts.len()
+    // With no lyrics the third stream equals the first, and its pull is nothing: exact mode still
+    // runs it, because the kernels round by the size of the batch
+    if options.fast_math && n == 3 && streams.prompts[2] == streams.prompts[0] { n = 2 }
+    // Scores repeat themselves, music codes do not
+    let guessing = options.fast_math && phase == .Score && n == 1
+    Backend.kv_configure(n, longest + budget + 1)?
+    let answers: u64 = if guessing { EACH_MOST } else { n }
+    if w.logits.len() < answers * rows { w.logits = Vec.filled(answers * rows, 0.0) }
+    if n > 1 && w.mixed.len() < rows { w.mixed = Vec.filled(rows, 0.0) }
+    for i in 0..n { w.read_prompt(streams, i, window, options)? }
+
+    let tokens: Vec<i32> = Vec.with_capacity(budget)
+    let truncated = if guessing {
+        w.write_ahead(streams, s, seed, phase, mut tokens, on_token)?
+    } else {
+        w.write_singly(n, streams, s, seed, phase, options, mut tokens, on_token)?
+    }
+    for id in tokens { w.held.push(id) }
+    w.held.push(window.end)
+    Written { tokens, truncated }
+}
+
+/// Counts in a token of the content and tells of it.
+priv fn say_token(token: i32, phase: Phase, budget: u64, mut tokens: Vec<i32>, on_token: |i32| -> () from { on_token }) needs { Monitor } {
+    tokens.push(token)
+    on_token(token)
+    Monitor.event(.Progress {
+        stage: if phase == .Score { .Score } else { .Music }
+        done: tokens.len()
+        total: budget
+    })
+}
+
+/// Writes tokens with one forward each, from the logits of the prompts. True when the budget ended
+/// the stage.
+priv fn Writer.write_singly(
+    mut w: Writer,
+    n: u64,
+    streams: Streams,
+    s: Sampling,
+    seed: i64,
+    phase: Phase,
+    options: RunOptions,
+    mut tokens: Vec<i32>,
+    on_token: |i32| -> () from { on_token },
+) -> bool needs { Backend, Libm, Monitor } fails { Error } {
+    let budget: u64 = s.max_tokens.to_u64()
+    let window = phase.window()
+    let rows = window.rows
+    let sets: [u64; 3] = [0, 1, 2]
+    let batch: [i32; 3] = [0; 3]
+    let truncated = true
+    // Forwards still owed once nothing more is drawn: one for the end token, two when the budget cut
+    // the stage off at a token of its content
+    let owed: Option<u64> = .None
+    let step: u64 = 0
+    while true {
+        if Monitor.cancelled() { fail .Cancelled }
+        let token = window.end
+        if owed.is_none() {
+            token = w.draw(n, 0, streams, s, tokens, step, phase, seed)?
+            if token == window.end {
+                truncated = false
+                owed = .Some(1)
+            } else {
+                say_token(token, phase, budget, mut tokens, on_token)
+                if tokens.len() == budget { owed = .Some(2) }
+            }
+        }
+        if owed == .Some(0) { break }
+        for i in 0..n { batch[i] = token }
+        if owed is .Some(left) {
+            // Nobody reads these logits, nor any set but the first
+            let k: u64 = if options.fast_math { 1 } else { n }
+            let none: [f32; 0] = []
+            Backend.ar_forward_batch(batch[..k], sets[..k], window.row0, mut none)?
+            owed = .Some(left - 1)
+        } else {
+            Backend.ar_forward_batch(batch[..n], sets[..n], window.row0, mut w.logits.slice_mut(0, n * rows))?
+        }
+        step += 1
+    }
+    truncated
+}
+
+/// Writes the tokens [[Writer.write_singly]] would write in one stream, with fewer forwards: each
+/// reads the last token and a guess at those after it. The tokens are drawn one by one all the same,
+/// every one from the logits after the tokens before it. As long as the guess is right those are
+/// there already; where it goes wrong, the rows after the last right token are dropped.
+///
+/// The cache ends as it would have. True when the budget ended the stage.
+priv fn Writer.write_ahead(
+    mut w: Writer,
+    streams: Streams,
+    s: Sampling,
+    seed: i64,
+    phase: Phase,
+    mut tokens: Vec<i32>,
+    on_token: |i32| -> () from { on_token },
+) -> bool needs { Backend, Libm, Monitor } fails { Error } {
+    let budget: u64 = s.max_tokens.to_u64()
+    let window = phase.window()
+    let start = Backend.kv_len(0)
+    let guesser = Guesser.new()
+    // What the last forward read: the last token, then the guess. The prompt's read no guess
+    let ahead: [i32; 8] = [0; 8]
+    let guessed: u64 = 0
+    // Tokens the cache holds, wrong guesses left out
+    let fed: u64 = 0
+    while true {
+        let right: u64 = 0
+        let ended = false
+        while true {
+            if Monitor.cancelled() { fail .Cancelled }
+            let token = w.draw(1, right, streams, s, tokens, tokens.len(), phase, seed)?
+            if token == window.end {
+                ended = true
+                break
+            }
+            say_token(token, phase, budget, mut tokens, on_token)
+            if right == guessed || ahead[right + 1] != token { break }
+            right += 1
+        }
+        fed += right
+        if right < guessed { Backend.kv_trim(0, start + fed) }
+        if ended || tokens.len() == budget {
+            // The last token, if no guess has read it, and the end token
+            let rest: [i32; 2] = [window.end; 2]
+            let left: u64 = tokens.len() - fed
+            if left > 0 {
+                if Monitor.cancelled() { fail .Cancelled }
+                rest[0] = tokens[fed]
+            }
+            let none: [f32; 0] = []
+            Backend.ar_forward_each(0, rest[..left + 1], window.row0, mut none)?
+            if Monitor.cancelled() { fail .Cancelled }
+            return !ended
+        }
+        guesser.learn(guessed, right, right + 1)
+        // No guess goes past the budget: the token after it is the last there can be
+        guessed = guesser.guess(tokens, mut ahead[1..1 + std.num.min(EACH_MOST - 1, budget - tokens.len() - 1)])
+        ahead[0] = tokens[fed]
+        Backend.ar_forward_each(0, ahead[..guessed + 1], window.row0, mut w.logits.slice_mut(0, (guessed + 1) * window.rows))?
+        fed += 1
+    }
+    true
+}
+
+/// Fills set `i` with its prompt and its logits with those of the prompt's last token.
+priv fn Writer.read_prompt(mut w: Writer, streams: Streams, i: u64, window: PhaseWindow, options: RunOptions)
+    needs { Backend, Monitor } fails { Error }
+{
+    if Monitor.cancelled() { fail .Cancelled }
+    let rows = window.rows
+    let prompt: view Vec<i32> = streams.prompts[i]
+    for j in 0..i {
+        if streams.prompts[j] == prompt {
+            Backend.kv_copy(j, i)?
+            w.logits.copy_within(i * rows, j * rows, rows)
+            return
+        }
+    }
+    // What set 0 holds of the score's stage begins the music's prompt. The reference reads it all
+    // again, in one forward that rounds differently than the score's many
+    let kept: u64 = 0
+    if i == 0 {
+        if options.fast_math {
+            let most = std.num.min(std.num.min(w.held.len(), Backend.kv_len(0)), prompt.len() - 1)
+            while kept < most && w.held[kept] == prompt[kept] { kept += 1 }
+        }
+        w.held.clear()
+        for id in prompt.view_of() { w.held.push(id) }
+    }
+    Backend.kv_trim(i, kept)
+    Backend.ar_forward(i, prompt.view_of()[kept..], window.row0, mut w.logits.slice_mut(i * rows, (i + 1) * rows))?
+}
+
+/// Draws the token after `tokens` from the logits of `n` streams, or of one, which lie `answer`
+/// answers into the buffer.
+priv fn Writer.draw(mut w: Writer, n: u64, answer: u64, streams: Streams, s: Sampling, tokens: [i32], step: u64, phase: Phase, seed: i64) -> i32
+    needs { Libm } fails { Error }
+{
+    let rows = phase.window().rows
+    let all = w.logits.view_of()[answer * rows..]
+    if n == 3 {
+        mix_dual_guidance(mut w.mixed.slice_mut(0, rows), all[..rows], all[rows..2 * rows], all[2 * rows..3 * rows], streams.cfg, streams.lyrics)
+    } else if n == 2 {
+        mix_guidance(mut w.mixed.slice_mut(0, rows), all[..rows], all[rows..2 * rows], streams.cfg)
+    }
+    let logits = if n > 1 { w.mixed.view_of()[..rows] } else { all[..rows] }
+    try { w.sampler.sample(logits, s, tokens, step, phase, seed)? } catch {
+        BadLogits { .. } => fail .Engine { why: "the model's logits are not numbers at token $step" }
+    }
+}
+
+/// Solves the flow from the noise in `latents`.
+priv fn render_sound(r: Request, ar_len: u64, mut latents: Vec<f32>, mut times: Vec<StageTime>)
+    needs { Backend, Libm, Monitor } fails { Error }
+{
+    let from = begin(.Sound)
+    let shift = Backend.timestep_shift()
+    let steps: u64 = r.steps.to_u64()
+    let total = r.solver.evaluations(steps)
+    let done: u64 = 0
+    solve(mut latents.view_of_mut(), r.solver, steps, { _ => if Monitor.cancelled() { fail .Cancelled } }) { x, raw, mut v =>
+        Backend.nar_velocity(x, ar_len, 0, network_time(raw, shift), mut v)?
+        done += 1
+        Monitor.event(.Progress { stage: .Sound, done, total })
+    }?
+    times.push(StageTime { stage: .Sound, ns: std.perf.now_ns() - from, units: done })
+}

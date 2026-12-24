@@ -1,0 +1,756 @@
+/// ggml's graph operations as recorded dispatches. Which kernel an operation gets, with which
+/// function constants, arguments and threadgroup sizes, follows ggml-metal-ops.cpp,
+/// ggml-metal-common.cpp, ggml-metal-device.cpp and ggml-metal-tuning.cpp rule by rule, because the
+/// choice decides how the result is rounded.
+namespace engine
+
+/// The device with its kernels, and optionally a text dump of everything it was given to do.
+pub linear struct Gpu {
+    pub device: metal.Device
+    pub kernels: metal.Kernels
+    // the last version given to a cache's memory
+    priv versions: Atomic<u64>
+    priv tracing: bool
+    priv trace: std.bytes.Bytes
+}
+
+/// The device and the shader folder `dir`. With `trace` on, the dispatches of every run are also
+/// written down as the traced reference writes them (docs/PORT.md).
+pub fn Gpu.open(dir: str, trace: bool) -> Gpu needs { metal.Sys } fails { Error } {
+    let device = metal.Device.open() catch { metal.Error { message } => fail Error { message } }
+    Gpu {
+        device
+        kernels: metal.Kernels.open(dir)
+        versions: Atomic.new(0)
+        tracing: trace
+        trace: std.bytes.Bytes.new()
+    }
+}
+
+pub fn Gpu.close(move g: Gpu) needs { metal.Sys } {
+    let Gpu { device, kernels, .. } = g
+    metal.Kernels.close(move kernels)
+    metal.Device.close(move device)
+}
+
+/// The dispatches run so far, or nothing when tracing is off.
+pub fn Gpu.traced(g: Gpu) -> [u8] { g.trace.view_of() }
+
+/// A number no caller had before.
+priv fn next_version(g: Gpu) -> u64 { g.versions.fetch_add(1, .Relaxed) + 1 }
+
+pub fn Gpu.buffer(g: Gpu, len: u64) -> metal.Buffer needs { metal.Sys } fails { Error } {
+    g.device.buffer(len) catch { metal.Error { message } => fail Error { message } }
+}
+
+/// Writes down a program that is about to run some other way than by [[Gpu.run]].
+pub fn Gpu.note(mut g: Gpu, p: metal.Program) {
+    if g.tracing { g.trace.push_str(p.describe(g.kernels, label)) }
+}
+
+/// Runs a recorded forward and waits for it. Gives the seconds the GPU spent.
+pub fn Gpu.run(mut g: Gpu, p: metal.Program) -> f64 needs { metal.Sys } fails { Error } {
+    g.note(p)
+    g.device.run(p) catch { metal.Error { message } => fail Error { message } }
+}
+
+priv fn Gpu.pipeline(mut g: Gpu, file: str, function: str, constants: [metal.Constant]) -> metal.Pipeline needs { metal.Sys, std.sys.Fs } fails { Error } {
+    g.kernels.get(g.device, file, function, constants) catch { metal.Error { message } => fail Error { message } }
+}
+
+/// A kernel of `kernels/fast`, beside ggml's folder.
+priv fn fast_kernel(mut g: Gpu, file: str, function: str) -> metal.Pipeline needs { metal.Sys, std.sys.Fs } fails { Error } {
+    g.pipeline("../fast/$file", function, [])?
+}
+
+/// What ggml calls the function constant `index` in a pipeline's name.
+priv fn label(index: u64) -> str {
+    let names: [str] = match index / 100 {
+        1 | 2 => ["mask", "nqptg", "ncpsg"]
+        3 => ["mask", "sinks", "bias", "scap", "kvpad", "", "", "", "", "", "bcm"]
+        4 => ["mask", "sink", "bias", "scap", "kvpad", "sparse", "rows"]
+        5 => ["dv", "nwg"]
+        6 => ["nsg", "", "ne12", "r2", "r3", "split"]
+        7 => ["bci", "bco", "ne12", "ne13", "r2", "r3"]
+        8 => ["imrope", "is_back"]
+        12 => ["op", "cnt"]
+        13 => ["op", "nf", "rb", "cb"]
+        22 => ["mask", "sinks", "bias", "scap"]
+        23 => ["nsg", "ne12", "r2", "r3", "ne00", "add"]
+        _ => ["scale"]
+    }
+    let i = index % 100
+    let at = if index < 300 && i >= 24 { i - 23 } else { i }
+    if at >= 20 { return (["ns10", "ns20", "nsg", "nwg"])[at - 20].clone() }
+    names[at].clone()
+}
+
+@inline priv fn grid(w: u64, h: u64, d: u64) -> metal.Size3 { metal.Size3 { w, h, d } }
+@inline priv fn short(index: u64, value: u64) -> metal.Constant { .Short { index, value: value.to_i16() } }
+@inline priv fn int(index: u64, value: u64) -> metal.Constant { .Int { index, value: value.to_i32() } }
+@inline priv fn flag(index: u64, value: bool) -> metal.Constant { .Bool { index, value } }
+@inline priv fn up(n: u64, by: u64) -> u64 { (n + by - 1) / by }
+@inline priv fn pad_to(n: u64, by: u64) -> u64 { (n + by - 1) / by * by }
+
+/// A tensor as a kernel reads it: extents and strides in bytes from the fastest-varying dimension
+/// on (ggml's `ne` and `nb`).
+@derive(Copy)
+pub struct View {
+    pub at: metal.Region
+    pub ty: Type
+    pub ne: [u64; 4]
+    pub nb: [u64; 4]
+}
+
+/// A contiguous tensor.
+pub fn View.of(at: metal.Region, ty: Type, ne: [u64; 4]) -> View {
+    let row = ty.row_bytes(ne[0])
+    let (_, unit) = ty.block()
+    View { at, ty, ne, nb: [unit, row, row * ne[1], row * ne[1] * ne[2]] }
+}
+
+/// A contiguous float32 tensor of one or two dimensions.
+pub fn View.floats(at: metal.Region, ne0: u64, ne1: u64) -> View { View.of(at, .F32, [ne0, ne1, 1, 1]) }
+
+/// A tensor with given strides.
+pub fn View.strided(at: metal.Region, ty: Type, ne: [u64; 4], nb: [u64; 4]) -> View { View { at, ty, ne, nb } }
+
+/// The view with dimensions 1 and 2 exchanged.
+pub fn View.swap12(v: View) -> View {
+    View { ne: [v.ne[0], v.ne[2], v.ne[1], v.ne[3]], nb: [v.nb[0], v.nb[2], v.nb[1], v.nb[3]], ..v }
+}
+
+/// Rows `from .. from + n` of a matrix.
+pub fn View.rows(v: View, from: u64, n: u64) -> View requires from + n <= v.ne[1] {
+    View { at: v.at.at(from * v.nb[1]), ne: [v.ne[0], n, v.ne[2], v.ne[3]], ..v }
+}
+
+pub fn View.count(v: View) -> u64 { v.ne[0] * v.ne[1] * v.ne[2] * v.ne[3] }
+
+/// Bytes from the first element to the end of the last one.
+pub fn View.span(v: View) -> u64 {
+    let (n, unit) = v.ty.block()
+    (v.ne[0] / n - 1) * v.nb[0] + (v.ne[1] - 1) * v.nb[1] + (v.ne[2] - 1) * v.nb[2] + (v.ne[3] - 1) * v.nb[3] + unit
+}
+
+priv fn View.contiguous(v: View) -> bool {
+    let c = View.of(v.at, v.ty, v.ne)
+    v.nb[0] == c.nb[0] && v.nb[1] == c.nb[1] && v.nb[2] == c.nb[2] && v.nb[3] == c.nb[3]
+}
+
+@inline priv fn reads(v: View) -> metal.Arg { .read(v.at, v.span()) }
+@inline priv fn writes(v: View) -> metal.Arg { .write(v.at, v.span()) }
+
+/// Extents as `int32_t` fields.
+priv fn put_ne(mut a: metal.Args, ne: [u64; 4]) {
+    for n in ne { a.i32(n) }
+}
+
+/// Strides as `uint64_t` fields.
+priv fn put_nb(mut a: metal.Args, nb: [u64; 4]) {
+    for n in nb { a.u64(n) }
+}
+
+/// GGML_OP_GET_ROWS: rows `ids` (`n` int32) of `table`, as float32.
+pub fn get_rows(mut g: Gpu, mut p: metal.Program, table: View, ids: metal.Region, n: u64, out: View) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let pipe = g.pipeline("quantize.metal", "kernel_get_rows_${table.ty.name()}", [])?
+    let (block, _) = table.ty.block()
+    let units = if block > 1 { table.ne[0] / 16 } else { table.ne[0] }
+    let a = metal.Args.new()
+    a.i32(units)
+    a.i32(table.ne[0])
+    a.u64(table.nb[1])
+    a.u64(table.nb[2])
+    a.u64(table.nb[3])
+    a.i32(n)
+    a.u64(4)
+    a.u64(4 * n)
+    a.u64(4 * n)
+    a.u64(out.nb[1])
+    a.u64(out.nb[2])
+    a.u64(out.nb[3])
+    let nth = std.num.min(units, pipe.max_threads)
+    p.dispatch(pipe, a, [reads(table), .read(ids, 4 * n), writes(out)], 0, grid(up(units, nth) * n, 1, 1), grid(nth, 1, 1))
+}
+
+/// GGML_OP_RMS_NORM and the GGML_OP_MUL by `weight` after it, fused.
+pub fn rms_norm(mut g: Gpu, mut p: metal.Program, x: View, weight: metal.Region, eps: f32, out: View) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let vec4 = x.ne[0] % 4 == 0
+    let pipe = g.pipeline("norm.metal", if vec4 { "kernel_rms_norm_mul_f32_4" } else { "kernel_rms_norm_mul_f32" }, [flag(1700, false)])?
+    let units = if vec4 { x.ne[0] / 4 } else { x.ne[0] }
+    let w = View.floats(weight, x.ne[0], 1)
+    let a = metal.Args.new()
+    a.i32(x.ne[0])
+    a.i32(units)
+    a.u64(out.nb[1])
+    a.u64(out.nb[2])
+    a.u64(out.nb[3])
+    a.f32(eps)
+    for i in 1..4 {
+        a.i32(x.ne[i])
+        a.i32(w.ne[i])
+        a.i32(0)
+    }
+    for i in 1..4 {
+        a.u64(x.nb[i])
+        a.u64(w.nb[i])
+        a.u64(0)
+    }
+    a.f32(1.0)
+    let nth: u64 = 32
+    while nth < units && nth < pipe.max_threads { nth *= 2 }
+    nth = std.num.min(std.num.min(nth, pipe.max_threads), pad_to(units, 32))
+    p.dispatch(pipe, a, [reads(x), reads(w), reads(x), writes(out)], 128, grid(x.ne[1], x.ne[2], x.ne[3]), grid(nth, 1, 1))
+}
+
+/// Weights per step of the few-row matrix kernels.
+priv fn mma_step(ty: Type, tiles: u64) -> u64 { if ty == .Q8 && tiles == 1 { 32 } else { 64 } }
+
+/// Whether a product of `x` with weights `w` runs on the few-row matrix kernels: 2 (or a few more,
+/// by type) to 16 rows of `x`.
+priv fn uses_mma(w: View, x: View) -> bool {
+    let least: u64 = match w.ty {
+        .F32 => 6
+        .Bf16 => 4
+        .F16 => 3
+        .Q8 | .Q6 => 2
+    }
+    let tiles: u64 = if x.ne[1] > 8 { 2 } else { 1 }
+    x.ne[1] >= least && x.ne[1] <= 16 && w.ne[0] % mma_step(w.ty, tiles) == 0 && x.nb[1] % 16 == 0
+}
+
+/// GGML_OP_MUL_MAT: `w · x`, one row of `out` per row of `x`.
+pub fn mul_mat(mut g: Gpu, mut p: metal.Program, w: View, x: View, out: View) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    if uses_mma(w, x) {
+        mul_mat_few(mut g, mut p, w, x, out, .None)?
+    } else if w.ne[0] >= 64 && x.ne[1] > 8 {
+        mul_mat_many(mut g, mut p, w, x, out)?
+    } else {
+        mul_mat_vec(mut g, mut p, w, x, out)?
+    }
+}
+
+/// `residual + w · x`. The few-row kernels add the residual while they store, unless `fuse` is off;
+/// the others write the product to `product` first. `out` may be `residual` itself.
+pub fn mul_mat_add(
+    mut g: Gpu,
+    mut p: metal.Program,
+    w: View,
+    x: View,
+    residual: View,
+    product: View,
+    out: View,
+    fuse: bool,
+) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    if fuse && uses_mma(w, x) { return mul_mat_few(mut g, mut p, w, x, out, .Some(residual))? }
+    mul_mat(mut g, mut p, w, x, product)?
+    add(mut g, mut p, residual, product, out)?
+}
+
+/// The arguments the matrix-vector kernels and the few-row matrix kernels share, up to `ne1`.
+priv fn mv_args(w: View, x: View, out: View) -> metal.Args {
+    let a = metal.Args.new()
+    a.i32(w.ne[0])
+    a.i32(w.ne[1])
+    a.i32(w.ne[2])
+    put_nb(mut a, w.nb)
+    a.i32(x.ne[0])
+    a.i32(x.ne[1])
+    a.i32(x.ne[2])
+    put_nb(mut a, x.nb)
+    a.i32(out.ne[0])
+    a.i32(out.ne[1])
+    a
+}
+
+/// 2 to 16 rows, on 8x8 simdgroup matrices.
+priv fn mul_mat_few(mut g: Gpu, mut p: metal.Program, w: View, x: View, out: View, residual: Option<View>) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let tiles: u64 = if x.ne[1] > 8 { 2 } else { 1 }
+    let steps = w.ne[0] / mma_step(w.ty, tiles)
+    // fewer weight rows need more simdgroups per threadgroup to fill the GPU
+    let groups: u64 = if w.ne[1] <= 64 { 32 } else if w.ne[1] <= 6144 { 16 } else { 8 }
+    while groups > 1 && groups > steps { groups /= 2 }
+    let limit = std.num.min(16384 / (groups * tiles * 256), w.ne[1] / 1024)
+    let wide: u64 = 4
+    while wide > 1 && wide > limit { wide /= 2 }
+    let fixed = w.ty == .Q8 && tiles == 1
+    let name = "kernel_mul_mv_mma_${w.ty.name()}_f32_nt${wide}_rt$tiles"
+    let add = residual.is_some()
+    let pipe = loop {
+        let made = g.pipeline("mul_mv_mma.metal", name, [
+            short(2300, groups)
+            short(2301, 1)
+            short(2302, 1)
+            short(2303, 1)
+            int(2304, if fixed { w.ne[0] } else { 0 })
+            flag(2305, add)
+        ])?
+        if groups == 1 || made.max_threads >= groups * 32 { break made }
+        groups /= 2
+    }
+    let a = mv_args(w, x, out)
+    a.i16(1)
+    a.i16(1)
+    let memory = groups * wide * tiles * 256
+    let rest = if residual is .Some(r) { reads(r) } else { reads(out) }
+    p.dispatch(pipe, a, [reads(w), reads(x), writes(out), rest], memory, grid(up(w.ne[1], 8 * wide), up(x.ne[1], 8 * tiles), 1), grid(32, groups, 1))
+}
+
+/// More than 8 rows, on the matrix units where the GPU has them.
+priv fn mul_mat_many(mut g: Gpu, mut p: metal.Program, w: View, x: View, out: View) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let tensor = g.device.has_tensor
+    let tall: u64 = 64
+    let wide: u64 = if tensor { 128 } else { 32 }
+    let ragged = out.ne[0] % tall != 0 || out.ne[1] % wide != 0
+    let pipe = g.pipeline("mul_mm.metal", "kernel_mul_mm_${w.ty.name()}_f32", [
+        flag(700, w.ne[0] % 32 != 0)
+        flag(701, ragged)
+        short(702, x.ne[2])
+        short(703, x.ne[3])
+        short(704, x.ne[2] / w.ne[2])
+        short(705, x.ne[3] / w.ne[3])
+    ])?
+    let a = metal.Args.new()
+    a.i32(w.ne[0])
+    a.i32(w.ne[2])
+    a.u64(w.nb[1])
+    a.u64(w.nb[2])
+    a.u64(w.nb[3])
+    a.i32(x.ne[2])
+    put_nb(mut a, x.nb)
+    a.i32(out.ne[0])
+    a.i32(out.ne[1])
+    a.i16((x.ne[2] / w.ne[2]).to_i64())
+    a.i16((x.ne[3] / w.ne[3]).to_i64())
+    let memory: u64 = if tensor { 4096 } else if ragged { 8192 } else { 6144 }
+    p.dispatch(pipe, a, [reads(w), reads(x), writes(out)], memory, grid(up(x.ne[1], wide), up(w.ne[1], tall), x.ne[2] * x.ne[3]), grid(32, 4, 1))
+}
+
+/// One row at a time.
+priv fn mul_mat_vec(mut g: Gpu, mut p: metal.Program, w: View, x: View, out: View) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let suffix = ""
+    let groups: u64 = 0
+    let rows: u64 = 2
+    let memory: u64 = 0
+    match w.ty {
+        .F32 | .F16 | .Bf16 => {
+            if w.ne[0] < 32 {
+                suffix = "_short"
+                groups = 1
+                rows = 32
+            } else {
+                if w.ne[0] % 4 == 0 { suffix = "_4" }
+                groups = std.num.min(4, up(w.ne[0], 128))
+                memory = 256
+            }
+        }
+        .Q8 => {
+            groups = 4
+            memory = 256
+        }
+        .Q6 => { groups = 2 }
+    }
+    let pipe = g.pipeline("mul_mv.metal", "kernel_mul_mv_${w.ty.name()}_f32$suffix", [
+        short(600, groups)
+        short(602, x.ne[2])
+        short(603, x.ne[2] / w.ne[2])
+        short(604, x.ne[3] / w.ne[3])
+        flag(605, false)
+    ])?
+    let a = mv_args(w, x, out)
+    a.i32(rows)
+    a.i16((x.ne[2] / w.ne[2]).to_i64())
+    a.i16((x.ne[3] / w.ne[3]).to_i64())
+    let per = if w.ty == .Q6 { rows * groups } else { rows }
+    p.dispatch(pipe, a, [reads(w), reads(x), writes(out)], memory, grid(up(w.ne[1], per), x.ne[1], x.ne[2] * x.ne[3]), grid(32, groups, 1))
+}
+
+/// GGML_OP_ADD: `a + b`, where `b` is as large as `a` or repeats over its rows.
+pub fn add(mut g: Gpu, mut p: metal.Program, a: View, b: View, out: View) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let vec4 = a.ne[0] % 4 == 0 && b.ne[0] % 4 == 0
+    let one_row = a.contiguous() && b.contiguous() && b.ne[1] * b.ne[2] * b.ne[3] == 1 && out.count() < 65536
+    let pipe = g.pipeline("binbcast.metal", if vec4 { "kernel_bin_fuse_f32_f32_f32_4" } else { "kernel_bin_fuse_f32_f32_f32" }, [
+        short(1300, 0)
+        short(1301, 1)
+        flag(1302, one_row)
+        flag(1303, a.ne[0] != b.ne[0])
+    ])?
+    let by: u64 = if vec4 { 4 } else { 1 }
+    let args = metal.Args.new()
+    for v in [a, b, out] {
+        args.i32(v.ne[0] / by)
+        args.i32(v.ne[1])
+        args.i32(v.ne[2])
+        args.i32(v.ne[3])
+        put_nb(mut args, v.nb)
+    }
+    // the offsets of fused addends: none, each buffer is bound where its tensor starts
+    for _ in 0..9 { args.u64(0) }
+    let units = out.ne[0] / by
+    let buffers: [metal.Arg; 3] = [reads(a), reads(b), writes(out)]
+    if one_row {
+        let nth = std.num.min(256, units)
+        p.dispatch(pipe, args, buffers, 0, grid(up(units, nth), out.ne[1] * out.ne[2] * out.ne[3], 1), grid(nth, 1, 1))
+    } else {
+        let most = std.num.min(256, pipe.max_threads)
+        let nth: u64 = 1
+        while 2 * nth < units && nth < most { nth *= 2 }
+        p.dispatch(pipe, args, buffers, 0, grid(a.ne[1], a.ne[2], a.ne[3]), grid(nth, 1, 1))
+    }
+}
+
+/// GGML_OP_UNARY with GGML_UNARY_OP_SILU, for a contiguous `x`.
+pub fn silu(mut g: Gpu, mut p: metal.Program, x: View, out: View) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let vec4 = x.ne[0] % 4 == 0
+    let small = x.count() < 32768
+    let pipe = g.pipeline("unary.metal", if vec4 { "kernel_unary_f32_f32_4" } else { "kernel_unary_f32_f32" }, [short(1200, 106), flag(1201, small)])?
+    let by: u64 = if vec4 { 4 } else { 1 }
+    let a = metal.Args.new()
+    for v in [x, out] {
+        a.i32(v.ne[0] / by)
+        a.i32(v.ne[1])
+        a.i32(v.ne[2])
+        a.i32(v.ne[3])
+        put_nb(mut a, v.nb)
+    }
+    for _ in 0..6 { a.f32(0.0) }
+    let buffers: [metal.Arg; 2] = [reads(x), writes(out)]
+    if small {
+        let n = x.count() / by
+        let nth = std.num.min(256, n)
+        p.dispatch(pipe, a, buffers, 0, grid(up(n, nth), 1, 1), grid(nth, 1, 1))
+    } else {
+        let units = x.ne[0] / by
+        let nth = std.num.min(units, std.num.min(256, pipe.max_threads))
+        p.dispatch(pipe, a, buffers, 0, grid(up(units, nth) * x.ne[1], x.ne[2], x.ne[3]), grid(nth, 1, 1))
+    }
+}
+
+/// GGML_OP_GLU with GGML_GLU_OP_SWIGLU: the first half of each row gates the second.
+pub fn swiglu(mut g: Gpu, mut p: metal.Program, x: View, out: View) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let pipe = g.pipeline("unary.metal", "kernel_swiglu_f32", [])?
+    let a = metal.Args.new()
+    a.i32(x.ne[0])
+    a.u64(x.nb[1])
+    a.i32(x.ne[0])
+    a.u64(x.nb[1])
+    a.i32(out.ne[0])
+    a.u64(out.nb[1])
+    a.i32(0)
+    a.i32(out.ne[0])
+    a.f32(0.0)
+    a.f32(0.0)
+    let nth = std.num.min(pipe.max_threads, std.num.min(256, out.ne[0]))
+    p.dispatch(pipe, a, [reads(x), reads(x), writes(out)], 0, grid(up(out.ne[0], nth), x.ne[1] * x.ne[2] * x.ne[3], 1), grid(nth, 1, 1))
+}
+
+/// GGML_OP_ROPE (NEOX) over whole rows, in place: position `positions[i]` (int32) turns `x[.., .., i]`.
+pub fn rope(mut g: Gpu, mut p: metal.Program, x: View, positions: metal.Region, base: f32) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let pipe = g.pipeline("rope.metal", "kernel_rope_neox_f32", [flag(800, false), flag(801, false)])?
+    let a = metal.Args.new()
+    for _ in 0..2 {
+        put_ne(mut a, x.ne)
+        put_nb(mut a, x.nb)
+    }
+    a.i32(0)
+    a.i32(x.ne[0])
+    a.i32(0)
+    a.i32(0)
+    a.f32(base)
+    a.f32(1.0)
+    a.f32(0.0)
+    a.f32(1.0)
+    a.f32(0.0)
+    a.f32(0.0)
+    for _ in 0..4 { a.i32(0) }
+    a.flag(false)
+    a.flag(true)
+    p.dispatch(pipe, a, [reads(x), .read(positions, 4 * x.ne[2]), reads(x), writes(x)], 0, grid(x.ne[1], x.ne[2], x.ne[3]), grid(std.num.min(1024, x.ne[0]), 1, 1))
+}
+
+/// GGML_OP_SET_ROWS from float32 to float16: row `i` of `x` goes to row `rows[i, 0, stream]` (int64)
+/// of `table`, for every head. `rows` holds `n` rows for each of `streams` streams.
+pub fn set_rows(mut g: Gpu, mut p: metal.Program, x: View, rows: metal.Region, n: u64, streams: u64, table: View) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let pipe = g.pipeline("quantize.metal", "kernel_set_rows_f32_i64_f16", [])?
+    let units = table.ne[0]
+    let nth: u64 = 32
+    while nth < units && nth < pipe.max_threads { nth *= 2 }
+    let batch: u64 = 1
+    if nth > units {
+        batch = up(nth, units)
+        nth = units
+        if batch * nth > pipe.max_threads { batch -= 1 }
+    }
+    let a = metal.Args.new()
+    a.i32(units)
+    a.i32(x.ne[1])
+    a.u64(x.nb[1])
+    a.u64(x.nb[2])
+    a.u64(x.nb[3])
+    a.i32(1)
+    a.i32(streams)
+    a.u64(8)
+    a.u64(8 * n)
+    a.u64(8 * n)
+    a.u64(table.nb[1])
+    a.u64(table.nb[2])
+    a.u64(table.nb[3])
+    p.dispatch(pipe, a, [reads(x), .read(rows, 8 * n * streams), writes(table)], 0, grid(up(x.ne[1], batch), x.ne[2], x.ne[3]), grid(nth, batch, 1))
+}
+
+/// GGML_OP_CPY between unquantized types: `x` copied, and converted, to `out`.
+pub fn copy(mut g: Gpu, mut p: metal.Program, x: View, out: View) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let pipe = g.pipeline("quantize.metal", "kernel_cpy_${x.ty.name()}_${out.ty.name()}", [])?
+    let units = x.ne[0]
+    let nth = std.num.min(units * x.ne[1], 256)
+    let batch: u64 = 1
+    if nth > units {
+        batch = up(nth, units)
+        nth = units
+        if batch * nth > 256 { batch -= 1 }
+    }
+    nth = std.num.min(nth, units)
+    let a = metal.Args.new()
+    a.u64(units)
+    for v in [x, out] {
+        for n in v.ne { a.u64(n) }
+        put_nb(mut a, v.nb)
+    }
+    let across = if batch == 1 { up(units, nth) } else { 1 }
+    p.dispatch(pipe, a, [reads(x), writes(out)], 0, grid(across * (x.ne[1] + batch - 1) / batch, x.ne[2], x.ne[3]), grid(nth, batch, 1))
+}
+
+/// What GGML_OP_FLASH_ATTN_EXT reads. `q` is float32 `[128, queries, heads, streams]`; `k` and `v`
+/// are float16 `[128, keys, kv heads, streams]`; `mask` is float16 `[keys, queries or more, 1, streams]`
+/// and is added to the scores.
+pub struct Attention {
+    pub q: View
+    pub k: View
+    pub v: View
+    pub mask: View
+}
+
+/// Few queries run on the vector kernels.
+priv fn Attention.is_vec(a: Attention) -> bool { a.q.ne[1] < 20 && a.q.ne[0] % 32 == 0 }
+
+/// Whether the matrix-unit kernel takes it: many queries over a multiple of 64 keys.
+priv fn Attention.is_tensor(a: Attention, has_tensor: bool) -> bool {
+    has_tensor && !a.is_vec() && a.q.ne[0] == 128 && up(a.q.ne[1], 32) * a.q.ne[2] * a.q.ne[3] * 128 >= 8192 && a.k.ne[1] % 64 == 0
+}
+
+/// The parts of the scratch memory: padded keys, blocks of the mask, partial results.
+priv fn Attention.parts(a: Attention) -> [u64; 3] {
+    let padded = 64 * (a.k.nb[1] * a.k.ne[2] * a.k.ne[3] + a.v.nb[1] * a.v.ne[2] * a.v.ne[3] + 2 * a.mask.ne[1] * a.mask.ne[2] * a.mask.ne[3])
+    let vec = a.is_vec()
+    let blocks = up(a.q.ne[1], if vec { 1 } else { 8 }) * up(a.mask.ne[0], if vec { 32 } else { 64 }) * a.mask.ne[2] * a.mask.ne[3]
+    let partial = 4 * std.num.min(a.q.ne[1], 32) * a.q.ne[2] * a.q.ne[3] * 32 * (a.v.ne[0] + 2)
+    [pad_to(padded, 32), pad_to(blocks, 32), partial]
+}
+
+/// Bytes of scratch memory [[flash_attention]] needs.
+pub fn Attention.scratch(a: Attention) -> u64 {
+    let parts = a.parts()
+    parts[0] + parts[1] + parts[2]
+}
+
+/// The arguments all three attention kernels take.
+priv fn Attention.args(a: Attention, scale: f32) -> metal.Args {
+    let out = metal.Args.new()
+    out.i32(a.q.ne[1])
+    out.i32(a.q.ne[2])
+    out.i32(a.q.ne[3])
+    out.u64(a.q.nb[1])
+    out.u64(a.q.nb[2])
+    out.u64(a.q.nb[3])
+    out.i32(a.k.ne[1])
+    out.i32(a.k.ne[2])
+    out.i32(a.k.ne[3])
+    for v in [a.k, a.v] {
+        out.i32(v.nb[1] / v.nb[0])
+        out.u64(v.nb[1])
+        out.u64(v.nb[2])
+        out.u64(v.nb[3])
+    }
+    out.i32(a.mask.ne[1])
+    out.i32(a.mask.ne[2])
+    out.i32(a.mask.ne[3])
+    out.u64(a.mask.nb[1])
+    out.u64(a.mask.nb[2])
+    out.u64(a.mask.nb[3])
+    out.i32(a.q.ne[2])
+    out.i32(a.q.ne[1])
+    out.i32(a.q.ne[3])
+    out.f32(scale)
+    out.f32(0.0)
+    out.f32(1.0)
+    out.f32(1.0)
+    // the C++ stores 1 << floor(log2(heads)) here
+    let log2: u64 = 1
+    while log2 * 2 <= a.q.ne[2] { log2 *= 2 }
+    out.i32(log2)
+    out.f32(0.0)
+    out
+}
+
+/// GGML_OP_FLASH_ATTN_EXT: softmax(q · k × scale + mask) · v. Writes float32
+/// `[128, heads, queries, streams]` to `out` and uses `scratch` in between.
+pub fn flash_attention(mut g: Gpu, mut p: metal.Program, a: Attention, scale: f32, scratch: metal.Region, out: metal.Region) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let parts = a.parts()
+    let padded: metal.Arg = .read(scratch, parts[0])
+    let blocks: metal.Arg = .read(scratch.at(parts[0]), parts[1])
+    let partial: metal.Arg = .read(scratch.at(parts[0] + parts[1]), parts[2])
+    let result: metal.Arg = .write(out, 4 * a.v.ne[0] * a.q.ne[1] * a.q.ne[2] * a.q.ne[3])
+    if a.is_vec() {
+        attention_vec(mut g, mut p, a, scale, padded, partial, result)?
+    } else if a.is_tensor(g.device.has_tensor) {
+        mask_blocks(mut g, mut p, a, 32, blocks.at)?
+        let pipe = g.pipeline("fa_tensor.metal", "kernel_flash_attn_ext_tensor_f16_dk128_dv128", [
+            flag(2200, true)
+            flag(2201, false)
+            flag(2202, false)
+            flag(2203, false)
+        ])?
+        // queries, scores, probabilities, a scale per row and a flag
+        let memory = pad_to(32 * a.q.ne[0] * 2 + 32 * 64 * 6 + 32 * 4 + 4, 16)
+        p.dispatch(pipe, a.args(scale), [
+            reads(a.q)
+            reads(a.k)
+            reads(a.v)
+            reads(a.mask)
+            reads(a.q)
+            blocks
+            result
+        ], memory, grid(up(a.q.ne[1], 32), a.q.ne[2], a.q.ne[3]), grid(32, 8, 1))
+    } else {
+        let ragged = a.k.ne[1] % 64 != 0
+        if ragged { pad_keys(mut g, mut p, a, 64, scratch)? }
+        mask_blocks(mut g, mut p, a, 8, blocks.at)?
+        let pipe = g.pipeline("fa_f16.metal", "kernel_flash_attn_ext_f16_dk128_dv128", [
+            flag(300, true)
+            flag(301, false)
+            flag(302, false)
+            flag(303, false)
+            flag(304, ragged)
+            flag(310, a.mask.ne[1] % 8 != 0)
+            int(320, a.k.nb[1] / 2)
+            int(321, a.v.nb[1] / 2)
+            int(322, 4)
+        ])?
+        let memory = pad_to(8 * (a.q.ne[0] + 2 * pad_to(a.v.ne[0], 64) + 256) * 2, 16)
+        p.dispatch(pipe, a.args(scale), [
+            reads(a.q)
+            reads(a.k)
+            reads(a.v)
+            reads(a.mask)
+            reads(a.q)
+            padded
+            blocks
+            result
+        ], memory, grid(up(a.q.ne[1], 8), a.q.ne[2], a.q.ne[3]), grid(32, 4, 1))
+    }
+}
+
+/// Copies the last keys, values and mask columns that do not fill `per` columns, padded to `per`.
+priv fn pad_keys(mut g: Gpu, mut p: metal.Program, a: Attention, per: u64, to: metal.Region) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let pipe = g.pipeline("fa_aux.metal", "kernel_flash_attn_ext_pad", [flag(100, true), int(125, per)])?
+    let args = metal.Args.new()
+    args.i32(a.k.ne[1])
+    args.i32(a.k.ne[2])
+    args.i32(a.k.ne[3])
+    for v in [a.k, a.v] {
+        args.u64(v.nb[1])
+        args.u64(v.nb[2])
+        args.u64(v.nb[3])
+    }
+    args.i32(a.mask.ne[1])
+    args.i32(a.mask.ne[2])
+    args.i32(a.mask.ne[3])
+    args.u64(a.mask.nb[1])
+    args.u64(a.mask.nb[2])
+    args.u64(a.mask.nb[3])
+    p.dispatch(pipe, args, [reads(a.k), reads(a.v), reads(a.mask), .write(to, a.parts()[0])], 0, grid(per, std.num.max(a.k.ne[2], a.mask.ne[2]), std.num.max(a.k.ne[3], a.mask.ne[3])), grid(32, 1, 1))
+}
+
+/// Marks which blocks of the mask are all hidden, all visible or mixed.
+priv fn mask_blocks(mut g: Gpu, mut p: metal.Program, a: Attention, queries: u64, to: metal.Region) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let pipe = g.pipeline("fa_aux.metal", "kernel_flash_attn_ext_blk", [int(224, queries), int(225, 64)])?
+    let args = metal.Args.new()
+    args.i32(a.q.ne[1])
+    put_ne(mut args, a.mask.ne)
+    args.u64(a.mask.nb[1])
+    args.u64(a.mask.nb[2])
+    args.u64(a.mask.nb[3])
+    p.dispatch(pipe, args, [reads(a.mask), .write(to, a.parts()[1])], 0, grid(up(a.mask.ne[0], 64), up(a.q.ne[1], queries), a.mask.ne[2] * a.mask.ne[3]), grid(32, 1, 1))
+}
+
+/// Queries per threadgroup and values per thread of the vector kernels, by GPU family, keys and
+/// queries: the float16, 128-wide rows of `fa_vec_tuned_table`.
+priv fn vec_shape(family: u64, keys: u64, queries: u64) -> (u64, u64) {
+    let long: u64 = if keys < 1024 { 0 } else if keys < 4096 { 1 } else if keys < 16384 { 2 } else { 3 }
+    if long == 0 { return (1, 1) }
+    let many: u64 = if queries < 2 { 0 } else if queries < 5 { queries - 1 } else { 4 }
+    match (family, long, many) {
+        (7, 2, 1) | (7, 2, 2) | (7, 2, 4) => (1, 4)
+        (7, 3, 1) | (7, 3, 3) => (2, 4)
+        (8, 2, 2) | (8, 3, 2) => (1, 4)
+        (8, 3, 3) => (2, 4)
+        (9, _, 0) => (1, 1)
+        (9, 1, 1) | (9, 1, 2) | (9, 1, 4) | (9, 2, 2) | (9, 2, 4) => (1, 1)
+        (9, _, _) => (2, 2)
+        (10, 3, 0) => (2, 2)
+        (10, _, 0) => (1, 4)
+        (10, 1, 2) => (2, 4)
+        (10, 1, 4) => (1, 1)
+        (10, 2, 3) => (2, 4)
+        (10, 3, 1) | (10, 3, 3) | (10, 3, 4) => (2, 4)
+        (10, _, _) => (2, 2)
+        _ => (1, 1)
+    }
+}
+
+priv fn attention_vec(mut g: Gpu, mut p: metal.Program, a: Attention, scale: f32, padded: metal.Arg, partial: metal.Arg, result: metal.Arg) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let keys = a.k.ne[1]
+    let ragged = keys % 32 != 0
+    if ragged { pad_keys(mut g, mut p, a, 32, padded.at)? }
+    let groups: u64 = 1
+    while 64 * groups * 32 < keys && groups < 4 { groups *= 2 }
+    let (queries, elements) = vec_shape(g.device.family, keys, a.q.ne[1])
+    let per_query = pad_to(a.q.ne[0], 128) + 128 + 2 * pad_to(a.v.ne[0], 128)
+    if pad_to(per_query * queries * groups * 2, 16) > g.device.max_threadgroup_memory {
+        queries = 1
+        elements = 1
+    }
+    let name = "kernel_flash_attn_ext_vec_f16_dk128_dv128"
+    if queries != 1 || elements != 1 { name.push("_q${queries}_ne$elements") }
+    let pipe = g.pipeline("fa_vec_f16.metal", name, [
+        flag(400, true)
+        flag(401, false)
+        flag(402, false)
+        flag(403, false)
+        flag(404, ragged)
+        flag(405, false)
+        flag(406, false)
+        int(420, a.k.nb[1] / 2)
+        int(421, a.v.nb[1] / 2)
+        int(422, groups)
+        int(423, 32)
+    ])?
+    let args = a.args(scale)
+    args.i32(0)
+    p.dispatch(pipe, args, [
+        reads(a.q)
+        reads(a.k)
+        reads(a.v)
+        reads(a.mask)
+        reads(a.q)
+        padded
+        metal.Arg.write(partial.at, partial.bytes)
+        reads(a.q)
+    ], pad_to(per_query * queries * groups * 2, 16), grid(up(a.q.ne[1], queries), a.q.ne[2], a.q.ne[3] * 32), grid(32, groups, 1))
+    // every simdgroup saw some of the keys: put their results together
+    let rows = a.q.ne[1] * a.q.ne[2] * a.q.ne[3]
+    let join = g.pipeline("fa_aux.metal", "kernel_flash_attn_ext_vec_reduce", [int(500, a.v.ne[0]), int(501, 32)])?
+    let count = metal.Args.new()
+    count.i32(rows)
+    p.dispatch(join, count, [partial, result], 0, grid(rows, 1, 1), grid(1024, 1, 1))
+}

@@ -1,0 +1,221 @@
+/// The sound tower's fast evaluation (`--fast-math`), for GPUs with matrix units. The network is the
+/// same; what differs is rounding:
+///
+/// - The matrix units work four times as fast on halves as on floats, so what goes into a product is
+///   rounded to half. The hidden state stays in float.
+/// - Weights are widened to half once, when the tower is first used in fast mode.
+/// - The attention works in registers, and at any number of keys (ggml's matrix attention needs a
+///   multiple of 64).
+///
+/// The kernels are in `kernels/fast`.
+namespace engine
+
+/// Weights of the sound tower as half, matrix after matrix, and where each starts.
+priv linear struct Wide {
+    buffer: metal.Buffer
+    qkv: Vec<u64>
+    out: Vec<u64>
+    gate_up: Vec<u64>
+    down: Vec<u64>
+}
+
+/// Bytes of a matrix of halves.
+priv fn half_bytes(v: View) -> u64 { pad_to(2 * v.ne[0] * v.ne[1], 256) }
+
+/// The version of the shaders this code was written for (`kernels/fast/version.h`).
+priv const FAST_VERSION: i32 = 3
+
+/// What the checking kernel `function` of `kernels/fast/<file>` answers: [[FAST_VERSION]] if the file's shaders
+/// belong to this program and find the GPU as they expect it, on every lane of a simdgroup.
+priv fn fast_answer(mut g: Gpu, file: str, function: str) -> i32 needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let kernel = fast_kernel(mut g, file, function)?
+    let out = g.buffer(128)?
+    defer g.device.free(move out)
+    out.zero(0, 128)
+    let p = metal.Program.new()
+    p.dispatch(kernel, metal.Args.new(), [.write(out.region(0), 128)], 0, grid(1, 1, 1), grid(32, 1, 1))
+    // not by `Gpu.run`: a trace has the model's work alone
+    let _ = g.device.run(p) catch { metal.Error { message } => fail Error { message } }
+    let seen: [i32; 32] = [0; 32]
+    out.read_i32(0, mut seen)
+    if seen.all({ x => x == seen[0] }) { seen[0] } else { 0 }
+}
+
+/// How many of [[FAST_KERNELS]] only check: they answer with their file's version if all is well.
+priv const FAST_CHECKS: u64 = 4
+
+/// Every kernel of the fast evaluation with the threads its groups take. The first two also check how
+/// registers are laid out.
+priv const FAST_KERNELS: [(str, str, u64); 14] = [
+    ("flash.metal", "flash_layout", 32),
+    ("dense.metal", "dense_layout", 32),
+    ("sound.metal", "sound_version", 32),
+    ("widen.metal", "widen_version", 32),
+    ("flash.metal", "flash", 256),
+    ("dense.metal", "dense_half_2048", 128),
+    ("dense.metal", "dense_swiglu_2048", 128),
+    ("dense.metal", "dense_add_2048", 128),
+    ("dense.metal", "dense_add_6144", 128),
+    ("sound.metal", "turns", 64),
+    ("sound.metal", "norm_half", 256),
+    ("sound.metal", "split_heads", 128),
+    ("widen.metal", "widen_q8_0", 32),
+    ("widen.metal", "widen_q6_K", 32),
+]
+
+/// Whether the fast kernels can run here: matrix units, sizes they are made for, shaders that all
+/// build and belong to this program, and registers laid out as they expect.
+priv fn fast_fits(mut g: Gpu, c: Config) -> bool needs { metal.Sys, std.sys.Fs } {
+    if !g.device.has_tensor || c.hidden != 2048 || c.inner != 6144 || c.heads != 16 || c.kv_heads != 8 { return false }
+    try {
+        for k in FAST_KERNELS {
+            let (file, name, threads) = k
+            if fast_kernel(mut g, file, name)?.max_threads < threads { return false }
+        }
+        let out = g.buffer(128 * FAST_CHECKS)?
+        defer g.device.free(move out)
+        out.zero(0, 128 * FAST_CHECKS)
+        let p = metal.Program.new()
+        for i in 0..FAST_CHECKS {
+            let (file, name, _) = FAST_KERNELS[i]
+            p.dispatch(fast_kernel(mut g, file, name)?, metal.Args.new(), [.write(out.region(128 * i), 128)], 0, grid(1, 1, 1), grid(32, 1, 1))
+        }
+        let _ = g.run(p)?
+        let seen: [i32; 128] = [0; 128]
+        out.read_i32(0, mut seen)
+        seen.all { version => version == FAST_VERSION }
+    } catch { _ => false }
+}
+
+/// Widens the weights of every layer.
+priv fn widen(mut g: Gpu, layers: Vec<Layer>) -> Wide needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let bytes: u64 = 0
+    for ly in layers { bytes += half_bytes(ly.qkv) + half_bytes(ly.out) + half_bytes(ly.gate_up) + half_bytes(ly.down) }
+    let w = Wide { buffer: g.buffer(bytes)?, qkv: [], out: [], gate_up: [], down: [] }
+    let done = try {
+        let at: u64 = 0
+        for ly in layers {
+            // one layer at a time: the GPU is shared with the screen
+            let p = metal.Program.new()
+            for v in [ly.qkv, ly.out, ly.gate_up, ly.down] {
+                let kernel = fast_kernel(mut g, "widen.metal", "widen_${v.ty.name()}")?
+                let a = metal.Args.new()
+                a.i32(v.ne[1])
+                a.i32(v.ne[0])
+                a.u64(v.nb[1])
+                p.dispatch(kernel, a, [.read(v.at, v.span()), .write(w.buffer.region(at), half_bytes(v))], 0, grid(v.ne[0] / 16 / 32, v.ne[1], 1), grid(32, 1, 1))
+                at += half_bytes(v)
+            }
+            let start = at - half_bytes(ly.qkv) - half_bytes(ly.out) - half_bytes(ly.gate_up) - half_bytes(ly.down)
+            w.qkv.push(start)
+            w.out.push(start + half_bytes(ly.qkv))
+            w.gate_up.push(start + half_bytes(ly.qkv) + half_bytes(ly.out))
+            w.down.push(start + half_bytes(ly.qkv) + half_bytes(ly.out) + half_bytes(ly.gate_up))
+            let _ = g.run(p)?
+        }
+    }
+    if done is .Err(e) {
+        free_wide(move w, g)
+        fail Error { message: e.message.clone() }
+    }
+    w
+}
+
+priv fn free_wide(move w: Wide, g: Gpu) needs { metal.Sys } {
+    let Wide { buffer, .. } = w
+    g.device.free(move buffer)
+}
+
+/// Where the fast evaluation's work memory lies, from `block` on. The products read whole tiles of 32
+/// rows, so each has room for a multiple of 64.
+@derive(Copy)
+priv struct FastSlots { hidden: u64, norm: u64, wide: u64, q: u64, attended: u64, turns: u64, bytes: u64 }
+
+priv fn fast_slots(c: Config, n: u64) -> FastSlots {
+    let rows = pad_to(n, 64)
+    let norm = column(c.hidden, n)
+    let wide = norm + pad_to(2 * rows * c.hidden, 256)
+    let q = wide + pad_to(2 * rows * std.num.max((c.heads + 2 * c.kv_heads) * c.head_dim, c.inner), 256)
+    let attended = q + pad_to(2 * rows * c.heads * c.head_dim, 256)
+    let turns = attended + pad_to(2 * rows * c.heads * c.head_dim, 256)
+    FastSlots { hidden: 0, norm, wide, q, attended, turns, bytes: turns + pad_to(8 * 64 * n, 256) }
+}
+
+/// Records a product of `x` (halves, `k` a row) with the weights at `w`, `m` rows to `out` of `width`.
+priv fn dense(mut g: Gpu, mut p: metal.Program, kernel: str, x: metal.Region, w: metal.Region, weights: u64, out: metal.Region, element: u64, m: u64, width: u64, k: u64) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let a = metal.Args.new()
+    a.i32(m)
+    a.i32(width)
+    a.i32(k)
+    let pipeline = fast_kernel(mut g, "dense.metal", "${kernel}_$k")?
+    p.dispatch(pipeline, a, [.read(x, 2 * pad_to(m, 32) * k), .read(w, weights), .write(out, element * m * width)], 0, grid(width / 128, pad_to(m, 64) / 64, 1), grid(128, 1, 1))
+}
+
+/// Records the layers of one evaluation: the hidden state is at `block` before and after.
+priv fn record_fast_layers(mut g: Gpu, mut p: metal.Program, c: Config, layers: Vec<Layer>, w: Wide, kv: Cache, s: NarShape, block: metal.Region) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let n = s.frames + 2
+    let at = fast_slots(c, n)
+    let hidden = block.at(at.hidden)
+    let norm = block.at(at.norm)
+    let wide = block.at(at.wide)
+    let q = block.at(at.q)
+    let attended = block.at(at.attended)
+    let turns = block.at(at.turns)
+    let heads_wide = (c.heads + 2 * c.kv_heads) * c.head_dim
+
+    let ta = metal.Args.new()
+    ta.i32(s.prefix)
+    ta.f32(c.rope_base)
+    p.dispatch(fast_kernel(mut g, "sound.metal", "turns")?, ta, [.write(turns, 8 * 64 * n)], 0, grid(n, 1, 1), grid(64, 1, 1))
+
+    let na = metal.Args.new()
+    na.i32(n)
+    na.i32(c.hidden)
+    na.f32(c.eps)
+    let normalise = fast_kernel(mut g, "sound.metal", "norm_half")?
+    let split = fast_kernel(mut g, "sound.metal", "split_heads")?
+    let flash = fast_kernel(mut g, "flash.metal", "flash")?
+    for l in 0..layers.len() {
+        let ly: view Layer = layers[l]
+        let keys = kv.keys(l, s.set, 1, s.prefix + n)
+        let values = kv.values(l, s.set, 1, s.prefix + n)
+        let k_head = keys.nb[2] / 2
+        // up to where the attention reads: whole tiles of 64 keys
+        let span = (c.kv_heads - 1) * keys.nb[2] + pad_to(s.prefix + n, 64) * keys.nb[1]
+
+        p.dispatch(normalise, na, [.read(hidden, 4 * n * c.hidden), .read(ly.input_norm, 4 * c.hidden), .write(norm, 2 * n * c.hidden)], 64, grid(n, 1, 1), grid(256, 1, 1))
+        dense(mut g, mut p, "dense_half", norm, w.buffer.region(w.qkv[l]), half_bytes(ly.qkv), wide, 2, n, heads_wide, c.hidden)?
+
+        let ha = metal.Args.new()
+        for x in [n, c.heads, c.kv_heads, s.prefix, pad_to(s.prefix + n, 64) - s.prefix - n] { ha.i32(x) }
+        ha.u64(k_head)
+        ha.f32(c.eps)
+        ha.f32(c.scale())
+        p.dispatch(
+            split,
+            ha,
+            [
+                .read(wide, 2 * n * heads_wide),
+                .read(ly.q_norm, 4 * c.head_dim),
+                .read(ly.k_norm, 4 * c.head_dim),
+                .read(turns, 8 * 64 * n),
+                .write(q, 2 * n * c.heads * c.head_dim),
+                .write(keys.at, span),
+                .write(values.at, span),
+            ],
+            0,
+            grid((c.heads + 2 * c.kv_heads) / 4, n, 1),
+            grid(128, 1, 1),
+        )
+
+        let fa = metal.Args.new()
+        for x in [n, s.prefix + n, c.heads, c.heads / c.kv_heads] { fa.i32(x) }
+        fa.u64(k_head)
+        p.dispatch(flash, fa, [.read(q, 2 * pad_to(n, 32) * c.heads * c.head_dim), .read(keys.at, span), .read(values.at, span), .write(attended, 2 * n * c.heads * c.head_dim)], 0, grid(pad_to(n, 256) / 256, c.heads, 1), grid(256, 1, 1))
+        dense(mut g, mut p, "dense_add", attended, w.buffer.region(w.out[l]), half_bytes(ly.out), hidden, 4, n, c.hidden, c.heads * c.head_dim)?
+
+        p.dispatch(normalise, na, [.read(hidden, 4 * n * c.hidden), .read(ly.post_norm, 4 * c.hidden), .write(norm, 2 * n * c.hidden)], 64, grid(n, 1, 1), grid(256, 1, 1))
+        dense(mut g, mut p, "dense_swiglu", norm, w.buffer.region(w.gate_up[l]), half_bytes(ly.gate_up), wide, 2, n, c.inner, c.hidden)?
+        dense(mut g, mut p, "dense_add", wide, w.buffer.region(w.down[l]), half_bytes(ly.down), hidden, 4, n, c.hidden, c.inner)?
+    }
+}

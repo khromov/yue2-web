@@ -1,0 +1,16 @@
+namespace cli2;
+
+test "asking for more frames than the file holds is an error, whatever the number" {
+    provide { std.sys.MemFs } {
+        let bytes = std.Vec.zeroed_u8(3 * 256 + 100)
+        std.bytes.store_u32_le_slice(mut bytes, 256, 1.5f32.to_bits())
+        std.sys.Fs.write("three.f32", bytes)?
+        let two = read_latents("three.f32", 2)?
+        assert two.len() == 128 && two[64] == 1.5
+        assert read_latents("three.f32", 3)?.len() == 192
+        for frames in [4u64, 400000000000, 4611686018427387904, std.u64.MAX] {
+            assert (try read_latents("three.f32", frames)).is_err()
+        }
+        assert (try read_latents("nothing.f32", 1)).is_err()
+    }
+}

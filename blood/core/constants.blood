@@ -1,0 +1,62 @@
+/// The protocol's constants, shared by YuE2-3B and YuE2-RS-FTW-4.6B: special tokens, vocabulary
+/// slices, rates and sizes (yue2.cpp `prompt.h`, `sampling.h`, `pipeline.h`).
+namespace yue
+
+/// `<|endoftext|>`, which opens every prompt.
+pub const EOD: i32 = 151643
+pub const ABC_START: i32 = 151847
+pub const ABC_END: i32 = 151848
+pub const MUSIC_START: i32 = 151851
+pub const MUSIC_END: i32 = 151852
+
+/// Music code `c` is token `CODEC_OFFSET + c`.
+pub const CODEC_OFFSET: i32 = 151853
+pub const CODEC_SIZE: i32 = 32768
+
+pub const VOCAB_SIZE: u64 = 184704
+
+/// Rows the models' context holds: prompt, tokens and latent frames together.
+pub const CONTEXT: u64 = 24576
+
+pub const SAMPLE_RATE: u64 = 48000
+
+/// Music tokens, and latent frames, per second.
+pub const FRAME_RATE: u64 = 25
+pub const LATENT_DIM: u64 = 64
+
+/// Audio samples per latent frame.
+pub const HOP: u64 = 1920
+pub const TIME_EMBED_DIM: u64 = 256
+
+/// The two stages that write tokens.
+@derive(Copy, Eq)
+pub enum Phase {
+    /// The score, in the ordinary text vocabulary.
+    Score
+    /// The music codes.
+    Music
+}
+
+/// The slice of the vocabulary a phase samples from. Its content ids `lo..hi` and its end token
+/// sit next to each other, so a forward computes the LM head's rows `row0..row0 + rows` only.
+@derive(Copy, Eq)
+pub struct PhaseWindow {
+    pub lo: i32
+    pub hi: i32
+    pub end: i32
+    pub row0: u64
+    pub rows: u64
+}
+
+pub fn Phase.window(phase: Phase) -> PhaseWindow {
+    match phase {
+        .Score => PhaseWindow { lo: 0, hi: EOD, end: ABC_END, row0: 0, rows: 151849 }
+        .Music => PhaseWindow {
+            lo: CODEC_OFFSET
+            hi: CODEC_OFFSET + CODEC_SIZE
+            end: MUSIC_END
+            row0: 151852
+            rows: 32769
+        }
+    }
+}

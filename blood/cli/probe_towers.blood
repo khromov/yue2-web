@@ -1,0 +1,424 @@
+/// Probes of the two transformer towers, which write what the reference's `test-lm` and `test-nar`
+/// write.
+namespace cli2
+
+/// Everything a probe opens.
+priv linear struct Bench {
+    gpu: engine.Gpu
+    weights: engine.Weights
+    cache: engine.Cache
+    ar: engine.Ar
+}
+
+/// Opens `model`. For debugging, `$YUE2_TRACE_FILE` names a file for the dispatches (in the format of
+/// the reference's traces), `$YUE2_KV_ROWS` the rows the cache gets, `$YUE2_NO_TENSOR` picks the kernels
+/// of GPUs without matrix units, and `$YUE2_GGML_STEP` has ggml's kernels alone do the decode steps.
+priv fn Bench.open(model: str) -> Bench needs { metal.Sys, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
+    let trace = std.sys.Env.var("YUE2_TRACE_FILE").is_some()
+    try {
+        let gpu = engine.Gpu.open(kernels_dir(), trace)?
+        errdefer engine.Gpu.close(move gpu)
+        // the kernels of GPUs before the M5, whatever this one is
+        if std.sys.Env.var("YUE2_NO_TENSOR").is_some() { gpu.device.has_tensor = false }
+        let weights = engine.Weights.open(gpu.device, model)?
+        errdefer engine.Weights.close(move weights, gpu.device)
+        let config = engine.Config.read(weights)?
+        let cache = engine.Cache.open(gpu, config)
+        errdefer engine.Cache.close(move cache, gpu)
+        let ar = engine.Ar.load(mut gpu, weights)?
+        if std.sys.Env.var("YUE2_GGML_STEP").is_some() { let _ = ar.choose(engine.Ways {}) }
+        Bench { gpu, weights, cache, ar }
+    } catch { engine.Error { message } => fail Error { message } }
+}
+
+priv fn Bench.close(move b: Bench) needs { metal.Sys, std.sys.Fs, std.sys.Env } fails { Error } {
+    let Bench { gpu, weights, cache, ar } = b
+    let traced = try {
+        if std.sys.Env.var("YUE2_TRACE_FILE") is .Some(path) { std.sys.Fs.write(path, gpu.traced().to_vec())? }
+    }
+    engine.Ar.free(move ar, gpu)
+    engine.Cache.close(move cache, gpu)
+    engine.Weights.close(move weights, gpu.device)
+    engine.Gpu.close(move gpu)
+    if traced is .Err(_) { fail Error { message: "cannot write the trace" } }
+}
+
+/// Rows the probes give the cache: `$YUE2_KV_ROWS`, or just what the ids need.
+priv fn cache_rows(need: u64) -> u64 needs { std.sys.Env } fails { Error } {
+    let .Some(text) = std.sys.Env.var("YUE2_KV_ROWS") else { return need }
+    std.num.parse_u64(text) catch { _ => fail Error { message: "YUE2_KV_ROWS is $text, not a number of rows" } }
+}
+
+/// Writes floats as the machine holds them.
+priv fn save_floats(path: str, values: [f32]) needs { std.sys.Fs } fails { Error } {
+    let out = std.bytes.Bytes.with_capacity(4 * values.len())
+    for v in values { out.push_u32_le(v.to_bits()) }
+    save(path, out)?
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Error { message: "cannot read $path" } }
+}
+
+/// The 4-byte words of a file.
+priv fn read_words(path: str) -> Vec<u32> needs { std.sys.Fs } fails { Error } {
+    let raw = read_file(path)?
+    if raw.len() % 4 != 0 { fail Error { message: "$path is cut short" } }
+    let words: Vec<u32> = Vec.with_capacity(raw.len() / 4)
+    for i in 0..raw.len() / 4 { words.push(std.bytes.load_u32_le(raw, 4 * i)) }
+    words
+}
+
+priv fn load_floats(path: str) -> Vec<f32> needs { std.sys.Fs } fails { Error } {
+    let words = read_words(path)?
+    [f32.from_bits(w) for w in words]
+}
+
+priv fn load_ids(path: str) -> Vec<i32> needs { std.sys.Fs } fails { Error } {
+    let words = read_words(path)?
+    [w.cast_signed() for w in words]
+}
+
+/// The words of a text, with any white space between them.
+priv fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in text.replace("\n", " ").replace("\r", " ").replace("\t", " ").split(" ") {
+        if !w.is_empty() { out.push(w.clone()) }
+    }
+    out
+}
+
+/// Token ids in a text file, sequences separated by "/".
+priv fn read_sequences(path: str) -> Vec<Vec<i32>> needs { std.sys.Fs } fails { Error } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Error { message: "cannot read $path" } }
+    let all: Vec<Vec<i32>> = []
+    for part in text.split("/") {
+        let ids: Vec<i32> = []
+        for word in words_of(part) {
+            let id = std.num.parse_u64(word) catch { _ => fail Error { message: "$path: $word is not a token id" } }
+            // which of the smaller ones the model knows, the tower says
+            if id > std.i32.MAX.to_u64() { fail Error { message: "$path: $word is not a token id" } }
+            ids.push(id.to_i32())
+        }
+        all.push(move ids)
+    }
+    all
+}
+
+/// Prefills all ids but the last of each sequence, each into a set of its own, then decodes the last
+/// ids in one step. Writes the logits of every forward over the whole vocabulary. What the tower has to say
+/// goes to stderr.
+pub fn probe_lm(f: Flags) needs { metal.Sys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Error } {
+    f.expect(["--model", "--ids", "--out"])?
+    let sequences = read_sequences(f.text("--ids")?)?
+    let out = f.text("--out")?
+    let b = Bench.open(f.text("--model")?)?
+    let ran: Option<str> = try {
+        if b.ar.note() is .Some(text) { std.sys.Stdio.eprintln("Note: $text") }
+        run_lm(mut b, sequences, out)?
+        .None
+    } catch {
+        Error { message } => .Some(message)
+        engine.Error { message } => .Some(message)
+    }
+    b.close()?
+    if ran is .Some(message) { fail Error { message } }
+}
+
+priv fn run_lm(mut b: Bench, sequences: Vec<Vec<i32>>, out: str) needs { metal.Sys, std.sys.Fs, std.sys.Env } fails { Error, engine.Error } {
+    let longest: u64 = 0
+    for ids in sequences {
+        if ids.len() < 2 { fail Error { message: "every sequence needs two ids or more" } }
+        longest = std.num.max(longest, ids.len())
+    }
+    let n = sequences.len()
+    let vocab = b.ar.config.vocab
+    b.cache.configure(b.gpu, n, cache_rows(longest))?
+    let logits: Vec<f32> = Vec.filled(vocab * n, 0.0f32)
+    let last: Vec<i32> = []
+    for s in 0..n {
+        let ids: [i32] = sequences[s]
+        let _ = b.ar.forward(mut b.gpu, mut b.cache, s, ids[0..ids.len() - 1], 0, vocab, mut logits)?
+        save_floats("${out}_prefill_${s}_logits.bin", logits[0..vocab])?
+        last.push(ids[ids.len() - 1])
+    }
+    let _ = b.ar.decode(mut b.gpu, mut b.cache, 0, last, 0, vocab, mut logits)?
+    // whether the last step failed is known only now
+    b.ar.settle()?
+    for s in 0..n { save_floats("${out}_decode_${s}_logits.bin", logits[s * vocab..(s + 1) * vocab])? }
+}
+
+/// Prefills the ids, then evaluates the sound tower's velocity once.
+pub fn probe_nar(f: Flags) needs { metal.Sys, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Error } {
+    f.expect(["--model", "--ids", "--x", "--frames", "--raw-t", "--solve", "--solver", "--out"])?
+    let ids = load_ids(f.text("--ids")?)?
+    let x = load_floats(f.text("--x")?)?
+    let frames = f.count("--frames")?
+    let task = SoundTask.from(f)?
+    let out = f.text("--out")?
+    if ids.is_empty() || ids.len() > engine.CONTEXT { fail Error { message: "--ids holds ${ids.len()} tokens" } }
+    if frames == 0 || frames > engine.CONTEXT || x.len() != 64 * frames { fail Error { message: "--x holds ${x.len()} values, which are not $frames frames of 64" } }
+    let b = Bench.open(f.text("--model")?)?
+    let ran: Option<str> = try {
+        provide { engine.SystemLibm } { run_nar(mut b, ids, x, frames, task, f.has("--fast-math"), out)? }
+        .None
+    } catch {
+        Error { message } => .Some(message)
+        engine.Error { message } => .Some(message)
+    }
+    b.close()?
+    if ran is .Some(message) { fail Error { message } }
+}
+
+/// What `probe nar` works out: one velocity, or the whole flow from `--x`.
+@derive(Copy)
+priv enum SoundTask { Velocity { raw: f32 }, Solve { steps: u64, solver: yue.Solver } }
+
+priv fn SoundTask.from(f: Flags) -> SoundTask fails { Error } {
+    if f.find("--solve").is_none() { return .Velocity { raw: f.number("--raw-t")?.to_f32() } }
+    let name = f.text("--solver")?
+    let .Some(solver) = yue.Solver.from_name(name) else { fail Error { message: "there is no solver \"$name\"" } }
+    let steps = f.count("--solve")?
+    if steps == 0 || steps > 100000 { fail Error { message: "--solve takes from 1 to 100000 steps" } }
+    .Solve { steps, solver }
+}
+
+priv fn run_nar(mut b: Bench, ids: [i32], x: [f32], frames: u64, task: SoundTask, fast: bool, out: str) needs { metal.Sys, engine.TimeMath, std.sys.Fs, std.sys.Env, yue.Libm } fails { Error, engine.Error } {
+    let nar = engine.Nar.load(b.gpu, b.weights)?
+    defer engine.Nar.free(move nar, b.gpu)
+    b.cache.configure(b.gpu, 1, cache_rows(ids.len() + frames + 2))?
+    let none: [f32; 1] = [0.0]
+    let _ = b.ar.forward(mut b.gpu, mut b.cache, 0, ids, 0, 0, mut none)?
+    let v: Vec<f32> = Vec.filled(x.len(), 0.0f32)
+    if fast && !nar.set_fast(mut b.gpu, true) { fail Error { message: "this GPU has no fast mode" } }
+    match task {
+        .Velocity { raw } => { let _ = nar.velocity(mut b.gpu, mut b.cache, x, frames, ids.len(), 0, nar.config.flow_time(raw), mut v)? }
+        .Solve { steps, solver } => {
+            let _ = std.slice.copy_from(mut v, x)
+            yue.solve(mut v, solver, steps, { _ => () }) { state, raw, mut out =>
+                let _ = nar.velocity(mut b.gpu, mut b.cache, state, frames, ids.len(), 0, nar.config.flow_time(raw), mut out)?
+            }?
+        }
+    }
+    save_floats(out, v)?
+}
+
+/// Runs a script of tower calls, one a line, and writes every result to `--out` one after the other:
+/// for tests and timings of cases the two probes above don't reach.
+///
+///     cache SETS ROWS | keep SETS ROWS | reopen | copy FROM TO | trim SET LEN
+///     prefill SET ROW0 ROWS IDS FROM COUNT
+///     decode FIRST STREAMS ROW0 ROWS STEPS IDS FROM
+///     velocity SET PREFIX FRAMES RAW_T X REPEAT
+///     fast on | fast off
+///     ways NAME ... (how decode steps run, from here on: the fields of `engine.Ways`)
+///
+/// `IDS` and `X` are binary files. Stream `i` of decode step `t` takes id `FROM + t * STREAMS + i`.
+pub fn probe_script(f: Flags) needs { metal.Sys, engine.TimeMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Error } {
+    f.expect(["--model", "--script", "--out"])?
+    let path = f.text("--script")?
+    let script = std.sys.Fs.read_text(path) catch { _ => fail Error { message: "cannot read $path" } }
+    let out = f.text("--out")?
+    let b = Bench.open(f.text("--model")?)?
+    let ran: Option<str> = try {
+        run_script(mut b, script, out)?
+        .None
+    } catch {
+        Error { message } => .Some(message)
+        engine.Error { message } => .Some(message)
+    }
+    b.close()?
+    if ran is .Some(message) { fail Error { message } }
+}
+
+/// Nanoseconds as milliseconds with two decimals.
+priv fn as_ms(ns: u64) -> str {
+    let hundredths = (ns + 5000) / 10000
+    let rest = hundredths % 100
+    "${hundredths / 100}.${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+/// The first, least, median and greatest of some times, the first left out of the other three.
+priv fn spread(times: [u64]) -> str {
+    let rest = times[std.num.min(1, times.len() - 1)..times.len()].to_vec()
+    rest.sort()
+    "first ${as_ms(times[0])}, min ${as_ms(rest[0])}, median ${as_ms(rest[rest.len() / 2])}, max ${as_ms(rest[rest.len() - 1])} ms"
+}
+
+/// Wall and GPU nanoseconds of the calls one script line made.
+priv struct Times { wall: Vec<u64>, gpu: Vec<u64> }
+
+priv fn Times.note(mut t: Times, since: u64, gpu: f64) {
+    t.wall.push(std.perf.now_ns() - since)
+    t.gpu.push((gpu * 1.0e9).to_u64())
+}
+
+/// The words of a script line, taken in turn.
+pub struct Words { all: Vec<str>, at: u64 }
+
+pub fn Words.text(mut w: Words) -> str fails { Error } {
+    if w.at >= w.all.len() { fail Error { message: "the script line \"${std.text.join(w.all, " ")}\" is too short" } }
+    w.at += 1
+    w.all[w.at - 1].clone()
+}
+
+pub fn Words.count(mut w: Words) -> u64 fails { Error } {
+    let t = w.text()?
+    std.num.parse_u64(t) catch { _ => fail Error { message: "the script has $t where a whole number belongs" } }
+}
+
+/// The numbers a script line goes on with, `n` of them.
+pub fn Words.counts(mut w: Words, n: u64) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = []
+    for _ in 0..n { out.push(w.count()?) }
+    out
+}
+
+/// Fails if the line has words left.
+pub fn Words.end(w: Words) fails { Error } {
+    if w.at < w.all.len() { fail Error { message: "the script line \"${std.text.join(w.all, " ")}\" is too long" } }
+}
+
+/// `n` ids of `all` from `from` on.
+priv fn some_ids(all: Vec<i32>, from: u64, n: u64) -> [i32] fails { Error } {
+    if from > all.len() || n > all.len() - from { fail Error { message: "the script wants $n ids from number $from on, of ${all.len()}" } }
+    all.view_of()[from..from + n]
+}
+
+/// Room for the logits of `streams` sets, none if the script asks for more than there can be.
+priv fn logits_for(b: Bench, streams: u64, rows: u64) -> Vec<f32> fails { Error } {
+    if streams > engine.MAX_SETS || rows > b.ar.config.vocab { fail Error { message: "the script wants $rows logits of $streams sets" } }
+    Vec.filled(rows * streams, 0.0f32)
+}
+
+/// Fails unless the cache has the set.
+priv fn check_set(b: Bench, set: u64) fails { Error } {
+    if set >= b.cache.sets { fail Error { message: "the script names set $set of ${b.cache.sets}" } }
+}
+
+priv fn push_floats(mut out: std.bytes.Bytes, values: [f32]) {
+    for v in values { out.push_u32_le(v.to_bits()) }
+}
+
+/// The ways to run decode steps that `names` asks for.
+pub fn ways_from(names: [str]) -> engine.Ways fails { Error } {
+    let w = engine.Ways {}
+    for name in names {
+        match name {
+            "heads" => w.heads = true
+            "products" => w.products = true
+            "ahead" => w.ahead = true
+            _ => fail Error { message: "a step has no way called \"$name\"" }
+        }
+    }
+    w
+}
+
+/// The most results a script may collect, in floats: 4 GB.
+priv const MOST_RESULTS: u64 = 1073741824
+
+priv fn run_script(mut b: Bench, script: str, out: str) needs { metal.Sys, engine.TimeMath, std.sys.Fs, std.sys.Stdio } fails { Error, engine.Error } {
+    let nar = engine.Nar.load(b.gpu, b.weights)?
+    defer engine.Nar.free(move nar, b.gpu)
+    let results = std.bytes.Bytes.new()
+    for line in script.lines() {
+        let words = words_of(line)
+        if words.is_empty() || words[0].starts_with("#") { continue }
+        let w = Words { all: move words, at: 0 }
+        let times = Times { wall: [], gpu: [] }
+        match w.text()? {
+            "cache" => {
+                let shape = w.counts(2)?
+                w.end()?
+                b.ar.settle()?
+                b.cache.configure(b.gpu, shape[0], shape[1])?
+            }
+            "keep" => {
+                let shape = w.counts(2)?
+                w.end()?
+                b.ar.settle()?
+                b.cache.keep(b.gpu, shape[0], shape[1])?
+            }
+            "reopen" => {
+                w.end()?
+                b.ar.settle()?
+                let next = engine.Cache.open(b.gpu, b.ar.config)
+                std.mem.replace(mut b.cache, move next).close(b.gpu)
+            }
+            "copy" => {
+                let sets = w.counts(2)?
+                w.end()?
+                for set in sets { check_set(b, set)? }
+                b.ar.settle()?
+                b.cache.copy_set(sets[0], sets[1])
+            }
+            "trim" => {
+                let to = w.counts(2)?
+                w.end()?
+                check_set(b, to[0])?
+                b.cache.trim(to[0], to[1])
+            }
+            "prefill" => {
+                let head = w.counts(3)?
+                let all = load_ids(w.text()?)?
+                let part = w.counts(2)?
+                w.end()?
+                check_set(b, head[0])?
+                let logits = logits_for(b, 1, head[2])?
+                let began = std.perf.now_ns()
+                let gpu = b.ar.forward(mut b.gpu, mut b.cache, head[0], some_ids(all, part[0], part[1])?, head[1], head[2], mut logits)?
+                times.note(began, gpu)
+                push_floats(mut results, logits)
+            }
+            "decode" => {
+                let head = w.counts(5)?
+                let all = load_ids(w.text()?)?
+                let from = w.count()?
+                w.end()?
+                let first = head[0]
+                let streams = head[1]
+                let steps = head[4]
+                check_set(b, first)?
+                let logits = logits_for(b, streams, head[3])?
+                if steps > engine.CONTEXT || results.len() / 4 + steps * logits.len() > MOST_RESULTS { fail Error { message: "the script asks for too much with \"$line\"" } }
+                let ids = some_ids(all, from, steps * streams)?
+                for t in 0..steps {
+                    let began = std.perf.now_ns()
+                    let gpu = b.ar.decode(mut b.gpu, mut b.cache, first, ids[t * streams..(t + 1) * streams], head[2], head[3], mut logits)?
+                    times.note(began, gpu)
+                    push_floats(mut results, logits)
+                }
+            }
+            "velocity" => {
+                let head = w.counts(3)?
+                let raw = w.text()?
+                let raw_t = std.num.parse_f64(raw) catch { _ => fail Error { message: "the script has $raw where a number belongs" } }
+                let x = load_floats(w.text()?)?
+                let repeat = w.count()?
+                w.end()?
+                let v: Vec<f32> = Vec.filled(x.len(), 0.0f32)
+                b.ar.settle()?
+                for _ in 0..repeat {
+                    let began = std.perf.now_ns()
+                    let gpu = nar.velocity(mut b.gpu, mut b.cache, x, head[2], head[1], head[0], nar.config.flow_time(raw_t.to_f32()), mut v)?
+                    times.note(began, gpu)
+                }
+                push_floats(mut results, v)
+            }
+            "fast" => {
+                let on = w.text()? == "on"
+                if nar.set_fast(mut b.gpu, on) != on { fail Error { message: "this GPU has no fast mode" } }
+            }
+            "ways" => {
+                let ways = ways_from(w.all.slice(1, w.all.len()))?
+                if !b.ar.choose(ways) { fail Error { message: "this GPU can't run \"$line\"" } }
+            }
+            other => fail Error { message: "the script asks for \"$other\"" }
+        }
+        if times.wall.len() > 0 {
+            std.sys.Stdio.eprintln("@ $line: n ${times.wall.len()}, ${spread(times.wall)}; GPU ${spread(times.gpu)}")
+        }
+    }
+    b.ar.settle()?
+    std.sys.Fs.write(out, std.bytes.Bytes.into_vec(move results)) catch { std.sys.IoError { .. } => fail Error { message: "cannot write $out" } }
+}

@@ -1,0 +1,335 @@
+/// The sound tower: the backbone's other half, which gives the velocity of the latents in flow
+/// matching. A port of nar.h. It attends to the rows the music tower left in the KV cache.
+namespace engine
+
+/// Widths of the timestep's sinusoidal features.
+priv const TIME_WIDTH: u64 = 256
+
+/// `sinf` and `cosf` of one angle. Apple's C compiler turns such a pair of calls into this one, which
+/// does not always round as the two functions do.
+@derive(Copy)
+@repr(C)
+pub struct SinCos { pub sin: f32, pub cos: f32 }
+
+/// The system's math functions, which the reference calls.
+pub shareable extern service TimeMath {
+    fn expf(x: f32) -> f32 = "expf";
+    fn logf(x: f32) -> f32 = "logf";
+    fn sincosf(x: f32) -> SinCos = "__sincosf_stret";
+}
+
+/// The flow time of raw timestep `raw`: its sigmoid, bent by the release's shift.
+pub fn Config.flow_time(c: Config, raw: f32) -> f32 needs { TimeMath } {
+    let s = c.timestep_shift
+    let sig = 1.0f32 / (1.0f32 + TimeMath.expf(-raw))
+    s * sig / (1.0f32 + (s - 1.0f32) * sig)
+}
+
+/// The timestep's features, cosines first.
+priv fn time_features(t: f32) -> [f32; 256] needs { TimeMath } {
+    let half = TIME_WIDTH / 2
+    let out: [f32; 256] = [0.0; 256]
+    let slope = -TimeMath.logf(10000.0)
+    for i in 0..half {
+        let both = TimeMath.sincosf(t * TimeMath.expf(slope * i.to_f32() / half.to_f32()))
+        out[i] = both.cos
+        out[half + i] = both.sin
+    }
+    out
+}
+
+/// The frame embedding: for frame `p`, sines and cosines in turn over `width`.
+priv fn frame_features(frames: u64, width: u64) -> Vec<f32> needs { TimeMath } {
+    let slope = -TimeMath.logf(10000.0) / width.to_f32()
+    let steps: Vec<f32> = [TimeMath.expf((2 * i).to_f32() * slope) for i in 0..width / 2]
+    let out: Vec<f32> = Vec.with_capacity(frames * width)
+    for p in 0..frames {
+        let at = p.to_f32()
+        for step in steps {
+            let both = TimeMath.sincosf(at * step)
+            out.push(both.sin)
+            out.push(both.cos)
+        }
+    }
+    out
+}
+
+/// What a recorded evaluation is good for.
+@derive(Copy, Eq)
+priv struct NarShape { frames: u64, prefix: u64, set: u64, version: u64, fast: bool }
+
+/// Where an evaluation's inputs, work memory and result lie.
+@derive(Copy)
+priv struct NarSlots {
+    x: u64
+    time: u64
+    positions: u64
+    embedding: u64
+    mask: u64
+    warmth: u64
+    block: u64
+    velocity: u64
+    bytes: u64
+}
+
+/// The weights outside the layers: two projections of the latents and the timestep's two layers.
+priv struct Ends {
+    norm: metal.Region
+    into: View
+    into_bias: metal.Region
+    from: View
+    from_bias: metal.Region
+    time: [View; 2]
+    time_bias: [metal.Region; 2]
+}
+
+pub linear struct Nar {
+    pub config: Config
+    priv layers: Vec<Layer>
+    priv ends: Ends
+    priv arena: Arena
+    // one evaluation: recorded once per shape and replayed for the whole solve
+    priv program: metal.Program
+    priv shape: Option<NarShape>
+    priv memory: metal.Buffer
+    // the weights of fast mode, once it is used
+    priv wide: Option<Wide>
+    // fast mode was asked for and cannot run here
+    priv no_fast: bool
+}
+
+/// The sound tower's tensors in the file. `vectors` are the final norm and the biases of the latents'
+/// two projections and the timestep's two layers.
+priv struct NarFile { layers: Vec<LayerFile>, vectors: [Tensor; 5], into: Tensor, from: Tensor, time: [Tensor; 2] }
+
+/// Finds the sound tower's tensors, all of them and each as the config says.
+priv fn nar_file(w: Weights, c: Config) -> NarFile fails { Error } {
+    let into = shaped(w, "vae2llm.weight", c.latent_dim, c.hidden)?
+    // too narrow for Q6_K's blocks: files of that type have it as bfloat16
+    if into.ty != .Q8 && into.ty != .Bf16 { fail Error { message: "the model's tensor vae2llm.weight is ${into.ty.name()}, not q8_0 or bf16" } }
+    NarFile {
+        layers: layer_files(w, c, true)?
+        vectors: [
+            vector(w, "model.norm.weight", c.hidden)?
+            vector(w, "vae2llm.bias", c.hidden)?
+            vector(w, "llm2vae.bias", c.latent_dim)?
+            vector(w, "time_embedder.mlp.0.bias", c.hidden)?
+            vector(w, "time_embedder.mlp.2.bias", c.hidden)?
+        ]
+        into
+        from: projection(w, "llm2vae.weight", c.hidden, c.latent_dim)?
+        time: [
+            projection(w, "time_embedder.mlp.0.weight", TIME_WIDTH, c.hidden)?
+            projection(w, "time_embedder.mlp.2.weight", c.hidden, c.hidden)?
+        ]
+    }
+}
+
+/// Fails unless the file has both towers, whole and as its config says, in types the engine runs. A
+/// song needs the sound tower only after minutes of work on the music.
+pub fn check_model(w: Weights, c: Config) fails { Error } {
+    if w.find("model.layers.${c.layers}.input_layernorm.weight").is_some() {
+        fail Error { message: "the model has more layers than the ${c.layers} its config speaks of" }
+    }
+    let _ = ar_file(w, c)?
+    let _ = nar_file(w, c)?
+}
+
+/// Loads the sound tower. It reads its weights where the file is mapped: `w` must stay open for as
+/// long as the tower lives.
+pub fn Nar.load(g: Gpu, w: Weights) -> Nar needs { metal.Sys } fails { Error } {
+    let c = Config.read(w)?
+    let f = nar_file(w, c)?
+    let (layers, arena) = load_layers(g, w, f.layers, f.vectors)?
+    let ends = Ends {
+        norm: place_vector(mut arena, w, f.vectors[0])
+        into: matrix(f.into)
+        into_bias: place_vector(mut arena, w, f.vectors[1])
+        from: matrix(f.from)
+        from_bias: place_vector(mut arena, w, f.vectors[2])
+        time: [matrix(f.time[0]), matrix(f.time[1])]
+        time_bias: [place_vector(mut arena, w, f.vectors[3]), place_vector(mut arena, w, f.vectors[4])]
+    }
+    let memory = g.buffer(16) catch {
+        Error { message } => {
+            free_arena(move arena, g)
+            fail Error { message }
+        }
+    }
+    Nar { config: c, layers, ends, arena, program: metal.Program.new(), shape: .None, memory, wide: .None, no_fast: false }
+}
+
+pub fn Nar.free(move n: Nar, g: Gpu) needs { metal.Sys } {
+    let Nar { arena, memory, wide, .. } = n
+    if move wide is .Some(w) { free_wide(move w, g) }
+    free_arena(move arena, g)
+    g.device.free(move memory)
+}
+
+/// Every frame sees the prefix and all frames: the mask only has the shape the kernels want.
+priv fn nar_attention(c: Config, kv: Cache, s: NarShape, layer: u64, q: View, mask: metal.Region) -> Attention {
+    let n = s.frames + 2
+    let keys = s.prefix + n
+    Attention {
+        q: q.swap12()
+        k: kv.keys(layer, s.set, 1, keys)
+        v: kv.values(layer, s.set, 1, keys)
+        mask: View.of(mask, .F16, [keys, pad_to(n, 64), 1, 1])
+    }
+}
+
+priv fn nar_slots(c: Config, kv: Cache, s: NarShape) -> NarSlots {
+    let n = s.frames + 2
+    let any = View.of(kv.keys(0, 0, 1, 1).at, .F32, [c.head_dim, c.heads, n, 1])
+    let scratch = nar_attention(c, kv, s, 0, any, any.at).scratch()
+    let time = column(c.latent_dim, n)
+    let positions = time + column(TIME_WIDTH, 1)
+    let embedding = positions + pad_to(4 * n, 256)
+    let mask = embedding + column(c.hidden, n)
+    // the fast attention takes no mask, and a long song's is over a gigabyte
+    let warmth = mask + if s.fast { 0 } else { pad_to(2 * (s.prefix + n) * pad_to(n, 64), 256) }
+    let block = warmth + 2 * column(c.hidden, 1)
+    let velocity = block + if s.fast { fast_slots(c, n).bytes } else { block_bytes(c, n, scratch) }
+    NarSlots { x: 0, time, positions, embedding, mask, warmth, block, velocity, bytes: velocity + column(c.latent_dim, n) }
+}
+
+/// Records one evaluation into `p`. The block's own keys and values go to the cache's rows after the
+/// prefix, where the C++ joins a copy of the prefix and the block's in fresh memory.
+priv fn Nar.record(a: Nar, mut g: Gpu, mut p: metal.Program, kv: Cache, s: NarShape) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let c = a.config
+    let at = nar_slots(c, kv, s)
+    let n = s.frames + 2
+    let b = new_block(c, a.memory.region(at.block), n)
+    let hidden = View.floats(b.hidden, c.hidden, n)
+    let e: view Ends = a.ends
+    p.clear()
+    mul_mat(mut g, mut p, e.into, View.floats(a.memory.region(at.x), c.latent_dim, n), hidden)?
+    // the timestep's embedding, one vector for all frames
+    let warm = View.floats(a.memory.region(at.warmth), c.hidden, 1)
+    let warmer = View.floats(a.memory.region(at.warmth + column(c.hidden, 1)), c.hidden, 1)
+    mul_mat(mut g, mut p, e.time[0], View.floats(a.memory.region(at.time), TIME_WIDTH, 1), warm)?
+    add(mut g, mut p, hidden, View.floats(e.into_bias, c.hidden, 1), hidden)?
+    add(mut g, mut p, warm, View.floats(e.time_bias[0], c.hidden, 1), warm)?
+    silu(mut g, mut p, warm, warm)?
+    mul_mat(mut g, mut p, e.time[1], warm, warmer)?
+    add(mut g, mut p, warmer, View.floats(e.time_bias[1], c.hidden, 1), warmer)?
+    add(mut g, mut p, hidden, warmer, hidden)?
+    add(mut g, mut p, hidden, View.floats(a.memory.region(at.embedding), c.hidden, n), hidden)?
+    if a.wide is .Some(w) && s.fast {
+        record_fast_layers(mut g, mut p, c, a.layers, w, kv, s, a.memory.region(at.block))?
+        let norm = View.floats(a.memory.region(at.block + fast_slots(c, n).wide), c.hidden, n)
+        a.finish(mut g, mut p, hidden, norm, a.memory.region(at.velocity), n)?
+        return
+    }
+    let positions = a.memory.region(at.positions)
+    let mask = a.memory.region(at.mask)
+    for l in 0..c.layers {
+        let ly: view Layer = a.layers[l]
+        let x = project(mut g, mut p, c, ly, b, n, positions)?
+        copy(mut g, mut p, x.k.swap12(), after(kv.keys(l, s.set, 1, s.prefix + n), s.prefix))?
+        copy(mut g, mut p, x.v.swap12(), after(kv.values(l, s.set, 1, s.prefix + n), s.prefix))?
+        flash_attention(mut g, mut p, nar_attention(c, kv, s, l, x.q, mask), c.scale(), b.scratch, b.attended)?
+        // the C++ keeps the first layer's attention as an output, so it is not fused
+        finish_layer(mut g, mut p, c, ly, b, n, l > 0, true)?
+    }
+    a.finish(mut g, mut p, hidden, View.floats(b.norm, c.hidden, n), a.memory.region(at.velocity), n)?
+}
+
+/// Records the way from the last layer's hidden state to the velocity.
+priv fn Nar.finish(a: Nar, mut g: Gpu, mut p: metal.Program, hidden: View, norm: View, out: metal.Region, n: u64) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let c = a.config
+    let e: view Ends = a.ends
+    rms_norm(mut g, mut p, hidden, e.norm, c.eps, norm)?
+    let velocity = View.floats(out, c.latent_dim, n)
+    mul_mat(mut g, mut p, e.from, norm, velocity)?
+    add(mut g, mut p, velocity, View.floats(e.from_bias, c.latent_dim, 1), velocity)?
+}
+
+/// The rows of a cache view from `from` on.
+priv fn after(v: View, from: u64) -> View { v.rows(from, v.ne[1] - from) }
+
+/// Writes the inputs that hold for a whole solve.
+priv fn Nar.write_shape(a: Nar, at: NarSlots, s: NarShape) needs { metal.Sys, TimeMath } {
+    let n = s.frames + 2
+    let positions: Vec<i32> = [(s.prefix + i).to_i32() for i in 0..n]
+    a.memory.write_i32(at.positions, positions)
+    a.memory.write_f32(at.embedding, frame_features(n, a.config.hidden))
+    if !s.fast { a.memory.zero(at.mask, 2 * (s.prefix + n) * pad_to(n, 64)) }
+    // the latents sit between a zero frame before and one after
+    a.memory.zero(at.x, 4 * a.config.latent_dim * n)
+}
+
+priv fn finite(v: [f32]) -> bool {
+    for x in v {
+        if !x.is_finite() { return false }
+    }
+    true
+}
+
+/// One evaluation of the velocity at flow time `t` (see [[Config.flow_time]]) for the latents `x`,
+/// `frames` rows of `latent_dim`. The block attends to the first `prefix` rows of cache set `set`.
+/// Its own keys go to the rows after them: what the set held there is dropped, and the set is
+/// `prefix` rows long afterwards. Writes `v`, laid out as `x`. Gives the seconds the GPU spent.
+///
+/// A set without `frames + 2` rows to spare makes the whole cache grow: configure it with them.
+/// When the evaluation fails, the first `prefix` rows are whole.
+pub fn Nar.velocity(mut a: Nar, mut g: Gpu, mut kv: Cache, x: [f32], frames: u64, prefix: u64, set: u64, t: f32, mut v: [f32]) -> f64 needs { metal.Sys, std.sys.Fs, TimeMath } fails { Error } {
+    check_fit(kv, a.config)?
+    if frames == 0 || frames > CONTEXT || x.len() != frames * a.config.latent_dim || v.len() != x.len() {
+        fail Error { message: "${x.len()} values are not $frames frames of latents" }
+    }
+    if prefix == 0 || set >= kv.sets || prefix > kv.length(set) {
+        fail Error { message: "the cache does not hold the $prefix rows the sound follows" }
+    }
+    if prefix + frames + 2 > CONTEXT {
+        fail Error { message: "$prefix rows of music and $frames frames of sound exceed the context of $CONTEXT" }
+    }
+    if prefix + frames + 2 > kv.rows { kv.configure(g, kv.sets, prefix + frames + 2)? }
+    let s = NarShape { frames, prefix, set, version: kv.version, fast: a.wide.is_some() }
+    let at = nar_slots(a.config, kv, s)
+    if !(a.shape is .Some(was) && was == s) {
+        a.shape = .None
+        grow(g, mut a.memory, at.bytes)?
+        let program = std.mem.replace(mut a.program, metal.Program.new())
+        a.record(mut g, mut program, kv, s)?
+        program.finish()
+        a.program = program
+        a.write_shape(at, s)
+        a.shape = .Some(s)
+    }
+    let row = 4 * a.config.latent_dim
+    a.memory.write_f32(at.x + row, x)
+    a.memory.write_f32(at.time, time_features(t))
+    kv.trim(set, prefix)
+    kv.spoiled(set)
+    // the C++ evaluates again, up to three times, when a value is not finite
+    let spent: f64 = 0.0
+    for _ in 0..3 {
+        spent += g.run(a.program)?
+        a.memory.read_f32(at.velocity + row, mut v)
+        if finite(v) { return spent }
+    }
+    fail Error { message: "the sound's velocity is not finite" }
+}
+
+/// Turns fast mode on or off for the next evaluation. Gives whether it is on: the exact kernels go on
+/// where the fast ones cannot run (no matrix units, registers laid out in another way) or where there
+/// is no memory for the widened weights.
+pub fn Nar.set_fast(mut a: Nar, mut g: Gpu, on: bool) -> bool needs { metal.Sys, std.sys.Fs } {
+    if on == a.wide.is_some() { return on }
+    if on && a.no_fast { return false }
+    // the recorded program reads the weights that go or come
+    a.shape = .None
+    if !on {
+        if std.mem.replace(mut a.wide, .None) is .Some(w) { free_wide(move w, g) }
+        return false
+    }
+    a.no_fast = true
+    if !fast_fits(mut g, a.config) { return false }
+    let made = try widen(mut g, a.layers)
+    if move made is .Ok(w) {
+        if std.mem.replace(mut a.wide, .Some(move w)) is .Some(other) { free_wide(move other, g) }
+        a.no_fast = false
+    }
+    a.wide.is_some()
+}

@@ -1,0 +1,10 @@
+/// Everything of YuE2 that is not a forward pass: tokenizer, prompts, sampling, noise, solvers,
+/// requests, the score guard, WAV and the pipeline over the `Backend` service.
+Package {
+    name: "yue"
+    caps: []
+    batches: [
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["core/*_tests.blood"] }
+        Batch { name: "core", include: ["core/*.blood"] }
+    ]
+}

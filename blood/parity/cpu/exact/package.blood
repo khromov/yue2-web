@@ -1,0 +1,11 @@
+/// The Blood side of the comparison in `parity/cpu.ts`: does what the programs in `../reference` do,
+/// with `yue`, and writes the same text.
+Package {
+    name: "exact"
+    entry: "exact.main"
+    caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "yue" }
+        Dep { name: "libm", allow_ffi: true }
+    ]
+}

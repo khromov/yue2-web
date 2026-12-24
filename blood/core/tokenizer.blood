@@ -1,0 +1,505 @@
+/// The frozen text and score tokenizer: Qwen's byte-level BPE (yue2.cpp `bpe.h`).
+///
+/// Text is normalized to NFC, split by the GPT-2 pattern, and each piece's bytes are merged pair by
+/// pair, lowest rank first. Special tokens never match inside text: prompts place them by id.
+namespace yue
+
+/// The vocabulary is not one this tokenizer can use.
+@derive(Copy, Eq)
+pub enum BadVocabulary {
+    /// A byte has no token of its own.
+    MissingByte { byte: u8 }
+    /// Token number `index` is not written in GPT-2's alphabet of bytes.
+    BadToken { index: u64 }
+    /// Merge number `index` names a piece that is not in the vocabulary, or is not two pieces.
+    BadMerge { index: u64 }
+    /// Line `line` of a `.tiktoken` file is not `base64 rank`, its rank is not the next one, or its
+    /// token has come before.
+    BadLine { line: u64 }
+    /// An array ends before all its strings have come.
+    Truncated
+}
+
+pub fn BadVocabulary.message(e: BadVocabulary) -> str {
+    match e {
+        .MissingByte(byte) => "the vocabulary has no token for byte ${byte.to_u64()}"
+        .BadToken(index) => "token $index of the vocabulary is not written in the alphabet of bytes"
+        .BadMerge(index) => "merge $index of the vocabulary names an unknown piece"
+        .BadLine(line) => "line $line of the vocabulary is not a new base64 token and the next rank"
+        .Truncated => "the vocabulary ends before all its strings"
+    }
+}
+
+pub struct Tokenizer {
+    /// The bytes of every token, one after another, and where each one starts (and the last ends).
+    priv bytes: Vec<u8>
+    priv starts: Vec<u32>
+    /// Token of each single byte.
+    priv byte_ids: Vec<u32>
+    /// Open-addressing table: a pair of tokens `left << 32 | right`, and `rank << 32 | merged`.
+    priv pairs: Vec<u64>
+    priv merges: Vec<u64>
+}
+
+priv const NO_PAIR: u64 = 0xffff_ffff_ffff_ffff
+priv const NO_TOKEN: u32 = 0xffff_ffff
+
+@overflow(wrap)
+priv fn pair_slot(pair: u64, mask: u64) -> u64 {
+    let h: u64 = pair * 0x9E37_79B9_7F4A_7C15
+    (h ^ (h >> 32)) & mask
+}
+
+/// A power of two at least twice `entries`.
+priv fn table_size(entries: u64) -> u64 { 1u64 << (64 - (entries * 2 + 1).leading_zeros()) }
+
+/// Finds tokens by their bytes while a tokenizer is built.
+priv struct PieceIndex { slots: Vec<u32> }
+
+@overflow(wrap)
+priv fn hash_bytes(s: [u8]) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for c in s { h = (h ^ c.to_u64()) * 0x100_0000_01b3 }
+    h ^ (h >> 29)
+}
+
+priv fn PieceIndex.new(expected: u64) -> PieceIndex {
+    PieceIndex { slots: Vec.filled(table_size(expected + 256), NO_TOKEN) }
+}
+
+priv fn PieceIndex.find(x: PieceIndex, t: Tokenizer, s: [u8]) -> u32 {
+    let mask: u64 = x.slots.len() - 1
+    let at: u64 = hash_bytes(s) & mask
+    while x.slots[at] != NO_TOKEN {
+        if std.bytes.cmp(t.piece(x.slots[at].to_i32()), s) == .Equal { return x.slots[at] }
+        at = (at + 1) & mask
+    }
+    NO_TOKEN
+}
+
+/// Of two tokens with the same bytes the later one counts, as in the reference's map.
+priv fn PieceIndex.insert(mut x: PieceIndex, t: Tokenizer, id: u32) {
+    let s = t.piece(id.to_i32())
+    let mask: u64 = x.slots.len() - 1
+    let at: u64 = hash_bytes(s) & mask
+    while x.slots[at] != NO_TOKEN && std.bytes.cmp(t.piece(x.slots[at].to_i32()), s) != .Equal { at = (at + 1) & mask }
+    x.slots[at] = id
+}
+
+/// GPT-2's alphabet writes each byte as a printable character. The byte of each code point below
+/// 0x144, or 256 for one outside the alphabet.
+priv fn gpt2_bytes() -> [u16; 324] {
+    let table: [u16; 324] = [256; 324]
+    let moved: u64 = 256
+    for b in 0u16..256u16 {
+        let printable = (b >= '!' && b <= '~') || (b >= 0xa1 && b <= 0xac) || b >= 0xae
+        if printable {
+            table[b.to_u64()] = b
+        } else {
+            table[moved] = b
+            moved += 1
+        }
+    }
+    table
+}
+
+/// Appends the bytes a piece in GPT-2's alphabet stands for; false when a character is not in it.
+/// Left out instead, such a character would make one piece pass for another.
+priv fn push_gpt2(mut out: Vec<u8>, piece: [u8], table: [u16]) -> bool {
+    if !piece.is_valid_utf8() { return false }
+    let at: u64 = 0
+    while at < piece.len() {
+        let (cp, width) = decode_at(piece, at)
+        if cp >= 324 || table[cp.to_u64()] > 255 { return false }
+        out.push(table[cp.to_u64()].to_u8())
+        at += width
+    }
+    true
+}
+
+priv fn Tokenizer.empty(tokens: u64, merges: u64) -> Tokenizer {
+    let slots: u64 = table_size(merges)
+    let starts: Vec<u32> = Vec.with_capacity(tokens + 1)
+    starts.push(0)
+    Tokenizer {
+        bytes: Vec.with_capacity(tokens * 8)
+        starts
+        byte_ids: []
+        pairs: Vec.filled(slots, NO_PAIR)
+        merges: Vec.filled(slots, 0)
+    }
+}
+
+/// Closes the token whose bytes were just appended.
+priv fn Tokenizer.close_piece(mut t: Tokenizer) { t.starts.push(t.bytes.len().to_u32()) }
+
+priv fn Tokenizer.find_bytes(mut t: Tokenizer, index: PieceIndex) fails { BadVocabulary } {
+    for b in 0u32..256u32 {
+        let id = index.find(t, [b.to_u8()])
+        if id == NO_TOKEN { fail .MissingByte { byte: b.to_u8() } }
+        t.byte_ids.push(id)
+    }
+}
+
+/// Records that `left` and `right` merge into `merged` at `rank`. A pair given twice keeps the
+/// last rank, as in the reference's map.
+priv fn Tokenizer.add_merge(mut t: Tokenizer, left: u32, right: u32, merged: u32, rank: u32) {
+    let pair: u64 = (left.to_u64() << 32) | right.to_u64()
+    let mask: u64 = t.pairs.len() - 1
+    let at = pair_slot(pair, mask)
+    while t.pairs[at] != NO_PAIR && t.pairs[at] != pair { at = (at + 1) & mask }
+    t.pairs[at] = pair
+    t.merges[at] = (rank.to_u64() << 32) | merged.to_u64()
+}
+
+/// `rank << 32 | merged` of a pair, or [[NO_PAIR]] when the pair does not merge.
+@inline
+priv fn Tokenizer.merge_of(t: Tokenizer, left: u32, right: u32) -> u64 {
+    let pair: u64 = (left.to_u64() << 32) | right.to_u64()
+    let mask: u64 = t.pairs.len() - 1
+    let at = pair_slot(pair, mask)
+    while t.pairs[at] != NO_PAIR {
+        if t.pairs[at] == pair { return t.merges[at] }
+        at = (at + 1) & mask
+    }
+    NO_PAIR
+}
+
+/// Builds the tokenizer from a GGUF's `tokenizer.ggml.tokens` and `tokenizer.ggml.merges`, given
+/// as lists.
+pub fn Tokenizer.new(vocabulary: [str], merges: [str]) -> Tokenizer fails { BadVocabulary } {
+    let t = Tokenizer.empty(vocabulary.len(), merges.len())
+    let table = gpt2_bytes()
+    let index = PieceIndex.new(vocabulary.len())
+    for i in 0..vocabulary.len() {
+        if !push_gpt2(mut t.bytes, vocabulary[i], table) { fail .BadToken { index: i } }
+        t.close_piece()
+        index.insert(t, i.to_u32())
+    }
+    t.find_bytes(index)?
+    let scratch: Vec<u8> = []
+    for i in 0..merges.len() { t.read_merge(merges[i], i, index, table, mut scratch)? }
+    t
+}
+
+/// Builds the tokenizer from the elements of a GGUF's two string arrays as they lie in the file:
+/// each a little-endian `u64` length, then its bytes.
+pub fn Tokenizer.from_gguf(
+    vocabulary: [u8],
+    tokens: u64,
+    merges: [u8],
+    merge_count: u64,
+) -> Tokenizer fails { BadVocabulary } {
+    // The counts come from the file: a string takes 8 bytes at least, so more of them can't be there
+    if tokens > vocabulary.len() / 8 || merge_count > merges.len() / 8 { fail .Truncated }
+    let t = Tokenizer.empty(tokens, merge_count)
+    let table = gpt2_bytes()
+    let index = PieceIndex.new(tokens)
+    let words = std.bytes.Reader.new(vocabulary)
+    for i in 0..tokens {
+        if !push_gpt2(mut t.bytes, next_string(mut words)?, table) { fail .BadToken { index: i } }
+        t.close_piece()
+        index.insert(t, i.to_u32())
+    }
+    t.find_bytes(index)?
+    let pairs = std.bytes.Reader.new(merges)
+    let scratch: Vec<u8> = []
+    for i in 0..merge_count { t.read_merge(next_string(mut pairs)?, i, index, table, mut scratch)? }
+    t
+}
+
+priv fn next_string(mut r: std.bytes.Reader) -> [u8] from { r } fails { BadVocabulary } {
+    let .Some(n) = r.u64_le() else { fail .Truncated }
+    let .Some(s) = r.take(n) else { fail .Truncated }
+    s
+}
+
+/// Reads merge `rank`, two pieces in GPT-2's alphabet with a space between.
+priv fn Tokenizer.read_merge(
+    mut t: Tokenizer,
+    line: [u8],
+    rank: u64,
+    index: PieceIndex,
+    table: [u16],
+    mut scratch: Vec<u8>,
+) fails { BadVocabulary } {
+    let cut = line.find_byte(0, line.len(), ' ')
+    if cut == line.len() { fail .BadMerge { index: rank } }
+    scratch.clear()
+    if !push_gpt2(mut scratch, line[..cut], table) { fail .BadMerge { index: rank } }
+    let middle = scratch.len()
+    // A second space is not in the alphabet either
+    if !push_gpt2(mut scratch, line[cut + 1..], table) { fail .BadMerge { index: rank } }
+    let all = scratch.view_of()
+    let left = index.find(t, all[..middle])
+    let right = index.find(t, all[middle..])
+    let merged = index.find(t, all)
+    if left == NO_TOKEN || right == NO_TOKEN || merged == NO_TOKEN { fail .BadMerge { index: rank } }
+    t.add_merge(left, right, merged, rank.to_u32())
+}
+
+/// Builds the tokenizer from a `qwen.tiktoken` file: a token's bytes in base64, a space and its
+/// rank on each line, ranks counting from 0. The file has no list of merges: each token's own is
+/// the pair its bytes come down to when only lower ranks may merge.
+pub fn Tokenizer.from_tiktoken(text: [u8]) -> Tokenizer fails { BadVocabulary } {
+    let lines: u64 = text.count_byte('\n') + 1
+    let t = Tokenizer.empty(lines, lines)
+    let index = PieceIndex.new(lines)
+    let at: u64 = 0
+    let line: u64 = 0
+    while at < text.len() {
+        let from = at
+        let end = std.bytes.next_line(text, mut at)
+        line += 1
+        if end == from { continue }
+        let cut = text.find_byte(from, end, ' ')
+        let rank = parse_rank(text[std.num.min(cut + 1, end)..end])
+        if cut == from || cut == end || rank != .Some(t.len()) { fail .BadLine { line } }
+        let kept = t.bytes.len()
+        t.bytes.resize_u8(kept + cut - from, 0)
+        let n = try {
+            std.enc.base64_decode_into(text[from..cut], .Standard, mut t.bytes.slice_mut(kept, kept + cut - from))?
+        } catch { std.Malformed { .. } => fail .BadLine { line } }
+        t.bytes.truncate(kept + n)
+        if index.find(t, t.bytes.view_of()[kept..]) != NO_TOKEN { fail .BadLine { line } }
+        t.close_piece()
+        index.insert(t, t.len().to_u32() - 1)
+    }
+    t.find_bytes(index)?
+    let cuts: Vec<u64> = []
+    for id in 0..t.len() {
+        let piece = t.piece(id.to_i32())
+        if piece.len() < 2 { continue }
+        let .Some(middle) = split_piece(t, index, piece, id.to_u32(), mut cuts) else { fail .BadMerge { index: id } }
+        let left = index.find(t, piece[..middle])
+        let right = index.find(t, piece[middle..])
+        t.add_merge(left, right, id.to_u32(), id.to_u32())
+    }
+    t
+}
+
+/// Where `piece` splits in two when its bytes merge through tokens below `limit` alone.
+priv fn split_piece(t: Tokenizer, index: PieceIndex, piece: [u8], limit: u32, mut cuts: Vec<u64>) -> Option<u64> {
+    if piece.len() == 2 { return .Some(1) }
+    cuts.clear()
+    for i in 0..=piece.len() { cuts.push(i) }
+    while cuts.len() > 3 {
+        let best = limit
+        let at: u64 = 0
+        for i in 0..cuts.len() - 2 {
+            let id = index.find(t, piece[cuts[i]..cuts[i + 2]])
+            if id < best {
+                best = id
+                at = i
+            }
+        }
+        if best == limit { return .None }
+        let _ = cuts.try_remove(at + 1)
+    }
+    .Some(cuts[1])
+}
+
+priv fn parse_rank(s: [u8]) -> Option<u64> {
+    if s.len() == 0 || s.len() > 9 { return .None }
+    let n: u64 = 0
+    for c in s {
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// How many tokens the vocabulary holds.
+pub fn Tokenizer.len(t: Tokenizer) -> u64 { t.starts.len() - 1 }
+
+/// The bytes of a token, which may be part of a character; none for an id outside the vocabulary.
+pub fn Tokenizer.piece(t: Tokenizer, id: i32) -> [u8] {
+    let i: u64 = id.to_u32().to_u64()
+    if i >= t.len() { return t.bytes[..0] }
+    t.bytes[t.starts[i].to_u64()..t.starts[i + 1].to_u64()]
+}
+
+/// The bytes the tokens stand for. A cut-off stream may end inside a character.
+pub fn Tokenizer.decode(t: Tokenizer, ids: [i32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for id in ids { out.push_bytes(t.piece(id)) }
+    out
+}
+
+/// The token ids of `text`.
+pub fn Tokenizer.encode(t: Tokenizer, text: [u8]) -> Vec<i32> {
+    let out: Vec<i32> = []
+    t.encode_into(text, mut out)
+    out
+}
+
+/// Appends the token ids of `text`.
+pub fn Tokenizer.encode_into(t: Tokenizer, text: [u8], mut out: Vec<i32>) {
+    let normal = nfc(text)
+    let s = normal.view_of()
+    let work: Vec<u32> = []
+    let joins: Vec<u64> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let end = chunk_end(s, at)
+        t.encode_chunk(s[at..end], mut work, mut joins, mut out)
+        at = end
+    }
+}
+
+/// Merges the bytes of one chunk. `work` holds the tokens so far, `joins[i]` what tokens `i` and
+/// `i + 1` would merge into.
+priv fn Tokenizer.encode_chunk(t: Tokenizer, chunk: [u8], mut work: Vec<u32>, mut joins: Vec<u64>, mut out: Vec<i32>) {
+    work.clear()
+    joins.clear()
+    for c in chunk { work.push(t.byte_ids[c.to_u64()]) }
+    for i in 1..work.len() { joins.push(t.merge_of(work[i - 1], work[i])) }
+    while joins.len() > 0 {
+        let best = NO_PAIR
+        let at: u64 = 0
+        for i in 0..joins.len() {
+            // Equal joins are the same pair, and the first one merges first
+            if joins[i] < best {
+                best = joins[i]
+                at = i
+            }
+        }
+        if best == NO_PAIR { break }
+        work[at] = best.to_u32()
+        let _ = work.try_remove(at + 1)
+        let _ = joins.try_remove(at)
+        if at > 0 { joins[at - 1] = t.merge_of(work[at - 1], work[at]) }
+        if at < joins.len() { joins[at] = t.merge_of(work[at], work[at + 1]) }
+    }
+    for id in work { out.push(id.to_i32()) }
+}
+
+priv const CONTRACTIONS: [str; 7] = ["s", "t", "re", "ve", "m", "ll", "d"]
+
+/// The end of the contraction the apostrophe at `at` opens, or `at` when it opens none.
+priv fn contraction_end(s: [u8], at: u64) -> u64 {
+    for word in CONTRACTIONS {
+        let n = word.len()
+        if at + 1 + n > s.len() { continue }
+        let same = true
+        for j in 0..n {
+            let c = s[at + 1 + j]
+            if (if c >= 'A' && c <= 'Z' { c + 32 } else { c }) != word.byte(j) { same = false }
+        }
+        if same { return at + 1 + n }
+    }
+    at
+}
+
+/// The end of the chunk that starts at `at`, by the first of these to match there:
+///
+/// ```text
+/// (?i:'s|'t|'re|'ve|'m|'ll|'d)
+/// [^\r\n\p{L}\p{N}]?\p{L}+
+/// \p{N}
+///  ?[^\s\p{L}\p{N}]+[\r\n]*
+/// \s*[\r\n]+
+/// \s+(?!\S)
+/// \s+
+/// ```
+priv fn chunk_end(s: [u8], at: u64) -> u64 {
+    let n = s.len()
+    let (cp, width) = decode_at(s, at)
+    if cp == '\'' {
+        let end = contraction_end(s, at)
+        if end > at { return end }
+    }
+    let letter = is_letter(cp)
+    let number = is_number(cp)
+
+    // One optional other character, then letters
+    let q: u64 = if letter || number || is_newline(cp) { at } else { at + width }
+    let from = q
+    while q < n {
+        let (c, w) = decode_at(s, q)
+        if !is_letter(c) { break }
+        q += w
+    }
+    if q > from { return q }
+
+    if number { return at + width }
+
+    // One optional space, then symbols, then the line breaks after them
+    q = if cp == ' ' { at + width } else { at }
+    from = q
+    while q < n {
+        let (c, w) = decode_at(s, q)
+        if is_space(c) || is_letter(c) || is_number(c) { break }
+        q += w
+    }
+    if q > from {
+        while q < n && is_newline(s[q].to_u32()) { q += 1 }
+        return q
+    }
+
+    // Space: up to the run's last line break; else all of it, less the last character when text
+    // follows
+    q = at
+    let last = at
+    let break_end: u64 = 0
+    while q < n {
+        let (c, w) = decode_at(s, q)
+        if !is_space(c) { break }
+        last = q
+        q += w
+        if is_newline(c) { break_end = q }
+    }
+    if break_end > 0 { return break_end }
+    if q < n && last > at { last } else { q }
+}
+
+/// Turns a stream of tokens into text as it comes: a character may be spread over several tokens.
+pub struct StreamDecoder { priv held: std.bytes.Bytes }
+
+pub fn StreamDecoder.new() -> StreamDecoder { StreamDecoder { held: std.bytes.Bytes.new() } }
+
+/// Takes one token and returns the text it completes. Bytes that are not UTF-8 become U+FFFD.
+pub fn StreamDecoder.push(mut d: StreamDecoder, t: Tokenizer, id: i32) -> str {
+    d.held.push_bytes(t.piece(id))
+    let whole: u64 = d.held.len() - unfinished(d.held.view_of())
+    if whole == 0 { return "" }
+    let text = std.text.from_utf8_lossy(d.held.view_of()[..whole])
+    d.held.consume(whole)
+    text
+}
+
+/// Ends the stream: what was held back of an unfinished character becomes U+FFFD.
+pub fn StreamDecoder.finish(mut d: StreamDecoder) -> str {
+    let text = std.text.from_utf8_lossy(d.held)
+    d.held.clear()
+    text
+}
+
+/// How many of the last bytes begin a character that more bytes could complete.
+priv fn unfinished(s: [u8]) -> u64 {
+    let n = s.len()
+    for back in 1u64..4u64 {
+        if back > n { return 0 }
+        let c = s[n - back]
+        if c & 0xc0 == 0x80 { continue }
+        let width: u64 = if c >= 0xc2 && c <= 0xdf {
+            2
+        } else if c >= 0xe0 && c <= 0xef {
+            3
+        } else if c >= 0xf0 && c <= 0xf4 {
+            4
+        } else {
+            return 0
+        }
+        if back >= width { return 0 }
+        if back > 1 {
+            // The second byte of these leads has a range of its own
+            let b = s[n - back + 1]
+            if (c == 0xe0 && b < 0xa0) || (c == 0xed && b > 0x9f) || (c == 0xf0 && b < 0x90) || (c == 0xf4 && b > 0x8f) {
+                return 0
+            }
+        }
+        return back
+    }
+    0
+}

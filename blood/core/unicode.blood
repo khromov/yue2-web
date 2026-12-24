@@ -1,0 +1,194 @@
+/// The Unicode the frozen tokenizer needs: UTF-8, NFC, and the classes its pattern matches
+/// (yue2.cpp `unicode.h`).
+namespace yue
+
+/// The code point at `at` and how many bytes it takes, read the way the reference does: by the
+/// lead byte alone. Bytes past the end count as 0.
+priv fn decode_at(s: [u8], at: u64) -> (u32, u64) {
+    let n = s.len()
+    let c: u32 = s[at].to_u32()
+    if c < 0x80 { return (c, 1) }
+    let b1: u32 = if at + 1 < n { s[at + 1].to_u32() & 0x3f } else { 0 }
+    if c & 0xe0 == 0xc0 { return (((c & 0x1f) << 6) | b1, std.num.min(2, n - at)) }
+    let b2: u32 = if at + 2 < n { s[at + 2].to_u32() & 0x3f } else { 0 }
+    if c & 0xf0 == 0xe0 { return (((c & 0x0f) << 12) | (b1 << 6) | b2, std.num.min(3, n - at)) }
+    let b3: u32 = if at + 3 < n { s[at + 3].to_u32() & 0x3f } else { 0 }
+    if c & 0xf8 == 0xf0 {
+        return (((c & 0x07) << 18) | (b1 << 12) | (b2 << 6) | b3, std.num.min(4, n - at))
+    }
+    (c, 1)
+}
+
+priv fn push_code_point(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+        return
+    }
+    if cp < 0x800 {
+        out.push_byte((0xc0 | (cp >> 6)).to_u8())
+    } else {
+        if cp < 0x10000 {
+            out.push_byte((0xe0 | (cp >> 12)).to_u8())
+        } else {
+            out.push_byte((0xf0 | (cp >> 18)).to_u8())
+            out.push_byte((0x80 | ((cp >> 12) & 0x3f)).to_u8())
+        }
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+    }
+    out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+}
+
+/// The start of the row of `width` numbers whose range (its first two numbers) holds `cp`.
+priv fn find_range(table: [u32], width: u64, cp: u32) -> Option<u64> {
+    let lo: u64 = 0
+    let hi: u64 = table.len() / width
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        let at: u64 = mid * width
+        if cp < table[at] {
+            hi = mid
+        } else if cp > table[at + 1] {
+            lo = mid + 1
+        } else {
+            return .Some(at)
+        }
+    }
+    .None
+}
+
+priv fn is_ascii_letter(cp: u32) -> bool { (cp | 0x20) >= 'a' && (cp | 0x20) <= 'z' }
+
+/// `\p{L}`
+priv fn is_letter(cp: u32) -> bool {
+    if cp < 0x80 { is_ascii_letter(cp) } else { find_range(LETTERS, 2, cp).is_some() }
+}
+
+/// `\p{N}`
+priv fn is_number(cp: u32) -> bool {
+    if cp < 0x80 { cp >= '0' && cp <= '9' } else { find_range(NUMBERS, 2, cp).is_some() }
+}
+
+/// `\s`: the White_Space property.
+priv fn is_space(cp: u32) -> bool {
+    if cp < 0x80 { return cp == ' ' || (cp >= 9 && cp <= 13) }
+    cp == 0x85 || cp == 0xa0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028
+        || cp == 0x2029 || cp == 0x202f || cp == 0x205f || cp == 0x3000
+}
+
+priv fn is_newline(cp: u32) -> bool { cp == '\n' || cp == '\r' }
+
+priv fn combining_class(cp: u32) -> u32 {
+    if find_range(COMBINING_CLASSES, 3, cp) is .Some(at) { COMBINING_CLASSES[at + 2] } else { 0 }
+}
+
+priv const HANGUL_S: u32 = 0xac00
+priv const HANGUL_L: u32 = 0x1100
+priv const HANGUL_V: u32 = 0x1161
+priv const HANGUL_T: u32 = 0x11a7
+priv const HANGUL_S_COUNT: u32 = 11172
+priv const HANGUL_N_COUNT: u32 = 588
+
+/// The code point of the pair, or 0 when it does not compose.
+priv fn compose(a: u32, b: u32) -> u32 {
+    if a >= HANGUL_L && a < HANGUL_L + 19 && b >= HANGUL_V && b < HANGUL_V + 21 {
+        return HANGUL_S + ((a - HANGUL_L) * 21 + (b - HANGUL_V)) * 28
+    }
+    if a >= HANGUL_S && a < HANGUL_S + HANGUL_S_COUNT && (a - HANGUL_S) % 28 == 0 && b > HANGUL_T && b < HANGUL_T + 28 {
+        return a + (b - HANGUL_T)
+    }
+    let lo: u64 = 0
+    let hi: u64 = COMPOSITIONS.len() / 3
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        let x = COMPOSITIONS[mid * 3]
+        let y = COMPOSITIONS[mid * 3 + 1]
+        if a < x || (a == x && b < y) {
+            hi = mid
+        } else if a > x || b > y {
+            lo = mid + 1
+        } else {
+            return COMPOSITIONS[mid * 3 + 2]
+        }
+    }
+    0
+}
+
+/// Appends the full canonical decomposition of `cp`.
+priv fn decompose(cp: u32, mut out: Vec<u32>) {
+    if cp >= HANGUL_S && cp < HANGUL_S + HANGUL_S_COUNT {
+        let i: u32 = cp - HANGUL_S
+        out.push(HANGUL_L + i / HANGUL_N_COUNT)
+        out.push(HANGUL_V + i % HANGUL_N_COUNT / 28)
+        if i % 28 != 0 { out.push(HANGUL_T + i % 28) }
+        return
+    }
+    let lo: u64 = 0
+    let hi: u64 = DECOMPOSITIONS.len() / 3
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        let x = DECOMPOSITIONS[mid * 3]
+        if cp < x {
+            hi = mid
+        } else if cp > x {
+            lo = mid + 1
+        } else {
+            let second = DECOMPOSITIONS[mid * 3 + 2]
+            decompose(DECOMPOSITIONS[mid * 3 + 1], mut out)
+            if second != 0 { decompose(second, mut out) }
+            return
+        }
+    }
+    out.push(cp)
+}
+
+priv fn is_ascii(s: [u8]) -> bool {
+    for c in s {
+        if c >= 0x80 { return false }
+    }
+    true
+}
+
+/// `text` in Unicode's NFC.
+pub fn nfc(text: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    if is_ascii(text) {
+        out.push_bytes(text)
+        return out
+    }
+    let seq: Vec<u32> = Vec.with_capacity(text.len())
+    let at: u64 = 0
+    while at < text.len() {
+        let (cp, width) = decode_at(text, at)
+        decompose(cp, mut seq)
+        at += width
+    }
+    // Combining marks sort by class, stable inside a run
+    for i in 1..seq.len() {
+        let class = combining_class(seq[i])
+        if class == 0 { continue }
+        let j = i
+        while j > 0 && combining_class(seq[j - 1]) > class {
+            seq.swap(j - 1, j)
+            j -= 1
+        }
+    }
+    // Each mark folds into the starter it follows, unless a mark of the same or a higher class
+    // stands between them
+    let composed: Vec<u32> = Vec.with_capacity(seq.len())
+    composed.push(seq[0])
+    let starter: u64 = 0
+    let last_class: u32 = if combining_class(seq[0]) != 0 { 256 } else { 0 }
+    for i in 1..seq.len() {
+        let class = combining_class(seq[i])
+        let fit = compose(composed[starter], seq[i])
+        if fit != 0 && (last_class < class || last_class == 0) {
+            composed[starter] = fit
+            continue
+        }
+        if class == 0 { starter = composed.len() }
+        last_class = class
+        composed.push(seq[i])
+    }
+    for cp in composed { push_code_point(mut out, cp) }
+    out
+}

@@ -1,0 +1,113 @@
+/// Times the calls a song makes, for `--timings` (the form is in `parity/README.md`).
+///
+/// A token stage also has `forwards`, those after its prompts, and `rows`, the tokens they read in all
+/// streams. One stream without guesses reads a row a forward. In a score of fast mode the rows beyond
+/// its tokens and an end token for each plan were wrong guesses.
+namespace cli2
+
+/// Prompts and steps of one token stage. Every plan of a score counts, the refused ones too.
+@derive(Copy)
+priv struct TokenMeter { prompt: u64, prefill_ns: u64, streams: u64, forwards: u64, rows: u64 }
+
+priv fn TokenMeter.new() -> TokenMeter { TokenMeter { prompt: 0, prefill_ns: 0, streams: 1, forwards: 0, rows: 0 } }
+
+/// What a run has done so far.
+pub struct Readings {
+    priv score: TokenMeter
+    priv music: TokenMeter
+    priv evaluations: Vec<u64>
+    priv tiles: u64
+}
+
+pub fn Readings.new() -> Readings {
+    Readings {
+        score: TokenMeter.new()
+        music: TokenMeter.new()
+        evaluations: []
+        tiles: 0
+    }
+}
+
+priv fn TokenMeter.prompt(mut m: TokenMeter, tokens: u64, ns: u64) {
+    if m.prompt == 0 { m.prompt = tokens }
+    m.prefill_ns += ns
+}
+
+/// One forward of `rows` tokens, for `streams` sets.
+priv fn TokenMeter.step(mut m: TokenMeter, streams: u64, rows: u64) {
+    m.streams = std.num.max(m.streams, streams)
+    m.forwards += 1
+    m.rows += rows
+}
+
+/// Measures the backend below it. The score is read from the head's first row, so the row tells the
+/// two token stages apart.
+pub layer Metered(cell: Shared<Mutex<Readings>>): yue.Backend needs { yue.Backend } {
+    fn ar_forward(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) fails { yue.Error } {
+        let from = std.perf.now_ns()
+        yue.Backend.ar_forward(set, tokens, row0, mut logits)?
+        let ns = std.perf.now_ns() - from
+        let n = tokens.len()
+        Shared.with_mutex(cell) { mut r => if row0 == 0 { r.score.prompt(n, ns) } else { r.music.prompt(n, ns) } }
+    }
+    fn ar_forward_batch(tokens: [i32], sets: [u64], row0: u64, mut logits: [f32]) fails { yue.Error } {
+        yue.Backend.ar_forward_batch(tokens, sets, row0, mut logits)?
+        let n = tokens.len()
+        Shared.with_mutex(cell) { mut r => if row0 == 0 { r.score.step(n, n) } else { r.music.step(n, n) } }
+    }
+    fn ar_forward_each(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) fails { yue.Error } {
+        yue.Backend.ar_forward_each(set, tokens, row0, mut logits)?
+        let n = tokens.len()
+        Shared.with_mutex(cell) { mut r => if row0 == 0 { r.score.step(1, n) } else { r.music.step(1, n) } }
+    }
+    fn nar_velocity(x: [f32], ar_len: u64, set: u64, t: f32, mut v: [f32]) fails { yue.Error } {
+        let from = std.perf.now_ns()
+        yue.Backend.nar_velocity(x, ar_len, set, t, mut v)?
+        let ns = std.perf.now_ns() - from
+        Shared.with_mutex(cell) { mut r => r.evaluations.push(ns) }
+    }
+    ..
+}
+
+priv fn millis(ns: u64) -> f64 { ns.to_f64() / 1000000.0 }
+
+/// Milliseconds of each solver step: its evaluations together. Heun's last step has one.
+priv fn step_times(evaluations: [u64], steps: u64) -> Vec<f64> {
+    if steps == 0 || evaluations.is_empty() { return [] }
+    let per = (evaluations.len() + steps - 1) / steps
+    let out: Vec<f64> = []
+    for s in 0..steps {
+        let ns: u64 = 0
+        for i in s * per..std.num.min((s + 1) * per, evaluations.len()) { ns += evaluations[i] }
+        out.push(millis(ns))
+    }
+    out
+}
+
+/// The stages of a finished song as JSON.
+pub fn Readings.json(r: Readings, song: yue.Song, asked: u64, total_ns: u64) -> str {
+    // a plan makes no sound
+    let steps = if r.evaluations.is_empty() { 0 } else { asked }
+    let load: [f64; 3] = [0.0; 3]
+    let score = ""
+    let music = ""
+    let sound: f64 = 0.0
+    let decode: f64 = 0.0
+    let reading: f64 = 0.0
+    for t in song.times {
+        let ms = millis(t.ns)
+        match t.stage {
+            .LoadAr => { load[0] = load[0] + ms }
+            .LoadNar => { load[1] = load[1] + ms }
+            .LoadVae => { load[2] = load[2] + ms }
+            .Score => { score = "\t\"score\": { \"ms\": $ms, \"prefill_ms\": ${millis(r.score.prefill_ns)}, \"prompt\": ${r.score.prompt}, \"tokens\": ${t.units}, \"streams\": ${r.score.streams}, \"forwards\": ${r.score.forwards}, \"rows\": ${r.score.rows}, \"plans\": ${song.tries.len() + 1} },\n" }
+            // a replay writes no music: it only reads the prompt and the tokens for the sound tower
+            .Music => if t.units == 0 { reading = ms } else { music = "\t\"music\": { \"ms\": $ms, \"prefill_ms\": ${millis(r.music.prefill_ns)}, \"prompt\": ${r.music.prompt}, \"tokens\": ${t.units}, \"streams\": ${r.music.streams}, \"forwards\": ${r.music.forwards}, \"rows\": ${r.music.rows} },\n" }
+            .Sound => { sound = ms }
+            .Decode => { decode = ms }
+        }
+    }
+    let frames = song.codes.len()
+    let step_ms = std.text.join([std.text.show(ms) for ms in step_times(r.evaluations, steps)], ", ")
+    "{\n\t\"total_ms\": ${millis(total_ns)},\n\t\"load\": { \"ms\": ${load[0] + load[1] + load[2]}, \"music_ms\": ${load[0]}, \"sound_ms\": ${load[1]}, \"decoder_ms\": ${load[2]} },\n$score$music\t\"sound\": { \"ms\": $sound, \"prefill_ms\": $reading, \"steps\": $steps, \"evaluations\": ${r.evaluations.len()}, \"frames\": $frames, \"step_ms\": [$step_ms] },\n\t\"decode\": { \"ms\": $decode, \"frames\": $frames, \"tiles\": ${r.tiles} }\n}\n"
+}

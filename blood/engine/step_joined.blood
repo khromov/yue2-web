@@ -1,0 +1,245 @@
+/// The music tower's decode step in fewer dispatches than ggml needs, with the same bytes: the kernels of
+/// `kernels/fast/joined.metal` each do the work of a few of ggml's. [[prove_joined]] tries them on the GPU
+/// at hand before they are used.
+namespace engine
+
+/// How decode steps run. The default is ggml's way; every other keeps every bit.
+@derive(Copy, Eq)
+pub struct Ways {
+    /// The norms and rotations of queries and keys and the writes to the cache are one dispatch.
+    pub heads: bool = false
+    /// So is a product of one row with the sum, or the gating, after it.
+    pub products: bool = false
+    /// The CPU encodes the next step while the GPU works on this one.
+    pub ahead: bool = false
+}
+
+/// One projection's queries, keys and values on their way to an attention: `qkv` has a column for each
+/// token, `q` and `k` get the queries and keys normed and turned.
+@derive(Copy)
+priv struct Heads { qkv: View, q: metal.Region, k: metal.Region, q_norm: metal.Region, k_norm: metal.Region, positions: metal.Region }
+
+/// ggml's norms and rotations of the queries and keys of one token a stream, and its writes of the keys
+/// and values to the cache's rows. Gives the queries.
+priv fn joined_heads(mut g: Gpu, mut p: metal.Program, c: Config, h: Heads, keys: View, values: View) -> View needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let streams = h.qkv.ne[1]
+    let q = View.of(h.q, .F32, [c.head_dim, c.heads, streams, 1])
+    let a = metal.Args.new()
+    a.u64(keys.nb[2] / 2)
+    a.u64(keys.nb[3] / 2)
+    a.i32(h.qkv.nb[1] / 4)
+    a.f32(c.eps)
+    a.f32(c.rope_base)
+    a.i32(0)
+    p.dispatch(fast_kernel(mut g, "joined.metal", "joined_heads")?, a, [
+        reads(h.qkv),
+        .read(h.q_norm, 4 * c.head_dim),
+        .read(h.k_norm, 4 * c.head_dim),
+        .read(h.positions, 4 * streams),
+        writes(keys),
+        writes(values),
+        writes(q),
+    ], 0, grid(8, streams, 1), grid(128, 1, 1))
+    q
+}
+
+/// ggml's product of one row with what comes after it: `out + w · x`, or with `gate` the first half of
+/// the product gating the second.
+priv fn joined_product(mut g: Gpu, mut p: metal.Program, w: View, x: View, out: View, gate: bool) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let pipe = fast_kernel(mut g, "joined.metal", "joined_${w.ty.name()}_${if gate { "gate" } else { "add" }}")?
+    let a = metal.Args.new()
+    a.u64(w.nb[1])
+    a.i32(w.ne[0])
+    a.i32(out.ne[0])
+    let (each, groups, memory): (u64, u64, u64) = if w.ty == .Q6 { (4, 2, 0) } else { (2, 4, 256) }
+    p.dispatch(pipe, a, [reads(w), reads(x), writes(out)], memory, grid(up(out.ne[0], if gate { each / 2 } else { each }), 1, 1), grid(32, groups, 1))
+}
+
+/// Adds the attention's result to the hidden state of one token, then the feed-forward block's.
+priv fn joined_finish(mut g: Gpu, mut p: metal.Program, c: Config, ly: Layer, b: Block) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let hidden = View.floats(b.hidden, c.hidden, 1)
+    let norm = View.floats(b.norm, c.hidden, 1)
+    let gated = View.floats(b.gated, c.inner, 1)
+    joined_product(mut g, mut p, ly.out, View.floats(b.attended, c.heads * c.head_dim, 1), hidden, false)?
+    rms_norm(mut g, mut p, hidden, ly.post_norm, c.eps, norm)?
+    joined_product(mut g, mut p, ly.gate_up, norm, gated, true)?
+    joined_product(mut g, mut p, ly.down, gated, hidden, false)?
+}
+
+// ---------------------------------------------------------------- the trial
+
+/// Which of the joined kernels may be used for the backbone `c`, and why not all of them if that is
+/// something to tell. They give ggml's bytes where they were tested, but the shader compiler of another chip
+/// or macOS could round one of the two differently, and a song would no longer be the reference's without
+/// anyone knowing.
+priv fn prove_joined(mut g: Gpu, c: Config) -> (Ways, Option<str>) needs { metal.Sys, std.sys.Fs } {
+    let found = Ways {}
+    // the shaders are made for these; other backbones are ggml's alone
+    if c.heads != 16 || c.kv_heads != 8 || c.head_dim != 128 { return (found, .None) }
+    let done = try try_joined(mut g, c, mut found)
+    (found, done.err().map { move e => e.message })
+}
+
+/// The positions of a trial's tokens, one a stream: both ends of the context, and one between.
+priv const TRIAL_POSITIONS: [i32; 3] = [24575, 0, 1236]
+
+/// Bytes of a row of the cache, rows of a trial's cache, a few more than there are positions, and rows from
+/// one stream to the next.
+priv const TRIAL_ROW: u64 = 256
+priv const TRIAL_CACHE_ROWS: u64 = 24784
+priv const TRIAL_STREAM: u64 = 32
+
+/// Weights in a row of the trial's matrices, and values of a result.
+priv const TRIAL_COLUMNS: u64 = 2048
+priv const TRIAL_VALUES: u64 = 40
+
+/// GPU memory for all trials: two caches of keys and of values take most of it.
+priv const JOINED_TRIAL_BYTES: u64 = 33554432
+
+/// Results of a joined kernel and of ggml's, which must be the same.
+@derive(Copy)
+priv struct Same { of_heads: bool, own: u64, ggml: u64, bytes: u64 }
+
+/// The trials so far: what to run, where the next one's memory starts, and what to compare.
+priv struct Trials { program: metal.Program, end: u64, state: u32, results: Vec<Same> }
+
+/// Something to compare. What only one of the kernels writes, or neither, counts as a difference.
+priv fn expect_same(mut t: Trials, b: metal.Buffer, s: Same) needs { metal.Sys } {
+    b.fill(s.own, [255, 255, 255, 255], s.bytes)
+    b.zero(s.ggml, s.bytes)
+    t.results.push(s)
+}
+
+/// Runs both ways on the same made-up values and marks in `found` what gave the same bytes. Fails if the
+/// shaders do not build or are not this program's, or if a result differs.
+priv fn try_joined(mut g: Gpu, c: Config, mut found: Ways) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let version = fast_answer(mut g, "joined.metal", "joined_version")?
+    if version != FAST_VERSION { fail Error { message: "their shaders have version $version, not $FAST_VERSION" } }
+    for (name, threads) in [("joined_heads", 128u64), ("joined_q8_0_add", 128), ("joined_q8_0_gate", 128), ("joined_q6_K_add", 64), ("joined_q6_K_gate", 64)] {
+        if fast_kernel(mut g, "joined.metal", name)?.max_threads < threads { fail Error { message: "$name cannot run enough threads together" } }
+    }
+    let b = g.buffer(JOINED_TRIAL_BYTES)?
+    defer g.device.free(move b)
+    let t = Trials { program: metal.Program.new(), end: 0, state: 1, results: [] }
+    try_heads(mut g, c, b, mut t)?
+    for ty in [Type.Q8, Type.Q6] { try_products(mut g, b, mut t, ty)? }
+    // not by `Gpu.run`: a trace has the model's work alone
+    let _ = g.device.run(t.program) catch { metal.Error { message } => fail Error { message } }
+    let wrong = [s.of_heads for s in t.results if !s.agrees(b)]
+    found.heads = !wrong.contains(true)
+    found.products = !wrong.contains(false)
+    if wrong.len() > 0 { fail Error { message: "they round differently on this GPU" } }
+}
+
+priv fn Same.agrees(s: Same, b: metal.Buffer) -> bool needs { metal.Sys } {
+    let own = std.Vec.zeroed_u8(s.bytes)
+    let ggml = std.Vec.zeroed_u8(s.bytes)
+    b.read(s.own, mut own)
+    b.read(s.ggml, mut ggml)
+    own == ggml
+}
+
+/// The heads of one token for each of 1, 2 and 3 streams. A head has values of one kind.
+priv fn try_heads(mut g: Gpu, c: Config, b: metal.Buffer, mut t: Trials) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let width = (c.heads + 2 * c.kv_heads) * c.head_dim
+    let norms: [u64; 2] = [trial_place(mut t.end, c.head_dim), trial_place(mut t.end, c.head_dim)]
+    for at in norms {
+        let weights = [trial_value(mut t.state, i % 2) for i in 0..c.head_dim]
+        b.write_f32(at, weights)
+    }
+    // keys and values, by the joined kernel and by ggml's
+    let floats = TRIAL_CACHE_ROWS * TRIAL_ROW / 4
+    let own: [u64; 2] = [trial_place(mut t.end, floats), trial_place(mut t.end, floats)]
+    let ggml: [u64; 2] = [trial_place(mut t.end, floats), trial_place(mut t.end, floats)]
+    for streams in 1u64..=3u64 {
+        let qkv = trial_place(mut t.end, width * streams)
+        let columns = [trial_value(mut t.state, i / c.head_dim % KINDS) for i in 0..width * streams]
+        b.write_f32(qkv, columns)
+        let positions = trial_place(mut t.end, streams)
+        let rows = trial_place(mut t.end, 2 * streams)
+        b.write_i32(positions, TRIAL_POSITIONS[0..streams])
+        for i in 0..streams {
+            let row: [i32; 2] = [TRIAL_POSITIONS[i], 0]
+            b.write_i32(rows + 8 * i, row)
+        }
+        let queries = c.heads * c.head_dim * streams
+        let q = Same { of_heads: true, own: trial_place(mut t.end, queries), ggml: trial_place(mut t.end, queries), bytes: 4 * queries }
+        expect_same(mut t, b, q)
+        // The rows of a token's heads are neighbours, and a stream lies only a little after the one before: so
+        // the furthest position needs little memory. No two tokens have the same rows, nor two trials.
+        let from = 16 * (streams - 1) * TRIAL_ROW
+        for i in 0..2 {
+            for s in 0..streams {
+                let at = from + (TRIAL_POSITIONS[s].to_u64() + s * TRIAL_STREAM) * TRIAL_ROW
+                expect_same(mut t, b, Same { of_heads: true, own: own[i] + at, ggml: ggml[i] + at, bytes: c.kv_heads * TRIAL_ROW })
+            }
+        }
+        let h = Heads {
+            qkv: View.floats(b.region(qkv), width, streams)
+            q: b.region(q.ggml)
+            k: b.region(trial_place(mut t.end, c.kv_heads * c.head_dim * streams))
+            q_norm: b.region(norms[0])
+            k_norm: b.region(norms[1])
+            positions: b.region(positions)
+        }
+        let x = turn_heads(mut g, mut t.program, c, h)?
+        store_rows(mut g, mut t.program, x, b.region(rows), 1, streams, trial_table(b, c, ggml[0] + from, streams), trial_table(b, c, ggml[1] + from, streams))?
+        let _ = joined_heads(mut g, mut t.program, c, Heads { q: b.region(q.own), ..h }, trial_table(b, c, own[0] + from, streams), trial_table(b, c, own[1] + from, streams))?
+    }
+}
+
+/// The keys, or the values, of `streams` streams from byte `at` on.
+priv fn trial_table(b: metal.Buffer, c: Config, at: u64, streams: u64) -> View {
+    View.strided(b.region(at), .F16, [c.head_dim, CONTEXT, c.kv_heads, streams], [2, TRIAL_ROW, TRIAL_ROW, TRIAL_STREAM * TRIAL_ROW])
+}
+
+/// One row of values, of each kind, times weights of type `ty`: added to what is there, and gating.
+priv fn try_products(mut g: Gpu, b: metal.Buffer, mut t: Trials, ty: Type) needs { metal.Sys, std.sys.Fs } fails { Error } {
+    let weights = trial_weights(mut t.state, ty, 2 * TRIAL_VALUES)
+    let at = trial_place(mut t.end, (weights.len() + 3) / 4)
+    b.write(at, weights)
+    let w = View.of(b.region(at), ty, [TRIAL_COLUMNS, 2 * TRIAL_VALUES, 1, 1])
+    let half = w.rows(0, TRIAL_VALUES)
+    for kind in 0..KINDS {
+        let x_at = trial_place(mut t.end, TRIAL_COLUMNS)
+        let row = [trial_value(mut t.state, kind) for _ in 0..TRIAL_COLUMNS]
+        b.write_f32(x_at, row)
+        let x = View.floats(b.region(x_at), TRIAL_COLUMNS, 1)
+        let product = View.floats(b.region(trial_place(mut t.end, 2 * TRIAL_VALUES)), 2 * TRIAL_VALUES, 1)
+
+        let gated = Same { of_heads: false, own: trial_place(mut t.end, TRIAL_VALUES), ggml: trial_place(mut t.end, TRIAL_VALUES), bytes: 4 * TRIAL_VALUES }
+        expect_same(mut t, b, gated)
+        mul_mat(mut g, mut t.program, w, x, product)?
+        swiglu(mut g, mut t.program, product, View.floats(b.region(gated.ggml), TRIAL_VALUES, 1))?
+        joined_product(mut g, mut t.program, w, x, View.floats(b.region(gated.own), TRIAL_VALUES, 1), true)?
+
+        let sum = Same { of_heads: false, own: trial_place(mut t.end, TRIAL_VALUES), ggml: trial_place(mut t.end, TRIAL_VALUES), bytes: 4 * TRIAL_VALUES }
+        t.results.push(sum)
+        // what is added to is of the size of the products, so that no bit of these is lost
+        let start = [trial_value(mut t.state, 0) for _ in 0..TRIAL_VALUES]
+        for to in [sum.own, sum.ggml] { b.write_f32(to, start) }
+        let theirs = View.floats(b.region(sum.ggml), TRIAL_VALUES, 1)
+        mul_mat_add(mut g, mut t.program, half, x, theirs, View.floats(product.at, TRIAL_VALUES, 1), theirs, true)?
+        joined_product(mut g, mut t.program, half, x, View.floats(b.region(sum.own), TRIAL_VALUES, 1), false)?
+    }
+}
+
+/// `rows` rows of [[TRIAL_COLUMNS]] random weights as the model's file has them. Their scales are small, so
+/// that products are neither lost in a gate nor let through whole.
+priv fn trial_weights(mut state: u32, ty: Type, rows: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let (weights, bytes): (u64, u64) = if ty == .Q8 { (32, 32) } else { (256, 208) }
+    for _ in 0..rows * TRIAL_COLUMNS / weights {
+        // a half from 2^-13 to 2^-9, of either sign
+        let r = next_bits(mut state)
+        let scale = ((r & 32768) | ((2 + (r >> 16 & 3)) << 10) | (r & 1023)).to_u16()
+        if ty == .Q8 { out.push_u16_le(scale) }
+        for _ in 0..bytes {
+            let byte = (next_bits(mut state) >> 24).to_u8()
+            // ggml writes no -128 in Q8_0
+            out.push_byte(if ty == .Q8 && byte == 128 { 127 } else { byte })
+        }
+        if ty == .Q6 { out.push_u16_le(scale) }
+    }
+    out
+}

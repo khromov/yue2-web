@@ -1,0 +1,126 @@
+namespace yue
+
+test "an empty request has the engine's defaults and an empty replay" {
+    let r = Request.parse("{}")?
+    assert r.mode == .Full && r.duration == 480.0 && r.steps == 64 && r.solver == .Heun
+    assert r.score_sampling == SCORE_SAMPLING && r.music_sampling == MUSIC_SAMPLING
+    assert r.format == .S24 && r.score_guard && r.plan_retries == 0
+    assert r.replay_json(b"", []) == "{}"
+}
+
+test "a replay is the reference's file" {
+    let r = Request.parse("""
+        {"style": "folk", "lyrics": "[Verse]\\nla \\"la\\" é\\u0001\\u007f/", "cot": "melody", "duration": 10, "lm_seed": 42, "seed": 9223372036854775807,
+         "abc_seed": -7, "solver": "multistep", "steps": 32, "cfg_scale": 1, "cfg_lyrics": 1e-7,
+         "abc_sampling": {"temperature": 0.7, "top_k": 30.0, "top_p": 0.95},
+         "semantic_sampling": {"temperature": 0.92, "repetition_penalty": 1.005, "penalty_window": 50},
+         "output_format": "wav16", "title": "t", "plan_retries": 2, "unknown": [1], "plan_retried": [{"seed": "12", "why": "x"}, {"seed": -3}]}
+        """)?
+    assert r.replay_json(b"X:1\n", [12, 0, 32767]) == """
+        {
+          "style": "folk",
+          "lyrics": "[Verse]\\nla \\"la\\" é\\u0001\u{7f}/",
+          "abc": "X:1\\n",
+          "cot": "melody",
+          "duration": 10.0,
+          "lm_seed": 42,
+          "seed": 9223372036854775807,
+          "solver": "multistep",
+          "steps": 32,
+          "abc_sampling": {
+            "temperature": 0.7
+          },
+          "semantic_sampling": {
+            "repetition_penalty": 1.005,
+            "penalty_window": 50
+          },
+          "semantic_tokens": "12,0,32767",
+          "cfg_scale": 1.0,
+          "cfg_lyrics": 1e-7,
+          "output_format": "wav16",
+          "title": "t",
+          "plan_retries": 2,
+          "plan_retried": [
+            {
+              "seed": 12,
+              "why": "x"
+            }
+          ]
+        }
+        """
+}
+
+test "of a field given twice the first counts, and one of another type does not" {
+    let r = Request.parse(r#"{"steps": 5, "steps": 6, "seed": "7", "duration": "9", "style": 4, "lm_seed": 3.0}"#)?
+    assert r.steps == 5 && r.seed == -1 && r.duration == 480.0 && r.style == "" && r.lm_seed == -1
+}
+
+priv fn refusal(json: str) -> str {
+    let r = try Request.parse(json)
+    if r is .Err(e) { e.message() } else { "" }
+}
+
+test "what this engine does not do is refused by name" {
+    assert refusal(r#"{"nar_ladder": true}"#) == "this engine does not support nar_ladder"
+    assert refusal(r#"{"lm_batch_size": 2}"#) == "this engine does not support lm_batch_size"
+    assert refusal(r#"{"sliders": [{"id": "x"}]}"#) == "this engine does not support sliders"
+    assert refusal(r#"{"harmony": {"strength": 1}}"#) == "this engine does not support harmony"
+    assert refusal(r#"{"output_format": "mp3"}"#) == "output_format must be wav16, wav24 or wav32"
+    assert refusal(r#"{"solver": "rk4"}"#) == "solver must be multistep, midpoint, heun or euler"
+    // Turned off, they are nothing to refuse
+    assert refusal(r#"{"nar_ladder": false, "lm_batch_size": 1, "sliders": [], "harmony": {"window": 16}, "vocal_octave": 0}"#) == ""
+}
+
+test "malformed JSON is refused" {
+    for json in ["", "[]", "{", "{\"style\": \"\\ud800\"}", "{\"a\": 1,}"] { assert refusal(json).starts_with("the request is not") }
+}
+
+test "a number no double holds is refused, wherever it is" {
+    for json in [
+        r#"{"duration": 1e309}"#, r#"{"unknown": -1e309}"#, r#"{"x": [1, {"y": 1e400}]}"#, r#"{"abc_sampling": {"top_k": 1e999}}"#
+    ] {
+        assert refusal(json) == "the request is not valid JSON: a number is too large"
+    }
+    assert refusal(r#"{"x": 1e308, "y": 1e-400, "z": 123456789012345678901234567890}"#) == ""
+}
+
+test "the integer -0 has no sign, and the real one keeps it" {
+    assert Request.parse(r#"{"cfg_scale": -0, "duration": -0.0}"#)?.replay_json(b"", [])
+        == "{\n  \"duration\": -0.0,\n  \"cfg_scale\": 0.0\n}"
+}
+
+test "validation" {
+    let r = Request.new()
+    r.validate()?
+    r.steps = 0
+    assert (try r.validate()).is_err()
+    r.steps = 1
+    r.tokens = [32768]
+    assert (try r.validate()).is_err()
+    r.tokens = []
+    r.music_sampling.top_k = 0
+    assert (try r.validate()).is_err()
+}
+
+test "seeds asked to be random are drawn, and the score takes the music's unless it has its own" {
+    let r = Request.parse(r#"{"seed": 5, "abc_seed": -1}"#)?
+    r.resolve_seeds([0xffff_ffff_ffff_ffff, 2, 20])
+    assert r.lm_seed == std.i64.MAX && r.seed == 5 && r.plan_seed() == 10
+    let s = Request.parse(r#"{"lm_seed": 8}"#)?
+    assert s.plan_seed() == 8
+}
+
+test "music codes read with any separators" {
+    assert parse_tokens(" 1,2\n3,,32767, ")? == [1, 2, 3, 32767]
+    assert parse_tokens("")?.len() == 0
+    for bad in ["32768", "-1", "x", ",", "1;2", "99999999999999999999"] { assert (try parse_tokens(bad)).is_err() }
+    assert format_tokens([5, 0]) == "5,0"
+    // What strtol takes: signs, a vertical tab or form feed before a number, digits without a gap
+    assert parse_tokens("+1,-0,-00,+0007")? == [1, 0, 0, 7]
+    assert parse_tokens("1\u{b}2\u{c}+3, \u{b}\u{c}4")? == [1, 2, 3, 4]
+    assert parse_tokens("1+2-0")? == [1, 2, 0]
+    assert parse_tokens("1\u{0},x")? == [1]
+    for bad in ["-5", "+", "+-1", "+ 1", "1\u{b}", "\u{b},1", "0x10", "+32768", "1\u{a0}2", "\u{0}1"] {
+        assert (try parse_tokens(bad)).is_err()
+    }
+}

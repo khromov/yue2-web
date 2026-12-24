@@ -1,0 +1,117 @@
+namespace exact
+
+@overflow(wrap)
+pub fn sample(mut out: Shard, cases: u64) needs { yue.Libm } {
+    let sampler = yue.Sampler.new()
+    let temperatures: [f32; 8] = [0.0, 0.7, 0.92, 0.98, 1.0, 1.7, 5.0, 0.05]
+    let top_ps: [f32; 6] = [0.95, 0.9, 1.0, 0.5, 0.99, 0.01]
+    let top_ks: [i32; 10] = [30, 50, 100, 1, 2, 7, 24, 129, 500, 40000]
+    let penalties: [f32; 5] = [1.0, 1.005, 1.2, 1.3, 0.8]
+    let windows: [i32; 3] = [1, 50, 100]
+    let scales: [f32; 4] = [2.4, 2.0, 1.6, 1.01]
+    for c in 0..cases {
+        if !out.mine(c) { continue }
+        let g = Gen { s: c * 1000003 + 17 }
+        let phase: yue.Phase = if g.below(4) == 0 { .Score } else { .Music }
+        let w = phase.window()
+        let n = 1 + g.below(3)
+        let levels: u32 = if g.below(3) == 0 { 64u32 << g.below(8).to_u32() } else { 1u32 << 24u32 }
+        let span: f32 = (1 + g.below(40)).to_f32()
+        let streams: Vec<Vec<f32>> = []
+        for _ in 0..n {
+            let v = Vec.with_capacity<f32>(w.rows)
+            for _ in 0..w.rows {
+                let x = (g.next() >> 32).to_u32() % levels
+                v.push(std.f32.fma(x.to_f32() / levels.to_f32(), span, - (span * 0.5)))
+            }
+            streams.push(move v)
+        }
+        let s = yue.Sampling {
+            temperature: temperatures[g.below(8)]
+            top_p: top_ps[g.below(6)]
+            top_k: top_ks[g.below(10)]
+            repetition_penalty: penalties[g.below(5)]
+            penalty_window: windows[g.below(3)]
+            min_tokens: g.below(3).to_i32() * 100
+            max_tokens: 9000
+        }
+        let step = g.below(300)
+        let history: Vec<i32> = []
+        let spread = 1 + g.below(200)
+        let written = g.below(150)
+        for _ in 0..written { history.push(w.lo + (g.below(spread) * 131 % (w.hi - w.lo).to_u64()).to_i32()) }
+        let cfg_scale = scales[g.below(4)]
+        let lyrics_scale = scales[g.below(4)]
+        let seed: i64 = if g.below(3) == 0 { g.next().to_i64() } else { g.below(1000).to_i64() }
+
+        let mixed: Vec<f32> = if n == 1 { streams[0].clone() } else { Vec.filled(w.rows, 0.0) }
+        if n == 3 {
+            yue.mix_dual_guidance(mut mixed.view_of_mut(), streams[0], streams[1], streams[2], cfg_scale, lyrics_scale)
+        } else if n == 2 {
+            yue.mix_guidance(mut mixed.view_of_mut(), streams[0], streams[1], cfg_scale)
+        }
+        let token = sampler.sample(mixed, s, history, step, phase, seed) ?? -1
+        let kept = sampler.candidates()
+        let h = FNV
+        let ties: u64 = 0
+        for i in 0..kept.len() {
+            h = fnv(fnv(h, kept[i].id.to_u32().to_u64()), kept[i].score.to_bits().to_u64())
+            if i > 0 && kept[i].score == kept[i - 1].score { ties += 1 }
+        }
+        out.begin("$c")
+        out.out.push_str("token $token of ${kept.len()} candidates, $ties ties, ${hex(h)}, logits ${hex(hash_floats(mixed))}\n")
+    }
+    for c in 0u64..=64u64 {
+        if out.mine(c) { heavy_penalty(mut out, mut sampler, c) }
+    }
+}
+
+/// A penalty whose power leaves the range of a float.
+@overflow(wrap)
+priv fn heavy_penalty(mut out: Shard, mut sampler: yue.Sampler, c: u64) needs { yue.Libm } {
+    let makes_nan = c == 64
+    let g = Gen { s: c * 6151 + 3 }
+    let logits: Vec<f32> = Vec.with_capacity(32769)
+    for _ in 0u64..32769u64 { logits.push((g.next() >> 40).to_f32() * (1.0 / 16777216.0) * 20.0) }
+    let penalties: [f32; 4] = [0.3, 0.05, 4.0, 30.0]
+    let repeats: [u64; 3] = [1, 50, 100]
+    let s = yue.MUSIC_SAMPLING
+    s.repetition_penalty = if makes_nan { 0.3 } else { penalties[g.below(4)] }
+    s.temperature = if g.below(2) == 1 { 0.92 } else { 0.0 }
+    let code: u64 = if makes_nan { 20000 } else if g.below(2) == 1 { g.below(32768) } else { g.below(10) }
+    let raw: f32 = if makes_nan { 0.0 } else if g.below(2) == 1 { 3.0 } else { -3.0 }
+    let n: u64 = if makes_nan { 100 } else { repeats[g.below(3)] }
+    let many: Vec<i32> = Vec.filled(n, yue.CODEC_OFFSET + code.to_i32())
+    logits[code + 1] = raw
+    out.begin(if makes_nan { "a penalty that makes a NaN" } else { "penalty $c" })
+    let said = try {
+        let token = sampler.sample(logits, s, many, 800, .Music, 42)?
+        let h = FNV
+        for k in sampler.candidates() { h = fnv(fnv(h, k.id.to_u32().to_u64()), k.score.to_bits().to_u64()) }
+        "token $token of ${sampler.candidates().len()} candidates, ${hex(h)}\n"
+    } catch { yue.BadLogits { step } => "refused at step $step\n" }
+    out.out.push_str(said)
+}
+
+pub fn logits(mut out: Shard, draws: u64, files: [str]) needs { yue.Libm, std.sys.Fs } fails { std.sys.IoError } {
+    let sampler = yue.Sampler.new()
+    for f in 0..files.len() {
+        // The number of the file among the reference program's arguments
+        if !out.mine(f + 5) { continue }
+        let all = read_floats(files[f])?
+        for phase in [yue.Phase.Score, yue.Phase.Music] {
+            let w = phase.window()
+            let s = if phase == .Score { yue.SCORE_SAMPLING } else { yue.MUSIC_SAMPLING }
+            let rows = all.view_of()[w.row0..w.row0 + w.rows]
+            let history: Vec<i32> = []
+            for step in 0..draws {
+                let token = sampler.sample(rows, s, history, step, phase, 47 + f.to_i64()) ?? -1
+                let h = FNV
+                for c in sampler.candidates() { h = fnv(fnv(h, c.id.to_u32().to_u64()), c.score.to_bits().to_u64()) }
+                if token != w.end { history.push(token) }
+                out.begin("$f ${if phase == .Score { "score" } else { "music" }} $step")
+                out.out.push_str("token $token of ${sampler.candidates().len()} candidates, ${hex(h)}\n")
+            }
+        }
+    }
+}

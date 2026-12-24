@@ -1,0 +1,285 @@
+/// The device, its queue and its buffers.
+namespace metal;
+
+/// A Metal call that failed, with Metal's own words when it gave any.
+@derive(Eq, Show)
+pub struct Error { pub message: str }
+
+priv const NO_MEMORY: str = "out of GPU memory"
+
+/// Whether the call failed for lack of memory, so that asking for less may work.
+pub fn Error.is_out_of_memory(e: Error) -> bool { e.message.starts_with(NO_MEMORY) }
+
+/// What Metal gives nil for only when memory is short.
+priv fn given(o: Option<Obj>, what: str) -> Obj fails { Error } {
+    let .Some(obj) = o else { fail Error { message: "$NO_MEMORY: Metal gave no $what" } }
+    obj
+}
+
+/// The GPU: device, command queue and the set that keeps its buffers wired.
+pub linear struct Device {
+    priv obj: Obj
+    priv queue: Obj
+    priv residency: Option<Obj>
+    pub name: str
+    /// Metal 4 matrix units (`matmul2d` in shaders): M5 and A19 on, where shaders for them compile.
+    pub has_tensor: bool
+    /// The Apple GPU family: 7 for M1, 8 for M2, 9 for M3 and M4, 10 for M5. 0 on another GPU.
+    pub family: u64
+    pub max_threadgroup_memory: u64
+    /// The largest buffer, in bytes. Asking for more fails as running out of memory does.
+    pub max_buffer: u64
+}
+
+/// GPU memory the CPU can reach.
+pub linear struct Buffer {
+    priv obj: Obj
+    priv base: u64
+    priv mapped: u64
+    pub len: u64
+}
+
+/// A place in a buffer, as a kernel argument.
+@derive(Copy)
+pub struct Region {
+    priv obj: Obj
+    priv base: u64
+    pub offset: u64
+}
+
+/// The region `bytes` further on.
+@inline
+pub fn Region.at(r: Region, bytes: u64) -> Region { Region { obj: r.obj, base: r.base, offset: r.offset + bytes } }
+
+/// Where it is in the process's memory: for traces.
+pub fn Region.address(r: Region) -> u64 { r.base + r.offset }
+
+priv fn text_of(o: Obj) -> str needs { Sys } {
+    try { Sys.utf8(o).to_str()? } catch { std.Malformed { .. } => "unreadable text" }
+}
+
+/// What an NSError says. 0 is no error object.
+priv fn error_text(raw: u64) -> str needs { Sys } {
+    if raw == 0 { return "no reason given" }
+    let .Some(said) = Sys.description(Obj { raw }) else { return "no reason given" }
+    text_of(said)
+}
+
+/// An owned NSString.
+priv fn new_string(s: str) -> Obj needs { Sys } {
+    let bytes: [u8] = s
+    Sys.string_init(Sys.alloc(Sys.ns_string()), bytes, bytes.len(), 4)
+}
+
+/// Runs `f` inside an autorelease pool.
+@inline
+pub fn pooled<R: ?Discard>(f: || -> R from { f } fails E) -> R needs { Sys } fails E {
+    let token = Sys.pool_push()
+    defer Sys.pool_pop(token)
+    f()?
+}
+
+/// The highest Apple family the device supports, counted as in `MTLGPUFamilyApple1` = 1.
+priv fn family_of(dev: Obj) -> u64 needs { Sys } {
+    let n: u64 = 21
+    while n > 0 {
+        if Sys.supports_family(dev, (1000 + n).to_i64()) { return n }
+        n -= 1
+    }
+    0
+}
+
+/// A small kernel on the matrix units, with which ggml finds out whether shaders for them compile here.
+priv const UNITS_PROBE: str = """
+#include <metal_stdlib>
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+
+using namespace metal;
+using namespace mpp::tensor_ops;
+
+kernel void dummy_kernel(
+    tensor<device  half, dextents<int32_t, 2>> A [[buffer(0)]],
+    tensor<device  half, dextents<int32_t, 2>> B [[buffer(1)]],
+    device float * C [[buffer(2)]],
+    uint2 tgid [[threadgroup_position_in_grid]])
+{
+    auto tA = A.slice(0, (int)tgid.y);
+    auto tB = B.slice((int)tgid.x, 0);
+
+    matmul2d<
+        matmul2d_descriptor(16, 16, dynamic_extent),
+        execution_simdgroups<4>> mm;
+
+    auto cT = mm.get_destination_cooperative_tensor<decltype(tA), decltype(tB), float>();
+
+    auto sA = tA.slice(0, 0);
+    auto sB = tB.slice(0, 0);
+    mm.run(sB, sA, cT);
+
+    auto tC = tensor<device float, dextents<int32_t, 2>, tensor_inline>(C, dextents<int32_t, 2>(16, 16));
+
+    cT.store(tC);
+}
+"""
+
+/// Gives up the matrix units when `probe`, which has a `dummy_kernel` for them, does not build: the
+/// kernels of older GPUs work everywhere.
+priv fn check_units(mut d: Device, probe: str) needs { Sys } {
+    if !d.has_tensor { return }
+    let built = try {
+        let lib = Library.compile(d, probe, [])?
+        let p = try lib.pipeline(d, "dummy_kernel", [])
+        lib.close()
+        match p {
+            .Ok(p) => p.release()
+            .Err(e) => fail e.clone()
+        }
+    }
+    d.has_tensor = built.is_ok()
+}
+
+pub fn Device.open() -> Device needs { Sys } fails { Error } {
+    let .Some(obj) = Sys.create_device() else { fail Error { message: "this machine has no Metal GPU" } }
+    errdefer Sys.release(obj)
+    let token = Sys.pool_push()
+    defer Sys.pool_pop(token)
+    let name = text_of(Sys.name(obj))
+    let queue = given(Sys.new_queue(obj), "command queue")?
+    let desc = Sys.new_obj(Sys.residency_descriptor())
+    let err: u64 = 0
+    let residency = Sys.new_residency_set(obj, desc, mut err)
+    Sys.release(desc)
+    if residency is .Some(set) { Sys.add_residency_set(queue, set) }
+    let metal4 = Sys.supports_family(obj, 5002)
+    let has_units = ["M5", "M6", "A19", "A20"].any { gen => name.contains(gen) }
+    let d = Device {
+        obj
+        queue
+        residency
+        name
+        has_tensor: metal4 && has_units
+        family: family_of(obj)
+        max_threadgroup_memory: Sys.max_threadgroup_memory(obj)
+        max_buffer: Sys.max_buffer_length(obj)
+    }
+    check_units(mut d, UNITS_PROBE)
+    d
+}
+
+pub fn Device.close(move d: Device) needs { Sys } {
+    let Device { obj, queue, residency, .. } = d
+    if residency is .Some(set) { Sys.release(set) }
+    Sys.release(queue)
+    Sys.release(obj)
+}
+
+priv fn Device.keep(d: Device, obj: Obj) needs { Sys } {
+    let token = Sys.pool_push()
+    defer Sys.pool_pop(token)
+    if d.residency is .Some(set) {
+        Sys.add_allocation(set, obj)
+        Sys.commit(set)
+        Sys.request_residency(set)
+    }
+}
+
+/// `len` bytes of shared memory. Their contents are not defined until written.
+pub fn Device.buffer(d: Device, len: u64) -> Buffer needs { Sys } fails { Error } {
+    let made: Option<Obj> = if len > d.max_buffer { .None } else { Sys.new_buffer(d.obj, std.num.max(len, 16), 0) }
+    let .Some(obj) = made else { fail Error { message: "$NO_MEMORY: ${len / 1048576} MB more were needed" } }
+    d.keep(obj)
+    Buffer { obj, base: Sys.contents(obj), mapped: 0, len }
+}
+
+/// A whole file as GPU memory, without reading or copying it. The file must not change meanwhile.
+pub fn Device.map_file(d: Device, path: str) -> Buffer needs { Sys } fails { Error } {
+    let fd = provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Error { message: "a path with a NUL byte" } }
+        Sys.c_open(c, 0)
+    }
+    if fd < 0 { fail Error { message: "cannot open $path" } }
+    defer { let _ = Sys.c_close(fd) }
+    let size = Sys.c_lseek(fd, 0, 2)
+    if size <= 0 { fail Error { message: "cannot read $path" } }
+    let len = size.to_u64()
+    let base = Sys.c_mmap(0, len, 1, 1, fd, 0)
+    if base == std.u64.MAX { fail Error { message: "cannot map $path" } }
+    let whole = (len + 16383) / 16384 * 16384
+    let .Some(obj) = Sys.new_buffer_no_copy(d.obj, base, whole, 0, 0) else {
+        let _ = Sys.c_munmap(base, len)
+        fail Error { message: "the GPU cannot map $path (${len / 1048576} MB)" }
+    }
+    d.keep(obj)
+    Buffer { obj, base, mapped: len, len }
+}
+
+/// Frees the buffer. No submitted work may still use it.
+pub fn Device.free(d: Device, move b: Buffer) needs { Sys } {
+    let Buffer { obj, base, mapped, .. } = b
+    let token = Sys.pool_push()
+    defer Sys.pool_pop(token)
+    if d.residency is .Some(set) {
+        Sys.remove_allocation(set, obj)
+        Sys.commit(set)
+    }
+    Sys.release(obj)
+    if mapped > 0 { let _ = Sys.c_munmap(base, mapped) }
+}
+
+/// The buffer from byte `offset` on.
+@inline
+pub fn Buffer.region(b: Buffer, offset: u64) -> Region requires offset <= b.len { Region { obj: b.obj, base: b.base, offset } }
+
+/// The address of `n` bytes at `offset`, all inside the buffer.
+priv fn Buffer.ptr(b: Buffer, offset: u64, n: u64) -> u64 requires n <= b.len && offset <= b.len - n { b.base + offset }
+
+/// Copies `src` into the buffer at byte `offset`.
+pub fn Buffer.write(b: Buffer, offset: u64, src: [u8]) needs { Sys } {
+    if src.len() > 0 { let _ = Sys.copy_in(b.ptr(offset, src.len()), src, src.len()) }
+}
+
+/// Copies from byte `offset` of the buffer into all of `dst`.
+pub fn Buffer.read(b: Buffer, offset: u64, mut dst: [u8]) needs { Sys } {
+    let n = dst.len()
+    if n > 0 { let _ = Sys.copy_out(mut dst, b.ptr(offset, n), n) }
+}
+
+/// Sets `n` bytes from `offset` to zero.
+pub fn Buffer.zero(b: Buffer, offset: u64, n: u64) needs { Sys } {
+    if n > 0 { let _ = Sys.fill(b.ptr(offset, n), 0, n) }
+}
+
+/// Fills `n` bytes from `offset` with the 4-byte pattern `word`.
+pub fn Buffer.fill(b: Buffer, offset: u64, word: [u8; 4], n: u64) needs { Sys } {
+    if n > 0 { Sys.fill_pattern(b.ptr(offset, n), word, n) }
+}
+
+/// Copies floats into the buffer at byte `offset`.
+pub fn Buffer.write_f32(b: Buffer, offset: u64, src: [f32]) needs { Sys } {
+    let n = src.len() * 4
+    if n > 0 { let _ = Sys.copy_in_f32(b.ptr(offset, n), src, n) }
+}
+
+/// Copies floats from byte `offset` of the buffer into all of `dst`.
+pub fn Buffer.read_f32(b: Buffer, offset: u64, mut dst: [f32]) needs { Sys } {
+    let n = dst.len() * 4
+    if n > 0 { let _ = Sys.copy_out_f32(mut dst, b.ptr(offset, n), n) }
+}
+
+/// Copies integers into the buffer at byte `offset`.
+pub fn Buffer.write_i32(b: Buffer, offset: u64, src: [i32]) needs { Sys } {
+    let n = src.len() * 4
+    if n > 0 { let _ = Sys.copy_in_i32(b.ptr(offset, n), src, n) }
+}
+
+/// Copies integers from byte `offset` of the buffer into all of `dst`.
+pub fn Buffer.read_i32(b: Buffer, offset: u64, mut dst: [i32]) needs { Sys } {
+    let n = dst.len() * 4
+    if n > 0 { let _ = Sys.copy_out_i32(mut dst, b.ptr(offset, n), n) }
+}
+
+/// Copies `n` bytes from one buffer to another on the CPU.
+pub fn Buffer.copy_from(b: Buffer, offset: u64, src: Buffer, src_offset: u64, n: u64) needs { Sys } {
+    if n > 0 { let _ = Sys.copy_raw(b.ptr(offset, n), src.ptr(src_offset, n), n) }
+}

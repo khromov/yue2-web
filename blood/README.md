@@ -1,0 +1,50 @@
+# YuE2 in Blood
+
+Lyrics to song on Apple GPUs, from the command line. A port of Ruach Studio's song engine from C++
+to Blood, which drives Metal directly.
+
+> Based on Ruach Studio by Viktor Zhuromskyy · https://github.com/igrbible/Ruach_Studio · GNU AGPL
+> v3 or later
+
+This is a modified version and not Ruach Studio itself: see [NOTICE.md](NOTICE.md).
+
+## Use
+
+Needs an Apple silicon Mac with macOS 15 or later, Blood 0.0.19 and Clang.
+
+```sh
+cd blood
+blood build cli2.main -o out/yue2
+out/yue2 generate --model YuE2-3B-Q6_K.gguf --vae YuE2-Vae-F32.gguf --request song.json --out song.wav
+out/yue2 plan     --model YuE2-3B-Q6_K.gguf --request song.json        # the score alone
+```
+
+- **Request:** the JSON Ruach Studio's `yue-synth` reads; there is an example in
+  [tools/webgpu-gguf/e2e-request.json](../tools/webgpu-gguf/e2e-request.json). A `song.json` with
+  everything needed to make the song again is written beside the WAV.
+- **Models:** YuE2-3B and YuE2-RS-FTW-4.6B in Q8_0 or Q6_K, with m-a-p's decoder or Ruach's RS x3.
+- **Shaders** are compiled when the program runs and looked for in `kernels/ggml` beside the
+  executable, then in the current folder. `YUE2_KERNELS` names another place.
+
+## Two modes
+
+By default a song has the same bytes as the C++ engine's on the same Mac. `--fast-math` allows other
+float rounding, and nothing else: the same algorithm, solver and steps. It changes two stages:
+
+- **Score:** the model checks up to 7 guessed tokens in one pass, on any GPU. Every token is still drawn
+  by the seeded draw from the model's own numbers, so the score is the exact one unless rounding tips a
+  draw.
+- **Sound:** other kernels, on GPUs with matrix units (M5 on). They take 3 to 4 GB more memory. Other
+  GPUs keep the exact ones.
+
+## Tests
+
+```sh
+blood test                                   # in blood/
+bun blood/parity/cpu.ts                      # the CPU side against the C++, from the repo root
+bun blood/parity/parity.ts [--fast-math]     # the whole engine against the C++ (needs the models)
+bun blood/parity/bench.ts --compare NAME     # timings, on an idle Mac
+```
+
+The design, the limits of fast mode and the rules for working on it are in
+[docs/PORT.md](docs/PORT.md), and the suite in [parity/README.md](parity/README.md).

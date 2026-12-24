@@ -1,0 +1,93 @@
+/// What both sides share: the generator, the hash and the output format of `../reference/shared.h`.
+namespace exact
+
+/// splitmix64
+@derive(Copy)
+pub struct Gen { pub s: u64 }
+
+@overflow(wrap)
+pub fn Gen.next(mut g: Gen) -> u64 {
+    g.s += 0x9E37_79B9_7F4A_7C15
+    scramble(g.s)
+}
+
+pub fn Gen.below(mut g: Gen, n: u64) -> u64 { g.next() % n }
+
+@overflow(wrap)
+pub fn scramble(x: u64) -> u64 {
+    let z = (x ^ (x >> 30)) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    z ^ (z >> 31)
+}
+
+pub const FNV: u64 = 0xcbf2_9ce4_8422_2325
+
+@overflow(wrap)
+pub fn fnv(h: u64, x: u64) -> u64 { (h ^ x) * 0x100_0000_01B3 }
+
+pub fn hash_floats(xs: [f32]) -> u64 {
+    let h = FNV
+    for x in xs { h = fnv(h, x.to_bits().to_u64()) }
+    h
+}
+
+pub fn hash_ints(xs: [i32]) -> u64 {
+    let h = FNV
+    for x in xs { h = fnv(h, x.to_u32().to_u64()) }
+    h
+}
+
+pub fn hash_bytes(xs: [u8]) -> u64 {
+    let h = FNV
+    for x in xs { h = fnv(h, x.to_u64()) }
+    h
+}
+
+pub fn hex(x: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_hex(x, 16, .Lower)
+    b.to_str() ?? ""
+}
+
+pub fn hex32(x: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_hex(x.to_u64(), 8, .Lower)
+    b.to_str() ?? ""
+}
+
+/// The results of the cases whose number leaves `index` when divided by `count`.
+pub struct Shard {
+    pub index: u64
+    pub count: u64
+    pub out: std.bytes.Bytes
+}
+
+pub fn Shard.mine(s: Shard, i: u64) -> bool { i % s.count == s.index }
+
+/// Starts a case's result.
+pub fn Shard.begin(mut s: Shard, name: str) {
+    s.out.push_byte(0x1e)
+    s.out.push_str(name)
+    s.out.push_byte('\n')
+}
+
+/// The texts of a file, each ended by a NUL.
+pub fn split_texts(all: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < all.len() {
+        let end = all.find_byte(at, all.len(), 0)
+        out.push(all[at..end].to_vec())
+        at = end + 1
+    }
+    out
+}
+
+/// A file of little-endian float32.
+pub fn read_floats(path: str) -> Vec<f32> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = std.sys.Fs.read(path)?
+    let out: Vec<f32> = Vec.with_capacity(raw.len() / 4)
+    let r = std.bytes.Reader.new(raw)
+    while r.u32_le() is .Some(x) { out.push(std.f32.from_bits(x)) }
+    out
+}

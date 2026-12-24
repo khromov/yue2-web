@@ -1,0 +1,857 @@
+/// The sound decoder (an Oobleck VAE decoder): latents at 25 frames a second to 48 kHz stereo. Both
+/// published decoders load: m-a-p's, and Ruach's RS x3 with its longer chains of residual units.
+///
+/// The arithmetic is the reference's (`vae.h`). The memory is not: the reference unfolds a whole
+/// tile's convolution inputs at once, seven times the activations' size. Here two areas hold the
+/// activations, and each convolution goes through a small scratch area in parts. On GPUs with matrix
+/// units all but the last read their input where it is; the others still unfold it, part by part.
+namespace engine;
+
+/// The C library's functions the reference's weights depend on to the last bit.
+pub shareable extern service CMath { fn expf(x: f32) -> f32 = "expf"; }
+
+/// Latent frames the reference decodes at a time, not counting the context around them.
+pub const TILE_FRAMES: u64 = 512
+
+/// Context frames either side of a tile when the model file does not ask for more.
+priv const HALO_FRAMES: u64 = 16
+
+/// Audio samples a latent frame becomes. The last frame falls `TAIL` short.
+priv const HOP: u64 = 1920
+priv const TAIL: u64 = 64
+
+priv const LATENTS: u64 = 64
+
+/// Bytes of scratch a convolution may use at a time, unless [[Decoder.scratch]] is changed.
+priv const SCRATCH: u64 = 33554432
+
+/// The smallest tile, in frames, that a decode short of memory falls back to.
+priv const LEAST_FRAMES: u64 = 64
+
+/// Tile shapes whose programs are kept. A song has up to five: its first tile, middle ones through
+/// either side of the memory, one whose context the song's end cuts short, and the last.
+priv const SHAPES: u64 = 6
+
+// ---------------------------------------------------------------- the network
+
+// places are byte offsets into the weight buffer
+@derive(Copy) priv struct Snake { a: u64, inv_b: u64 }
+@derive(Copy) priv struct Conv { w: u64, bias: Option<u64>, from: u64, to: u64, window: Window }
+priv struct Unit { before: Snake, wide: Conv, between: Snake, point: Conv }
+@derive(Copy) priv struct Upsample { snake: Snake, w: u64, bias: u64, from: u64, to: u64, stride: u64 }
+
+/// Residual units at one rate, after the step up to it.
+priv struct Stage { up: Option<Upsample>, units: Vec<Unit>, channels: u64 }
+
+/// Samples a channel after the step up: the padding cuts odd strides one short.
+priv fn rows_after(u: Upsample, rows: u64) -> u64 { (rows + 1) * u.stride - 2 * u.padding() }
+priv fn Upsample.padding(u: Upsample) -> u64 { (u.stride + 1) / 2 }
+priv fn Upsample.kernel(u: Upsample) -> u64 { u.stride * 2 }
+
+pub linear struct Decoder {
+    priv weights: metal.Buffer
+    priv ops: DecoderOps
+    priv head: Conv
+    priv stages: Vec<Stage>
+    priv last: Snake
+    priv tail: Conv
+    /// Context frames a tile needs either side.
+    pub halo: u64
+    /// Bytes of scratch a convolution may use at a time. Less of it takes more dispatches; the sound is the
+    /// same.
+    pub scratch: u64
+    priv work: Option<Work>
+    /// Seconds the GPU spent on the last decode.
+    pub gpu_seconds: f64
+    // the dispatches handed to the GPU, once [[Decoder.start_trace]] asked for them
+    priv tracing: bool
+    priv trace: str
+}
+
+/// The memory of a tile, and the programs recorded over it.
+priv linear struct Work {
+    buffer: metal.Buffer
+    layout: Layout
+    recorded: Vec<Recording>
+}
+
+priv struct Recording { frames: u64, side: u64, programs: Vec<metal.Program> }
+
+// ---------------------------------------------------------------- loading
+
+/// The number under `key` in the file, 0 when the file does not have the key. A key of another type is
+/// not a 0: guessing would load another decoder than the file holds.
+priv fn count_key(file: [u8], key: str) -> u64 fails { Error } {
+    let .Some(entry) = gguf.find_kv(file, key) else { return 0 }
+    let .Some(n) = entry.as_u32(file) else { fail Error { message: "the decoder's file has a $key that is not an unsigned 32-bit number" } }
+    n.to_u64()
+}
+
+/// A piece of loading, small enough to share out. Places in the file and in the weight buffer are in
+/// bytes.
+@derive(Copy)
+priv struct Job {
+    kind: JobKind
+    from: u64
+    gain: u64
+    to: u64
+    /// Values a channel for a convolution, all of them otherwise.
+    values: u64
+    channel: u64
+    channels: u64
+    all_channels: u64
+}
+
+@derive(Copy, Eq)
+priv enum JobKind {
+    Copy
+    Exp
+    /// One over exp.
+    InverseExp
+    /// A weight-normed convolution, channel after channel.
+    Conv
+    /// A weight-normed transposed convolution, turned so that the channels run fastest.
+    TurnedConv
+}
+
+/// What to load, and where it goes.
+priv struct Manifest { jobs: Vec<Job>, bytes: u64 }
+
+priv fn Manifest.place(mut m: Manifest, values: u64) -> u64 {
+    let at = m.bytes
+    m.bytes = (at + values * 4 + 255) / 256 * 256
+    at
+}
+
+/// Where tensor `name` starts in the file, which must hold it as `values` float32 values.
+priv fn find_floats(file: [u8], info: gguf.Info, name: str, values: u64) -> u64 fails { Error } {
+    let .Some(t) = gguf.find_tensor(file, info, name) else { fail Error { message: "the decoder's file has no tensor $name" } }
+    let .Some(span) = gguf.tensor_data_span(info, t) else { fail Error { message: "the decoder's tensor $name is cut short" } }
+    if t.elem_type != 0 || span.len != values * 4 { fail Error { message: "the decoder's tensor $name is not $values float32 values" } }
+    span.offset
+}
+
+priv fn Manifest.values(mut m: Manifest, file: [u8], info: gguf.Info, name: str, values: u64, kind: JobKind) -> u64 fails { Error } {
+    let from = find_floats(file, info, name, values)?
+    let to = m.place(values)
+    m.jobs.push(Job { kind, from, gain: 0, to, values, channel: 0, channels: 1, all_channels: 1 })
+    to
+}
+
+priv fn Manifest.snake(mut m: Manifest, file: [u8], info: gguf.Info, name: str, channels: u64) -> Snake fails { Error } {
+    let a = m.values(file, info, "$name.alpha", channels, .Exp)?
+    Snake { a, inv_b: m.values(file, info, "$name.beta", channels, .InverseExp)? }
+}
+
+/// A weight-normed tensor of `channels` channels with `values` values each.
+priv fn Manifest.normed(
+    mut m: Manifest,
+    file: [u8],
+    info: gguf.Info,
+    name: str,
+    values: u64,
+    channels: u64,
+    turned: bool,
+) -> u64 fails { Error } {
+    let from = find_floats(file, info, "$name.weight_v", values * channels)?
+    let gain = find_floats(file, info, "$name.weight_g", channels)?
+    let to = m.place(values * channels)
+    let kind: JobKind = if turned { .TurnedConv } else { .Conv }
+    // turned channels are written side by side: 32 of them fill a cache line
+    let share = if turned { 32 } else { std.num.max(262144 / values, 1) }
+    let channel: u64 = 0
+    while channel < channels {
+        let count = std.num.min(share, channels - channel)
+        m.jobs.push(Job { kind, from, gain, to, values, channel, channels: count, all_channels: channels })
+        channel += count
+    }
+    to
+}
+
+priv fn Manifest.conv(
+    mut m: Manifest,
+    file: [u8],
+    info: gguf.Info,
+    name: str,
+    from: u64,
+    to: u64,
+    window: Window,
+    with_bias: bool,
+) -> Conv fails { Error } {
+    let w = m.normed(file, info, name, window.kernel * from, to, false)?
+    let bias: Option<u64> = if with_bias { .Some(m.values(file, info, "$name.bias", to, .Copy)?) } else { .None }
+    Conv { w, bias, from, to, window }
+}
+
+priv fn Manifest.unit(mut m: Manifest, file: [u8], info: gguf.Info, name: str, channels: u64, dilation: u64) -> Unit fails { Error } {
+    Unit {
+        before: m.snake(file, info, "$name.snake1", channels)?
+        wide: m.conv(file, info, "$name.conv1", channels, channels, Window { kernel: 7, dilation, padding: 3 * dilation }, true)?
+        between: m.snake(file, info, "$name.snake2", channels)?
+        point: m.conv(file, info, "$name.conv2", channels, channels, Window { kernel: 1, dilation: 1, padding: 0 }, true)?
+    }
+}
+
+@inline
+priv fn float_at(file: [u8], at: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(file, at)) }
+
+/// What a channel's values are multiplied by: its gain over the norm of its values.
+///
+/// The squares are rounded on their own and added one after the other. The C++ reads as if each square
+/// and sum were one fused step, and clang does fuse them in the loop for what four does not divide; in
+/// the loop that does all the work here it squares four at a time and then adds them up in order.
+priv fn norm_scale(file: [u8], j: Job, channel: u64) -> f32 requires j.values % 4 == 0 {
+    let at = j.from + channel * j.values * 4
+    let sum: f32 = 0.0
+    for i in 0..j.values / 4 {
+        let v = std.simd.f32x4.load(file, at + i * 16)
+        let q = v.mul(v)
+        sum = sum + q.lane(0) + q.lane(1) + q.lane(2) + q.lane(3)
+    }
+    float_at(file, j.gain + channel * 4) / (std.f32.sqrt(sum) + 1.0e-12f32)
+}
+
+priv fn run_job(file: [u8], weights: metal.Buffer, j: Job) needs { metal.Sys, CMath } {
+    if j.kind == .Conv {
+        let out: Vec<f32> = std.Vec.filled(j.values, 0.0f32)
+        for c in j.channel..j.channel + j.channels {
+            let scale = std.simd.f32x4.splat(norm_scale(file, j, c))
+            let at = j.from + c * j.values * 4
+            for i in 0..j.values / 4 {
+                std.simd.f32x4.load(file, at + i * 16).mul(scale).store_slice(mut out, i * 4)
+            }
+            weights.write_f32(j.to + c * j.values * 4, out)
+        }
+        return
+    }
+    if j.kind == .TurnedConv {
+        let scales = [norm_scale(file, j, c) for c in j.channel..j.channel + j.channels]
+        let out: Vec<f32> = std.Vec.filled(j.channels, 0.0f32)
+        let first = j.from + j.channel * j.values * 4
+        for i in 0..j.values {
+            for c in 0..j.channels {
+                out[c] = float_at(file, first + (c * j.values + i) * 4) * scales[c]
+            }
+            weights.write_f32(j.to + (i * j.all_channels + j.channel) * 4, out)
+        }
+        return
+    }
+    let out: Vec<f32> = std.Vec.with_capacity(j.values)
+    for i in 0..j.values {
+        let x = float_at(file, j.from + i * 4)
+        out.push(match j.kind {
+            .Exp => CMath.expf(x)
+            .InverseExp => 1.0f32 / CMath.expf(x)
+            _ => x
+        })
+    }
+    weights.write_f32(j.to, out)
+}
+
+/// Fails unless the file at `path` is a decoder [[Decoder.open]] can read: a song needs it only at its
+/// very end.
+pub fn check_decoder(path: str) needs { std.sys.Fs } fails { Error } {
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => fail Error { message: "cannot read the decoder $path" } }
+    let found = try { let _ = draw_up(map.view_of(), path)? }
+    let _ = try std.ReadMap.close(move map)
+    if found is .Err(e) { fail Error { message: e.message.clone() } }
+}
+
+/// Reads the decoder in the GGUF file at `path`.
+pub fn Decoder.open(
+    d: metal.Device,
+    mut k: metal.Kernels,
+    path: str,
+) -> Decoder needs { metal.Sys, CMath, std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => fail Error { message: "cannot read the decoder $path" } }
+    let made = try load(d, mut k, map.view_of(), path)
+    // the weights are copies by now: failing to let go of the file changes nothing
+    let _ = try std.ReadMap.close(move map)
+    match move made {
+        .Ok(v) => v
+        .Err(e) => fail e
+    }
+}
+
+/// A decoder file's network, and the work of reading its weights.
+priv struct Blueprint { m: Manifest, head: Conv, stages: Vec<Stage>, last: Snake, tail: Conv, halo: u64 }
+
+priv fn draw_up(file: [u8], path: str) -> Blueprint fails { Error } {
+    let info = gguf.inspect(file, file.len())
+    if !info.is_ok() { fail Error { message: "$path is not a usable GGUF file (${info.status})" } }
+    let early = count_key(file, "yue2-vae.decoder_pre_units")?
+    let extra = count_key(file, "yue2-vae.decoder_extra_units")?
+    if early > 3 || extra > 3 { fail Error { message: "$path has $early early and $extra extra units a block; this decoder has at most 3 and 3" } }
+    let halo = std.num.max(count_key(file, "yue2-vae.halo_frames")?, HALO_FRAMES)
+
+    let dilations: [u64; 3] = [1, 3, 9]
+    let wide = Window { kernel: 7, dilation: 1, padding: 3 }
+    let m = Manifest { jobs: [], bytes: 0 }
+    let head = m.conv(file, info, "decoder.conv1", LATENTS, 2048, wide, true)?
+    let stages: Vec<Stage> = []
+    stages.push(Stage {
+        up: .None
+        units: [m.unit(file, info, "decoder.pre.$i", 2048, dilations[i])? for i in 0..early]
+        channels: 2048
+    })
+    let steps: [(u64, u64, u64); 6] = [(2048, 1024, 6), (1024, 512, 5), (512, 256, 4), (256, 128, 4), (128, 64, 2), (64, 64, 2)]
+    for i in 0..steps.len() {
+        let (from, to, stride) = steps[i]
+        let name = "decoder.block.$i"
+        let snake = m.snake(file, info, "$name.snake1", from)?
+        let w = m.normed(file, info, "$name.conv_t1", stride * 2 * to, from, true)?
+        let bias = m.values(file, info, "$name.conv_t1.bias", to, .Copy)?
+        let units = [m.unit(file, info, "$name.res_unit${r + 1}", to, dilations[r % 3])? for r in 0..3 + extra]
+        stages.push(Stage { up: .Some(Upsample { snake, w, bias, from, to, stride }), units, channels: to })
+    }
+    let last = m.snake(file, info, "decoder.snake1", 64)?
+    let tail = m.conv(file, info, "decoder.conv2", 64, 2, wide, false)?
+    Blueprint { m, head, stages, last, tail, halo }
+}
+
+priv fn load(
+    d: metal.Device,
+    mut k: metal.Kernels,
+    file: [u8],
+    path: str,
+) -> Decoder needs { metal.Sys, CMath, std.sys.Fs, std.tasks.Tasks } fails { Error } {
+    let Blueprint { m, head, stages, last, tail, halo } = draw_up(file, path)?
+    let ops = DecoderOps.open(d, mut k) catch { metal.Error { message } => fail Error { message } }
+    let weights = d.buffer(m.bytes) catch { metal.Error { message } => fail Error { message } }
+    let _ = std.tasks.par_map_dynamic(m.jobs, 1) { j =>
+        run_job(file, weights, j)
+        true
+    }
+    Decoder { weights, ops, head, stages, last, tail, halo, scratch: SCRATCH, work: .None, gpu_seconds: 0.0, tracing: false, trace: "" }
+}
+
+pub fn Decoder.close(move v: Decoder, d: metal.Device) needs { metal.Sys } {
+    let Decoder { weights, work, .. } = v
+    if move work is .Some(w) { w.free(d) }
+    d.free(move weights)
+}
+
+priv fn Work.free(move w: Work, d: metal.Device) needs { metal.Sys } {
+    let Work { buffer, .. } = w
+    d.free(move buffer)
+}
+
+// ---------------------------------------------------------------- a tile's memory
+
+/// Where a tile's data goes in the work buffer. Inputs and outputs come in pairs, so that the CPU can
+/// fill or empty one side while the GPU works on the other.
+priv struct Layout {
+    frames: u64
+    /// The [[Decoder.scratch]] it was made for.
+    limit: u64
+    areas: [u64; 2]
+    scratch: u64
+    inputs: [u64; 2]
+    outputs: [u64; 2]
+    bytes: u64
+}
+
+/// The most of `rows` rows that go through `limit` bytes of scratch at a time, at `row_bytes` each.
+priv fn most_rows(limit: u64, rows: u64, row_bytes: u64, step: u64) -> u64 {
+    std.num.min(rows, std.num.max(limit / row_bytes / step, 1) * step)
+}
+
+/// How many of `rows` rows to do at a time: a multiple of `step`, or all of them, in parts of about
+/// the same size. A shorter tile can have larger parts, so memory is reckoned with [[most_rows]].
+priv fn part_rows(limit: u64, rows: u64, row_bytes: u64, step: u64) -> u64 {
+    let fit = most_rows(limit, rows, row_bytes, step)
+    if rows == fit { return rows }
+    let parts = (rows + fit - 1) / fit
+    ((rows + parts - 1) / parts + step - 1) / step * step
+}
+
+/// Values a row of the convolution's unfolded input has: none when its product reads the input itself.
+priv fn Conv.unfolded(c: Conv, ops: DecoderOps) -> u64 { if ops.reads_input(c.window, c.from, c.to) { 0 } else { c.window.kernel * c.from } }
+
+/// Values a row in front of the inner signal of a unit: for the unfolded input of either convolution, or
+/// for the output of the second, which cannot go over an input that is read as it is written.
+priv fn Unit.in_front(u: Unit, ops: DecoderOps) -> u64 { std.num.max(u.wide.unfolded(ops), u.point.to) }
+
+// scratch bytes a row: the unfolded input, and the output where it does not go straight to its place
+priv fn Conv.row_bytes(c: Conv, ops: DecoderOps) -> u64 { (c.unfolded(ops) + if c.bias.is_some() { c.to } else { 0 }) * 4 }
+priv fn Unit.row_bytes(u: Unit, ops: DecoderOps) -> u64 { (u.in_front(ops) + u.wide.to) * 4 }
+priv fn Upsample.row_bytes(u: Upsample) -> u64 { (u.from + u.kernel() * u.to + u.stride * u.to) * 4 }
+
+// the matrix kernels work on blocks of 64 rows and 128 columns: whole blocks keep every value in the
+// place in its block that it has in the reference
+priv const ROW_STEP: u64 = 64
+priv const COLUMN_STEP: u64 = 128
+
+/// Whether a convolution can be done in parts. Without a bias its product writes straight to the output's
+/// place, and only ggml's vector kernel can leave room for the other parts there.
+priv fn Conv.splits(c: Conv) -> bool { c.bias.is_some() || product_kind(c.window.kernel * c.from, c.to) == .Vector }
+
+/// [[most_rows]] and [[part_rows]] of a convolution on its own: all rows where it cannot be split.
+priv fn Conv.most(c: Conv, ops: DecoderOps, limit: u64, rows: u64) -> u64 { if c.splits() { most_rows(limit, rows, c.row_bytes(ops), ROW_STEP) } else { rows } }
+priv fn Conv.part(c: Conv, ops: DecoderOps, limit: u64, rows: u64) -> u64 { if c.splits() { part_rows(limit, rows, c.row_bytes(ops), ROW_STEP) } else { rows } }
+
+priv fn Decoder.layout(v: Decoder, frames: u64) -> Layout {
+    let rows = frames
+    let area: u64 = 0
+    let scratch: u64 = v.head.row_bytes(v.ops) * v.head.most(v.ops, v.scratch, rows)
+    for s in v.stages {
+        if s.up is .Some(u) {
+            // a part has one column more than its share, and the last can have the rest of a stride
+            scratch = std.num.max(scratch, u.row_bytes() * (most_rows(v.scratch, rows, u.row_bytes(), COLUMN_STEP) + 2))
+            rows = rows_after(u, rows)
+        }
+        area = std.num.max(area, rows * s.channels * 4)
+        for u in s.units { scratch = std.num.max(scratch, u.row_bytes(v.ops) * most_rows(v.scratch, rows, u.row_bytes(v.ops), ROW_STEP)) }
+    }
+    scratch = std.num.max(scratch, v.tail.row_bytes(v.ops) * v.tail.most(v.ops, v.scratch, rows))
+    let at: u64 = 0
+    let place = [0u64; 7]
+    let sizes = [area, area, scratch, frames * LATENTS * 4, frames * LATENTS * 4, rows * 8, rows * 8]
+    for i in 0..7 {
+        place[i] = at
+        at += (sizes[i] + 255) / 256 * 256
+    }
+    Layout {
+        frames
+        limit: v.scratch
+        areas: [place[0], place[1]]
+        scratch: place[2]
+        inputs: [place[3], place[4]]
+        outputs: [place[5], place[6]]
+        bytes: at
+    }
+}
+
+// ---------------------------------------------------------------- recording
+
+/// What every step needs to record itself.
+priv struct Pen { ops: DecoderOps, weights: metal.Region, scratch: metal.Region }
+
+/// Output rows `from..from + rows` of a convolution over `x`, into `to`, with the `product` picked for
+/// all of its rows. The output before its bias goes to `bare`, and the unfolded input to the start of the
+/// scratch area, unless the kernel reads `x` itself: then `bare` must lie outside `x`.
+priv fn Pen.conv(
+    pen: Pen,
+    mut p: metal.Program,
+    d: metal.Device,
+    mut k: metal.Kernels,
+    c: Conv,
+    product: Product,
+    x: Plane,
+    length: u64,
+    from: u64,
+    rows: u64,
+    bare: metal.Region,
+    to: Plane,
+) needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let w = pen.weights.at(c.w)
+    let y = if c.bias.is_some() { Plane { at: bare, stride: rows } } else { to }
+    if c.unfolded(pen.ops) == 0 {
+        pen.ops.conv(mut p, x, length, c.from, c.window, from, rows, w, c.to, y)
+    } else {
+        pen.ops.unfold(mut p, x, length, c.from, c.window, from, rows, pen.scratch)
+        product.part(d, mut k, rows, c.to)?.run(mut p, pen.scratch, w, rows, c.to, y)
+    }
+    if c.bias is .Some(bias) { pen.ops.add_bias(mut p, y, pen.weights.at(bias), rows, c.to, to) }
+}
+
+/// The matrix product of a convolution with `rows` output rows.
+priv fn Conv.product(c: Conv, d: metal.Device, mut k: metal.Kernels, rows: u64) -> Product needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    Product.pick(d, mut k, c.window.kernel * c.from, rows, c.to)?
+}
+
+/// A whole convolution of `x` into `to`, `part` rows at a time ([[Conv.part]]).
+priv fn whole_conv(
+    pen: Pen,
+    mut p: metal.Program,
+    d: metal.Device,
+    mut k: metal.Kernels,
+    c: Conv,
+    x: Plane,
+    rows: u64,
+    to: Plane,
+    part: u64,
+) needs { metal.Sys, std.sys.Fs } fails { metal.Error }
+    requires part >= rows || c.splits()
+{
+    let bare = pen.scratch.at(part * c.unfolded(pen.ops) * 4)
+    let product = c.product(d, mut k, rows)?
+    let from: u64 = 0
+    while from < rows {
+        let n = std.num.min(part, rows - from)
+        pen.conv(mut p, d, mut k, c, product, x, rows, from, n, bare, to.from_row(from))?
+        from += n
+    }
+}
+
+priv fn Pen.snake(pen: Pen, mut p: metal.Program, s: Snake, x: metal.Region, rows: u64, channels: u64, to: metal.Region) {
+    pen.ops.snake(mut p, x, pen.weights.at(s.a), pen.weights.at(s.inv_b), rows, channels, to)
+}
+
+/// `x + point(snake(wide(snake(x))))` in place, `part` rows at a time. `spare` holds as much as `x`.
+priv fn Pen.unit(
+    pen: Pen,
+    mut p: metal.Program,
+    d: metal.Device,
+    mut k: metal.Kernels,
+    u: Unit,
+    x: metal.Region,
+    spare: metal.Region,
+    rows: u64,
+    part: u64,
+) needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let channels = u.wide.to
+    pen.snake(mut p, u.before, x, rows, channels, spare)
+    let inner = pen.scratch.at(part * u.in_front(pen.ops) * 4)
+    let whole = Plane { at: x, stride: rows }
+    let wide = u.wide.product(d, mut k, rows)?
+    let point = u.point.product(d, mut k, rows)?
+    let from: u64 = 0
+    while from < rows {
+        let n = std.num.min(part, rows - from)
+        let y = Plane { at: inner, stride: n }
+        pen.conv(mut p, d, mut k, u.wide, wide, Plane { at: spare, stride: rows }, rows, from, n, inner, y)?
+        pen.snake(mut p, u.between, inner, n, channels, inner)
+        // a kernel that reads its input as it writes cannot write over it
+        let z = if u.point.unfolded(pen.ops) == 0 { Plane { at: pen.scratch, stride: n } } else { y }
+        pen.conv(mut p, d, mut k, u.point, point, y, n, 0, n, z.at, z)?
+        let here = whole.from_row(from)
+        pen.ops.add(mut p, here, z, n, channels, here)
+        from += n
+    }
+}
+
+/// The step up from `x` (which it overwrites) into `to`, `share` columns at a time and one more.
+priv fn step_up(
+    pen: Pen,
+    mut p: metal.Program,
+    d: metal.Device,
+    mut k: metal.Kernels,
+    u: Upsample,
+    x: metal.Region,
+    rows: u64,
+    to: metal.Region,
+    share: u64,
+) needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    pen.snake(mut p, u.snake, x, rows, u.from, x)
+    let out = Plane { at: to, stride: rows_after(u, rows) }
+    let height = u.kernel() * u.to
+    let columns = pen.scratch.at((share + 1) * u.from * 4)
+    let summed = columns.at((share + 1) * height * 4)
+    let product = Product.pick(d, mut k, u.from, height, rows)?
+    // positions count from before the padding, where input `i` reaches samples `i * stride` on for two
+    // strides; so a part starts a column early, for what that column adds to the part's first stride
+    let first: u64 = 0
+    let done = u.padding()
+    while first < rows {
+        let last = std.num.min(first + share + 1, rows)
+        let until = if last == rows { out.stride + u.padding() } else { last * u.stride }
+        let n = last - first
+        pen.ops.transpose(mut p, Plane { at: x, stride: rows }.from_row(first), n, u.from, pen.scratch)
+        product.part(d, mut k, height, n)?.run(mut p, pen.weights.at(u.w), pen.scratch, height, n, Plane { at: columns, stride: height })
+        pen.ops.fold(mut p, columns, n, u.kernel(), u.stride, u.to, done - first * u.stride, until - done, summed)
+        let here = out.from_row(done - u.padding())
+        pen.ops.add_bias(mut p, Plane { at: summed, stride: until - done }, pen.weights.at(u.bias), until - done, u.to, here)
+        done = until
+        first = if last == rows { rows } else { last - 1 }
+    }
+}
+
+/// The programs that decode a tile of `frames` frames from input `side` to output `side`, one after
+/// the other: a stage each, so that no single one keeps the GPU from the screen for long.
+priv fn Decoder.record(
+    v: Decoder,
+    d: metal.Device,
+    mut k: metal.Kernels,
+    buffer: metal.Buffer,
+    at: Layout,
+    frames: u64,
+    side: u64,
+) -> Vec<metal.Program> needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let pen = Pen { ops: v.ops.clone(), weights: v.weights.region(0), scratch: buffer.region(at.scratch) }
+    let programs: Vec<metal.Program> = []
+    let x = buffer.region(at.areas[0])
+    let spare = buffer.region(at.areas[1])
+    let rows = frames
+    for s in v.stages {
+        let p = metal.Program.new()
+        if s.up is .Some(u) {
+            step_up(pen, mut p, d, mut k, u, x, rows, spare, part_rows(v.scratch, rows, u.row_bytes(), COLUMN_STEP))?
+            rows = rows_after(u, rows)
+            let was = x
+            x = spare
+            spare = was
+        } else {
+            let input = Plane { at: buffer.region(at.inputs[side]), stride: rows }
+            whole_conv(pen, mut p, d, mut k, v.head, input, rows, Plane { at: x, stride: rows }, v.head.part(v.ops, v.scratch, rows))?
+        }
+        for u in s.units { pen.unit(mut p, d, mut k, u, x, spare, rows, part_rows(v.scratch, rows, u.row_bytes(v.ops), ROW_STEP))? }
+        p.finish()
+        programs.push(move p)
+    }
+    let p = metal.Program.new()
+    pen.snake(mut p, v.last, x, rows, v.tail.from, x)
+    let out = Plane { at: buffer.region(at.outputs[side]), stride: rows }
+    whole_conv(pen, mut p, d, mut k, v.tail, Plane { at: x, stride: rows }, rows, out, v.tail.part(v.ops, v.scratch, rows))?
+    p.finish()
+    programs.push(move p)
+    programs
+}
+
+// ---------------------------------------------------------------- decoding
+
+/// A part of the song: it is decoded from `from..to` and keeps `start..end` of it.
+@derive(Copy, Eq, Show)
+priv struct Tile { from: u64, to: u64, start: u64, end: u64 }
+
+/// The reference's tiles: `core` frames each, with `halo` more on either side where the song has them.
+priv fn tiles_of(frames: u64, core: u64, halo: u64) -> Vec<Tile> requires core > 0 {
+    if frames <= core { return [Tile { from: 0, to: frames, start: 0, end: frames }] }
+    let count = (frames + core - 1) / core
+    [
+        {
+            let start = i * core
+            let end = std.num.min(start + core, frames)
+            Tile { from: start - std.num.min(start, halo), to: std.num.min(end + halo, frames), start, end }
+        } for i in 0..count
+    ]
+}
+
+/// A tile the GPU is working on.
+priv linear struct Flight { work: Vec<metal.Pending>, tile: Tile, side: u64 }
+
+/// Waits until all of a flight has landed, and gives the seconds the GPU spent on it.
+priv fn Flight.land(move f: Flight) -> f64 needs { metal.Sys } fails { metal.Error } {
+    let Flight { work, .. } = f
+    let seconds: f64 = 0.0
+    let wrong: Option<metal.Error> = .None
+    std.Vec.drain_with(move work) { move w =>
+        let done = try metal.Pending.wait(move w)
+        match done {
+            .Ok(s) => seconds += s
+            .Err(e) => wrong = .Some(e.clone())
+        }
+    }
+    if move wrong is .Some(e) { fail e }
+    seconds
+}
+
+/// Makes the programs for a tile of `frames` frames through input and output `side` the last of the
+/// recorded ones, and drops those used longest ago when there are more than [[SHAPES]].
+priv fn Decoder.prepare(
+    v: Decoder,
+    d: metal.Device,
+    mut k: metal.Kernels,
+    mut w: Work,
+    frames: u64,
+    side: u64,
+) needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let at = (w.recorded.find_index { r => r.frames == frames && r.side == side }) ?? w.recorded.len()
+    let r = w.recorded.remove(at) catch {
+        std.NotFound { .. } => Recording { frames, side, programs: v.record(d, mut k, w.buffer, w.layout, frames, side)? }
+    }
+    w.recorded.push(move r)
+    if w.recorded.len() > SHAPES { w.recorded.drop_front(1) }
+}
+
+/// Hands a tile to the GPU, to go through input and output `side`.
+priv fn Decoder.launch(
+    mut v: Decoder,
+    d: metal.Device,
+    mut k: metal.Kernels,
+    mut w: Work,
+    latents: [f32],
+    tile: Tile,
+    side: u64,
+) -> Flight needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let frames = tile.to - tile.from
+    let turned: Vec<f32> = std.Vec.filled(frames * LATENTS, 0.0f32)
+    for t in 0..frames {
+        for c in 0..LATENTS { turned[c * frames + t] = latents[(tile.from + t) * LATENTS + c] }
+    }
+    w.buffer.write_f32(w.layout.inputs[side], turned)
+    v.prepare(d, mut k, mut w, frames, side)?
+    let last = w.recorded.len() - 1
+    let flight = Flight { work: std.Vec.new_linear(), tile, side }
+    errdefer { let _ = flight.land() ?? 0.0 }
+    for p in w.recorded[last].programs {
+        flight.work.push_linear(move d.submit(p)?)
+        if v.tracing { v.trace.push(p.describe(k, constant_name)) }
+    }
+    flight
+}
+
+/// Copies the part of a landed tile that belongs to it into the song, `total` samples a channel.
+priv fn Work.collect(w: Work, tile: Tile, side: u64, total: u64, mut audio: Vec<f32>) needs { metal.Sys } {
+    let rows = (tile.to - tile.from) * HOP - TAIL
+    let from = tile.start * HOP
+    let n = std.num.min(tile.end * HOP, total) - from
+    let at = w.layout.outputs[side] + (tile.start - tile.from) * HOP * 4
+    w.buffer.read_f32(at, mut audio.items.slice_mut(from, from + n))
+    w.buffer.read_f32(at + rows * 4, mut audio.items.slice_mut(total + from, total + from + n))
+}
+
+/// Whether these samples can be sound: all finite, and not nothing but zeros.
+priv fn is_sound(samples: [f32]) -> bool {
+    let bad: u64 = 0
+    let some: u64 = 0
+    for x in samples {
+        if !x.is_finite() { bad += 1 } else if x != 0.0f32 { some += 1 }
+    }
+    bad == 0 && some > 0
+}
+
+/// From here on, decodes with ggml's kernels alone, which gives the same sound: for traces to compare with
+/// the reference's, and to see what the port's own kernels save.
+pub fn Decoder.use_ggml(mut v: Decoder, d: metal.Device) needs { metal.Sys } {
+    v.ops.own = NO_KERNELS
+    if move v.work.take() is .Some(w) { w.free(d) }
+}
+
+/// What people should know about how this decoder runs, if anything: that ggml's kernels do the work of the
+/// port's own, because these are missing or were not exact on this GPU.
+pub fn Decoder.note(v: Decoder) -> Option<str> {
+    if v.ops.missing is .Some(why) { .Some("the decoder falls back on ggml's kernels ($why): the sound is the same, but it takes longer") } else { .None }
+}
+
+/// From here on, writes down the dispatches of every tile, as the reference's traces do.
+pub fn Decoder.start_trace(mut v: Decoder) { v.tracing = true }
+
+/// The dispatches so far, or nothing without [[Decoder.start_trace]].
+pub fn Decoder.traced(v: Decoder) -> view str { v.trace }
+
+/// The tile length to try after tiles of `core` frames of a `frames` long song had no room, if any.
+priv fn shorter(frames: u64, core: u64) -> Option<u64> {
+    let tried = std.num.min(frames, core)
+    if tried <= LEAST_FRAMES { .None } else { .Some(std.num.max(tried / 2, LEAST_FRAMES)) }
+}
+
+/// Decodes `frames` frames of 64 latents, frame after frame, in tiles of `core` frames ([[TILE_FRAMES]]
+/// is the reference's; `frames` itself decodes the song whole). Gives the left channel's 48 kHz samples,
+/// then the right's: `frames * 1920 - 64` each. After every tile `go_on` hears how many of how many are
+/// done; when it answers no, the decode stops with `.None`.
+///
+/// When the GPU has no memory for the tiles, the song is decoded again from the start in tiles half as
+/// long, down to 64 frames, as the reference does.
+pub fn Decoder.decode(
+    mut v: Decoder,
+    d: metal.Device,
+    mut k: metal.Kernels,
+    latents: [f32],
+    frames: u64,
+    core: u64,
+    go_on: |u64, u64| -> bool from { go_on },
+) -> Option<Vec<f32>> needs { metal.Sys, std.sys.Fs } fails { Error }
+    requires frames > 0 && core > 0 && latents.len() == frames * LATENTS
+{
+    let length = core
+    let stopped = false
+    loop {
+        let made = try v.decode_tiles(d, mut k, latents, frames, length) { done, total =>
+            stopped = stopped || !go_on(done, total)
+            !stopped
+        }
+        match move made {
+            .Ok(song) => { return song }
+            .Err(e) => {
+                if !e.is_out_of_memory() { fail Error { message: e.message.clone() } }
+                // the GPU can also run short while it works, with the memory for these tiles in hand
+                if move v.work.take() is .Some(w) { w.free(d) }
+                // a tile was on its way when the caller said stop
+                if stopped { return .None }
+                let .Some(less) = shorter(frames, length) else { fail Error { message: "${e.message}, even for tiles of $LEAST_FRAMES frames" } }
+                length = less
+            }
+        }
+    }
+}
+
+priv fn Decoder.decode_tiles(
+    mut v: Decoder,
+    d: metal.Device,
+    mut k: metal.Kernels,
+    latents: [f32],
+    frames: u64,
+    core: u64,
+    go_on: |u64, u64| -> bool from { go_on },
+) -> Option<Vec<f32>> needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let tiles = tiles_of(frames, core, v.halo)
+    let longest: u64 = 0
+    for t in tiles { longest = std.num.max(longest, t.to - t.from) }
+    let w = v.room(d, longest)?
+    let made = try v.fly(d, mut k, mut w, latents, tiles, frames * HOP - TAIL, go_on)
+    if std.mem.replace(mut v.work, .Some(move w)) is .Some(other) { other.free(d) }
+    match move made {
+        .Ok(song) => song
+        .Err(e) => fail e.clone()
+    }
+}
+
+/// Memory for tiles of up to `frames` frames: what is there already when it is enough.
+priv fn Decoder.room(mut v: Decoder, d: metal.Device, frames: u64) -> Work needs { metal.Sys } fails { metal.Error } {
+    if move v.work.take() is .Some(w) {
+        if w.layout.frames >= frames && w.layout.limit == v.scratch { return w }
+        w.free(d)
+    }
+    let layout = v.layout(frames)
+    Work { buffer: d.buffer(layout.bytes)?, layout, recorded: [] }
+}
+
+/// Decodes the tiles, each handed over while the GPU still works on the one before.
+priv fn Decoder.fly(
+    mut v: Decoder,
+    d: metal.Device,
+    mut k: metal.Kernels,
+    mut w: Work,
+    latents: [f32],
+    tiles: [Tile],
+    total: u64,
+    go_on: |u64, u64| -> bool from { go_on },
+) -> Option<Vec<f32>> needs { metal.Sys, std.sys.Fs } fails { metal.Error } {
+    let audio: Vec<f32> = std.Vec.filled(total * 2, 0.0f32)
+    let going = true
+    // the first thing that went wrong
+    let trouble: Option<metal.Error> = .None
+    let ahead: Option<Flight> = .None
+    v.gpu_seconds = 0.0
+    for i in 0..tiles.len() + 1 {
+        let next: Option<Flight> = if i < tiles.len() && going && trouble.is_none() {
+            let launched = try v.launch(d, mut k, mut w, latents, tiles[i], i % 2)
+            match move launched {
+                .Ok(f) => .Some(f)
+                .Err(e) => {
+                    trouble = .Some(e.clone())
+                    .None
+                }
+            }
+        } else {
+            .None
+        }
+        if move ahead is .Some(f) {
+            let (tile, side) = (f.tile, f.side)
+            let landed = try f.land()
+            match landed {
+                .Ok(seconds) => { v.gpu_seconds += seconds }
+                .Err(e) => {
+                    // it came before whatever went wrong with the tile after it
+                    trouble = .Some(e.clone())
+                }
+            }
+            if trouble.is_none() && going {
+                w.collect(tile, side, total, mut audio)
+                let (from, to) = (tile.start * HOP, std.num.min(tile.end * HOP, total))
+                // a song decoded whole is judged as one piece, a tile channel by channel, as in the reference
+                let sound = if tiles.len() == 1 { is_sound(audio) } else { is_sound(audio[from..to]) && is_sound(audio[total + from..total + to]) }
+                if sound {
+                    going = go_on(i, tiles.len())
+                } else {
+                    trouble = .Some(metal.Error { message: "the decoder made no sound in tile $i of ${tiles.len()}: the GPU may have failed it, so make the song again" })
+                }
+            }
+        }
+        ahead = move next
+    }
+    if move ahead is .Some(f) { let _ = f.land() ?? 0.0 }
+    if move trouble is .Some(e) { fail e }
+    if going { .Some(audio) } else { .None }
+}
