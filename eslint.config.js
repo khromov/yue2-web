@@ -55,6 +55,6 @@ export default defineConfig(
 		extends: [ts.configs.disableTypeChecked]
 	},
 	{
-		ignores: ['backend/dist/']
+		ignores: ['backend/dist/', 'vendor/']
 	}
 );

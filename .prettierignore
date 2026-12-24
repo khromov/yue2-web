@@ -8,3 +8,6 @@ bun.lockb
 # Miscellaneous
 /static/
 /backend/dist/
+
+# Submodules (other projects)
+/vendor/
