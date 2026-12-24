@@ -76,7 +76,7 @@ so a display that shares the GPU keeps drawing. Slower, the same song.
 The remote server on this machine, and the app offering it:
 
 ```sh
-bun run server:models   # download the server's model files (all of them: 17.5 GB, into backend/models/)
+bun run server:models   # download the server's model files (all of them: 18.4 GB, into backend/models/)
 bun run server          # backend/ on http://localhost:8787, on this machine's GPU
 bun run dev:server      # the app, with "Remote server" in the Model section pointing there
 ```

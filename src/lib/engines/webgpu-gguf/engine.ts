@@ -8,21 +8,23 @@ import type {
 	ProgressFn,
 	YuE2Backend
 } from '../../yue2/backend';
-import { GGUF, GGUF_DECODERS, hfUrl, type HFFile } from '../../yue2/models';
+import { DECODER_FILES, GGUF, hfUrl, type HFFile } from '../../yue2/models';
 import { openSource } from '../../yue2/storage';
-import { parseGGUF, type ByteSource, type GGUFFile } from './gguf';
+import { parseGGUF, type ByteSource, type TensorFile } from './gguf';
 import { Gpu } from './gpu';
 import { SUBGROUP_PROBE, minWorkgroupBytes } from './kernels';
 import { enableFastMode } from './fastcheck';
 import { browserDevice, pacedByDefault } from './pacing';
 import { Backbone, loadARWeights, loadNARWeights, readConfig, type LMConfig } from './model';
+import { decoderTensorName, parseSafetensors } from './safetensors';
+import { UpscalerRunner, freeUpscaler, loadUpscaler } from './upscaler';
 import { VaeRunner, freeVae, loadVae } from './vae';
 import { WeightLoader } from './weights';
 
 interface Opened {
 	file: HFFile;
 	src: ByteSource;
-	gguf: GGUFFile;
+	table: TensorFile;
 }
 
 export interface EngineStats {
@@ -37,6 +39,8 @@ export class WebGpuGgufBackend implements YuE2Backend {
 	gpu = new Gpu();
 	lm!: Backbone;
 	private vae: VaeRunner | null = null;
+	/** In front of the 256 chain's decoder. */
+	private upscaler: UpscalerRunner | null = null;
 	private vaeId: DecoderId | null = null;
 	private arKey = '';
 	private narKey = '';
@@ -175,13 +179,15 @@ export class WebGpuGgufBackend implements YuE2Backend {
 			signal,
 			onProgress: (loaded, total) => onProgress?.({ label: `Downloading ${name}`, loaded, total })
 		});
-		const gguf = await parseGGUF(src);
-		o = { file, src, gguf };
+		const table = await (name.endsWith('.safetensors')
+			? parseSafetensors(src, decoderTensorName)
+			: parseGGUF(src));
+		o = { file, src, table };
 		this.opened.set(url, o);
 		return o;
 	}
 
-	/** The opened GGUF of a model (validation helpers read tensors from it). */
+	/** The opened file of a model (validation helpers read tensors from it). */
 	async openModel(model: ModelFamily, weights: string) {
 		return this.open(this.ggufFile(model, weights));
 	}
@@ -196,7 +202,7 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		return new WeightLoader(
 			this.gpu,
 			o.src,
-			o.gguf,
+			o.table,
 			(loaded, total) => onProgress?.({ label, loaded, total }),
 			signal
 		);
@@ -234,7 +240,7 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		if (this.lm.ar && this.arKey === key) return;
 		await this.unloadAR();
 		const o = await this.open(this.ggufFile(model, weights), onProgress, signal);
-		const cfg = readConfig(o.gguf);
+		const cfg = readConfig(o.table);
 		this.setConfig(cfg);
 		const t0 = performance.now();
 		const ld = this.loader(o, `Uploading the music tower (${o.file.path})`, onProgress, signal);
@@ -259,7 +265,7 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		if (this.lm.nar && this.narKey === key) return;
 		await this.unloadNAR();
 		const o = await this.open(this.ggufFile(model, weights), onProgress, signal);
-		const cfg = readConfig(o.gguf);
+		const cfg = readConfig(o.table);
 		this.setConfig(cfg);
 		const t0 = performance.now();
 		const ld = this.loader(o, `Uploading the sound tower (${o.file.path})`, onProgress, signal);
@@ -277,18 +283,25 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		signal?.throwIfAborted();
 		if (this.vae && this.vaeId === decoder) return;
 		await this.unloadVAE();
-		const file = GGUF_DECODERS[decoder] as HFFile | undefined;
-		if (!file) throw new Error(`No decoder ${decoder}`);
-		const o = await this.open(file, onProgress, signal);
+		const files = DECODER_FILES[decoder] as HFFile[] | undefined;
+		if (!files) throw new Error(`No decoder ${decoder}`);
+		const opened: Opened[] = [];
+		for (const f of files) opened.push(await this.open(f, onProgress, signal));
 		const t0 = performance.now();
-		const label = `Uploading the decoder (${o.file.path.split('/').pop()})`;
-		const ld = this.loader(o, label, onProgress, signal);
-		// the runner sizes its tiles from the device limits and refuses a device too small for them
-		this.vae = await this.upload(
-			ld,
-			async () => new VaeRunner(this.gpu, await loadVae(ld, o.gguf))
+		const [ld, up] = opened.map((o) =>
+			this.loader(o, `Uploading the decoder (${o.file.path.split('/').pop()})`, onProgress, signal)
 		);
-		this.stats.load = { bytes: ld.done, readMs: ld.readMs, ms: performance.now() - t0 };
+		// the runner sizes its tiles from the device limits and refuses a device too small for them
+		[this.vae, this.upscaler] = await this.upload(ld, async () => [
+			new VaeRunner(this.gpu, await loadVae(ld, opened[0].table)),
+			up ? new UpscalerRunner(this.gpu, await loadUpscaler(up)) : null
+		]);
+		const sum = (f: (l: WeightLoader) => number) => f(ld) + (up ? f(up) : 0);
+		this.stats.load = {
+			bytes: sum((l) => l.done),
+			readMs: sum((l) => l.readMs),
+			ms: performance.now() - t0
+		};
 		this.vaeId = decoder;
 	}
 
@@ -297,7 +310,12 @@ export class WebGpuGgufBackend implements YuE2Backend {
 			freeVae(this.gpu, this.vae.w);
 			this.vae.dispose();
 		}
+		if (this.upscaler) {
+			freeUpscaler(this.gpu, this.upscaler.w);
+			this.upscaler.dispose();
+		}
 		this.vae = null;
+		this.upscaler = null;
 		this.vaeId = null;
 	}
 
@@ -387,7 +405,14 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		if (!this.vae) throw new Error('vaeDecode: no decoder loaded');
 		const vae = this.vae;
 		vae.fast = this.lm.fastFor('gemm');
-		return this.guard(() => vae.decode(latents, T, onProgress, signal));
+		const up = this.upscaler;
+		if (!up) return this.guard(() => vae.decode(latents, T, onProgress, signal));
+		if (!(Number.isInteger(T) && T >= 1) || latents.length < T * 64)
+			throw new Error(`vaeDecode: ${latents.length} values cannot hold ${T} frames of 64`);
+		up.fast = vae.fast;
+		return this.guard(async () =>
+			vae.decode(await up.run(latents, T, signal), T, onProgress, signal)
+		);
 	}
 
 	/** Release everything, device included. Safe on a lost device and when called again. */

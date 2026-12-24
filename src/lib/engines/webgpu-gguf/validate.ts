@@ -501,7 +501,7 @@ export async function debugKernels(
 	const out: Record<string, Metrics> = {};
 	// 1. embedding rows
 	const ids = [0, 1, 151643, 160000, 184703];
-	const t = o.gguf.tensors.get('model.embed_tokens.weight')!;
+	const t = o.table.tensors.get('model.embed_tokens.weight')!;
 	const rowBytes = (t.bytes / t.dims[1]) | 0;
 	const idb = lm.buf('dbg.ids', 64);
 	gpu.write(idb, 0, Uint32Array.from(ids));
@@ -531,7 +531,7 @@ export async function debugKernels(
 		const K = wt.K;
 		const rows: Float32Array[] = [];
 		for (const pn of parts) {
-			const ti = o.gguf.tensors.get(`model.layers.0.${pn}.weight`)!;
+			const ti = o.table.tensors.get(`model.layers.0.${pn}.weight`)!;
 			const all = dequant(ti.type, await o.src.read(ti.offset, ti.bytes));
 			for (let r = 0; r < ti.dims[1]; r++) rows.push(all.subarray(r * K, (r + 1) * K));
 		}
@@ -1467,6 +1467,48 @@ export async function attentionSparsity(
 		b.gpu.free(cnt);
 		await b.unloadNAR();
 		await b.kvFree();
+	}
+	return out;
+}
+
+/**
+ * The 256 chain's latent upscaler with random weights against the CPU, no model file: its loader
+ * and every kernel of it, over a song of more than one chunk of the group norm's statistics.
+ */
+export async function validateUpscaler(b: WebGpuGgufBackend, log: Log) {
+	const { randomUpscaler } = await import('./cpuref');
+	const { UpscalerRunner, freeUpscaler, loadUpscaler } = await import('./upscaler');
+	const { WeightLoader } = await import('./weights');
+	const { GGML } = await import('./gguf');
+	const ref = randomUpscaler(7);
+	const tensors = new Map<string, import('./gguf').GGUFTensorInfo>();
+	const parts: Float32Array[] = [];
+	let offset = 0;
+	for (const [name, { shape, data }] of ref.weights) {
+		const dims = [...shape].reverse();
+		const info = { name, dims, type: GGML.F32, offset, bytes: data.byteLength };
+		tensors.set(name, { ...info, elements: data.length });
+		parts.push(data);
+		offset += data.byteLength;
+	}
+	const bytes = new Uint8Array(await new Blob(parts as BlobPart[]).arrayBuffer());
+	const src = {
+		size: offset,
+		read: async (o: number, n: number) => bytes.subarray(o, o + n)
+	};
+	const ld = new WeightLoader(b.gpu, src, { metadata: new Map(), tensors });
+	const runner = new UpscalerRunner(b.gpu, await loadUpscaler(ld));
+	runner.fast = b.lm.fastFor('gemm');
+	const out: Record<string, Metrics> = {};
+	try {
+		for (const T of [1, 60]) {
+			const x = Float32Array.from({ length: T * 64 }, () => ref.random() * 4);
+			out[`${T} frames`] = compare(await runner.run(x, T), ref.forward(x, T));
+			log(`  upscaler, ${T} frames: ${fmt(out[`${T} frames`])}`);
+		}
+	} finally {
+		freeUpscaler(b.gpu, runner.w);
+		runner.dispose();
 	}
 	return out;
 }

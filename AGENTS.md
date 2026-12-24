@@ -52,7 +52,7 @@ bun run build                # bundle into dist/
 ```
 
 From the root: `bun run server` (http://localhost:8787), `bun run server:models` (all models,
-17.5 GB, into `backend/models/`) and `bun run dev:server` (the app, offering that server).
+18.4 GB, into `backend/models/`) and `bun run dev:server` (the app, offering that server).
 `ALLOW_MOCK=1 PREFETCH=0 bun run server` with the app at `?mock` runs the whole remote flow with no
 models and no GPU. Server settings are environment variables, listed in `backend/README.md`.
 

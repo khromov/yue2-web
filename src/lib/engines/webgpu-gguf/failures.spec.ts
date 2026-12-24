@@ -404,6 +404,7 @@ describe('VaeRunner.decode', () => {
 			snake: snake(32),
 			conv2: conv(2, 32, 7, false),
 			halo: 16,
+			frame: 64,
 			name: 'stand-in'
 		};
 	}

@@ -2,8 +2,8 @@
 // starts (PREFETCH), or ahead of time by `bun run fetch-models` (fetch-models.ts).
 
 import {
+	DECODER_FILES,
 	GGUF,
-	GGUF_DECODERS,
 	TOKENIZER,
 	hfUrl,
 	setModelBaseOverride,
@@ -25,7 +25,7 @@ export function modelFiles(cfg: Pick<Config, 'models' | 'decoders'>): HFFile[] {
 	for (const [model, weights] of Object.entries(cfg.models))
 		for (const w of weights ?? [])
 			files.push((GGUF as Record<string, Record<string, HFFile>>)[model]![w]!);
-	for (const d of cfg.decoders) files.push(GGUF_DECODERS[d]);
+	for (const d of cfg.decoders) files.push(...DECODER_FILES[d]);
 	const seen = new Set<string>();
 	return files.filter((f) => {
 		const key = `${f.repo}/${f.path}`;

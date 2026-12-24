@@ -61,6 +61,11 @@ export const DECODERS: Record<DecoderId, { label: string; license: string; homep
 		label: 'VAE RS x3 v2 (Ruach Studio)',
 		license: 'CC BY-NC 4.0',
 		homepage: 'https://huggingface.co/goldhub/YuE2-VAE-RS-x3'
+	},
+	'rs-256': {
+		label: 'VAE RS 256 (Ruach Studio)',
+		license: 'CC BY-NC 4.0',
+		homepage: 'https://huggingface.co/goldhub/YuE2-VAE-RS-x3'
 	}
 };
 
@@ -97,26 +102,38 @@ export const GGUF = {
 	}
 } satisfies Record<ModelFamily, Record<string, HFFile>>;
 
-export const GGUF_DECODERS = {
-	'map-vae': {
-		repo: 'Serveurperso/YuE2-GGUF',
-		revision: 'e630f2b8f6aedf8254c3186438633c1b5eeaf80a',
-		path: 'YuE2-Vae-F32.gguf',
-		size: 530497344
-	},
-	'rs-x3-v1': {
-		repo: 'goldhub/YuE2-VAE-RS-x3',
-		revision: '34fffc5d08d7f0595a0ec6b9405b4e1aded70803',
-		path: 'VAE-RS/YuE2-VAE-RS-x3_v1-F32.gguf',
-		size: 803056768
-	},
-	'rs-x3-v2': {
-		repo: 'goldhub/YuE2-VAE-RS-x3',
-		revision: 'bbe142eb29d7de26b1a9a713dfa723822fdfc6c4',
-		path: 'VAE-RS/YuE2-VAE-RS-x3_v2-F32.gguf',
-		size: 803056768
-	}
-} satisfies Record<DecoderId, HFFile>;
+const VAE_RS = {
+	repo: 'goldhub/YuE2-VAE-RS-x3',
+	revision: 'bbe142eb29d7de26b1a9a713dfa723822fdfc6c4'
+};
+
+/**
+ * Each decoder's files (used by the webgpu-gguf engine). The 256 chain is two networks, published
+ * as safetensors only: D256, the decoder, and then U1, the latent upscaler in front of it.
+ */
+export const DECODER_FILES = {
+	'map-vae': [
+		{
+			repo: 'Serveurperso/YuE2-GGUF',
+			revision: 'e630f2b8f6aedf8254c3186438633c1b5eeaf80a',
+			path: 'YuE2-Vae-F32.gguf',
+			size: 530497344
+		}
+	],
+	'rs-x3-v1': [
+		{
+			repo: 'goldhub/YuE2-VAE-RS-x3',
+			revision: '34fffc5d08d7f0595a0ec6b9405b4e1aded70803',
+			path: 'VAE-RS/YuE2-VAE-RS-x3_v1-F32.gguf',
+			size: 803056768
+		}
+	],
+	'rs-x3-v2': [{ ...VAE_RS, path: 'VAE-RS/YuE2-VAE-RS-x3_v2-F32.gguf', size: 803056768 }],
+	'rs-256': [
+		{ ...VAE_RS, path: 'VAE-RS/YuE2-VAE-RS-D256_v1_60K.safetensors', size: 813032752 },
+		{ ...VAE_RS, path: 'VAE-RS/YuE2-VAE-RS-U1_v1_165K.safetensors', size: 39327328 }
+	]
+} satisfies Record<DecoderId, HFFile[]>;
 
 // Tokenizer (identical in both model repos, sha256 b2b1b8df…)
 export const TOKENIZER: HFFile = {

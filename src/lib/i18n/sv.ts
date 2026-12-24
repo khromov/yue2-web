@@ -510,6 +510,8 @@ export const svExternal: ExternalCatalog = {
 		'float32, ~0,77 GB vikter + ~0,62 GB tile-buffertar',
 	'Ruach Studio’s pick of the x3 decoders; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers':
 		'Ruach Studios val bland x3-avkodarna; float32, ~0,77 GB vikter + ~0,62 GB tile-buffertar',
+	'Ruach Studio’s 256 chain: slightly lighter treble than RS x3; float32, about as much GPU memory':
+		'Ruach Studios 256-kedja: något lättare diskant än RS x3; float32, ungefär lika mycket GPU-minne',
 	'8-bit weights in blocks of 32 (as GGUF Q8_0); recommended':
 		'8-bitarsvikter i block om 32 (som GGUF Q8_0); rekommenderas',
 	'4-bit weights: smaller and lower quality, not recommended for the 4.6B':

@@ -34,6 +34,7 @@ export const EXTERNAL_TEXTS = [
 	'float32, ~0.25 GB of weights + ~0.55 GB of tile buffers',
 	'float32, ~0.77 GB of weights + ~0.62 GB of tile buffers',
 	'Ruach Studio’s pick of the x3 decoders; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers',
+	'Ruach Studio’s 256 chain: slightly lighter treble than RS x3; float32, about as much GPU memory',
 	'8-bit weights in blocks of 32 (as GGUF Q8_0); recommended',
 	'4-bit weights: smaller and lower quality, not recommended for the 4.6B',
 

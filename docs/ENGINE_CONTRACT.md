@@ -82,6 +82,25 @@ covers the receptive field gives the same samples). Two decoders exist with the 
 m-a-p's YuE2-Vae and Ruach Studio's RS x3 (wider, no encoder; v1 and v2 have the same shapes).
 yue2.cpp: `src/vae.h`.
 
+**The 256 chain** (`rs-256`, optional: `webgpu-gguf` has it) is a latent upscaler, U1, in front of a
+decoder, D256. D256 is RS x3 with another first conv: `conv1(128→2048, k=13, stride 2, pad 6)`, over
+128 channels at 50 Hz. U1 makes those of YuE2's latents:
+
+```
+x = pad(latents, 4 frames each end, the end frame repeated)            # [T + 8, 64]
+h = conv(x, 64→384, k=3)
+h = h + conv1x1(silu(conv5_dil(silu(groupnorm(h)))))                   # dil 1, 2, 4, 8, 1, 2
+h = conv(repeat each frame twice(h), k=5)                              # [2T + 16, 384]
+h = h + conv1x1(silu(conv5_dil(silu(groupnorm(h)))))                   # dil 1, 2, 4, 1
+z = conv(h, 384→128, k=3) + conv1x1(repeat each frame twice(x), 64→128)
+return z[8 : 8 + 2T]                                                   # [2T, 128]
+```
+
+Every conv pads with zeros to keep its length. The group norm (8 groups, eps 1e-5) takes its mean and
+variance over the whole song, so U1 is not tiled; D256 is, with a halo of 64 frames. No yue2.cpp has
+it: the reference is `yue2_vae_rs256.py` in goldhub/YuE2-VAE-RS-x3, and
+`tools/webgpu-gguf/chain-reference.py` makes the excerpts the validation page compares with.
+
 ### KV cache
 
 Per set and layer: K and V of [rows, 8, 128]. F16 storage matches the reference; the guidance

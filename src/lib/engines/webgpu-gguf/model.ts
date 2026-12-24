@@ -1,7 +1,7 @@
 // The YuE2 backbone on WebGPU: weights of the AR ("music") and NAR ("sound") towers, the KV cache
 // shared by both, and their forward passes. See docs/ENGINE_CONTRACT.md for the math.
 
-import type { GGUFFile } from './gguf';
+import type { TensorFile } from './gguf';
 import { metaString } from './gguf';
 import { Gpu, p, type Graph } from './gpu';
 import {
@@ -53,7 +53,7 @@ export interface LMConfig {
 	latentDim: number;
 }
 
-export function readConfig(f: GGUFFile): LMConfig {
+export function readConfig(f: TensorFile): LMConfig {
 	const json = metaString(f, 'yue2.config_json');
 	const c = json ? (JSON.parse(json) as Record<string, number>) : {};
 	const cfg: LMConfig = {

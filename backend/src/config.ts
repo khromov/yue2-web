@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { descriptor as gguf } from '../../src/lib/engines/webgpu-gguf/descriptor';
 import type { DecoderId, ModelFamily } from '../../src/lib/yue2/backend';
-import { GGUF, GGUF_DECODERS } from '../../src/lib/yue2/models';
+import { DECODER_FILES, GGUF } from '../../src/lib/yue2/models';
 
 const env = process.env;
 
@@ -72,9 +72,9 @@ export function allowedDecoders(raw: string | undefined): DecoderId[] {
 	if (!ids.length || ids.includes('all')) return [...ALL_DECODERS];
 	const out = [...new Set(ids)] as DecoderId[];
 	for (const d of out) {
-		if (!Object.hasOwn(GGUF_DECODERS, d))
+		if (!Object.hasOwn(DECODER_FILES, d))
 			throw new Error(
-				`ALLOW_DECODERS: unknown “${d}” (known: ${Object.keys(GGUF_DECODERS).join(', ')}).`
+				`ALLOW_DECODERS: unknown “${d}” (known: ${Object.keys(DECODER_FILES).join(', ')}).`
 			);
 	}
 	return out;

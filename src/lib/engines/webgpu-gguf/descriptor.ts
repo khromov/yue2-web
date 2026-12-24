@@ -1,5 +1,8 @@
 import type { BackendDescriptor } from '../../yue2/backend';
-import { GGUF, GGUF_DECODERS, type HFFile } from '../../yue2/models';
+import type { DecoderId } from '../../yue2/backend';
+import { DECODER_FILES, GGUF, type HFFile } from '../../yue2/models';
+
+const decoderBytes = (id: DecoderId) => DECODER_FILES[id].reduce((a, f) => a + f.size, 0);
 
 // GPU memory below is what the engine allocates for the weights of one tower (the pipeline holds
 // one tower at a time), measured on Apple M3 / Chrome; the KV cache comes on top: 112 KiB per
@@ -45,28 +48,35 @@ export const descriptor: BackendDescriptor = {
 		{
 			id: 'map-vae',
 			label: 'YuE2-Vae (m-a-p)',
-			bytes: GGUF_DECODERS['map-vae'].size,
+			bytes: decoderBytes('map-vae'),
 			note: 'float32, ~0.25 GB of weights + ~0.55 GB of tile buffers'
 		},
 		{
 			id: 'rs-x3-v1',
 			label: 'VAE RS x3 v1',
-			bytes: GGUF_DECODERS['rs-x3-v1'].size,
+			bytes: decoderBytes('rs-x3-v1'),
 			note: 'float32, ~0.77 GB of weights + ~0.62 GB of tile buffers'
 		},
 		{
 			id: 'rs-x3-v2',
 			label: 'VAE RS x3 v2',
-			bytes: GGUF_DECODERS['rs-x3-v2'].size,
+			bytes: decoderBytes('rs-x3-v2'),
 			note: 'Ruach Studio’s pick of the x3 decoders; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers',
 			default: true
+		},
+		{
+			id: 'rs-256',
+			label: 'VAE RS 256',
+			bytes: decoderBytes('rs-256'),
+			note: 'Ruach Studio’s 256 chain: slightly lighter treble than RS x3; float32, about as much GPU memory'
 		}
 	],
-	// one GGUF holds both towers; the decoder is its own
+	// one GGUF holds both towers; the decoder has its own files
 	files: (model, weights, decoder) =>
-		[(GGUF[model] as Record<string, HFFile> | undefined)?.[weights], GGUF_DECODERS[decoder]].filter(
-			(f): f is HFFile => !!f
-		),
+		[
+			(GGUF[model] as Record<string, HFFile> | undefined)?.[weights],
+			...(DECODER_FILES[decoder] ?? [])
+		].filter((f): f is HFFile => !!f),
 	create: async () => {
 		const { createBackend } = await import('./engine');
 		return createBackend();

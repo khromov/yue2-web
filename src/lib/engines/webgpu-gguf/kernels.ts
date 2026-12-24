@@ -1995,3 +1995,88 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw
   cstore(row, 0u, acc.x);
   cstore(row + 1u, 1u, acc.y);
 }`;
+
+// ---------------------------------------------------------------------- latent upscaler
+
+/** Rows of a chunk that one invocation of GROUP_STATS sums. */
+export const GROUP_ROWS = 64;
+
+/**
+ * Group norm's statistics over a whole song, part 1: for each chunk of GROUP_ROWS rows and each
+ * group, the mean and the sum of squares about it. Chunk by chunk, and about the chunk's own mean,
+ * so a million values add up in f32 without losing the small ones.
+ */
+export const GROUP_STATS = /* wgsl */ `
+struct P { rows: u32, C4: u32, G4: u32, groups: u32 }
+@group(0) @binding(0) var<storage, read> X: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> S: array<vec2<f32>>;
+@group(0) @binding(2) var<uniform> pr: P;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  let r0 = (i / pr.groups) * ${GROUP_ROWS}u;
+  if (r0 >= pr.rows) { return; }
+  let r1 = min(r0 + ${GROUP_ROWS}u, pr.rows);
+  let c0 = (i % pr.groups) * pr.G4;
+  var s = vec4<f32>(0.0);
+  for (var r = r0; r < r1; r++) {
+    for (var q = 0u; q < pr.G4; q++) { s += X[r * pr.C4 + c0 + q]; }
+  }
+  let mean = dot(s, vec4<f32>(1.0)) / f32((r1 - r0) * pr.G4 * 4u);
+  var v = vec4<f32>(0.0);
+  for (var r = r0; r < r1; r++) {
+    for (var q = 0u; q < pr.G4; q++) { let d = X[r * pr.C4 + c0 + q] - mean; v += d * d; }
+  }
+  S[i] = vec2<f32>(mean, dot(v, vec4<f32>(1.0)));
+}`;
+
+/** Part 2: the chunks of each group joined: its mean and 1 / sqrt(variance + 1e-5). */
+export const GROUP_STATS_JOIN = /* wgsl */ `
+struct P { rows: u32, C4: u32, G4: u32, groups: u32 }
+@group(0) @binding(0) var<storage, read> S: array<vec2<f32>>;
+@group(0) @binding(1) var<storage, read_write> G: array<vec2<f32>>;
+@group(0) @binding(2) var<uniform> pr: P;
+fn part_of(c: u32) -> f32 {
+  return f32(min(${GROUP_ROWS}u, pr.rows - c * ${GROUP_ROWS}u)) / f32(pr.rows);
+}
+@compute @workgroup_size(8)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let g = gid.x;
+  if (g >= pr.groups) { return; }
+  let chunks = (pr.rows + ${GROUP_ROWS - 1}u) / ${GROUP_ROWS}u;
+  var mean = 0.0;
+  for (var c = 0u; c < chunks; c++) { mean += part_of(c) * S[c * pr.groups + g].x; }
+  let n = f32(pr.rows) * f32(pr.G4 * 4u);
+  var v = 0.0;
+  for (var c = 0u; c < chunks; c++) {
+    let s = S[c * pr.groups + g];
+    let d = s.x - mean;
+    v += s.y / n + part_of(c) * d * d;
+  }
+  G[g] = vec2<f32>(mean, inverseSqrt(v + 1e-5));
+}`;
+
+/**
+ * Y = silu(X) over n4 vec4s of rows of C4, or with G4 > 0 Y = silu(group norm of X): each group's
+ * statistics from GROUP_STATS_JOIN, then the channel's weight and bias.
+ */
+export const NORM_SILU = /* wgsl */ `
+struct P { n4: u32, C4: u32, G4: u32, p0: u32 }
+@group(0) @binding(0) var<storage, read> X: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> Y: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> G: array<vec2<f32>>;
+@group(0) @binding(3) var<storage, read> W: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> B: array<vec4<f32>>;
+@group(0) @binding(5) var<uniform> pr: P;
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let i = g.y * nw.x * 256u + g.x;
+  if (i >= pr.n4) { return; }
+  var v = X[i];
+  if (pr.G4 > 0u) {
+    let q = i % pr.C4;
+    let st = G[q / pr.G4];
+    v = (v - st.x) * st.y * W[q] + B[q];
+  }
+  Y[i] = v / (1.0 + exp(-v));
+}`;

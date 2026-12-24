@@ -203,6 +203,7 @@
 				} else if (r === 'tiles') results.tiles = await v.tileParity(b, model, quant, log);
 				else if (r === 'kernels') results.kernels = await v.debugKernels(b, model, quant, log);
 				else if (r === 'formats') results.formats = await v.validateFormats(b, log);
+				else if (r === 'upscaler') results.upscaler = await v.validateUpscaler(b, log);
 				else if (r === 'attention') results.attention = await v.validateAttention(b, log);
 				else if (r === 'sparsity')
 					results.sparsity = await v.attentionSparsity(b, ref, model, quant, log);
