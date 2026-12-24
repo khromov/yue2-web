@@ -43,7 +43,7 @@ The CPU's nap before it listens for a step's end grows by at most 0.5 ms a step,
 
 1. **Whole songs are not timed yet, and the user put that on hold on 24 December.** When they ask for it, on an
    idle Mac: `bun blood/parity/bench.ts --candidate blood/out/yue2 --save NAME`, then with `--fast-math
-   --no-reference`. Then rewrite the tables of `blood/docs/PERFORMANCE.md`.
+--no-reference`. Then rewrite the tables of `blood/docs/PERFORMANCE.md`.
 2. Smaller things: joined products for 2 and 3 streams; `generate` ignores `YUE2_TRACE_FILE`; the exact path
    copies the score's cache rows before the music and drops them; shaders are read from disk, and embedding
    them would make the binary stand alone; 3B Q8_0, 4.6B Q6_K and GPUs before the M5 are untested.
