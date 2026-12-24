@@ -5,8 +5,12 @@
 
 ## Render it
 
-Needs Bun, ffmpeg, a GPU, and the song in `blood/out/songs/`. git has neither the song nor the film, but the
-request the song is made from (`song/port-it-to-blood.request.json`: lyrics, score, seeds). To make it, with
+The film as published is `yue2-in-blood.mp4` here: 1080p at 9.6 MB, encoded from the render, which is 43 MB. The
+main README shows `poster.jpg` and links to https://khromov.github.io/yue2-web/trailer.mp4, a copy that the
+deploy workflow puts beside the site, because GitHub does not play video files of a repository.
+
+Rendering needs Bun, ffmpeg, a GPU, and the song in `blood/out/songs/`. git does not have the song, but the request
+it is made from (`song/port-it-to-blood.request.json`: lyrics, score, seeds). To make it, with
 the engine of `blood/` built and the 4.6B model and Ruach's decoder at hand:
 
 ```sh
@@ -26,6 +30,15 @@ bun install
 bunx playwright install chromium-headless-shell   # if it isn't there yet
 bun run audio                                     # out/audio.wav, and the data that drives the film
 bun run render                                    # out/yue2-in-blood.mp4, 3 browsers at once
+```
+
+The small one is made from that in two passes:
+
+```sh
+opts=(-vf hqdn3d=1.5:1.5:4:4 -c:v libx264 -preset slow -b:v 2050k -profile:v high -pix_fmt yuv420p
+  -color_primaries bt709 -color_trc bt709 -colorspace bt709 -passlogfile out/pass)
+ffmpeg -i out/yue2-in-blood.mp4 "${opts[@]}" -pass 1 -an -f null /dev/null
+ffmpeg -i out/yue2-in-blood.mp4 "${opts[@]}" -pass 2 -c:a aac -b:a 192k -movflags +faststart yue2-in-blood.mp4
 ```
 
 To look at it while working:

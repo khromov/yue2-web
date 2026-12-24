@@ -32,6 +32,8 @@ a local one. The server, a small Bun service, is in [backend/](backend/README.md
 
 ## The Mac app
 
+[![The trailer: YuE2 in Blood, 34 seconds, with sound](promo/poster.jpg)](https://khromov.github.io/yue2-web/trailer.mp4)
+
 ![The Mac app: the song's style and lyrics on the left, a song being made and finished takes on the right](blood/docs/app.png)
 
 The web app's features in a native window: style tags and lyrics, the score with its chords, every Pro
