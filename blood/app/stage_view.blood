@@ -121,10 +121,7 @@ pub fn run_panel(s: State, r: Run, mut v: ui.View<Msg>, w: f32) {
             }
         }
         for i in 0..r.notes.len() { hint(mut v, "note$i", r.notes[i]) }
-        if live && !r.job.plan && !r.score.is_empty() {
-            let shown = Area { text: r.score.clone(), top: 1000000.0 }
-            area(mut v, "score", "The model's score", shown, .None, w, 5, "")
-        }
+        if live && !r.job.plan && !r.score.text.is_empty() { area(mut v, "score", "The model's score", r.score, .Some(.Live), w, 5, "") }
     }
 }
 

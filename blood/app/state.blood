@@ -2,7 +2,13 @@
 namespace app
 
 @derive(Copy, Eq)
-pub enum AreaId { Style, Lyrics, Score }
+pub enum AreaId {
+    Style
+    Lyrics
+    Score
+    /// The score of the run, while the model writes it.
+    Live
+}
 
 @derive(Copy, Eq)
 pub enum FieldId { CfgMusic, CfgLyrics, ScoreSampling { i: u64 }, MusicSampling { i: u64 }, Steps, Retries, LmSeed, Seed, Search, Chord }
@@ -87,7 +93,7 @@ pub struct Run {
     pub began: u64
     pub ended: u64
     pub ending: Ending
-    pub score: str
+    pub score: Area
     pub notes: Vec<str>
     pub job: Job
     /// Another song was picked meanwhile: a score that still comes is not for it.

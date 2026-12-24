@@ -27,7 +27,7 @@ priv fn a_run(s: State) -> Run {
         StageRun { stage: .Decode, phase: .Pending, done: 0, total: 0, began: 0, ended: 0 }
     ]
     let job = Job { model: "", decoder: "", request: "{}", fast: false, plan: false, folder: "" }
-    Run { stages, began: now - 30 * second, ended: now, ending: .Live, score: SAMPLE_SCORE, notes: [], job, draft: a_take("draft", "", "", 1, 1.0) }
+    Run { stages, began: now - 30 * second, ended: now, ending: .Live, score: Area { text: SAMPLE_SCORE.clone(), top: LATEST }, notes: [], job, draft: a_take("draft", "", "", 1, 1.0) }
 }
 
 priv const SAMPLE_SCORE: str = """
