@@ -12,15 +12,17 @@ import {
 	ATTN_DECODE,
 	ATTN_DECODE_SG,
 	ATTN_FLASH_F16_64,
+	ATTN_FLASH_SG2,
 	ATTN_FLASH_SG64,
 	DECODE_CHUNK,
+	GEMV_FAST_MAX,
 	rowWords
 } from './kernels';
-import type { Backbone, FastFamily } from './model';
+import { FAST_FAMILIES, type Backbone, type FastFamily } from './model';
 import type { QWeight } from './weights';
 
 /** Bumped when the fast kernels change: a GPU marked as crashing gets tested again. */
-const FAST_KERNELS_VERSION = 1;
+const FAST_KERNELS_VERSION = 2;
 const DB = 'yue2-webgpu-gguf';
 const STORE = 'fastcheck';
 /** GPUs whose device was lost during the test, in this worker (adapter descriptions). */
@@ -60,9 +62,14 @@ async function stored(adapter: string, value?: string | null): Promise<string | 
  */
 export async function enableFastMode(lm: Backbone, probe: () => Promise<void>): Promise<void> {
 	if (lm.fastReady) return;
+	if (!FAST_FAMILIES.some((f) => lm.gains(f))) {
+		// no fast kernel to test (fastprofile.ts): exact mode's kernels, whatever the switch says
+		lm.fastReady = true;
+		return;
+	}
 	const gpu = lm.gpu;
 	const adapter = gpu.info.adapter;
-	const all: FastFamily[] = ['flash', 'decode', 'gemv', 'gemm'];
+	const all = FAST_FAMILIES;
 	const prior = crashed.has(adapter) ? 'crashed' : await stored(adapter);
 	if (prior) {
 		// 'running': a test began and never finished (the page crashed or hung with it)
@@ -100,8 +107,21 @@ export async function enableFastMode(lm: Backbone, probe: () => Promise<void>): 
 	await stored(adapter, null);
 }
 
-/** Largest relative RMS difference from the exact kernel a family may show (rounding is ~1e-5). */
-const TOLERANCE: Record<FastFamily, number> = { flash: 2e-3, decode: 1e-4, gemv: 1e-4, gemm: 1e-4 };
+/**
+ * Largest relative RMS difference from the exact kernel a family may show: rounding is ~1e-5,
+ * and ~1e-3 for the sound tower's kernels that sum products in f16 (flash2, gemmHalf).
+ */
+const TOLERANCE: Record<FastFamily, number> = {
+	flash: 2e-3,
+	flash2: 1e-2,
+	decode: 1e-4,
+	gemv: 1e-4,
+	gemm: 1e-4,
+	gemmHalf: 1e-2
+};
+
+/** The last self-test's measurements: each family's relative RMS difference from the exact kernel. */
+export const selfTest: { measured: Partial<Record<FastFamily, number>> } = { measured: {} };
 
 function relRms(a: Float32Array, b: Float32Array): number {
 	let d = 0;
@@ -136,7 +156,8 @@ function floats(n: number, seed: number): Float32Array {
 }
 
 /**
- * Check every fast family `lm` would use on this device; returns the ones that failed (also
+ * Check every fast family `lm` would use on this device (fastprofile.ts names the ones its GPU
+ * gains from); returns the ones that failed (also
  * recorded in lm.fastBroken). Runs with fast mode on and restores the caller's setting.
  */
 export async function checkFastKernels(lm: Backbone): Promise<FastFamily[]> {
@@ -148,6 +169,7 @@ export async function checkFastKernels(lm: Backbone): Promise<FastFamily[]> {
 	const want = lm.fastPaths();
 	const variants = lm.fastVariants();
 	const failed: FastFamily[] = [];
+	selfTest.measured = {};
 	const bufs: GPUBuffer[] = [];
 	const upload = (data: Uint32Array | Float32Array, name: string) => {
 		const b = gpu.buffer(Math.max(256, data.byteLength), name);
@@ -166,7 +188,7 @@ export async function checkFastKernels(lm: Backbone): Promise<FastFamily[]> {
 	 * Compile every variant of the family a run can dispatch, then run fast and exact through
 	 * `run`, all inside error scopes; a failure turns the family off.
 	 */
-	const check = async (family: FastFamily, run: (fast: boolean) => Promise<Float32Array>) => {
+	const check = async (family: FastFamily, run: (fast: boolean) => Promise<Float32Array[]>) => {
 		let why = '';
 		gpu.device.pushErrorScope('internal');
 		gpu.device.pushErrorScope('validation');
@@ -174,7 +196,9 @@ export async function checkFastKernels(lm: Backbone): Promise<FastFamily[]> {
 			await gpu.warm(variants[family].map((code) => [code, `fast.${family}`]));
 			const exact = await run(false);
 			const fast = await run(true);
-			const r = relRms(fast, exact);
+			// each output on its own: a broken one must not hide behind the size of another
+			const r = Math.max(...fast.map((a, i) => relRms(a, exact[i])));
+			selfTest.measured[family] = r;
 			if (!(r <= TOLERANCE[family])) why = `differs from the exact kernel (rel. RMS ${r})`;
 		} catch (e) {
 			why = e instanceof Error ? e.message : String(e);
@@ -191,7 +215,7 @@ export async function checkFastKernels(lm: Backbone): Promise<FastFamily[]> {
 		}
 	};
 	try {
-		if (want.flash === 'sg64') {
+		if (want.flash === 'sg64' || lm.flash2) {
 			// unmasked over both key sources, partial query and key tiles
 			const S = 40;
 			const nA = 70;
@@ -205,18 +229,36 @@ export async function checkFastKernels(lm: Backbone): Promise<FastFamily[]> {
 			// then causal like a prefill: S positions after nA - S cached rows, keys from the cache
 			const unmasked = p(S, nA, S, 0, nA, S, 0xffffffff, 0, 0, scale, 0, 0);
 			const causal = p(S, nA, 0, 0, nA, S, nA - S, 0, S, scale, 0, 0);
-			await check('flash', async (fast) => {
-				poison(y);
-				for (const prm of [unmasked, causal])
-					gpu.dispatch(
-						fast ? ATTN_FLASH_SG64 : ATTN_FLASH_F16_64,
-						[q, ka, va, kb, vb, y],
-						prm,
-						[Math.ceil(S / 32), 8],
-						'fastcheck'
-					);
-				return gpu.readF32(y, 0, 2 * S * 2048);
-			});
+			if (want.flash === 'sg64')
+				await check('flash', async (fast) => {
+					poison(y);
+					for (const prm of [unmasked, causal])
+						gpu.dispatch(
+							fast ? ATTN_FLASH_SG64 : ATTN_FLASH_F16_64,
+							[q, ka, va, kb, vb, y],
+							prm,
+							[Math.ceil(S / 32), 8],
+							'fastcheck'
+						);
+					return [await gpu.readF32(y, 0, 2 * S * 2048)];
+				});
+			// the sound tower's kernel on the same cases, its Q scaled and rounded to f16 first
+			if (lm.flash2) {
+				const qh = scratch(Math.ceil(S / 32) * 32 * 2048 * 2, 'fastcheck.qh');
+				await check('flash2', async (fast) => {
+					poison(y);
+					if (fast) lm.qHalf(q, qh, S);
+					for (const prm of [unmasked, causal])
+						gpu.dispatch(
+							fast ? ATTN_FLASH_SG2 : ATTN_FLASH_F16_64,
+							[fast ? qh : q, ka, va, kb, vb, y],
+							prm,
+							[Math.ceil(S / 32), 8],
+							'fastcheck'
+						);
+					return [await gpu.readF32(y, 0, 2 * S * 2048)];
+				});
+			}
 		}
 		if (want.decodeAttention === 'subgroups') {
 			// two queries over one and three chunks
@@ -240,7 +282,7 @@ export async function checkFastKernels(lm: Backbone): Promise<FastFamily[]> {
 					'fastcheck'
 				);
 				gpu.dispatch(ATTN_COMBINE, [part, y], p(nch, 0, 0, 0), [16, 2], 'fastcheck');
-				return gpu.readF32(y, 0, 2 * 2048);
+				return [await gpu.readF32(y, 0, 2 * 2048)];
 			});
 		}
 		// the matrix kernels on synthetic weights in each format (scales 2^-10): N = 4100 outputs, so
@@ -262,43 +304,42 @@ export async function checkFastKernels(lm: Backbone): Promise<FastFamily[]> {
 			return { fmt, K, N, rw, parts: [{ buf, row0: 0, rows: N }] };
 		};
 		const ws = { q6k: weight('q6k', 9), q8: weight('q8', 11), f32: weight('f32', 12) };
-		const x = upload(floats(64 * K, 10), 'fastcheck.x');
-		const y = scratch(64 * N * 4, 'fastcheck.y');
-		// smallGrid 0: the large tiles even on this small grid (both modes)
-		const mm = async (fast: boolean, w: QWeight, M: number) => {
+		const x = upload(floats(128 * K, 10), 'fastcheck.x');
+		const y = scratch(128 * N * 4, 'fastcheck.y');
+		// smallGrid 0: the large tiles even on this small grid (both modes); Infinity: the small one
+		const mm = async (fast: boolean, w: QWeight, M: number, sound = false, smallGrid = 0) => {
 			const grid = lm.smallGrid;
 			lm.fast = fast;
-			lm.smallGrid = 0;
+			lm.smallGrid = smallGrid;
 			poison(y);
 			try {
-				lm.mm(w, x, 0, K, M, y, 0, N);
+				lm.mm(w, x, 0, K, M, y, 0, N, { sound });
 			} finally {
 				lm.fast = true;
 				lm.smallGrid = grid;
 			}
 			return gpu.readF32(y, 0, M * N);
 		};
-		const concat = (parts: Float32Array[]) => {
-			const out = new Float32Array(parts.reduce((n, a) => n + a.length, 0));
-			let o = 0;
-			for (const a of parts) {
-				out.set(a, o);
-				o += a.length;
-			}
-			return out;
-		};
-		await check('gemv', async (fast) =>
-			concat([
-				await mm(fast, ws.q6k, 1),
-				await mm(fast, ws.q6k, 2),
-				await mm(fast, ws.q6k, 3),
-				await mm(fast, ws.q8, 1),
-				await mm(fast, ws.f32, 1)
-			])
-		);
-		await check('gemm', async (fast) =>
-			concat([await mm(fast, ws.q6k, 64), await mm(fast, ws.q8, 64)])
-		);
+		if (lm.gains('gemv'))
+			await check('gemv', async (fast) => {
+				const out: Float32Array[] = [];
+				const from = Math.max(1, lm.profile.gemvFrom);
+				// four rows: the score's guessed tokens (arForwardEach)
+				for (let M = from; M <= GEMV_FAST_MAX; M++) out.push(await mm(fast, ws.q6k, M));
+				for (const w of [ws.q8, ws.f32]) out.push(await mm(fast, w, from));
+				return out;
+			});
+		if (lm.gains('gemm'))
+			await check('gemm', async (fast) => [await mm(fast, ws.q6k, 64), await mm(fast, ws.q8, 64)]);
+		// the sound tower's f16 GEMM: every row of its large tile and a partial one, then the small
+		// tile that short songs and paced pieces take
+		if (lm.halfGemm)
+			await check('gemmHalf', async (fast) => [
+				await mm(fast, ws.q6k, 128, true),
+				await mm(fast, ws.q8, 100, true),
+				await mm(fast, ws.q6k, 40, true, Infinity),
+				await mm(fast, ws.q8, 64, true, Infinity)
+			]);
 	} finally {
 		for (const b of bufs) gpu.free(b);
 		for (const f of failed) lm.fastBroken.add(f);

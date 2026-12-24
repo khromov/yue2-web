@@ -18,11 +18,32 @@
 // The other kernel variants the same way, each against its own capture: --flash f32,
 // --flash f16x32, --wgmem 24576 (small tiles); --decoders none skips the decoders, --vaeCore N
 // forces the decoder's tile core, --bindingLimit BYTES behaves like a GPU whose buffers are that
-// small (e.g. 134217728, the WebGPU default), --sections ar,nar,vae runs only some parts, --quant Q8_0 takes
+// small (e.g. 134217728, the WebGPU default), --sections ar,each,nar,vae runs only some parts, --quant Q8_0 takes
 // the Q8_0 weights (on the Q6_K reference's inputs), --replayCheck 1 checks every replayed decode
 // step against an immediate run of it (--replay 0: no recording). --fast 0 runs the exact kernels
 // (fast mode is on by default): a capture of the engine before fast mode compares equal to it.
 // --paced 1 runs paced mode (phones' default): its capture must compare equal to an unpaced one.
+// --kernels all runs every fast kernel, not only those the GPU gains from (fastprofile.ts);
+// --kernels '{"decode":false}' all but those named.
+// --smallGrid N and --tile '{"BM":128,...}' tune the GEMM's tile choice (kernels.ts GemmShape).
+// --cdp http://127.0.0.1:9333 runs on an Android phone's Chrome (its localhost reaches this machine):
+//   adb reverse tcp:5199 tcp:5199; adb reverse tcp:8090 tcp:8090
+//   adb forward tcp:9333 localabstract:chrome_devtools_remote
+// Guessed score tokens (fast mode): --run guess-parity compares several rows of one set in one
+// forward with a step a token; --run bench-guess times forwards of 1 to 4 rows (--prefix N: KV
+// rows, --rounds N); --run score-ab writes whole scores with guessing and with a forward a token,
+// in turns (--lmSeed 42,43 --rounds 3 --maxTokens N).
+// The sound tower's f16 kernels (fast mode: the profile's gemmHalf and flash2), each timed in turns
+// with what it replaces, over several rounds in one page (--kernels all: a variant turns kernels off):
+//   --run tune-gemm --smallGrid 0 --kernels all --rounds 7 --reps 8 --shapes '[[1502,2048,12288]]' \
+//        --variants '[{"name":"fma","kernels":{"gemmHalf":false}},{"name":"f16"}]'
+//   --run tune-flash --narT 1500 --prefix 2500 --kernels all --rounds 9 --reps 4 \
+//        --variants '[{"name":"sg64","kernels":{"flash2":false}},{"name":"sg2"}]'
+// (a GEMM variant may also name a "tile"; --fmts q6k,q8,f32. --halfTile '{...}' sets the f16 GEMM's
+// large tile for any other run, as --tile sets the other GEMMs'.)
+// --run nar-drift: the sound tower's velocity with and without them against exact mode's;
+// --run half-range: their largest f16 sums on the reference states, and the weights' bound on |V|;
+// --run bench-sgmat: a probe of Chrome's experimental subgroup matrices next to the stock GEMM.
 // End to end through the main UI:
 // tools/webgpu-gguf/ui-song.mjs.
 
@@ -66,7 +87,17 @@ for (const k of [
 	'replay',
 	'replayCheck',
 	'fast',
-	'paced'
+	'paced',
+	'kernels',
+	'smallGrid',
+	'tile',
+	'halfTile',
+	'shapes',
+	'fmts',
+	'variants',
+	'reps',
+	'rounds',
+	'maxTokens'
 ])
 	if (args[k]) q.set(k, args[k]);
 const timeout = Number(args.timeout ?? 3600) * 1000;
@@ -138,14 +169,18 @@ function compareOutputs(outputs) {
 	return summary;
 }
 
-const browser = await chromium.launch({
-	channel: 'chrome',
-	headless: !args.headed,
-	args: ['--enable-unsafe-webgpu', '--enable-features=WebGPUDeveloperFeatures']
-});
+// --cdp URL: a Chrome that already runs, a phone's over USB for one; only our own tab is closed
+const browser = args.cdp
+	? await chromium.connectOverCDP(args.cdp)
+	: await chromium.launch({
+			channel: 'chrome',
+			headless: !args.headed,
+			args: ['--enable-unsafe-webgpu', '--enable-features=WebGPUDeveloperFeatures']
+		});
 let code = 0;
+let page;
 try {
-	const page = await browser.newPage();
+	page = args.cdp ? await browser.contexts()[0].newPage() : await browser.newPage();
 	page.on('console', (m) => console.log(`[page] ${m.text()}`));
 	page.on('pageerror', (e) => console.log(`[pageerror] ${e.message}`));
 	await page.goto(`${url}/dev/webgpu-gguf?${q}`);
@@ -168,6 +203,7 @@ try {
 	console.log(JSON.stringify(res, null, 1));
 	if (res.error) code = 1;
 } finally {
+	if (args.cdp) await page?.close();
 	await browser.close();
 }
 process.exit(code);

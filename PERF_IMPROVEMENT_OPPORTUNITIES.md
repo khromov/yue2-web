@@ -290,7 +290,11 @@ per core is untested.
 - The "owed" sealing steps that feed the end token through the KV cache don't need logits.
 - The final end-token forward is needed only for set 0, the conditional stream the NAR reads.
 
-### O12. Speculative n-gram drafting for the score
+### O12. Speculative n-gram drafting for the score — _in fast mode, not timed yet_
+
+Shipped as "Guessed score tokens" (docs/PERFORMANCE.md), after the Blood port's guesser: the
+longest repetition instead of a 3–4-gram map, a guess kept only while the same `draw()` draws it,
+and a rest when guesses don't pay. `run-validate.mjs --run guess-parity` measures the caveat below.
 
 - **Idea:** ABC scores repeat bars, chord blocks and barlines.
   - Keep a 3–4-gram suffix map of the tokens so far.

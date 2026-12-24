@@ -1,6 +1,7 @@
 // The YuE2 backbone on WebGPU: weights of the AR ("music") and NAR ("sound") towers, the KV cache
 // shared by both, and their forward passes. See docs/ENGINE_CONTRACT.md for the math.
 
+import { ALL_FAST, fastProfile, type FastProfile } from './fastprofile';
 import type { GGUFFile } from './gguf';
 import { metaString } from './gguf';
 import { Gpu, p, type Graph } from './gpu';
@@ -13,6 +14,8 @@ import {
 	ATTN_FLASH,
 	ATTN_FLASH_F16,
 	ATTN_FLASH_F16_64,
+	ATTN_FLASH_SG2,
+	ATTN_FLASH_SG2_PROBE,
 	ATTN_FLASH_SG64,
 	ATTN_FLASH_SG64_COUNT,
 	CONV_SHAPE,
@@ -30,8 +33,11 @@ import {
 	RMSNORM,
 	SILU,
 	SWIGLU,
+	Q_HALF,
 	embedKernel,
 	gemmKernel,
+	gemmHalfBytes,
+	gemmHalfKernel,
 	GEMV_FAST_MAX,
 	gemvFastKernel,
 	gemvFastRows,
@@ -421,10 +427,12 @@ const FF = 6144;
 /** Rows per chunk of the row-wise work (prefill tokens, NAR MLP rows). */
 const PREFILL_CHUNK = 2048;
 const NAR_CHUNK = 2048;
-/** Workgroups below which a GEMM uses the 64 x 64 tile. */
-const SMALL_GRID = 320;
 const GEMM_SMALL: GemmShape = { BM: 64, BN: 64, TM: 4, TN: 4, BK: 32 };
-/** Decode-step recordings kept (stream counts x LM-head windows x chunk counts). */
+/**
+ * Decode-step recordings kept (rows of a step x LM-head windows x chunk counts); the one unused
+ * the longest goes first. A guessed score (decodeEach) replays steps of 1 to GEMV_FAST_MAX rows
+ * in turn, and near a chunk boundary each at two chunk counts.
+ */
 const MAX_GRAPHS = 8;
 /** Activation rows up to which the matrix-vector kernel is used instead of the tiled GEMM. */
 const GEMV_MAX = 8;
@@ -510,8 +518,20 @@ interface ArBuffers {
 	logits: GPUBuffer | null;
 }
 
-/** Fast mode's kernel families (fastcheck.ts turns off one that fails its self-test). */
-export type FastFamily = 'flash' | 'decode' | 'gemv' | 'gemm';
+/**
+ * Fast mode's kernel families (fastcheck.ts turns off one that fails its self-test). The sound
+ * tower's f16 kernels are families of their own: without 'gemmHalf' its products are those of
+ * 'gemm' (or exact), without 'flash2' its attention is that of 'flash' (or exact).
+ */
+export type FastFamily = 'flash' | 'flash2' | 'decode' | 'gemv' | 'gemm' | 'gemmHalf';
+export const FAST_FAMILIES: FastFamily[] = [
+	'flash',
+	'flash2',
+	'decode',
+	'gemv',
+	'gemm',
+	'gemmHalf'
+];
 
 export interface ForwardTimes {
 	gpuMs?: number;
@@ -542,6 +562,20 @@ export class Backbone {
 					: 'f32';
 		this.gemmShape = mem >= gemmBytes(GEMM_SHAPE) ? GEMM_SHAPE : GEMM_SMALL;
 		this.fastShape = mem >= gemmBytes(GEMM_FAST) ? GEMM_FAST : GEMM_SMALL;
+		this.halfShape = mem >= gemmHalfBytes(GEMM_SHAPE) ? GEMM_SHAPE : GEMM_SMALL;
+		this.setProfile(fastProfile(gpu.info.vendor, gpu.info.architecture));
+	}
+
+	/** The fast kernels this GPU gains from (fastprofile.ts); tuning and validation set others. */
+	profile: FastProfile = ALL_FAST;
+
+	setProfile(profile: FastProfile) {
+		this.profile = profile;
+		this.smallGrid = profile.smallGrid;
+		// another set of fast kernels: none runs before the self-test has seen it
+		this.fastReady = false;
+		this.fastBroken.clear();
+		this.dropGraphs();
 	}
 
 	/**
@@ -556,9 +590,14 @@ export class Backbone {
 	/** Set by fastcheck.ts once the self-test ran on this device: no fast kernel runs before. */
 	fastReady = false;
 
-	/** Fast mode is on and family `f` passed its self-test. */
+	/** Fast mode is on, and family `f` is worth it on this GPU and passed its self-test. */
 	fastFor(f: FastFamily) {
-		return this.fast && this.fastReady && !this.fastBroken.has(f);
+		return this.fast && this.fastReady && this.gains(f) && !this.fastBroken.has(f);
+	}
+
+	/** Whether this GPU's profile uses family `f` at all (the self-test skips the others). */
+	gains(f: FastFamily) {
+		return f === 'gemv' ? this.profile.gemvFrom <= GEMV_FAST_MAX : this.profile[f];
 	}
 
 	/**
@@ -569,7 +608,7 @@ export class Backbone {
 		const fmts: WFormat[] = ['q6k', 'q8', 'f32'];
 		const gemv: string[] = [];
 		for (const f of fmts)
-			for (let M = 1; M <= GEMV_FAST_MAX; M++)
+			for (let M = Math.max(1, this.profile.gemvFrom); M <= GEMV_FAST_MAX; M++)
 				for (const R of M <= 2 ? [4, 2, 1] : [2, 1])
 					gemv.push(gemvFastKernel(f, M, R, this.gemvReduce));
 		const gemm: string[] = [];
@@ -582,11 +621,19 @@ export class Backbone {
 			convKernel(conv, true, false, true),
 			convKernel(conv, false, true, true)
 		);
+		// the sound tower's f16 kernels, where the device can run them
+		const gemmHalf: string[] = [];
+		if (this.gpu.info.f16 && this.gpu.wgMem >= gemmHalfBytes(GEMM_SMALL))
+			for (const f of fmts)
+				for (const sh of new Set([this.halfShape, GEMM_SMALL]))
+					gemmHalf.push(gemmHalfKernel(f, sh));
 		return {
 			flash: this.flashSG64 ? [ATTN_FLASH_SG64] : [],
+			flash2: this.flashSG64 ? [ATTN_FLASH_SG2, Q_HALF] : [],
 			decode: this.subgroupsOf(16) ? [ATTN_DECODE_SG] : [],
 			gemv,
-			gemm
+			gemm,
+			gemmHalf
 		};
 	}
 
@@ -605,9 +652,14 @@ export class Backbone {
 		return {
 			flash: this.fastFor('flash') && this.flashSG64 ? 'sg64' : 'exact',
 			decodeAttention: this.fastFor('decode') && this.subgroupsOf(16) ? 'subgroups' : 'exact',
-			gemv: this.fastFor('gemv') ? `rows-${this.gemvReduce}` : 'exact',
+			gemv: this.fastFor('gemv')
+				? `rows-${this.gemvReduce}${this.profile.gemvFrom > 1 ? ` from ${this.profile.gemvFrom} streams` : ''}`
+				: 'exact',
 			gemm: this.fastFor('gemm') ? `${this.fastShape.BM}x${this.fastShape.BN} fma` : 'exact',
-			conv: this.fastFor('gemm') ? 'fma' : 'exact'
+			conv: this.fastFor('gemm') ? 'fma' : 'exact',
+			// the sound tower's own kernels ('' where it runs the ones above)
+			soundFlash: this.flash2 ? 'sg2 f16' : '',
+			soundGemm: this.halfGemm ? `${this.halfShape.BM}x${this.halfShape.BN} f16` : ''
 		};
 	}
 
@@ -631,10 +683,23 @@ export class Backbone {
 	}
 
 	/** Grids with fewer workgroups than this take the small tile (fastcheck lowers it). */
-	smallGrid = SMALL_GRID;
+	smallGrid = ALL_FAST.smallGrid;
 
 	/** Tile of fast mode's GEMM (overridable for tuning, like gemmShape). */
 	fastShape: GemmShape = GEMM_FAST;
+
+	/** Tile of the sound tower's f16 GEMM (overridable for tuning). */
+	halfShape: GemmShape = GEMM_SHAPE;
+
+	/**
+	 * The sound tower's products run in f16 (gemmHalfKernel): with shader-f16 and the small tile's
+	 * workgroup memory; else they are fast mode's GEMM, or the exact one.
+	 */
+	get halfGemm() {
+		return (
+			this.fastFor('gemmHalf') && this.gpu.info.f16 && this.gpu.wgMem >= gemmHalfBytes(GEMM_SMALL)
+		);
+	}
 
 	/**
 	 * Scratch buffer `name` of at least `bytes`. Growing one replaces it: a pass takes all its
@@ -699,6 +764,8 @@ export class Backbone {
 			norm?: GPUBuffer;
 			/** GEMV only: X is [gate | up] of width 2K, the input is silu(gate) * up. */
 			swiglu?: boolean;
+			/** A product of the sound tower: fast mode may round its operands to f16 (halfGemm). */
+			sound?: boolean;
 		} = {}
 	) {
 		const r0 = o.r0 ?? 0;
@@ -710,7 +777,8 @@ export class Backbone {
 		const eps = new Uint32Array(new Float32Array([this.cfg?.eps ?? 1e-6]).buffer)[0];
 		// a grid too small to fill the GPU (short NAR blocks, short prefills) takes smaller tiles
 		const fastGemm = this.fastFor('gemm');
-		const big = fastGemm ? this.fastShape : this.gemmShape;
+		const half = !gemv && !!o.sound && this.halfGemm;
+		const big = half ? this.halfShape : fastGemm ? this.fastShape : this.gemmShape;
 		const sh =
 			big === GEMM_SMALL ||
 			Math.ceil(M / big.BM) * Math.ceil((o.rows ?? w.N) / big.BN) < this.smallGrid
@@ -718,22 +786,42 @@ export class Backbone {
 				: big;
 		const xsK = GEMV_TUNE.xshared && mode === 'plain' && M * w.K <= GEMV_XS_MAX ? w.K : 0;
 		// fast mode's GEMV: R output rows a lane group (the fused modes keep the exact kernel)
-		const fastGemv = gemv && M <= GEMV_FAST_MAX && this.fastFor('gemv') && mode === 'plain';
+		const fastGemv =
+			M >= this.profile.gemvFrom && M <= GEMV_FAST_MAX && this.fastFor('gemv') && mode === 'plain';
 		const R = fastGemv ? gemvFastRows(M, o.rows ?? w.N) : 0;
 		const rowsPerWg = fastGemv ? 8 * R : 256 / GEMV_TUNE.lanes;
 		const code = fastGemv
 			? gemvFastKernel(w.fmt, M, R, this.gemvReduce)
 			: gemv
 				? gemvKernel(w.fmt, M, this.useSubgroups, GEMV_TUNE.unroll, GEMV_TUNE.lanes, mode, xsK)
-				: gemmKernel(w.fmt, sh, fastGemm);
+				: half
+					? gemmHalfKernel(w.fmt, sh, !!this.halfProbe)
+					: gemmKernel(w.fmt, sh, fastGemm);
+		// debug (halfProbe): the product's slot of maxima, by layer and shape
+		const probe = half ? this.halfProbe : null;
+		const slot = this.probeLayer * 5 + (w.K === FF ? 3 : w.N === 2 * FF ? 2 : w.N === H ? 1 : 0);
 		for (const part of w.parts) {
 			const a = Math.max(r0, part.row0);
 			const b = Math.min(r1, part.row0 + part.rows);
 			if (a >= b) continue;
 			const N = b - a;
-			const params = p(M, N, w.K, w.rw, ldx, ldy, xoff, yoff, a - r0, flags, a - part.row0, eps);
+			const params = p(
+				M,
+				N,
+				w.K,
+				w.rw,
+				ldx,
+				ldy,
+				xoff,
+				yoff,
+				a - r0,
+				flags,
+				a - part.row0,
+				probe ? slot : eps
+			);
 			const bufs = [part.buf, x, y, o.bias ?? this.dummy];
 			if (o.norm) bufs.push(o.norm);
+			if (probe) bufs.push(probe);
 			if (gemv) {
 				const wgs = Math.ceil(N / rowsPerWg);
 				const gx = Math.min(wgs, 32768);
@@ -744,7 +832,8 @@ export class Backbone {
 					bufs,
 					params,
 					[Math.ceil(N / sh.BN), Math.ceil(M / sh.BM)],
-					`gemm.${w.fmt}`
+					// profiling: each product by its shape
+					`${half ? 'gemm_half' : 'gemm'}.${w.fmt}${this.gpu.profile ? `.${w.K}x${w.N}` : ''}`
 				);
 			}
 		}
@@ -779,9 +868,20 @@ export class Backbone {
 		bStride: number,
 		causal0: number,
 		/** The first query row of a chunk of S (paced): Q and Y from that row, positions shifted. */
-		q0 = 0
+		q0 = 0,
+		/**
+		 * The sound tower's attention: where `flash2` holds it runs ATTN_FLASH_SG2, and `q` must be
+		 * the scaled f16 Q that qHalf made.
+		 */
+		sound = false
 	) {
 		const v = this.gpu.info.f16 ? this.flashVariant : 'f32';
+		const sg64 = this.fastFor('flash') && v === 'f16x64' && this.flashSG64;
+		const sg2 = sound && this.flash2;
+		// debug: the sound tower's kernel that records its largest f16 sum (halfProbe), or the one
+		// that counts its all-zero P V steps (attention sparsity); either buffer is bound after Y
+		const probe = sg2 ? this.halfProbe : null;
+		const count = sg64 && !sg2 ? this.attnCount : null;
 		const params = p(
 			S,
 			nA,
@@ -793,25 +893,55 @@ export class Backbone {
 			q0,
 			q0,
 			['f', 1 / Math.sqrt(128)],
-			0,
+			probe ? 2 * (this.probeLayer * 5 + 4) : 0,
 			0
 		);
-		const sg64 = this.fastFor('flash') && v === 'f16x64' && this.flashSG64;
-		const [code, positions] = sg64
-			? [ATTN_FLASH_SG64, 32]
-			: v === 'f16x64'
-				? [ATTN_FLASH_F16_64, 32]
-				: v === 'f16x32'
-					? [ATTN_FLASH_F16, 16]
-					: [ATTN_FLASH, 8];
-		// debug (attention sparsity): the counting variant, counters bound after Y
-		const count = sg64 && this.attnCount;
+		const [code, positions] = sg2
+			? [probe ? ATTN_FLASH_SG2_PROBE : ATTN_FLASH_SG2, 32]
+			: sg64
+				? [count ? ATTN_FLASH_SG64_COUNT : ATTN_FLASH_SG64, 32]
+				: v === 'f16x64'
+					? [ATTN_FLASH_F16_64, 32]
+					: v === 'f16x32'
+						? [ATTN_FLASH_F16, 16]
+						: [ATTN_FLASH, 8];
+		const extra = probe ?? count;
 		this.gpu.dispatch(
-			count ? ATTN_FLASH_SG64_COUNT : code,
-			count ? [q, kc, vc, kb, vb, y, this.attnCount!] : [q, kc, vc, kb, vb, y],
+			code,
+			extra ? [q, kc, vc, kb, vb, y, extra] : [q, kc, vc, kb, vb, y],
 			params,
 			[Math.ceil(S / positions), 8],
-			sg64 ? 'attn_sg64' : `attn_${v}`
+			sg2 ? 'attn_sg2' : sg64 ? 'attn_sg64' : `attn_${v}`
+		);
+	}
+
+	/**
+	 * Debug: when set, the sound tower's f16 kernels record their largest f16 sums here, as f32
+	 * bits, five slots of two a layer: the products qkv, o, gate / up and down ([0] the largest
+	 * sum of a K step, [1] the largest input), then attention ([0] the largest P V sum of a tile).
+	 */
+	halfProbe: GPUBuffer | null = null;
+	/** The sound tower's layer being queued (halfProbe's slots). */
+	private probeLayer = 0;
+
+	/**
+	 * The sound tower's attention is ATTN_FLASH_SG2: on a device that could run ATTN_FLASH_SG64
+	 * (it needs the same); else the sound tower runs ATTN_FLASH_SG64 or the exact kernel.
+	 */
+	get flash2() {
+		return this.fastFor('flash2') && this.gpu.info.f16 && this.flashSG64;
+	}
+
+	/** Q [rows, 2048] times the attention scale, rounded to f16 (Q_HALF): ATTN_FLASH_SG2's Q. */
+	qHalf(q: GPUBuffer, qh: GPUBuffer, rows: number) {
+		const n = Math.ceil((rows * H) / 4 / 256);
+		const gx = Math.min(n, 32768);
+		this.gpu.dispatch(
+			Q_HALF,
+			[q, qh],
+			p((rows * H) / 4, ['f', 1 / Math.sqrt(128)], 0, 0),
+			[gx, Math.ceil(n / gx)],
+			'q_half'
 		);
 	}
 
@@ -847,7 +977,9 @@ export class Backbone {
 		h: GPUBuffer,
 		n: GPUBuffer,
 		rowOff: number,
-		M: number
+		M: number,
+		/** The sound tower's MLP (mm's `sound`). */
+		sound = false
 	): Generator<void> {
 		const gu = this.buf('gu', M * 2 * FF * 4);
 		const small = M <= GEMV_MAX;
@@ -856,7 +988,7 @@ export class Backbone {
 			this.mm(ly.gateUp, h, rowOff * H, H, M, gu, 0, 2 * FF, { norm: ly.postNorm });
 		else {
 			this.rmsnorm(h, rowOff * H, M, ly.postNorm, n, 0);
-			this.mm(ly.gateUp, n, 0, H, M, gu, 0, 2 * FF);
+			this.mm(ly.gateUp, n, 0, H, M, gu, 0, 2 * FF, { sound });
 		}
 		if (small && this.fuse.swiglu) {
 			yield;
@@ -865,7 +997,7 @@ export class Backbone {
 			const f = this.buf('ff', M * FF * 4);
 			this.swiglu(gu, f, M);
 			yield;
-			this.mm(ly.down, f, 0, FF, M, h, rowOff * H, H, { acc: true });
+			this.mm(ly.down, f, 0, FF, M, h, rowOff * H, H, { acc: true, sound });
 		}
 	}
 
@@ -878,6 +1010,8 @@ export class Backbone {
 	 * final token) for vocabulary rows [row0, row0 + rows); rows = 0: no final norm, LM head or
 	 * readback (the work is submitted), an empty array.
 	 * Decode steps (no `prefill`) replay a recording of their dispatches (see `replay`).
+	 * `reserve`: rows the scratch buffers are sized for when the pass has fewer (decodeEach: its
+	 * steps differ in rows, and a buffer grown mid-stage would drop every recording).
 	 */
 	async arTokens(
 		tokens: ArrayLike<number>,
@@ -885,7 +1019,8 @@ export class Backbone {
 		prefill: { set: number; p0: number } | null,
 		row0: number,
 		rows: number,
-		lastOnly: boolean
+		lastOnly: boolean,
+		reserve = 0
 	): Promise<Float32Array> {
 		const S = tokens.length;
 		const cfg = this.cfg!;
@@ -895,15 +1030,25 @@ export class Backbone {
 			: Math.max(...Array.from({ length: S }, (_, i) => info[2 * i + 1] + 1));
 		const nchunks = Math.ceil(maxLen / DECODE_CHUNK);
 		const M = lastOnly ? 1 : S;
+		const cap = Math.max(S, reserve);
+		// decode attention's partial sums, sized once for the cache's capacity: sized for the chunks
+		// in use it was replaced every DECODE_CHUNK tokens, and every recording dropped with it. The
+		// kernels find their slots by the chunk count, never by the buffer's size: no bit moves.
+		const partChunks = Math.max(nchunks, Math.ceil(this.kv.rows / DECODE_CHUNK));
+		if (cap > S) {
+			this.buf('ids', cap * 4);
+			this.buf('info', cap * 8);
+			this.buf('rope', cap * 128 * 4);
+		}
 		// every buffer of the pass first (a replaced one bumps gen before a recording is keyed)
 		const b = {
-			h: this.buf('h', S * H * 4),
-			n: this.buf('n', S * H * 4),
-			qkv: this.buf('qkv', S * QKV * 4),
-			q: this.buf('q', S * H * 4),
-			att: this.buf('att', S * H * 4),
-			gu: this.buf('gu', S * 2 * FF * 4),
-			ff: this.buf('ff', S * FF * 4),
+			h: this.buf('h', cap * H * 4),
+			n: this.buf('n', cap * H * 4),
+			qkv: this.buf('qkv', cap * QKV * 4),
+			q: this.buf('q', cap * H * 4),
+			att: this.buf('att', cap * H * 4),
+			gu: this.buf('gu', cap * 2 * FF * 4),
+			ff: this.buf('ff', cap * FF * 4),
 			ids: this.upload('ids', Uint32Array.from(tokens)),
 			inf: this.upload('info', info),
 			rope: this.upload(
@@ -913,8 +1058,8 @@ export class Backbone {
 					cfg.ropeTheta
 				)
 			),
-			part: prefill && S > 1 ? null : this.buf('part', S * 16 * nchunks * 130 * 4),
-			logits: rows ? this.buf('logits', M * rows * 4) : null
+			part: prefill && S > 1 ? null : this.buf('part', cap * 16 * partChunks * 130 * 4),
+			logits: rows ? this.buf('logits', (lastOnly ? 1 : cap) * rows * 4) : null
 		};
 		if (prefill || !this.replay || this.gpu.profile) {
 			if (this.gpu.paced) await this.arPassPaced(S, b, prefill, nchunks, row0, rows, lastOnly);
@@ -934,7 +1079,7 @@ export class Backbone {
 			this.gen,
 			this.kv.gen,
 			this.weightsId(w),
-			this.fast,
+			this.fast && this.fastReady,
 			[...this.fastBroken].join('+'),
 			this.fuse.norm,
 			this.fuse.swiglu,
@@ -943,8 +1088,17 @@ export class Backbone {
 			GEMV_TUNE.xshared
 		].join('|');
 		let g = this.graphs.get(key);
-		if (!g) {
-			if (this.graphs.size >= MAX_GRAPHS) this.dropGraphs();
+		if (g) {
+			// the last used last (a Map keeps the order its keys were set in)
+			this.graphs.delete(key);
+			this.graphs.set(key, g);
+		} else {
+			if (this.graphs.size >= MAX_GRAPHS) {
+				// room for one: the recording unused the longest goes, the others stay
+				const [oldest, og] = this.graphs.entries().next().value!;
+				this.gpu.dropGraph(og);
+				this.graphs.delete(oldest);
+			}
 			g = this.gpu.record(() => this.arPass(S, b, null, nchunks, row0, rows, false));
 			this.graphs.set(key, g);
 			this.graphStats.recorded++;
@@ -954,7 +1108,9 @@ export class Backbone {
 		else this.gpu.replay(g);
 		this.graphStats.replayed++;
 		if (!rows) {
-			this.gpu.submit();
+			// no readback submits the last slice: a piece like the others when paced
+			if (this.gpu.paced) await this.gpu.pace();
+			else this.gpu.submit();
 			return new Float32Array(0);
 		}
 		const out = await this.gpu.readF32(b.logits!, 0, M * rows);
@@ -1122,9 +1278,9 @@ export class Backbone {
 
 	/**
 	 * Decode steps replay a recording of their dispatches (Gpu.record: pipelines, bind groups and
-	 * one persistent uniform buffer at dynamic offsets) keyed by stream count, LM-head window,
-	 * decode-attention chunk count and the generations of every buffer they bind; ids, info and
-	 * rope are written each step. Off: every step dispatches anew.
+	 * one persistent uniform buffer at dynamic offsets) keyed by row count (streams, or the tokens
+	 * of a decodeEach), LM-head window, decode-attention chunk count and the generations of every
+	 * buffer they bind; ids, info and rope are written each step. Off: every step dispatches anew.
 	 */
 	replay = true;
 	/** Debug: run each replayed decode step immediately too and require bit-equal logits. */
@@ -1215,6 +1371,37 @@ export class Backbone {
 		return out;
 	}
 
+	/**
+	 * Decode `tokens` into ONE set, at its rows len, len + 1, ..., in one pass, and give the
+	 * logits of every one (arForwardEach). It is a decode step whose rows share a set, and causal
+	 * as it stands: in each layer QKNORM_ROPE writes the K and V rows of all the tokens (each at
+	 * its own Info row) before decode attention runs, and decode attention reads, for query i,
+	 * keys 0 up to its own row Info[2i + 1] and none after. So token i attends to the cache and to
+	 * the tokens of the call before it, as a step of its own would. Only the rounding differs:
+	 * the matrix-vector kernels are picked by the row count (mm).
+	 */
+	async decodeEach(set: number, tokens: Int32Array, row0: number, rows: number) {
+		const kv = this.kv;
+		const S = tokens.length;
+		if (S < 1 || S > GEMV_MAX)
+			throw new Error(`arForwardEach: ${S} tokens (1 to ${GEMV_MAX} a forward)`);
+		this.checkTokens(tokens);
+		if (!Number.isInteger(set) || set < 0 || set >= kv.sets)
+			throw new Error(`arForwardEach: no KV set ${set} (the cache has ${kv.sets})`);
+		const len = kv.lens[set];
+		if (len + S > kv.rows)
+			throw new Error(`KV set ${set} overflows: ${len} + ${S} > ${kv.rows} rows`);
+		const info = new Uint32Array(2 * S);
+		for (let i = 0; i < S; i++) {
+			info[2 * i] = kv.base(set);
+			info[2 * i + 1] = len + i;
+		}
+		// the steps of a guessed score take 1 to GEMV_FAST_MAX rows in turn: buffers for the most
+		const out = await this.arTokens(tokens, info, null, row0, rows, false, GEMV_FAST_MAX);
+		kv.lens[set] = len + S;
+		return out;
+	}
+
 	// ---------------------------------------------------------------- NAR
 
 	async narVelocity(x: Float32Array, T: number, arLen: number, set: number, t: number) {
@@ -1267,6 +1454,10 @@ export class Backbone {
 		const n = this.buf('nar.n', N * H * 4);
 		const q = this.buf('nar.q', N * H * 4);
 		const att = this.buf('nar.att', N * H * 4);
+		// ATTN_FLASH_SG2 reads Q scaled and in f16 (6 MB a minute of song)
+		const qhalf = this.flash2;
+		// whole tiles of 32 rows: the kernel reads a partial one's missing rows and masks them out
+		const qh = qhalf ? this.buf('nar.qh', Math.ceil(N / 32) * 32 * H * 2) : q;
 		const kb = this.buf('nar.kb', N * 8 * 128 * 2);
 		const vb = this.buf('nar.vb', N * 8 * 128 * 2);
 		const qkv = this.buf('nar.qkv', C * QKV * 4);
@@ -1284,10 +1475,11 @@ export class Backbone {
 
 		for (let l = 0; l < cfg.layers; l++) {
 			const ly = w.layers[l];
+			this.probeLayer = l;
 			this.rmsnorm(h, 0, N, ly.inNorm, n, 0);
 			for (const [c0, c1] of chunks) {
 				const M = c1 - c0;
-				this.mm(ly.qkv, n, c0 * H, H, M, qkv, 0, QKV);
+				this.mm(ly.qkv, n, c0 * H, H, M, qkv, 0, QKV, { sound: true });
 				this.gpu.dispatch(
 					QKNORM_ROPE,
 					[qkv, ly.qNorm, ly.kNorm, rope, info, q, kb, vb],
@@ -1303,9 +1495,10 @@ export class Backbone {
 			const attnChunks: [number, number][] = paced
 				? pacedChunks(N, pacedAttentionRows(arLen + N))
 				: [[0, N]];
+			if (qhalf) this.qHalf(q, qh, N);
 			for (const [c0, c1] of attnChunks) {
 				this.flash(
-					q,
+					qh,
 					kv.k[l],
 					kv.v[l],
 					kb,
@@ -1318,16 +1511,17 @@ export class Backbone {
 					kv.rows,
 					N,
 					0xffffffff,
-					c0
+					c0,
+					true
 				);
 				if (paced) await this.gpu.pace();
 			}
 			for (const [c0, c1] of rowChunks) {
-				this.mm(ly.o, att, c0 * H, H, c1 - c0, h, c0 * H, H, { acc: true });
+				this.mm(ly.o, att, c0 * H, H, c1 - c0, h, c0 * H, H, { acc: true, sound: true });
 				if (paced) await this.gpu.pace();
 			}
 			for (const [c0, c1] of chunks) {
-				const steps = this.mlpSteps(ly, h, n, c0, c1 - c0);
+				const steps = this.mlpSteps(ly, h, n, c0, c1 - c0, true);
 				while (!steps.next().done) if (paced) await this.gpu.pace();
 				if (paced) await this.gpu.pace();
 			}

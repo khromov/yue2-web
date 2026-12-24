@@ -8,6 +8,8 @@ export interface GpuInfo {
 	adapter: string;
 	/** The adapter's vendor as the browser names it ("apple", "nvidia", "arm", ...), or "". */
 	vendor: string;
+	/** The GPU's family as the browser names it ("metal-3", "valhall", ...), or "". */
+	architecture: string;
 	features: string[];
 	limits: Record<string, number>;
 	f16: boolean;
@@ -158,6 +160,7 @@ export class Gpu {
 			adapter:
 				[ai?.vendor, ai?.architecture, ai?.description].filter(Boolean).join(' / ') || 'unknown',
 			vendor: (ai?.vendor ?? '').toLowerCase(),
+			architecture: (ai?.architecture ?? '').toLowerCase(),
 			features: [...this.device.features],
 			limits,
 			f16: this.device.features.has('shader-f16'),
@@ -449,9 +452,8 @@ export class Gpu {
 	}
 
 	/**
-	 * Paced replay (see `paced`): the graph a slice of `layers` layers at a time, each submitted and
-	 * waited for before the next is queued; the last is left queued (the caller's readback submits
-	 * and waits for it).
+	 * Paced replay (see `paced`): the graph a slice of `layers` layers at a time, each handed over by
+	 * pace(); the last is left queued (the caller's readback submits and waits for it).
 	 */
 	async replayPaced(g: Graph, layers: number) {
 		this.alive();
@@ -462,7 +464,7 @@ export class Gpu {
 		let start = 0;
 		for (const end of ends) {
 			if (end <= start) continue;
-			if (start > 0) await this.sync();
+			if (start > 0) await this.pace();
 			this.encode(g, start, end);
 			start = end;
 		}
@@ -483,15 +485,35 @@ export class Gpu {
 	/**
 	 * Paced mode, for phones: a GPU that also draws the screen, and that cannot pause a long
 	 * compute job to draw a frame, freezes the display while a pass runs (minutes, for a song).
-	 * Paced, the passes queue a layer or a few hundred rows at a time and wait for each to finish
-	 * before queuing more (`pace`, `replayPaced`), so the display gets the GPU between them.
+	 * Paced, the passes queue a layer or a few hundred rows at a time, never more than two such
+	 * pieces (`pace`, `replayPaced`), so the display gets the GPU between them.
 	 * Only how the work is cut up and scheduled changes: results stay bit for bit the same.
 	 */
 	paced = false;
 
-	/** Paced: submit what is queued and wait until the GPU has run it. Else, or nothing queued: nothing. */
+	/** Paced: settles when the GPU has run the piece submitted last. */
+	private ahead: Promise<unknown> | null = null;
+
+	/**
+	 * Paced: submit what is queued, then wait for the piece before it: one runs while the next
+	 * waits its turn, so the GPU never idles for a round trip to this thread, and never has more
+	 * than two pieces. Not paced, or nothing queued: nothing.
+	 */
 	async pace() {
-		if (this.paced && (this.pending.length || this.encoder)) await this.sync();
+		if (!this.paced || !(this.pending.length || this.encoder)) return;
+		this.alive();
+		this.submit();
+		const before = this.ahead;
+		this.ahead = this.device.queue.onSubmittedWorkDone();
+		// awaited by the next pace(), if there is one: a failure before that is not unhandled
+		this.ahead.catch(() => {});
+		try {
+			await before;
+		} catch (e) {
+			this.check(e);
+			throw e;
+		}
+		this.check();
 	}
 
 	/** The end of a layer while recording: the graph keeps it (replayPaced's slices). */
