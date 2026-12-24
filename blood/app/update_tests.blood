@@ -80,7 +80,7 @@ priv fn fresh_state() -> State needs { std.sys.Env, std.sys.Env.TestControl, std
 priv fn run_of(s: State) -> Run {
     if s.run is .Some(r) { return r.clone() }
     let job = Job { model: "", decoder: "", request: "", fast: false, plan: false, folder: "" }
-    Run { stages: [], began: 0, ended: 0, ending: .Done, score: "none", notes: [], job, draft: Take { id: "", title: "", style: "", made: 0, took: 0.0, model: .Better, weights: .Q8, decoder: .Ruach, seconds: 0.0, lm_seed: 0, seed: 0 } }
+    Run { stages: [], began: 0, ended: 0, ending: .Done, score: Area.of("none"), notes: [], job, draft: Take { id: "", title: "", style: "", made: 0, took: 0.0, model: .Better, weights: .Q8, decoder: .Ruach, seconds: 0.0, lm_seed: 0, seed: 0 } }
 }
 
 priv fn why_of(s: State) -> str { if s.fetch is .Some(f) { f.why.clone() } else { "none" } }
@@ -115,7 +115,7 @@ test "a song is asked for, followed, kept and played" {
         update(mut s, .Tick, mut cmds)
         let r = run_of(s)
         assert r.stages.len() == 8 && r.stages[1].phase == .Done && r.stages[2].phase == .Active && r.stages[2].done == 30
-        assert r.score == "X:1\nK:C" && r.notes == ["n"]
+        assert r.score.text == "X:1\nK:C" && r.notes == ["n"]
         assert level_of(r) > 0.0 && level_of(r) < 0.1
 
         // the engine makes the take's folder
