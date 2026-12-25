@@ -38,7 +38,8 @@ priv fn click(mut g: Rig, id: ui.Id, dx: f32, dy: f32) needs { ui.WindowHost, Ch
 priv fn type_text(mut g: Rig, text: str) needs { ui.WindowHost, Children, Speaker, Clipboard, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
     for c in text.chars() {
         let c: u32 = c
-        post(mut g, ui.engine.EV_TEXT, 0, 0, c.to_i32())
+        // macOS's shell sends the space bar as a key, not as text
+        if c == ' ' { post(mut g, ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_SPACE, 0) } else { post(mut g, ui.engine.EV_TEXT, 0, 0, c.to_i32()) }
         turn(mut g, 1240.0, 860.0)
     }
 }
