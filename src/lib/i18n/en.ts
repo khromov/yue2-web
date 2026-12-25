@@ -321,6 +321,15 @@ export const en = {
 	'run.remoteAhead': { one: '{count} song ahead of yours', other: '{count} songs ahead of yours' },
 	'run.remoteNext': 'Yours is next',
 	'run.remoteStarting': 'Starting on the server…',
+	'run.kernels': 'GPU kernels',
+	'run.kernelsMusic': 'music tower',
+	'run.kernelsSound': 'sound tower',
+	'run.kernelsDecoder': 'decoder',
+	'run.kernelFast': 'fast',
+	'run.kernelExact': 'exact',
+	'run.kernelsOff': 'exact: fast mode is off',
+	'run.kernelsUntimed': 'exact: this kind of GPU has not been timed yet',
+	'run.kernelsUnfit': 'exact: the fast ones do not run on this GPU',
 
 	// stages of a run
 	'stage.engine': 'Starting the engine',

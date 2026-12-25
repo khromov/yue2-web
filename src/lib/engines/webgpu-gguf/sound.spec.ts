@@ -7,7 +7,7 @@ import { WebGpuGgufBackend } from './engine';
 import { ALL_FAST, fastProfile } from './fastprofile';
 import { Gpu, type GpuInfo } from './gpu';
 import { rowWords } from './kernels';
-import { Backbone, type Layer, type NARWeights } from './model';
+import { FAST_FAMILIES, Backbone, type Layer, type NARWeights } from './model';
 import type { QWeight } from './weights';
 
 class FakeBuffer {
@@ -248,6 +248,38 @@ describe('the sound tower', () => {
 		expect(small.lm.flash2).toBe(false);
 		expect(small.lm.fastPaths()).toMatchObject({ gemm: '64x64 fma', soundGemm: '128x64 f16' });
 		expect(heavy(await small.run())).toEqual(['gemm.f32', 'gemm_half.f32', 'attn_f16x32']);
+	});
+
+	it('reports the kernels of each part, or why all are exact', async () => {
+		const report = async (info: Partial<GpuInfo>, fast = true) => {
+			const { lm } = await engine(info);
+			lm.fast = fast;
+			lm.fastReady = true;
+			return lm.kernelReport();
+		};
+		const exact = { music: ['exact'], sound: ['exact'], decoder: ['exact'] };
+		expect(await report(MAC)).toEqual({
+			use: 'fast',
+			// steps of one and two rows keep the exact GEMV
+			music: ['fast', 'exact'],
+			sound: ['f16'],
+			decoder: ['fast']
+		});
+		const mali = { subgroupMin: 16, subgroupMax: 16, subgroupLinear: 16 };
+		expect(await report({ ...MAC, vendor: 'arm', architecture: 'valhall', ...mali })).toEqual({
+			use: 'fast',
+			music: ['fast', 'exact'],
+			sound: ['f16', 'exact'],
+			decoder: ['exact']
+		});
+		expect(await report(MAC, false)).toEqual({ use: 'off', ...exact });
+		const nvidia = { ...MAC, vendor: 'nvidia', architecture: 'lovelace' };
+		expect(await report(nvidia)).toEqual({ use: 'untimed', ...exact });
+		// a timed GPU whose fast kernels all failed their test
+		const { lm } = await engine(MAC);
+		lm.fastReady = true;
+		for (const f of FAST_FAMILIES) lm.fastBroken.add(f);
+		expect(lm.kernelReport()).toEqual({ use: 'unfit', ...exact });
 	});
 
 	it('queues the same kernels paced', async () => {

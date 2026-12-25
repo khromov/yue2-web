@@ -160,7 +160,7 @@ against these:
   `Faster`, a licence is what it means (`Non-commercial use only`), a stage is what happens to
   the song (`Load the music model`, `Make the sound`). What a person lives with stays: the
   download size, the time a song takes, errors and warnings, the licences in the footer. Pro
-  mode shows all of it.
+  mode shows all of it, down to a small line under a run's stages with the GPU kernels it gets.
 - **Mono is for data** (see Type). A label in mono capitals is a costume.
 - **Spacing before boxes.** A module is a panel; inside it, structure comes from spacing,
   hairline rules and type. A box needs a job: something you click (the model cards, the keys), a

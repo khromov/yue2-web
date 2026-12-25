@@ -8,7 +8,13 @@ import type { MessageKey } from '../i18n/messages';
 import { forgetMp3 } from '../mp3/downloads.svelte';
 import { RemoteClient, RemoteError, remoteSelection, remoteServer } from '../remote/client';
 import type { RemoteGenerateResult, RemoteInfo } from '../remote/protocol';
-import type { BackendDescriptor, BackendId, DecoderId, ModelFamily } from '../yue2/backend';
+import type {
+	BackendDescriptor,
+	BackendId,
+	DecoderId,
+	KernelReport,
+	ModelFamily
+} from '../yue2/backend';
 import { CancelledError, EngineClient, checkWebGPU } from '../yue2/client';
 import { FRAME_RATE, SAMPLE_RATE } from '../yue2/constants';
 import { getModelBaseOverride, setModelBaseOverride } from '../yue2/models';
@@ -68,6 +74,8 @@ export interface RunState {
 	startedAt: number;
 	stages: StageState[];
 	scoreText: string;
+	/** The GPU kernels it runs, once the engine has said (null: it has no choice of them). */
+	kernels: KernelReport | null;
 	/** Technical lines, in English. */
 	log: string[];
 	/** Why the run stopped early: a failure, or the cancellation itself. */
@@ -670,6 +678,7 @@ class App {
 			startedAt: performance.now(),
 			stages,
 			scoreText: '',
+			kernels: null,
 			log: [],
 			error: null,
 			cancelled: false,
@@ -745,6 +754,9 @@ class App {
 			}
 			case 'score':
 				run.scoreText = e.text;
+				break;
+			case 'kernels':
+				run.kernels = e.kernels;
 				break;
 			case 'log':
 				run.log.push(e.message);

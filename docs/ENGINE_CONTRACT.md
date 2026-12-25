@@ -130,6 +130,11 @@ Weights stay loaded across the switch. The first time fast mode is turned on, th
 test its fast kernels, so the method may return a promise; the pipeline awaits it, and a
 rejection is a run error. An engine without fast kernels omits the method; the ONNX engine does.
 
+`kernels()`, optional too, says which kernels the next run gets in the music tower, the sound tower and
+the decoder (`f16`, `fast`, `exact`), or why all are exact: fast mode is off, nobody has timed that
+kind of GPU, or the fast ones do not run on it. The pipeline sends it on as a `kernels` event after
+`setFastMode`, and Pro mode's run panel shows it under the stages, for a remote run the server's.
+
 ### Paced mode (optional)
 
 `setPacing(pref)` lets an engine that schedules its own GPU work hand it to the GPU a piece at a

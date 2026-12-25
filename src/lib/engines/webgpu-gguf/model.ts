@@ -2,6 +2,7 @@
 // shared by both, and their forward passes. See docs/ENGINE_CONTRACT.md for the math.
 
 import { ALL_FAST, fastProfile, type FastProfile } from './fastprofile';
+import type { KernelKind, KernelReport } from '../../yue2/backend';
 import type { GGUFFile } from './gguf';
 import { metaString } from './gguf';
 import { Gpu, p, type Graph } from './gpu';
@@ -661,6 +662,36 @@ export class Backbone {
 			soundFlash: this.flash2 ? 'sg2 f16' : '',
 			soundGemm: this.halfGemm ? `${this.halfShape.BM}x${this.halfShape.BN} f16` : ''
 		};
+	}
+
+	/** fastPaths() by the part of the model, for the page (backend.ts KernelReport). */
+	kernelReport(): KernelReport {
+		const kind = (on: boolean): KernelKind => (on ? 'fast' : 'exact');
+		// each kind once, the fastest first
+		const kinds = (...used: KernelKind[]) =>
+			(['f16', 'fast', 'exact'] as const).filter((k) => used.includes(k));
+		const flash = kind(this.fastFor('flash') && this.flashSG64);
+		const gemm = kind(this.fastFor('gemm'));
+		const gemv = this.fastFor('gemv');
+		const music = kinds(
+			flash,
+			gemm,
+			kind(this.fastFor('decode') && this.subgroupsOf(16)),
+			kind(gemv),
+			// steps of fewer rows keep the exact one
+			kind(gemv && this.profile.gemvFrom <= 1)
+		);
+		const sound = kinds(this.flash2 ? 'f16' : flash, this.halfGemm ? 'f16' : gemm);
+		const decoder = kinds(gemm);
+		const exact = [music, sound, decoder].every((p) => p.every((k) => k === 'exact'));
+		const use = !exact
+			? 'fast'
+			: !this.fast
+				? 'off'
+				: FAST_FAMILIES.some((f) => this.gains(f))
+					? 'unfit'
+					: 'untimed';
+		return { use, music, sound, decoder };
 	}
 
 	/** ATTN_FLASH_SG64 replaces the f16x64 variant where the device allows it. */

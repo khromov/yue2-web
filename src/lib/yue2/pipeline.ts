@@ -4,7 +4,14 @@
 //
 // Stages: tokenizer → AR (score, then music tokens) → NAR (flow matching) → VAE.
 
-import type { BackendId, DecoderId, ModelFamily, ProgressFn, YuE2Backend } from './backend';
+import type {
+	BackendId,
+	DecoderId,
+	KernelReport,
+	ModelFamily,
+	ProgressFn,
+	YuE2Backend
+} from './backend';
 import {
 	CODEC_OFFSET,
 	CODEC_SIZE,
@@ -47,6 +54,8 @@ export type PipelineEvent =
 	| { type: 'load'; stage: Stage; label: string; loaded: number; total: number }
 	| { type: 'progress'; stage: Stage; done: number; total: number }
 	| { type: 'score'; text: string }
+	/** The GPU kernels this run gets (engines that have a choice of them). */
+	| { type: 'kernels'; kernels: KernelReport }
 	| { type: 'log'; message: string };
 
 export interface Selection {
@@ -96,6 +105,13 @@ export type Emit = (e: PipelineEvent) => void;
 const roundUp = (n: number, m: number) => Math.ceil(n / m) * m;
 const sameIds = (a: number[], b: number[]) =>
 	a.length === b.length && a.every((v, i) => v === b[i]);
+
+/** Fast mode as the request has it, and the kernels the engine then runs. */
+async function setKernels(b: YuE2Backend, req: GenerateRequest, emit: Emit) {
+	await b.setFastMode?.(req.fast !== false);
+	const kernels = b.kernels?.();
+	if (kernels) emit({ type: 'kernels', kernels });
+}
 
 /** The score guard: a plan with no key or no meter, or no music line, is broken. */
 export function scoreProblem(abc: string): string | null {
@@ -504,7 +520,7 @@ async function planScoreInner(
 ): Promise<PlanResult> {
 	if (req.cot === 'off') throw new Error('No score is written in “off” mode.');
 	const b = await session.useEngine(sel.engine, emit);
-	await b.setFastMode?.(req.fast !== false);
+	await setKernels(b, req, emit);
 	const tok = await session.useTokenizer(emit, signal);
 	await session.useAR(sel, emit, signal);
 	const baseSeed = req.lmSeed >= 0 ? req.lmSeed : randomSeed();
@@ -568,7 +584,7 @@ async function generateInner(
 	opts: GenerateOptions
 ): Promise<GenerateResult> {
 	const b = await session.useEngine(sel.engine, emit);
-	await b.setFastMode?.(req.fast !== false);
+	await setKernels(b, req, emit);
 	const tok = await session.useTokenizer(emit, signal);
 	const encode = (t: string) => tok.encode(t);
 	const timings: GenerateResult['timings'] = {};
