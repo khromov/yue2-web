@@ -13,14 +13,14 @@ export const descriptor: BackendDescriptor = {
 		'ftw-4.6b': [
 			{
 				id: 'Q6_K',
-				label: 'Q6_K',
+				label: 'Q6_K (v2)',
 				bytes: GGUF['ftw-4.6b'].Q6_K.size,
 				note: 'official quant, up to 2.2 GB of weights on the GPU per tower; validated against yue2.cpp',
 				default: true
 			},
 			{
 				id: 'Q8_0',
-				label: 'Q8_0',
+				label: 'Q8_0 (v2)',
 				bytes: GGUF['ftw-4.6b'].Q8_0.size,
 				note: 'recommended by the authors, up to 3.0 GB per tower; Q8_0 path validated on synthetic tensors only'
 			}
@@ -52,7 +52,13 @@ export const descriptor: BackendDescriptor = {
 			id: 'rs-x3-v1',
 			label: 'VAE RS x3 v1',
 			bytes: GGUF_DECODERS['rs-x3-v1'].size,
-			note: 'Ruach Studio default; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers',
+			note: 'float32, ~0.77 GB of weights + ~0.62 GB of tile buffers'
+		},
+		{
+			id: 'rs-x3-v2',
+			label: 'VAE RS x3 v2',
+			bytes: GGUF_DECODERS['rs-x3-v2'].size,
+			note: 'Ruach Studio’s pick of the x3 decoders; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers',
 			default: true
 		}
 	],

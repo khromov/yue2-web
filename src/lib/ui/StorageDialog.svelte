@@ -3,18 +3,22 @@
 	import Rich from '../i18n/Rich.svelte';
 	import { clearCache, deleteCached, listCached, type CachedEntry } from '../yue2/storage';
 	import { app } from './app.svelte';
+	import { currentCacheNames } from './first-run';
 	import { formatBytes } from './format';
 
 	let { open = $bindable(false) }: { open: boolean } = $props();
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let entries = $state<CachedEntry[]>([]);
+	/** What this version reads: a file by another name is an earlier version's, safe to delete. */
+	let current = $state.raw<Set<string> | null>(null);
 	let estimate = $state<{ usage?: number; quota?: number }>({});
 	let persisted = $state<boolean | null>(null);
 	let base = $state(app.modelBase ?? '');
 	let busy = $state(false);
 
 	async function refresh() {
+		current ??= await currentCacheNames().catch(() => null);
 		try {
 			entries = (await listCached()).sort((a, b) => b.size - a.size);
 		} catch {
@@ -110,7 +114,9 @@
 				<li>
 					<span class="mono fname" title={e.name}>{e.name.replace(/^[0-9a-f]{16}-/, '')}</span>
 					<span class="size mono">
-						{e.partial ? `${t('storage.partial')} · ` : ''}{formatBytes(e.size)}
+						{current && !current.has(e.name) ? `${t('storage.old')} · ` : ''}{e.partial
+							? `${t('storage.partial')} · `
+							: ''}{formatBytes(e.size)}
 					</span>
 					<button
 						type="button"

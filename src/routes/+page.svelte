@@ -99,7 +99,7 @@
 </script>
 
 {#snippet url()}<span class="mono">{app.modelBase}</span>{/snippet}
-{#snippet ftw()}<a href="https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B">
+{#snippet ftw()}<a href="https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B_v2">
 		YuE2-RS-FTW-4.6B
 	</a>{/snippet}
 {#snippet map()}<a href="https://huggingface.co/m-a-p/YuE2-3B">YuE2-3B</a>{/snippet}

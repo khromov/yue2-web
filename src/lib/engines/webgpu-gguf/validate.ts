@@ -211,12 +211,16 @@ export async function validateVAE(b: WebGpuGgufBackend, ref: string, log: Log) {
 	return out;
 }
 
-/** Ruach Studio's reference excerpts (exact halo, float32): RS x3 v1 and Standard. */
+/** Ruach Studio's reference excerpts (exact halo, float32): RS x3 v1, v2 and Standard. */
 export async function validateRS(b: WebGpuGgufBackend, ref: string, decoder: DecoderId, log: Log) {
 	const man = await manifest(ref);
 	const c = man.rs[0];
 	if (!c) throw new Error('No RS reference');
 	const which = c.decoders[decoder];
+	if (!which)
+		throw new Error(
+			`The reference has no ${decoder}: make it again (make-reference.mjs --only rs --rs-npz …)`
+		);
 	const out: Record<string, Metrics> = {};
 	await b.loadVAE(decoder);
 	const lat = await f32(ref, 'rs_lat.f32');

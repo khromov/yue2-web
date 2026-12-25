@@ -79,7 +79,8 @@ Oobleck decoder, 64-channel latents at 25 Hz → 48 kHz stereo (×1920):
 Snake: `x + 1/exp(beta) * sin(exp(alpha) * x)^2` (alpha, beta stored as logs).
 Decode in tiles with an exact halo crop (yue2.cpp: core 512 frames, halo 16; any tiling whose halo
 covers the receptive field gives the same samples). Two decoders exist with the same interface:
-m-a-p's YuE2-Vae and Ruach Studio's RS x3 v1 (wider, no encoder). yue2.cpp: `src/vae.h`.
+m-a-p's YuE2-Vae and Ruach Studio's RS x3 (wider, no encoder; v1 and v2 have the same shapes).
+yue2.cpp: `src/vae.h`.
 
 ### KV cache
 

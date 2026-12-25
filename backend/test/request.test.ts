@@ -3,12 +3,12 @@ import { defaultRequest } from '../../src/lib/yue2/request';
 import { config } from '../src/config';
 import { parseJob } from '../src/request';
 
-const cfg = { ...config, models: { 'ftw-4.6b': ['Q6_K'] }, decoders: ['rs-x3-v1' as const] };
+const cfg = { ...config, models: { 'ftw-4.6b': ['Q6_K'] }, decoders: ['rs-x3-v2' as const] };
 const selection = {
 	engine: 'webgpu-gguf',
 	model: 'ftw-4.6b',
 	weights: 'Q6_K',
-	decoder: 'rs-x3-v1'
+	decoder: 'rs-x3-v2'
 };
 const body = (over: Record<string, unknown> = {}) => ({
 	kind: 'generate',

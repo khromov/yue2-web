@@ -525,6 +525,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 		'Файли моделей завантажуються один раз і зберігаються в приватному сховищі браузера для цього сайту.',
 	'storage.usage': 'Використано {usage} з {quota} доступних.',
 	'storage.evict': 'Браузер може видалити їх, якщо забракне місця.',
+	'storage.old': 'стара версія',
 	'storage.partial': 'неповний',
 	'storage.delete': 'Видалити',
 	'storage.total': {
@@ -590,8 +591,10 @@ export const ukExternal: ExternalCatalog = {
 		'GGUF від Serveurperso, до 2,4 ГБ на вежу; шлях Q8_0 перевірено лише на синтетичних тензорах',
 	'float32, ~0.25 GB of weights + ~0.55 GB of tile buffers':
 		'float32, ~0,25 ГБ ваг + ~0,55 ГБ буферів для тайлів',
-	'Ruach Studio default; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers':
-		'типовий у Ruach Studio; float32, ~0,77 ГБ ваг + ~0,62 ГБ буферів для тайлів',
+	'float32, ~0.77 GB of weights + ~0.62 GB of tile buffers':
+		'float32, ~0,77 ГБ ваг + ~0,62 ГБ буферів для тайлів',
+	'Ruach Studio’s pick of the x3 decoders; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers':
+		'вибір Ruach Studio серед декодерів x3; float32, ~0,77 ГБ ваг + ~0,62 ГБ буферів для тайлів',
 	'8-bit weights in blocks of 32 (as GGUF Q8_0); recommended':
 		'8-бітні ваги блоками по 32 (як у GGUF Q8_0); рекомендовано',
 	'4-bit weights: smaller and lower quality, not recommended for the 4.6B':

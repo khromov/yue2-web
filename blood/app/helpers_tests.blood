@@ -75,6 +75,41 @@ test "helpers are started, written to, read and stopped" {
     }
 }
 
+/// The start of a GGUF file that calls itself `name`, and some of the rest of it.
+priv fn gguf_named(name: str, rest: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(427)
+    b.push_u64_le(12)
+    for text in ["general.architecture", "yue2-vae", "general.name", name.clone()] {
+        b.push_u64_le(text.len())
+        b.push_str(text)
+    }
+    for _ in 0..rest { b.push_byte(0) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "a decoder is known by the name in it, not by its size or its file name" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/m")?
+        let f = model_file(4)
+        let right = gguf_named("YuE2-VAE-RS-x3_v2", 9)
+        f.size = right.len()
+        std.sys.Fs.write("/m/mine.gguf", right)?
+        std.sys.Fs.write("/m/YuE2-VAE-RS-x3_v1-F32 (1).gguf", gguf_named("YuE2-VAE-RS-x3_v1", 9))?
+        // two bytes more of name, two fewer of the rest: the same size
+        std.sys.Fs.write("/m/next.gguf", gguf_named("YuE2-VAE-RS-x3_v2.1", 7))?
+        std.sys.Fs.write("/m/short.gguf", gguf_named("YuE2-VAE-RS-x3_v2", 8))?
+        assert is_file(f, "/m/mine.gguf")
+        for name in ["YuE2-VAE-RS-x3_v1-F32 (1).gguf", "next.gguf", "short.gguf", "none.gguf"] { assert !is_file(f, "/m/$name") }
+        // the other files are told by their size alone
+        let w = model_file(0)
+        w.size = f.size
+        assert is_file(w, "/m/next.gguf")
+    }
+}
+
 test "takes are kept, listed newest first and deleted" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         std.sys.Env.TestControl.set("YUE2_HOME", "/h")

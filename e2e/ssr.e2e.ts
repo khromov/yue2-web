@@ -273,7 +273,43 @@ test.describe('hydration', () => {
 		);
 		await page.goto('/');
 		expect(await report(page)).toMatchObject({ held: true, seen: ['Your song · Pro'] });
-		expect(JSON.parse((await stored()) ?? '')).toEqual({ mode: 'pro' });
+		// the decoder was the default then, which a whole copy can't tell from a choice: it stays
+		expect(JSON.parse((await stored()) ?? '')).toEqual({
+			mode: 'pro',
+			selection: { decoder: 'rs-x3-v1' }
+		});
+		expect(problems).toEqual([]);
+	});
+
+	test('the decoder an engine falls back on is not kept as the visitor’s choice', async ({
+		page
+	}) => {
+		const stored = () =>
+			page.evaluate(
+				() => JSON.parse(localStorage.getItem('yue2.settings.v1') ?? 'null') as unknown
+			);
+		const onnx = { engine: 'onnx-webgpu', weights: 'q8' };
+		await page.goto('/robots.txt');
+		await page.evaluate(
+			(selection) =>
+				localStorage.setItem('yue2.settings.v1', JSON.stringify({ mode: 'pro', selection })),
+			onnx
+		);
+		await page.goto('/');
+		await started(page);
+		const decoder = page.getByLabel('Decoder', { exact: true });
+		// the ONNX engine has no RS x3 v2
+		await expect(decoder).toHaveValue('rs-x3-v1');
+		expect(await stored()).toEqual({ mode: 'pro', selection: onnx });
+		await page.getByRole('radio', { name: 'WebGPU · GGUF' }).click();
+		await expect(decoder).toHaveValue('rs-x3-v2');
+		await expect.poll(stored).toEqual({ mode: 'pro' });
+		// a decoder the visitor chose goes along, there and back
+		await decoder.selectOption('map-vae');
+		await page.getByRole('radio', { name: 'ONNX Runtime Web' }).click();
+		await expect(decoder).toHaveValue('map-vae');
+		await page.getByRole('radio', { name: 'WebGPU · GGUF' }).click();
+		await expect.poll(stored).toEqual({ mode: 'pro', selection: { decoder: 'map-vae' } });
 		expect(problems).toEqual([]);
 	});
 

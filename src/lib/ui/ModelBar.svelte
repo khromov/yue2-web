@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { ENGINES, visibleEngines } from '../engines';
 	import { external, t } from '../i18n/i18n.svelte';
-	import type { BackendId, ModelFamily } from '../yue2/backend';
+	import type { ModelFamily } from '../yue2/backend';
 	import { MODELS, DECODERS } from '../yue2/models';
 	import { remoteSelection } from '../remote/client';
 	import { app, engineReady } from './app.svelte';
@@ -45,10 +45,6 @@
 
 	function pickModel(m: ModelFamily) {
 		app.selection.model = m;
-		app.fixSelection();
-	}
-	function pickEngine(id: BackendId) {
-		app.selection.engine = id;
 		app.fixSelection();
 	}
 </script>
@@ -156,7 +152,7 @@
 							title={ready
 								? external(e.description)
 								: t('rig.notYet', { description: external(e.description) })}
-							onclick={() => pickEngine(e.id)}
+							onclick={() => app.pickEngine(e.id)}
 						>
 							<span class="led" class:on={app.selection.engine === e.id} aria-hidden="true"></span>
 							{e.label}

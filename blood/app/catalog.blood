@@ -19,20 +19,22 @@ pub struct ModelFile {
     pub path: str
     pub size: u64
     pub sha256: str
+    /// What the file's header calls it, where other files have its size too: every RS x3 decoder does.
+    pub inside: str = ""
 }
 
 pub const FILES: u64 = 6
 
 /// The files: the weights of both models, then the decoders.
 pub fn model_file(i: u64) -> ModelFile requires i < FILES {
-    let goldhub = "32da3a2bec7c6316cdbc43b62129171420be7c43"
+    let goldhub = "e83aaaa23bacc1a7b35aa727f97577aebc45cb89"
     let serveur = "e630f2b8f6aedf8254c3186438633c1b5eeaf80a"
     match i {
-        0 => ModelFile { name: "YuE2-RS-FTW-4.6B Q6_K", repo: "goldhub/YuE2-RS-FTW-4.6B", revision: goldhub, path: "YuE2-RS-FTW-4.6B-Q6_K.gguf", size: 3769449792, sha256: "45ace6c6c502cbb09347c5add901b7d078e9625ff9a5f37c00ee4a2bac752720" }
-        1 => ModelFile { name: "YuE2-RS-FTW-4.6B Q8_0", repo: "goldhub/YuE2-RS-FTW-4.6B", revision: goldhub, path: "YuE2-RS-FTW-4.6B-Q8_0.gguf", size: 4880144704, sha256: "58705d9cbb406b136275850a6a8d51a95c9d65f34941644b2f74573b13da1785" }
+        0 => ModelFile { name: "YuE2-RS-FTW-4.6B v2 Q6_K", repo: "goldhub/YuE2-RS-FTW-4.6B_v2", revision: goldhub, path: "YuE2-RS-FTW-4.6B-Q6_K.gguf", size: 3769449824, sha256: "0a4ccbea619d58316d619291cc2f47d3be050fb8e8f509f07d8ea0d19c906034" }
+        1 => ModelFile { name: "YuE2-RS-FTW-4.6B v2 Q8_0", repo: "goldhub/YuE2-RS-FTW-4.6B_v2", revision: goldhub, path: "YuE2-RS-FTW-4.6B-Q8_0.gguf", size: 4880144736, sha256: "f9fc6881c28e979fd9a5d10da3945ea1407363e8accb14bde57f7d39cf284399" }
         2 => ModelFile { name: "YuE2-3B Q6_K", repo: "Serveurperso/YuE2-GGUF", revision: serveur, path: "YuE2-3B-Q6_K.gguf", size: 2943331072, sha256: "42068d5e57713df11b9f6a5a3751072d9bbefe231d1d088f9c100e026ffa4ef9" }
         3 => ModelFile { name: "YuE2-3B Q8_0", repo: "Serveurperso/YuE2-GGUF", revision: serveur, path: "YuE2-3B-Q8_0.gguf", size: 3810232064, sha256: "41121ce97786d7795a325bcf123ca196956c03bb252c9e75384cfc1f2fc19e6b" }
-        4 => ModelFile { name: "Decoder RS x3 v1", repo: "goldhub/YuE2-VAE-RS-x3", revision: "34fffc5d08d7f0595a0ec6b9405b4e1aded70803", path: "VAE-RS/YuE2-VAE-RS-x3_v1-F32.gguf", size: 803056768, sha256: "368a91278f0b25e67bc14b1a894f9e8c341c5fccb70afa880fbc1de6afdb4959" }
+        4 => ModelFile { name: "Decoder RS x3 v2", repo: "goldhub/YuE2-VAE-RS-x3", revision: "bbe142eb29d7de26b1a9a713dfa723822fdfc6c4", path: "VAE-RS/YuE2-VAE-RS-x3_v2-F32.gguf", size: 803056768, sha256: "93de6e8a18246670f4cf49d5f4f193aece95dda48463eda13a303e7f0d313f97", inside: "YuE2-VAE-RS-x3_v2" }
         _ => ModelFile { name: "Decoder YuE2-Vae", repo: "Serveurperso/YuE2-GGUF", revision: serveur, path: "YuE2-Vae-F32.gguf", size: 530497344, sha256: "93e49dfb1970e89ad64cacb17cf13b5d05f6bb30ef7ed3adae3050bcb728638a" }
     }
 }

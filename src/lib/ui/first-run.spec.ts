@@ -3,7 +3,8 @@ import { ENGINES } from '../engines';
 import type { BackendId, ModelFamily } from '../yue2/backend';
 import { TOKENIZER, hfUrl, setModelBaseOverride } from '../yue2/models';
 import type { Selection } from '../yue2/pipeline';
-import { needsDownload, runFiles } from './first-run';
+import { cacheKey } from '../yue2/storage';
+import { currentCacheNames, needsDownload, runFiles } from './first-run';
 
 // The model mirror is read from and saved to localStorage, which Node lacks
 beforeEach(() =>
@@ -25,7 +26,7 @@ const gguf: Selection = {
 	engine: 'webgpu-gguf',
 	model: 'ftw-4.6b',
 	weights: 'Q6_K',
-	decoder: 'rs-x3-v1'
+	decoder: 'rs-x3-v2'
 };
 
 describe('runFiles', () => {
@@ -54,6 +55,22 @@ describe('runFiles', () => {
 	});
 });
 
+describe('currentCacheNames', () => {
+	afterEach(() => setModelBaseOverride(null));
+
+	it('has the files of every selection, a mirror or not, and none of an earlier version', async () => {
+		const names = await currentCacheNames();
+		for (const s of selections())
+			for (const f of runFiles(s)) expect(names.has(await cacheKey(hfUrl(f))), f.path).toBe(true);
+		// the 4.6B's v1, by the same file name as v2
+		const v1 =
+			'https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B/resolve/32da3a2bec7c6316cdbc43b62129171420be7c43/YuE2-RS-FTW-4.6B-Q6_K.gguf';
+		expect(names.has(await cacheKey(v1))).toBe(false);
+		setModelBaseOverride('http://localhost:8090');
+		expect(await currentCacheNames()).toEqual(names);
+	});
+});
+
 describe('needsDownload', () => {
 	afterEach(() => setModelBaseOverride(null));
 
@@ -70,7 +87,7 @@ describe('needsDownload', () => {
 	});
 
 	it('is true while a file is missing or partial, the tokenizer too', async () => {
-		expect(await needsDownload(gguf, cachedExcept('YuE2-VAE-RS-x3_v1-F32.gguf'))).toBe(true);
+		expect(await needsDownload(gguf, cachedExcept('YuE2-VAE-RS-x3_v2-F32.gguf'))).toBe(true);
 		expect(await needsDownload(gguf, cachedExcept('qwen.tiktoken'))).toBe(true);
 	});
 
