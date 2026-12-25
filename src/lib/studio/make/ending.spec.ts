@@ -44,7 +44,8 @@ describe('a song that begins again after its end', () => {
 
 	it('is stored without it, a stem made alone as it is', async () => {
 		const p = testSong([testSection('verse', 4)]);
-		const [job] = bandJobs(p, SELECTION);
+		// a seed of its own: the stand-in's level comes from it, and one in 300 is too low to be heard
+		const [job] = bandJobs(p, SELECTION, { seeds: [{ lmSeed: 17, seed: 1 }] });
 		for (const [kind, silent] of [
 			['band', true],
 			['solo', false]
