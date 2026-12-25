@@ -33,7 +33,7 @@ pub fn wants(a: Area, e: ui.InputEvent, g: Grid) -> bool {
     match e.kind {
         .Down { button, .. } => button is .Left
         .Move | .Up { .. } | .Cancel => a.dragging
-        .Wheel { dy, .. } => (dy < 0.0 && a.top > 0.0) || (dy > 0.0 && a.top < a.most_top(g))
+        .Wheel { dy, .. } => (dy < 0.0 && a.shown_top(g) > 0.0) || (dy > 0.0 && a.shown_top(g) < a.most_top(g))
         .Key { key, .. } => stroke_of(key, e.mods).is_some()
         .Text { .. } | .Composing { .. } | .Focus | .Blur => true
         _ => false
@@ -58,7 +58,7 @@ pub fn area_event(mut a: Area, e: ui.InputEvent, g: Grid, read_only: bool) -> bo
             follow = false
         }
         .Wheel { dy, .. } => {
-            a.top = std.num.clamp(a.top + dy, 0.0, a.most_top(g))
+            a.wheel(dy, g)
             follow = false
         }
         .Focus => {
@@ -167,7 +167,7 @@ priv fn State.launch(mut s: State, r: yue.Request, plan: bool, move draft: Take,
     s.engine_output.clear()
     let line = std.json.encode(Order.Make { job: Job { model: job.model.clone(), decoder: job.decoder.clone(), request: job.request.clone(), folder: job.folder.clone(), ..job } })
     let stages: Vec<StageRun> = [StageRun { stage, phase: .Pending, done: 0, total: 0, began: 0, ended: 0 } for stage in stages_of(r, plan)]
-    s.run = .Some(Run { stages, began: now, ended: now, ending: .Live, score: "", notes: [], job: move job, draft: move draft })
+    s.run = .Some(Run { stages, began: now, ended: now, ending: .Live, score: Area { top: LATEST }, notes: [], job: move job, draft: move draft })
     s.idle = 0
     if Children.send(.Engine, line) { return }
     let started = try Children.start(.Engine, [me(), "engine"])
@@ -331,8 +331,8 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
             }
         }
         .Score { text, fresh } => s.with_run() { mut run =>
-            if fresh { run.score = "" }
-            run.score.push(text)
+            if fresh { run.score = Area { top: LATEST } }
+            run.score.text.push(text)
         }
         .Note { text } => s.with_run() { mut run => run.notes.push(text.clone()) }
         .Planned { score, truncated } => {
@@ -345,7 +345,7 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
             s.score.replace_all(score)
             s.set.planned = score.clone()
             s.with_run() { mut run =>
-                run.score = score.clone()
+                run.score.text = score.clone()
                 if truncated { run.notes.push("The score was cut at its token limit.") }
             }
             s.touch()
@@ -355,7 +355,7 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
             s.finish(.Done)
             let fresh: Vec<Take> = []
             s.with_run() { mut run =>
-                run.score = made.score.clone()
+                run.score.text = made.score.clone()
                 run.draft.took = (run.ended - run.began).to_f64() / 1000000000.0
                 run.draft.seconds = made.seconds
                 run.draft.truncated = made.truncated
@@ -655,6 +655,16 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Child
                 .Style => { s.style.grid = .Some(grid) }
                 .Lyrics => { s.lyrics.grid = .Some(grid) }
                 .Score => { s.score.grid = .Some(grid) }
+                .Live => {
+                    if event.kind is .Wheel { dy, .. } {
+                        s.with_run() { mut run =>
+                            run.score.wheel(dy, grid)
+                            // back at the end, it goes on with what is written
+                            if run.score.top >= run.score.most_top(grid) { run.score.top = LATEST }
+                        }
+                    }
+                    return
+                }
             }
             if event.kind is .Focus && area != .Style { s.suggestions = [] }
             let changed = match area {
@@ -670,6 +680,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Child
                 }
                 .Lyrics => area_event(mut s.lyrics, event, grid, false)
                 .Score => area_event(mut s.score, event, grid, s.busy())
+                .Live => false
             }
             if changed { s.touch() }
         }

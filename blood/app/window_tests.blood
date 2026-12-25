@@ -7,6 +7,7 @@ priv struct Rig { r: ui.app.Runner<Win, Msg>, s: State }
 /// One turn of the loop, with scripted messages left out: only what the window does to the form.
 priv fn turn(mut g: Rig, w: f32, h: f32) needs { ui.WindowHost, Children, Speaker, Clipboard, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
     let _ = g.r.next(mut g.s, { _s, mut sh => sh.window_with(Win.Main, "YuE2", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w, h } }, capacity: 4096 }) }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => update(mut s, move m, mut c) })
+    keep_in_view(mut g.r)
 }
 
 priv fn rect_of(mut g: Rig, id: ui.Id) -> ui.Rect {
@@ -115,6 +116,131 @@ test "the lyrics are clicked into, typed in and undone with the keyboard" {
                 post(mut g, ui.engine.EV_KEY, ui.engine.mac_mod_bits(ui.Mods { cmd: true }), 13, 0)
                 turn(mut g, 1240.0, 860.0)
                 assert g.s.notice == "Write a style, lyrics, or both." && g.s.lyrics.text.is_empty()
+                g.r.close()
+            }
+        }
+    }
+}
+
+/// Turns the wheel over a control, down by so many points.
+priv fn wheel(mut g: Rig, id: ui.Id, dy: i32) needs { ui.WindowHost, Children, Speaker, Clipboard, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let at = rect_of(mut g, id)
+    post(mut g, ui.engine.EV_MOVE, 0, ((at.x + at.w * 0.5) * 16.0).to_i32(), ((at.y + at.h * 0.5) * 16.0).to_i32())
+    turn(mut g, 1240.0, 860.0)
+    post(mut g, ui.engine.EV_SCROLL, 0, 0, -dy * 16)
+    for _ in 0..2 { turn(mut g, 1240.0, 860.0) }
+}
+
+/// How far a control is scrolled.
+priv fn scrolled(mut g: Rig, id: ui.Id) -> f32 {
+    let .Some(ix) = g.r.find_slot(Win.Main) else { return 0.0 }
+    let leased = g.r.take_slot(ix)
+    if move leased is .Some(lw) {
+        let y = lw.session.scene.scroll_of(id)
+        g.r.restore_slot(ix, move lw)
+        return y
+    }
+    0.0
+}
+
+test "what is scrolled stays in view when it gets shorter" {
+    provide { std.sys.Host, ui.WindowHost, Mac } {
+        let dir = std.r#test.TempDir.with_prefix("yue2-window")?
+        defer std.r#test.TempDir.close(move dir)?
+        let patch = std.sys.EnvPatch.new().set("YUE2_HOME", dir.path())?
+        provide { std.sys.Env.Overlay(move patch) } {
+            provide { Processes, MacSpeaker, MacClipboard, ui.desktop.Host.Memory } {
+                let g = Rig { r: ui.app.Runner.open_headless<Win, Msg>(), s: State.open() }
+                g.r.set_idle_wait_ms(1)
+                for i in 0..100 {
+                    let language = if i == 70 { "Japanese" } else if i > 50 { "Ukrainian" } else { "English" }
+                    g.s.songs.push(Song { title: "Song $i", language, style: "folk", lyrics: "[Verse]\nla", duration: 60.0 })
+                }
+                g.s.song_index = index_songs(g.s.songs)
+                g.s.found_songs = find_songs(g.s.songs, g.s.song_index, "", "")
+                g.s.sheet = .Songs
+                for _ in 0..3 { turn(mut g, 1240.0, 860.0) }
+                let panel = ui.key("root").child("songs").child("middle").child("panel")
+                let list = panel.child(songs_key(g.s))
+                wheel(mut g, list, 20000)
+                assert scrolled(mut g, list) > 1000.0
+                // one song, where the eye looks for it: at the top of the list
+                click(mut g, panel.child("language").child("Japanese"), 10.0, 10.0)
+                assert g.s.found_songs == [70]
+                let japanese = panel.child(songs_key(g.s))
+                assert rect_of(mut g, japanese.child("song70")).y == rect_of(mut g, japanese).y
+                // and so for a list that is only a little shorter
+                click(mut g, panel.child("language").child("All"), 10.0, 10.0)
+                wheel(mut g, list, 20000)
+                click(mut g, panel.child("language").child("Ukrainian"), 10.0, 10.0)
+                assert g.s.found_songs.len() == 48
+                let ukrainian = panel.child(songs_key(g.s))
+                assert rect_of(mut g, ukrainian.child("song51")).y == rect_of(mut g, ukrainian).y
+                // the form is much shorter without the Pro settings
+                g.s.sheet = .None
+                g.s.set.pro = true
+                g.r.invalidate_all()
+                for _ in 0..2 { turn(mut g, 1240.0, 860.0) }
+                let left = ui.key("root").child("page").child("body").child("left")
+                let form = left.child("form")
+                wheel(mut g, form, 20000)
+                assert scrolled(mut g, form) > 600.0
+                click(mut g, left.child("head").child("mode").child("Simple"), 10.0, 10.0)
+                // brought back in the next frame, which does not wait for something to happen
+                g.r.set_idle_wait_ms(5000)
+                let from = std.perf.now_ns()
+                turn(mut g, 1240.0, 860.0)
+                assert std.perf.now_ns() - from < 1_000_000_000
+                let (shown, last) = (rect_of(mut g, form), rect_of(mut g, form.child("model")))
+                assert last.y + last.h > shown.y + shown.h - 40.0
+                g.r.close()
+            }
+        }
+    }
+}
+
+priv fn score_of(s: State) -> Area { if s.run is .Some(r) { r.score.clone() } else { Area.of("") } }
+
+test "the score being written can be scrolled back, and else follows the model" {
+    provide { std.sys.Host, ui.WindowHost, Mac } {
+        let dir = std.r#test.TempDir.with_prefix("yue2-window")?
+        defer std.r#test.TempDir.close(move dir)?
+        let patch = std.sys.EnvPatch.new().set("YUE2_HOME", dir.path())?
+        provide { std.sys.Env.Overlay(move patch) } {
+            provide { Processes, MacSpeaker, MacClipboard, ui.desktop.Host.Memory } {
+                let g = Rig { r: ui.app.Runner.open_headless<Win, Msg>(), s: State.open() }
+                g.r.set_idle_wait_ms(1)
+                let run = a_run(g.s)
+                run.score.text = "X:1"
+                for i in 0..20 { run.score.text.push("\nw: $i") }
+                g.s.run = .Some(move run)
+                // enough below for the column to scroll too
+                g.s.takes = [a_take("$i", "Take $i", "folk", 1, 60.0) for i in 0..8]
+                for _ in 0..3 { turn(mut g, 1240.0, 860.0) }
+                let right = ui.key("root").child("page").child("body").child("right")
+                let score = right.child("run").child("score")
+                assert rect_of(mut g, score).h > 100.0
+                // 21 rows, 5 of them in view
+                wheel(mut g, score, -60)
+                assert score_of(g.s).top == 260.0 && scrolled(mut g, right) == 0.0
+                // more of it does not move what is being read
+                let longer = score_of(g.s)
+                longer.text.push("\nw: more")
+                let grown = a_run(g.s)
+                grown.score = move longer
+                g.s.run = .Some(move grown)
+                g.r.invalidate_all()
+                turn(mut g, 1240.0, 860.0)
+                assert score_of(g.s).top == 260.0
+                // at the end again, it follows
+                wheel(mut g, score, 500)
+                assert score_of(g.s).top == LATEST && scrolled(mut g, right) == 0.0
+                // and past the end the wheel is the column's
+                wheel(mut g, score, 50)
+                assert scrolled(mut g, right) == 50.0
+                // a press does not put a caret in it
+                click(mut g, score, 30.0, 30.0)
+                assert !score_of(g.s).focused
                 g.r.close()
             }
         }

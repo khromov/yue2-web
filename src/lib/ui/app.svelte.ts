@@ -500,7 +500,12 @@ class App {
 			request: $state.snapshot(this.request),
 			keepSeeds: this.keepSeeds
 		};
-		const diff = settingsDiff(settings, defaultSettings());
+		const defaults = defaultSettings();
+		// the decoder an engine falls back on is no choice of the visitor's: stored, it would stay
+		// with them on an engine that has the default one
+		defaults.selection.decoder =
+			defaultDecoder(settings.selection.engine) ?? defaults.selection.decoder;
+		const diff = settingsDiff(settings, defaults);
 		return diff === undefined ? null : JSON.stringify(diff);
 	}
 
@@ -529,6 +534,15 @@ class App {
 			/* private mode: nothing was stored */
 		}
 		location.reload();
+	}
+
+	/** Another engine, with its own default decoder unless the visitor chose one. */
+	pickEngine(id: BackendId) {
+		const s = this.selection;
+		const chosen = s.decoder !== defaultDecoder(s.engine);
+		s.engine = id;
+		if (!chosen) s.decoder = defaultDecoder(id) ?? s.decoder;
+		this.fixSelection();
 	}
 
 	/** Keep weights/decoder valid for the chosen engine and model. */

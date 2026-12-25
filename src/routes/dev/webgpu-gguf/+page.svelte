@@ -31,7 +31,7 @@
 		const run = (q.get('run') ?? 'lm').split(',');
 		const model = (q.get('model') ?? 'yue2-3b') as ModelFamily;
 		const quant = q.get('quant') ?? 'Q6_K';
-		const decoders = (q.get('decoders') ?? 'map-vae,rs-x3-v1').split(',') as DecoderId[];
+		const decoders = (q.get('decoders') ?? 'map-vae,rs-x3-v2').split(',') as DecoderId[];
 		const narT = (q.get('narT') ?? '250,1500,4500').split(',').map(Number);
 		const prefix = Number(q.get('prefix') ?? 1500);
 		const vaeSec = Number(q.get('vaeSec') ?? 60);

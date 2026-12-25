@@ -104,6 +104,26 @@ priv fn text_input(mut r: ui.app.Runner<Win, Msg>, s: State, mut on: bool) needs
     }
 }
 
+/// Brings back what is scrolled past its end. The toolkit does it on iOS alone (0.0.19), and its wheel
+/// leaves alone what has room for all it holds: a column that got shorter stayed out of sight.
+priv fn keep_in_view(mut r: ui.app.Runner<Win, Msg>) {
+    let .Some(ix) = r.find_slot(Win.Main) else { return }
+    let leased = r.take_slot(ix)
+    let moved = false
+    if move leased is .Some(lw) {
+        let ranges: Vec<ui.engine.ScrollRange> = lw.session.scene.routing.displayed.scrolls.clone()
+        for range in ranges {
+            let id = ui.Id { bits: range.key }
+            if lw.session.scene.scroll_of(id) > range.most && lw.session.scene.eph.scroll_by(id, 0.0, range.most, lw.session.scene.now_ns) { moved = true }
+        }
+        r.restore_slot(ix, move lw)
+    }
+    if moved {
+        r.invalidate(Win.Main)
+        r.wake_now()
+    }
+}
+
 /// Runs the window until it is closed.
 pub fn open_window() -> u8 needs { ui.WindowHost, Children, Speaker, Clipboard, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
     let r = ui.app.Runner.open<Win, Msg>()
@@ -114,6 +134,7 @@ pub fn open_window() -> u8 needs { ui.WindowHost, Children, Speaker, Clipboard, 
     while r.next(mut s, { s, mut sh => shell(s, mut sh) }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => update(mut s, move m, mut c) }) {
         if r.has_open_error(Win.Main) { return 2 }
         text_input(mut r, s, mut typing)
+        keep_in_view(mut r)
     }
     s.save()
     0
