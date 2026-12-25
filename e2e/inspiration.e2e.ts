@@ -6,7 +6,7 @@ import { started } from './started';
 test('a song from the inspiration search fills in the form', async ({ page }) => {
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 
 	const search = page.getByRole('combobox', { name: 'Search for inspiration' });
@@ -83,7 +83,7 @@ test('the page loads the song list only once the search is used', async ({ page 
 	page.on('request', (r) => {
 		if (r.url().includes('/_app/immutable/')) chunks.push(r.url());
 	});
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	const before = chunks.length;
 	await page.getByRole('combobox', { name: 'Search for inspiration' }).click();

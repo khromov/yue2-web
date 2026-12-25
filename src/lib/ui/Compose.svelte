@@ -101,8 +101,7 @@
 			<label for="style">{t('compose.style')}</label>
 			<button
 				type="button"
-				class="ghost small browse"
-				class:open={showWords}
+				class={['ghost small browse', { open: showWords }]}
 				onclick={() => (showWords = !showWords)}
 				aria-expanded={showWords}
 			>
@@ -138,7 +137,7 @@
 							type="button"
 							role="tab"
 							aria-selected={wordGroup === g.id}
-							class:on={wordGroup === g.id}
+							class={{ on: wordGroup === g.id }}
 							onclick={() => (wordGroup = g.id)}
 						>
 							{g.label}

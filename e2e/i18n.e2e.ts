@@ -40,7 +40,7 @@ test('Svenska persists over a reload, then Українська, then back to au
 	const stored = () => page.evaluate(() => localStorage.getItem('yue2.locale'));
 
 	// Playwright's browser is en-US: English, with nothing stored
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	await expect(page.getByRole('heading', { name: 'Your song' })).toBeVisible();
 	await expect(html).toHaveAttribute('lang', 'en');
@@ -102,7 +102,7 @@ test.describe('a Ukrainian browser', () => {
 	test.use({ locale: 'uk-UA' });
 
 	test('gets Ukrainian without choosing it', async ({ page }) => {
-		await page.goto('/?mock');
+		await page.goto('/quick?mock');
 		await started(page);
 		await expect(page.getByRole('heading', { name: 'Ваша пісня' })).toBeVisible();
 		await expect(page.locator('html')).toHaveAttribute('lang', 'uk');
@@ -115,7 +115,7 @@ test.describe('a Swedish browser', () => {
 
 	test('gets Swedish, and English when it picks English', async ({ page }) => {
 		const language = page.getByRole('combobox', { name: 'Language' });
-		await page.goto('/?mock');
+		await page.goto('/quick?mock');
 		await started(page);
 		await expect(page.getByRole('heading', { name: 'Din låt' })).toBeVisible();
 		await language.selectOption('en');

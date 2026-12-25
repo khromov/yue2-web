@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { rich, t } from '../i18n/i18n.svelte';
 	import Rich from '../i18n/Rich.svelte';
 	import { clearCache, deleteCached, listCached, type CachedEntry } from '../yue2/storage';
@@ -8,13 +9,16 @@
 
 	let { open = $bindable(false) }: { open: boolean } = $props();
 
-	let dialog: HTMLDialogElement | undefined = $state();
 	let entries = $state<CachedEntry[]>([]);
 	/** What this version reads: a file by another name is an earlier version's, safe to delete. */
 	let current = $state.raw<Set<string> | null>(null);
 	let estimate = $state<{ usage?: number; quota?: number }>({});
 	let persisted = $state<boolean | null>(null);
-	let base = $state(app.modelBase ?? '');
+	/** The mirror's field: the one in use at each opening, then as typed. */
+	let base = $derived.by(() => {
+		void open;
+		return untrack(() => app.modelBase ?? '');
+	});
 	let busy = $state(false);
 
 	async function refresh() {
@@ -31,16 +35,14 @@
 	// Files are read and written while a song is made: no deleting until it is done
 	const locked = $derived(busy || app.busy);
 
-	$effect(() => {
-		if (!dialog) return;
+	function modal(dialog: HTMLDialogElement) {
 		if (open && !dialog.open) {
 			dialog.showModal();
-			base = app.modelBase ?? '';
 			void refresh();
 		} else if (!open && dialog.open) {
 			dialog.close();
 		}
-	});
+	}
 
 	async function remove(name: string) {
 		if (locked) return;
@@ -71,7 +73,7 @@
 
 {#snippet size()}<span class="lcd total">{formatBytes(total)}</span>{/snippet}
 
-<dialog bind:this={dialog} onclose={() => (open = false)} aria-labelledby="storage-title">
+<dialog {@attach modal} onclose={() => (open = false)} aria-labelledby="storage-title">
 	<div class="mod-head head">
 		<h2 id="storage-title">{t('storage.title')}</h2>
 		<button

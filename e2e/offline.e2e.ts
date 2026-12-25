@@ -1,4 +1,5 @@
-// The service worker: after one online visit the app loads and makes songs offline (mock engine).
+// The service worker: after one online visit the app loads and makes songs offline (mock engine), on
+// both of its pages.
 // Runs at the root and under the production base path (playwright.config.ts): every URL here is
 // relative to the project's baseURL.
 import { readdirSync } from 'node:fs';
@@ -6,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { expect, test, type Response } from '@playwright/test';
 import { started } from './started';
+import { goTo, makeSong as makeStudioSong } from './studio';
 
 const WASM_DIR = '_app/immutable/workers/assets';
 
@@ -58,7 +60,7 @@ test('after one online visit, the app reloads, opens, makes and exports a song o
 		});
 
 	// Online: the first visit installs the service worker, which then takes control of the page
-	await page.goto('./?mock');
+	await page.goto('./quick?mock');
 	await started(page);
 	// the engine picker is Pro mode's (makeSong() goes back to simple mode)
 	await page.getByRole('radio', { name: 'Pro' }).click();
@@ -143,10 +145,10 @@ test('after one online visit, the app reloads, opens, makes and exports a song o
 	expect(urls.some((url) => url.endsWith('.wasm'))).toBe(true);
 	expect(files.filter((r) => !r.fromServiceWorker()).map((r) => r.url())).toEqual([]);
 
-	// The base URL in a new tab
+	// The page in a new tab, without its query string
 	const tab = await context.newPage();
 	tab.on('pageerror', (e) => errors.push(e.message));
-	const opened = await tab.goto('./');
+	const opened = await tab.goto('./quick');
 	expect(opened?.fromServiceWorker()).toBe(true);
 	expect(lost).toContain(tab.url());
 	// the app itself started offline, not only its prerendered page
@@ -154,6 +156,27 @@ test('after one online visit, the app reloads, opens, makes and exports a song o
 	await expect(tab.locator('#hero-title')).toBeVisible();
 	await expect(tab.getByRole('radio', { name: 'Simple' })).toBeVisible();
 	await expect(tab.locator('article.take')).toHaveCount(2);
+
+	// The base URL, the editor: its page is precached, and so is the studio that takes its place
+	const editor = await tab.goto('./');
+	expect(editor?.fromServiceWorker()).toBe(true);
+	expect(lost).toContain(tab.url());
+	await started(tab);
+	await expect(tab.locator('#about-title')).toHaveCount(0);
+
+	// It works there, too: its workers, worklets and encoders are all in the cache
+	await tab.goto('./?mock');
+	await started(tab);
+	await makeStudioSong(tab);
+	await goTo(tab, 'Export');
+	await tab.getByRole('radio', { name: 'MP3' }).check({ force: true });
+	await tab.getByRole('button', { name: 'Make the file' }).click();
+	const [mix] = await Promise.all([
+		tab.waitForEvent('download', { timeout: 60_000 }),
+		tab.getByRole('button', { name: 'Save the file' }).click({ timeout: 60_000 })
+	]);
+	expect(mix.suggestedFilename()).toBe('Nearly there.mp3');
+	expect((await readFile(await mix.path())).length).toBeGreaterThan(100_000);
 
 	expect(errors).toEqual([]);
 });

@@ -7,7 +7,7 @@ test('the dock says the first song takes a while, until the models are downloade
 	page
 }) => {
 	test.setTimeout(180_000);
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	const dock = page.locator('.dock');
 	const note = page.getByText('The first song takes a while: the model downloads first');

@@ -2,7 +2,6 @@
 
 import { goto } from '$app/navigation';
 import { DEFAULT_ENGINE, ENGINES } from '../engines';
-import { isIpad } from '../engines/webgpu-gguf/pacing';
 import { t, translate, type UiText } from '../i18n/i18n.svelte';
 import type { MessageKey } from '../i18n/messages';
 import { forgetMp3 } from '../mp3/downloads.svelte';
@@ -15,13 +14,14 @@ import type {
 	KernelReport,
 	ModelFamily
 } from '../yue2/backend';
-import { CancelledError, EngineClient, checkWebGPU } from '../yue2/client';
+import { CancelledError, checkWebGPU } from '../yue2/client';
 import { FRAME_RATE, SAMPLE_RATE } from '../yue2/constants';
 import { getModelBaseOverride, setModelBaseOverride } from '../yue2/models';
 import type { GenerateResult, PipelineEvent, PlanResult, Selection, Stage } from '../yue2/pipeline';
 import { PRESETS, defaultRequest, validateRequest, type GenerateRequest } from '../yue2/request';
 import { randomSeed } from '../yue2/rng';
 import { encodeWav, normalizeAudio, softStart } from '../yue2/wav';
+import { configureEngine, quickEngine } from './engine-client';
 import { needsDownload } from './first-run';
 import { holdFor } from './hold';
 import { forgetPeaks } from './peaks';
@@ -277,7 +277,6 @@ class App {
 		else await this.runGenerate(job);
 	}
 
-	private client: EngineClient | null = null;
 	private remote: RemoteClient | null = null;
 	/** The remote run under way: its cancel switch and, once queued, its job id. */
 	private remoteRun: { abort: AbortController; id: string | null } | null = null;
@@ -301,6 +300,7 @@ class App {
 		// ?paced=1 or 0: the WebGPU engine's paced mode on or off (else on for phones and tablets)
 		const paced = query.get('paced');
 		this.paced = paced === '1' ? true : paced === '0' ? false : null;
+		configureEngine(this.paced);
 		let raw: string | null = null;
 		try {
 			raw = localStorage.getItem(SETTINGS_KEY);
@@ -598,7 +598,7 @@ class App {
 	setModelBase(base: string | null) {
 		setModelBaseOverride(base);
 		this.modelBase = base;
-		void this.client?.configure(base, this.paced, isIpad());
+		configureEngine(this.paced);
 	}
 
 	applyPreset(id: string) {
@@ -638,15 +638,6 @@ class App {
 		}
 		if (r.cfgLyrics !== null && !Number.isFinite(r.cfgLyrics)) r.cfgLyrics = null;
 		return { req: r, drawn };
-	}
-
-	private ensureClient(): EngineClient {
-		if (this.client?.dead) this.client = null;
-		if (!this.client) {
-			this.client = new EngineClient();
-			void this.client.configure(this.modelBase, this.paced, isIpad());
-		}
-		return this.client;
 	}
 
 	private startRun(
@@ -814,7 +805,7 @@ class App {
 		try {
 			const plan = job.remote
 				? (await this.runRemote(job, run)).plan!
-				: await this.ensureClient().plan(job.selection, { ...job.req, abc: '' }, this.onEvent);
+				: await quickEngine.plan(job.selection, { ...job.req, abc: '' }, this.onEvent);
 			if (run !== this.run) return; // superseded (engine restarted)
 			// a share link replaced the form meanwhile: the score stays in the run panel only
 			if (version !== this.formVersion) {
@@ -909,7 +900,7 @@ class App {
 					true
 				);
 			} else {
-				const result = await this.ensureClient().generate(
+				const result = await quickEngine.generate(
 					selection,
 					req,
 					this.onEvent,
@@ -1047,19 +1038,18 @@ class App {
 
 	cancel() {
 		if (this.remoteRun) this.remoteRun.abort.abort();
-		else this.client?.cancel();
+		else quickEngine.cancel();
 	}
 
 	/** Free the GPU (the weights stay cached on disk). */
 	async releaseGpu() {
 		if (this.busy) return;
-		await this.client?.release();
+		await quickEngine.release();
 	}
 
 	/** Stop the worker outright, e.g. after a GPU device loss. */
 	restartEngine() {
-		this.client?.terminate();
-		this.client = null;
+		quickEngine.terminate();
 		if (this.run && !this.run.finished) this.finish(new UiError('error.restarted'), this.run);
 	}
 

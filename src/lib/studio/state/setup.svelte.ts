@@ -1,0 +1,193 @@
+// The settings at work: where the next song is made and with what, whether that can be done, and
+// what has to be downloaded first. The engines themselves are made here when first needed.
+
+import type { RemoteInfo } from '../../remote/protocol';
+import { RemoteClient } from '../../remote/client';
+import { engineClient, presentClient } from '../../ui/engine-client';
+import { checkWebGPU } from '../../yue2/client';
+import type { Selection } from '../../yue2/pipeline';
+import { createBrowserEngine } from '../engine/browser';
+import { runsStudio, ServerEngine } from '../engine/remote';
+import type { PlaceId, StudioEngine } from '../engine/types';
+import { LONGEST_SONG } from '../make/request';
+import { missingFiles, type Downloads } from './downloads';
+import type { Refusal } from './orders';
+import { store, stored, type PageFacts } from './page';
+import {
+	baseRequest,
+	checkedSettings,
+	defaultStudioSettings,
+	mockSelection,
+	placeOf,
+	readSettings,
+	SETTINGS_KEY,
+	writeSettings,
+	type StudioSettings
+} from './settings';
+
+export interface Gpu {
+	ok: boolean;
+	/** In English, from yue2/client.ts: external() of i18n has it in the reader's language. */
+	reason?: string;
+	adapter?: string;
+	/** It computes in 16-bit floats (yue2/client.ts). */
+	halfFloats?: boolean;
+}
+
+/** The server is asked again after this long, ms. */
+const ASK_AGAIN = 15_000;
+
+export class Setup {
+	/** As chosen; change them with set(). */
+	values = $state.raw<StudioSettings>(defaultStudioSettings());
+	mock = $state(false);
+	/** This browser's GPU; null: not looked at yet. */
+	gpu = $state.raw<Gpu | null>(null);
+	/** There is a server that can be chosen, and the page came from it: it is this machine's own. */
+	serverOffered = $state(false);
+	serverOwn = $state(false);
+	/** What the server last said of itself; `serverUp` false: it didn't answer; null: not asked. */
+	server = $state.raw<RemoteInfo | null>(null);
+	serverUp = $state<boolean | null>(null);
+	/** What the next song needs to have downloaded; null: not known. */
+	downloads = $state.raw<Downloads | null>(null);
+
+	/** Where the next song is made. */
+	readonly place: PlaceId = $derived(
+		placeOf(this.values.place, {
+			offered: this.serverOffered,
+			// the stand-in runs here, unless the server has one too
+			own: this.serverOwn && (!this.mock || !!this.server?.mock)
+		})
+	);
+	/** This GPU computes in 16-bit floats: taken for granted until it has said it doesn't. */
+	readonly halfFloats = $derived(this.gpu?.halfFloats !== false);
+	/** A song can be split into stems: that is always done in this browser. */
+	readonly canSplit = $derived(this.mock || this.gpu?.ok !== false);
+	/** With what: the stand-in under ?mock, whatever was chosen. */
+	readonly selection: Selection = $derived(
+		this.mock ? mockSelection(this.values.selection) : this.values.selection
+	);
+	/** Whether a setting is another than the default. */
+	readonly changed = $derived(writeSettings(this.values) !== null);
+
+	/** Why nothing can be made there; null: it can, or that isn't known yet. */
+	readonly refusal: Refusal | null = $derived.by(() => {
+		if (this.place === 'server') {
+			if (this.serverUp === false) return 'server-down';
+			if (!this.server) return null;
+			if (!runsStudio(this.server)) return 'server-old';
+			const runs = this.mock ? this.server.mock : this.server.models[this.selection.model]?.length;
+			return runs ? null : 'server-no-model';
+		}
+		return this.gpu && !this.gpu.ok && !this.mock ? 'no-webgpu' : null;
+	});
+
+	/** The longest song it makes, seconds. */
+	readonly longest = $derived(
+		this.place === 'server' && this.server
+			? Math.min(LONGEST_SONG, this.server.maxDuration)
+			: LONGEST_SONG
+	);
+
+	private browserEngine: StudioEngine | null = null;
+	private serverEngine: ServerEngine | null = null;
+	private serverUrl: string | null = null;
+	private looked = 0;
+
+	/** In the browser, once: the saved settings at once, then the GPU and the server. */
+	start(facts: PageFacts) {
+		this.mock = facts.mock;
+		this.serverUrl = facts.server;
+		this.serverOffered = facts.server !== null;
+		this.serverOwn = facts.own;
+		this.values = readSettings(stored(SETTINGS_KEY));
+		void checkWebGPU()
+			.catch((e: unknown): Gpu => ({ ok: false, reason: String(e) }))
+			.then((gpu) => {
+				this.gpu = gpu;
+				// a GPU without 16-bit floats takes a splitter's larger file
+				if (!this.halfFloats) void this.lookForDownloads();
+			});
+		void this.askServer();
+		void this.lookForDownloads();
+	}
+
+	/** Changes some settings and keeps them; one that can't be is left as it was. */
+	set(change: Partial<StudioSettings>) {
+		this.values = checkedSettings({ ...this.values, ...change }, this.values);
+		store(SETTINGS_KEY, writeSettings(this.values));
+		if (change.place !== undefined) void this.askServer();
+		void this.lookForDownloads();
+	}
+
+	reset() {
+		this.set(defaultStudioSettings());
+	}
+
+	/** What the server says now. Cheap: an answer is kept for some seconds. */
+	async askServer(): Promise<void> {
+		if (!this.serverUrl) return;
+		const before = this.place;
+		try {
+			this.server = await this.onServer().info();
+			this.serverUp = true;
+		} catch {
+			this.serverUp = false;
+		}
+		// on a server the music's model is no download of this browser's
+		if (this.place !== before) void this.lookForDownloads();
+	}
+
+	/** Goes on asking while the server is where songs are made: its queue moves, and it may go away. */
+	watchServer(): () => void {
+		const timer = setInterval(() => {
+			if (this.place === 'server' && !document.hidden) void this.askServer();
+		}, ASK_AGAIN);
+		return () => clearInterval(timer);
+	}
+
+	/** Looks again at what is downloaded: after a job, and after files were deleted. */
+	async lookForDownloads(): Promise<void> {
+		const look = ++this.looked;
+		const found = await missingFiles(
+			this.place,
+			this.selection,
+			this.mock ? null : this.values.splitter,
+			this.halfFloats
+		);
+		// another choice since: its own look counts
+		if (look === this.looked) this.downloads = found;
+	}
+
+	/** The engine of a place, this one's when none is named. */
+	engine(place: PlaceId = this.place): StudioEngine {
+		if (place === 'server') return this.onServer();
+		return (this.browserEngine ??= createBrowserEngine(engineClient, presentClient));
+	}
+
+	/** What the place runs a song's own selection as; null: it can't. */
+	async suits(selection: Selection): Promise<Selection | null> {
+		if (this.mock) return mockSelection(selection);
+		// a song of a ?mock visit
+		if (selection.engine === 'mock') return null;
+		return this.engine().resolve(selection);
+	}
+
+	/** Settings every request carries; a server may take fewer steps. */
+	get base() {
+		const base = baseRequest(this.values);
+		const most = this.place === 'server' ? (this.server?.maxSteps ?? Infinity) : Infinity;
+		return { ...base, steps: Math.min(base.steps, most) };
+	}
+
+	/** The page is closing. */
+	leave() {
+		this.serverEngine?.leave();
+	}
+
+	private onServer(): ServerEngine {
+		if (!this.serverUrl) throw new Error('This page has no server.');
+		return (this.serverEngine ??= new ServerEngine(new RemoteClient(this.serverUrl)));
+	}
+}

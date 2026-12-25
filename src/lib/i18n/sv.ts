@@ -7,15 +7,51 @@ import type { ExternalCatalog } from './external';
 import type { Dictionary } from './messages';
 
 export const sv: Dictionary<'one' | 'other'> = {
-	'meta.title': 'YuE2 · ett gratis alternativ till Suno på din egen dator',
+	'meta.title': 'YuE2 Studio · ett gratis alternativ till Suno på din egen dator',
 	'meta.description':
+		'Ett gratis musikprogram i webbläsaren. Skriv ackord och text, låt modellen spela och sjunga dem, arbeta med varje stem, spela in eget och mixa. Inget konto och ingen uppladdning.',
+	'meta.quickTitle': 'Snabb låt · YuE2: en hel låt av din text och en stil',
+	'meta.quickDescription':
 		'Gör hela låtar med sång utifrån din text och en stil, gratis och på din egen dator. Inget konto och ingen uppladdning: YuE2-modellen körs direkt i webbläsaren.',
 
+	'top.studio': 'Studion',
 	'top.mode': 'Läge',
 	'top.simple': 'Enkel',
 	'top.pro': 'Pro',
 	'top.language': 'Språk',
 	'top.languageAuto': 'Automatiskt ({language})',
+
+	'about.quick': 'Snabb låt',
+	'about.line1': 'Från ackord och text',
+	'about.line2': 'till färdig mix.',
+	'about.lede':
+		'YuE2 Studio är ett gratis musikprogram som körs på din egen dator. Skriv låten, låt modellen spela och sjunga den och arbeta sedan med varje stem tills den är din. Modellen laddas ned en gång, och inget du skriver lämnar din dator.',
+	'about.tabs': 'Fem flikar, i den ordning en låt blir till',
+	'about.tabSong': 'Låt',
+	'about.tabSongText':
+		'Sektioner, ackord, text och stil. Hör ackorden medan du väljer dem, och se vilka rader som är för långa att sjunga.',
+	'about.tabStems': 'Stems',
+	'about.tabStemsText':
+		'Modellen spelar hela bandet, och du får det som separata stems. Gör om en av dem, eller bara en sektion av den, och välj mellan tagningarna.',
+	'about.tabRecord': 'Spela in',
+	'about.tabRecordText':
+		'Sjung eller spela till låten, eller hämta in en ljudfil eller MIDI. Inspelningen blir en stem som de andra.',
+	'about.tabLevels': 'Nivåer',
+	'about.tabLevelsText':
+		'En regel för varje stem: hur starkt, hur långt åt vänster eller höger, tystad eller ensam.',
+	'about.tabExport': 'Export',
+	'about.tabExportText':
+		'Den färdiga mixen som WAV eller MP3, varje stem för sig, ackorden som MIDI.',
+	'about.quickTitle': 'Vill du bara ha en låt?',
+	'about.quickText':
+		'Snabb låt gör en hel låt av din text och en stil. Det finns inget att redigera.',
+	'about.quickLink': 'Öppna Snabb låt',
+	'about.needsTitle': 'Det här behövs',
+	'about.needs':
+		'En dator och en webbläsare med WebGPU: en ny version av Chrome, Edge eller Safari. Bäst går det med ett grafikkort på minst 8 GB. Modellen är 3–5 GB att ladda ned, bara första gången.',
+	'about.noScript': 'Studion behöver JavaScript. Slå på det för den här sidan och ladda om den.',
+	'about.failed': 'Studion kunde inte laddas. Kontrollera anslutningen och försök igen.',
+	'about.tryAgain': 'Försök igen',
 
 	'hero.line1': 'Musikgenerering med sång,',
 	'hero.line2': 'gratis och lokalt.',
@@ -73,9 +109,12 @@ export const sv: Dictionary<'one' | 'other'> = {
 	'how.note':
 		'Allt körs på din dator, och inget laddas upp. Modellen (3–5 GB) laddas ned första gången och sparas sedan. Bäst går det med ett grafikkort på minst 8 GB och en ny version av Chrome, Edge eller Safari.',
 	footer:
-		'Modeller: <ftw/> av Ruach Studio (CC BY-NC-SA 4.0) och <map/> av m-a-p (CC BY-NC 4.0); avkodare av m-a-p och Ruach Studio (CC BY-NC 4.0). Endast för icke-kommersiellt bruk. Pipelinen är portad från <cpp/> (MIT). Modellerna laddas ned från Hugging Face; inget du skriver skickas någonstans.',
+		'Modeller: <ftw/> av Ruach Studio (CC BY-NC-SA 4.0) och <map/> av m-a-p (CC BY-NC 4.0); avkodare av m-a-p och Ruach Studio (CC BY-NC 4.0). Endast för icke-kommersiellt bruk. Pipelinen är portad från <cpp/> (MIT). Modellerna laddas ned från Hugging Face.',
+	'footer.blood':
+		'Blood-motorn på den här servern är en ändrad version, gjord för det här projektet. Ruach Studios upphovsman har varken gjort eller godkänt den. <source>Dess källkod</source>.',
 	'footer.mp3':
 		'MP3-exporten använder <lame>LAME</lame> (<lgpl>LGPL</lgpl>, <source>källkod</source>).',
+	'footer.private': 'Inget du skriver skickas någonstans.',
 	'footer.version': 'Version <commit/>.',
 
 	'compose.region': 'Låt',

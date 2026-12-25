@@ -28,3 +28,21 @@ with a few [@swc/helpers](https://github.com/swc-project/swc) functions (Apache-
   (`make`), install it in place of the `wasm-media-encoders` package and build the app again
   (`bun run build`). The steps are in the notice. Swapping the chunk in a built site does not work:
   the bundler renames the chunk's exports.
+
+## The studio
+
+What the editor at `/` brings besides the app's own code. Settings and Export say the same to the
+people who use it.
+
+- **Libraries, all MIT:** [midi-file](https://github.com/carter-thaxton/midi-file) (© 2016 Carter
+  Thaxton), [client-zip](https://github.com/Touffy/client-zip) (© 2020 David Junger) and
+  [signalsmith-stretch](https://www.npmjs.com/package/signalsmith-stretch) (Geraint Luff, Signalsmith
+  Audio).
+- **SwiftF0**, the note finder: MIT, © 2025-2026 Lars Nieradzik, shipped with the site in
+  [static/studio/swift-f0/](static/studio/swift-f0/) with its license and source.
+- **Chord statistics** counted from the McGill Billboard annotations (CC0), cited in
+  [src/lib/studio/theory/billboard.ts](src/lib/studio/theory/billboard.ts).
+- **Stem splitters** are not part of the site: the browser fetches them from Hugging Face when a song
+  is first split. The authors of BS-RoFormer SW state no license for its weights, and the author of
+  HTDemucs calls that of its weights unclear
+  ([src/lib/studio/separation/catalog.ts](src/lib/studio/separation/catalog.ts)).
