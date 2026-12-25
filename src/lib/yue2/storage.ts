@@ -386,6 +386,15 @@ export async function isCached(url: string, size: number): Promise<boolean> {
 	return (await fileSize(dir, name)) === size && !(await exists(dir, name + MARKER));
 }
 
+/** Bytes of a file that are here already: all of it, or what a stopped download goes on from. */
+export async function bytesHere(url: string, size: number): Promise<number> {
+	const dir = await cacheDir();
+	const name = await cacheKey(url);
+	const have = await fileSize(dir, name);
+	if (have === size) return size;
+	return have > 0 && have < size && (await exists(dir, name + MARKER)) ? have : 0;
+}
+
 export async function deleteCached(name: string): Promise<void> {
 	const dir = await cacheDir();
 	await dir.removeEntry(name);

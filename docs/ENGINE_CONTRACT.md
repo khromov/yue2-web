@@ -103,7 +103,9 @@ yue2.cpp: `src/vae.h`.
 ### KV cache
 
 Per set and layer: K and V of [rows, 8, 128]. F16 storage matches the reference; the guidance
-streams are 2–3 sets. Size per token per set: `L × 2 × 8 × 128 × 2 B` (152 KiB for 38 layers).
+streams are 2–3 sets. The studio's emphasis adds more, up to 8 in all (`MAX_STREAMS` in
+`src/lib/yue2/edit-request.ts`), so `kvConfigure` and `arForwardBatch` must take 8 sets.
+Size per token per set: `L × 2 × 8 × 128 × 2 B` (152 KiB for 38 layers).
 The pipeline sizes `rows` to the stage (prompt + budget + end token, rounded up to 256) and
 shrinks to one set before the NAR (see the 4.6B's INTEGRATION.md §7).
 
@@ -164,13 +166,30 @@ WebGPU · GGUF engine paces phones and tablets by default (`pacing.ts`); the ONN
     forward tips a draw.
   - No guess reaches past the token budget, so the cache never holds more rows than without
     guessing. The last token (if no guess read it) and the end token share the sealing forward.
-- **Music stage**: sets = 1 (no guidance), 2 (`cfg_scale`), 3 (`cfg_scale` + `cfg_lyrics`), decoded in lockstep with `arForwardBatch`.
+- **Music stage**: sets = 1 (no guidance), 2 (`cfg_scale`), 3 (`cfg_scale` + `cfg_lyrics`; more in the studio, below), decoded in lockstep with `arForwardBatch`.
   `logits = U + g·(C − U)` or `U + g_music·(S − U) + g_lyrics·(C − S)`.
 - **Sampler** (`sampling.h`): phase window, end-token ban below `min_tokens`, windowed frequency repetition penalty, temperature, top-k with ties, top-p, then the Philox-4x32-10 exponential-race draw keyed on `(seed + song, step, token id)`.
 - **NAR**: after the music stage the cache keeps set 0 with `prompt + codes + MUSIC_END` (`arLen = prompt + T + 1`);
   noise = `torch.randn` on a CPU generator (mt19937, 24-bit uniforms, Box–Muller in blocks of 16) seeded with `seed`;
   solver on the uniform grid t = 1 → 0: `midpoint` (m-a-p), `multistep` (Adams–Bashforth 2, Ruach Studio), `heun`, `euler`; `x ← x − v·dt`.
 - **VAE** → audio, WAV/MP3 export.
+
+### The studio's operations
+
+`src/lib/yue2/edit.ts` runs the same stages for the editor, with no backend method of its own: a
+backend that makes whole songs makes these. The jobs are `src/lib/yue2/edit-types.ts`, their rules
+[STUDIO.md](STUDIO.md), "Engine operations". What a backend sees that a whole song never shows it:
+
+- **Kept music tokens** end the prompt of every stream, so the prefill of a stream may hold thousands
+  of codes (`semantic_keep` in the C++ engine). The stage after it is one of its own: draw step 0,
+  an empty history for the repetition penalty, the budget and the floor less the kept tokens.
+- **Up to 8 streams**, `[conditional, unconditional?, lyricless?, …without a tag or line]`:
+  `logits = guided + Σ wᵢ·(C − Wᵢ)`, `guided` by the scales of the token's guidance span.
+- **A window of a song**: `prompt + codes[lo..hi) + MUSIC_END` is read afresh into set 0 and
+  `narVelocity` gets `T = hi − lo`. Its result must be an array the pipeline may write into: the
+  velocity of known margin frames is replaced by `noise − known`.
+- **`vaeDecode` of a part**: 60 latent frames around the samples that are kept must give those of
+  the whole song's decode (the RS x3 decoders' halo; m-a-p's needs 16).
 
 ## Validating an engine
 
