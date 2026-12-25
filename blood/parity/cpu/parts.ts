@@ -387,6 +387,10 @@ const CUT_REPLAY: Accepted = {
 		reference.includes('\ntokens 12400 ') && candidate.includes('\ntruncated 1,')
 };
 
+/** `a * b + c` in one rounding where the reference's compiler takes two, and in two where it takes one. */
+const otherwise = (a: string, b: string, c: string) =>
+	process.platform === 'darwin' ? `(${a}) * (${b}) + ${c}` : `std.simd.f32x4.fma(${a}, ${b}, ${c})`;
+
 export const MISTAKES: Mistake[] = [
 	{
 		name: 'ties',
@@ -396,11 +400,11 @@ export const MISTAKES: Mistake[] = [
 		to: 'if tied && n == 0 { s.reorder_ties(n, k, threshold, w) }'
 	},
 	{
-		name: 'unfused-guidance',
+		name: 'guidance-rounding',
 		part: 'sampler',
 		file: 'guidance.blood',
-		from: 'std.simd.f32x4.store_slice(std.simd.f32x4.fma(g, c - u, u), mut out, i)',
-		to: 'std.simd.f32x4.store_slice(g * (c - u) + u, mut out, i)'
+		from: 'std.simd.f32x4.store_slice(mul_add_x4(g, c - u, u), mut out, i)',
+		to: `std.simd.f32x4.store_slice(${otherwise('g', 'c - u', 'u')}, mut out, i)`
 	},
 	{
 		name: 'penalty-window',
@@ -410,11 +414,11 @@ export const MISTAKES: Mistake[] = [
 		to: 'let window: u64 = sampling.penalty_window.to_u64() + 1'
 	},
 	{
-		name: 'unfused-solver',
+		name: 'solver-rounding',
 		part: 'sound',
 		file: 'solver.blood',
-		from: 'std.simd.f32x4.store_slice(std.simd.f32x4.fma(mixed, h, std.simd.f32x4.load_slice(x, i)), mut x, i)',
-		to: 'std.simd.f32x4.store_slice(mixed * h + std.simd.f32x4.load_slice(x, i), mut x, i)'
+		from: 'std.simd.f32x4.store_slice(mul_add_x4(mixed, h, std.simd.f32x4.load_slice(x, i)), mut x, i)',
+		to: `std.simd.f32x4.store_slice(${otherwise('mixed', 'h', 'std.simd.f32x4.load_slice(x, i)')}, mut x, i)`
 	},
 	{
 		name: 'heun-last-step',

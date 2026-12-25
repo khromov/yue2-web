@@ -183,6 +183,7 @@ pub layer StandIn(move scripts: Vec<Vec<i32>>): yue.Backend, NetworkLog {
         n.each(set, tokens, row0, mut logits)
         put(state, move n)
     }
+    fn each_is_exact() -> bool { false }
     fn timestep_shift() -> f32 { 1.0 }
     fn nar_velocity(x: [f32], ar_len: u64, set: u64, t: f32, mut v: [f32]) {
         let n = take(state)

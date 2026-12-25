@@ -1,0 +1,217 @@
+//! step_attention
+//! step_attention_version VERSION=1
+#version 450
+// The attention of a decode step: ggml's (flash_attn_cm1.comp), number for number, for 1 to 8 tokens of a
+// stream at a time. ggml gives every token a workgroup of its own, which reads all keys and values again; here
+// the tokens share them, 16 rows of queries in a workgroup: two heads (those with the same keys) for each
+// token. (Asking for the next block of keys and values while this one is worked on took twice as long.)
+//
+// A row's numbers do not depend on the other rows: the scores are sums over the 128 values of a head, and
+// what a row keeps from block to block is its own. A block that is hidden from a token leaves it as it was.
+//
+// They do depend on the VALUES of hidden keys, though these weigh nothing: AMD's matrix units line the terms
+// of a sum up by the greatest exponent, and that of 0 times a value counts too. A token read by itself has
+// after it what the cache held there before. So a token here must not see the values of the tokens after it
+// but the rows as they were, which the engine keeps in `before`.
+//
+// Based on flash_attn_cm1.comp of ggml, MIT License, Copyright (c) 2023-2026 The ggml authors.
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_memory_scope_semantics : enable
+#extension GL_KHR_cooperative_matrix : require
+
+#ifdef VERSION
+layout(local_size_x = 1) in;
+layout(binding = 0) writeonly buffer Out { int said; };
+void main() { said = VERSION; }
+#else
+
+const uint ROWS = 16;       // of queries in a workgroup
+const uint BLOCK = 64;      // keys at a time
+const uint WIDTH = 128;     // values of a head
+const uint M = 16;          // side of a matrix
+const uint ROWS_EACH = 4;   // rows a subgroup keeps
+layout(local_size_x = 256) in; // four subgroups of 64
+
+layout(push_constant) uniform Args {
+	uint tokens;
+	uint keys;       // in the window
+	uint part;       // keys in a part
+	uint parts;
+	uint key_head;   // halves from one head's keys to the next
+	uint key_stream;
+	uint heads;
+	uint streams;
+	float scale;
+} p;
+
+layout(binding = 0) readonly buffer Q { vec4 q[]; };
+layout(binding = 1) readonly buffer K { f16vec4 k[]; };
+layout(binding = 2) readonly buffer V { f16vec4 v[]; };
+layout(binding = 3) readonly buffer Hide { float16_t hide[]; };
+// the results, or with several parts what fa_split_k_reduce.comp reads: each part's results, then its sums and
+// largest scores
+layout(binding = 4) writeonly buffer O4 { vec4 o4[]; };
+layout(binding = 4) writeonly buffer O1 { float o1[]; };
+// the row of the first token of each stream, and the values that were in the rows of all tokens before
+layout(binding = 5) readonly buffer Position { int position[]; };
+layout(binding = 6) readonly buffer Before { f16vec4 before[]; };
+
+const uint Q_STRIDE = WIDTH / 4 + 2;
+const uint S_STRIDE = ROWS / 4 + 2;
+shared f16vec4 queries[ROWS * Q_STRIDE];
+shared f16vec4 chances[BLOCK * S_STRIDE];
+shared vec4 scores[BLOCK * S_STRIDE];
+shared f16vec4 sums[M * M];
+shared f16vec4 seen[BLOCK * WIDTH / 4];
+
+#define LEAST uintBitsToFloat(0xFEFFFFFF)
+const float ROOM = 3.0f * 0.6931f;
+
+void main() {
+	const uint tid = gl_LocalInvocationIndex;
+	const uint part = gl_WorkGroupID.x;
+	const uint pair = gl_WorkGroupID.y;
+	const uint stream = gl_WorkGroupID.z;
+	const uint column = tid % 64;
+	const uint row0 = gl_SubgroupID * ROWS_EACH;
+
+	const uint k_at = (stream * p.key_stream + pair * p.key_head) / 4;
+
+	// row 2 t + h is token t's head h of the pair
+	[[unroll]] for (uint i = 0; i < ROWS * WIDTH / 4; i += 256) {
+		const uint d = (i + tid) % (WIDTH / 4);
+		const uint r = (i + tid) / (WIDTH / 4);
+		f16vec4 x = f16vec4(0);
+		if (r / 2 < p.tokens) x = f16vec4(q[((stream * p.tokens + r / 2) * p.heads + 2 * pair + r % 2) * (WIDTH / 4) + d] * p.scale);
+		queries[r * Q_STRIDE + d] = x;
+	}
+	barrier();
+
+	f16vec4 O[ROWS_EACH];
+	float L[ROWS_EACH], most[ROWS_EACH];
+	[[unroll]] for (uint r = 0; r < ROWS_EACH; r++) {
+		O[r] = f16vec4(0);
+		L[r] = 0;
+		most[r] = LEAST;
+	}
+
+	const uint fresh = uint(position[stream]);
+	const uint first = part * p.part / BLOCK;
+	// blocks that are hidden from all tokens are left out, as ggml leaves them out
+	const uint end = (min(min(p.keys, (part + 1) * p.part), fresh + p.tokens) + BLOCK - 1) / BLOCK;
+
+	coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseA> keys;
+	coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseB> value;
+
+	[[dont_unroll]] for (uint j = first; j < end; j++) {
+		// a key and four rows for each invocation: two tokens
+		const uint key = j * BLOCK + tid / (ROWS / 4);
+		const uint t = (tid % (ROWS / 4)) * 2;
+		const uint veil_at = stream * p.tokens * p.keys + key;
+		float a = 0, b = 0;
+		if (t < p.tokens) a = float(hide[veil_at + t * p.keys]);
+		if (t + 1 < p.tokens) b = float(hide[veil_at + (t + 1) * p.keys]);
+
+
+		coopmat<float, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator> s = coopmat<float, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator>(0);
+		coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseB> asked;
+		[[unroll]] for (uint d = 0; d < WIDTH / M; d++) {
+			coopMatLoad(asked, queries, d * (M / 4), Q_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+			coopMatLoad(keys, k, k_at + (j * BLOCK + gl_SubgroupID * M) * (WIDTH / 4) + d * (M / 4), WIDTH / 4, gl_CooperativeMatrixLayoutRowMajor);
+			s = coopMatMulAdd(keys, asked, s);
+		}
+		coopMatStore(s, scores, gl_SubgroupID * M * S_STRIDE, S_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+		barrier();
+		scores[tid / (ROWS / 4) * S_STRIDE + tid % (ROWS / 4)] += vec4(a, a, b, b);
+		barrier();
+
+		vec4 mine = scores[column * S_STRIDE + row0 / 4];
+		float fade[ROWS_EACH];
+		[[unroll]] for (uint r = 0; r < ROWS_EACH; r++) {
+			float top = max(LEAST, mine[r]);
+			top += ROOM;
+			const float old = most[r];
+			top = subgroupMax(top);
+			most[r] = max(top, old);
+			fade[r] = exp(old - most[r]);
+			L[r] = fade[r] * L[r];
+		}
+		[[unroll]] for (uint r = 0; r < ROWS_EACH; r++) O[r] = float16_t(fade[r]) * O[r];
+		const f16vec4 chance = f16vec4(exp(mine - vec4(most[0], most[1], most[2], most[3])));
+		[[unroll]] for (uint r = 0; r < ROWS_EACH; r++) L[r] += chance[r];
+		chances[column * S_STRIDE + row0 / 4] = chance;
+		barrier();
+
+		// tokens after the first of the step have rows in this block
+		if (p.tokens > 1 && fresh + 1 < (j + 1) * BLOCK && fresh + p.tokens > j * BLOCK) {
+			[[dont_unroll]] for (uint t = 0; t < p.tokens; t++) {
+				if (j * BLOCK > fresh + t) continue;
+				[[unroll]] for (uint i = 0; i < BLOCK * WIDTH / 4; i += 256) {
+					const uint at = i + tid;
+					const uint key = j * BLOCK + at / (WIDTH / 4);
+					f16vec4 x;
+					if (key > fresh + t && key < fresh + p.tokens) x = before[(pair * 8 + key - fresh) * (WIDTH / 4) + at % (WIDTH / 4)];
+					else x = v[k_at + j * BLOCK * (WIDTH / 4) + at];
+					seen[at] = x;
+				}
+				barrier();
+				[[unroll]] for (uint half_ = 0; half_ < 2; half_++) {
+					coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator> o = coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator>(0);
+					coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseA> weigh;
+					[[unroll]] for (uint c = 0; c < BLOCK / M; c++) {
+						coopMatLoad(weigh, chances, c * M * S_STRIDE, S_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+						coopMatLoad(value, seen, c * M * (WIDTH / 4) + (half_ * 4 + gl_SubgroupID) * (M / 4), WIDTH / 4, gl_CooperativeMatrixLayoutRowMajor);
+						o = coopMatMulAdd(weigh, value, o);
+					}
+					coopMatStore(o, sums, gl_SubgroupID * (M / 4), M, gl_CooperativeMatrixLayoutRowMajor);
+					barrier();
+					if (column / 16 == half_) [[unroll]] for (uint r = 0; r < ROWS_EACH; r++) if ((row0 + r) / 2 == t) O[r] += sums[(row0 + r) * M + column % 16];
+					barrier();
+				}
+			}
+			continue;
+		}
+		[[unroll]] for (uint half_ = 0; half_ < 2; half_++) {
+			coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator> o = coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator>(0);
+			coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseA> weigh;
+			[[unroll]] for (uint c = 0; c < BLOCK / M; c++) {
+				coopMatLoad(weigh, chances, c * M * S_STRIDE, S_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+				coopMatLoad(value, v, k_at + (j * BLOCK + c * M) * (WIDTH / 4) + (half_ * 4 + gl_SubgroupID) * (M / 4), WIDTH / 4, gl_CooperativeMatrixLayoutRowMajor);
+				o = coopMatMulAdd(weigh, value, o);
+			}
+			coopMatStore(o, sums, gl_SubgroupID * (M / 4), M, gl_CooperativeMatrixLayoutRowMajor);
+			barrier();
+			// an invocation keeps four values of each of its rows: 64 to 127 are the upper half's
+			if (column / 16 == half_) [[unroll]] for (uint r = 0; r < ROWS_EACH; r++) O[r] += sums[(row0 + r) * M + column % 16];
+			barrier();
+		}
+	}
+
+	[[unroll]] for (uint r = 0; r < ROWS_EACH; r++) {
+		L[r] = subgroupAdd(L[r]);
+		const uint row = row0 + r;
+		const uint t = row / 2;
+		if (t >= p.tokens) continue;
+		const uint head = 2 * pair + row % 2;
+		if (p.parts == 1) {
+			// all keys were seen here: the end of ggml's shader, instead of its second one
+			const float over = L[r] == 0.0 ? 0.0 : 1.0 / L[r];
+			O[r] *= float16_t(over);
+			O[r] = clamp(O[r], -float16_t(65504.0), float16_t(65504.0));
+			if (column < WIDTH / 4) o4[(WIDTH * (p.heads * (t + p.tokens * stream) + head)) / 4 + column] = vec4(O[r]);
+			continue;
+		}
+		const uint slot = part + p.parts * (t + p.tokens * stream);
+		if (column < WIDTH / 4) o4[(WIDTH * (p.heads * slot + head)) / 4 + column] = vec4(O[r]);
+		if (column == 0) {
+			const uint at = WIDTH * p.heads * p.parts * p.tokens * p.streams + 2 * p.heads * slot + head;
+			o1[at] = L[r];
+			o1[at + p.heads] = most[r];
+		}
+	}
+}
+#endif

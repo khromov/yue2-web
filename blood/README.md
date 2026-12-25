@@ -1,7 +1,7 @@
 # YuE2 in Blood
 
-Lyrics to song on Apple GPUs, in a window or from the command line. A port of Ruach Studio's song engine from C++
-to Blood, which drives Metal directly.
+Lyrics to song on Apple GPUs, in a window or from the command line, and on Linux with Vulkan from the command line. A port of Ruach Studio's song engine from C++
+to Blood, which drives Metal and Vulkan directly.
 
 > Based on Ruach Studio by Viktor Zhuromskyy · https://github.com/igrbible/Ruach_Studio · GNU AGPL
 > v3 or later
@@ -25,6 +25,25 @@ out/yue2 plan     --model YuE2-3B-Q6_K.gguf --request song.json        # the sco
 - **Models:** YuE2-3B and YuE2-RS-FTW-4.6B in Q8_0 or Q6_K, with m-a-p's decoder or Ruach's RS x3.
 - **Shaders** are compiled when the program runs and looked for in `kernels/ggml` beside the
   executable, then in the current folder. `YUE2_KERNELS` names another place.
+
+## On Linux
+
+Needs a GPU like AMD's RDNA 3 with Mesa's driver, Blood 0.0.19, Clang, Bun, and the Vulkan headers, loader and
+shader compiler (Debian and Ubuntu: `apt install libvulkan-dev glslc`).
+
+```sh
+cd blood
+bun kernels/vulkan/build.ts
+blood build vkcli.main -o out/yue2
+```
+
+The command line is the same. The shaders are looked for in `kernels/vulkan/spirv` beside the executable or its
+folder, then under the current folder; `YUE2_KERNELS` names another place.
+
+Of several GPUs the engine opens the first that Vulkan lists, software renderers left out. `YUE2_GPU=1` opens
+the second, and so on: `vulkaninfo --summary` shows the order. Mesa's `MESA_VK_DEVICE_SELECT=vendor:device`
+changes which one is first.
+[docs/VULKAN.md](docs/VULKAN.md) says what "exact" means there and how the engine works.
 
 ## The app
 

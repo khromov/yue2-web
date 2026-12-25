@@ -1,7 +1,7 @@
 /// Classifier-free guidance: how the logits of the streams decoded side by side combine.
 ///
-/// The reference's compiler fuses each `a + b * c` into one rounding (clang contracts expressions
-/// on arm64), so these do too.
+/// Where the reference's compiler fuses each `a + b * c` into one rounding, these do too: see
+/// [[mul_add]].
 namespace yue
 
 /// Single guidance: `uncond + cfg * (cond - uncond)`.
@@ -14,11 +14,11 @@ pub fn mix_guidance(mut out: [f32], cond: [f32], uncond: [f32], cfg: f32)
     while i + 4 <= n {
         let c = std.simd.f32x4.load_slice(cond, i)
         let u = std.simd.f32x4.load_slice(uncond, i)
-        std.simd.f32x4.store_slice(std.simd.f32x4.fma(g, c - u, u), mut out, i)
+        std.simd.f32x4.store_slice(mul_add_x4(g, c - u, u), mut out, i)
         i += 4
     }
     while i < n {
-        out[i] = std.f32.fma(cfg, cond[i] - uncond[i], uncond[i])
+        out[i] = mul_add(cfg, cond[i] - uncond[i], uncond[i])
         i += 1
     }
 }
@@ -37,13 +37,13 @@ pub fn mix_dual_guidance(mut out: [f32], cond: [f32], uncond: [f32], styled: [f3
         let c = std.simd.f32x4.load_slice(cond, i)
         let u = std.simd.f32x4.load_slice(uncond, i)
         let s = std.simd.f32x4.load_slice(styled, i)
-        let style = std.simd.f32x4.fma(g, s - u, u)
-        std.simd.f32x4.store_slice(std.simd.f32x4.fma(l, c - s, style), mut out, i)
+        let style = mul_add_x4(g, s - u, u)
+        std.simd.f32x4.store_slice(mul_add_x4(l, c - s, style), mut out, i)
         i += 4
     }
     while i < n {
-        let style = std.f32.fma(cfg, styled[i] - uncond[i], uncond[i])
-        out[i] = std.f32.fma(lyrics, cond[i] - styled[i], style)
+        let style = mul_add(cfg, styled[i] - uncond[i], uncond[i])
+        out[i] = mul_add(lyrics, cond[i] - styled[i], style)
         i += 1
     }
 }

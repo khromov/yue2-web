@@ -158,6 +158,7 @@ priv layer Backend.Puppet(move scores: Vec<Vec<i32>>, music: u64): Backend, Pupp
         }
         lower_into(state, move p)
     }
+    fn each_is_exact() -> bool { false }
     fn ar_forward_each(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) {
         let p = lift(state)
         assert p.tower == "ar" && tokens.len() >= 1 && tokens.len() <= EACH_MOST
@@ -471,7 +472,9 @@ test "fast mode draws what exact mode draws when guesses are right by chance" (s
     let (written, forwards, guessed, right) = (0u64, 0u64, 0u64, 0u64)
     let (whole, cut, broken, stopped) = (0u64, 0u64, 0u64, 0u64)
     provide { Libm.Pure } {
-        for round in 0u64..40u64 {
+        // nearly all of this tokenizer's scores tie, and GNU's sort takes many times as long over equals
+        let rounds: u64 = if std.os.target() is .Linux { 20 } else { 40 }
+        for round in 0..rounds {
             let of: Vec<u64> = []
             for _ in 0..8 {
                 x = (x * 48271) % 2147483647

@@ -1,0 +1,153 @@
+/// The decoder's shader against a plain model of the processor's sums. The tests that need a GPU pass
+/// without one.
+namespace vkengine;
+
+test "tiles keep every frame once and see the frames around them" {
+    for (frames, core, halo) in [(1u64, 512u64, 16u64), (512, 512, 60), (513, 512, 60), (1300, 512, 16), (1300, 512, 60), (1025, 1024, 16), (65, 64, 60), (200, 7, 16)] {
+        let tiles = tiles_of(frames, core, halo)
+        let next: u64 = 0
+        for t in tiles {
+            assert t.start == next && t.end > t.start && t.end - t.start <= core
+            assert t.from == t.start - std.num.min(t.start, halo) && t.to == std.num.min(t.end + halo, frames)
+            next = t.end
+        }
+        assert next == frames
+    }
+}
+
+test "a step up gives the reference's lengths" {
+    let rows: u64 = 100
+    for stride in [6u64, 5, 4, 4, 2, 2] { rows = rows_after(Upsample { snake: 0, w: 0, bias: 0, from: 1, to: 1, stride }, rows) }
+    assert rows == 100 * HOP - TAIL
+}
+
+test "a step up's columns are each of its weights once" {
+    for stride in [6u64, 5, 4, 2] {
+        let seen: Vec<bool> = std.Vec.filled(64 * 2 * stride, false)
+        for column in 0..seen.len() { seen[up_value(column, stride)] = true }
+        assert !seen.contains(false)
+    }
+}
+
+/// Values without a pattern.
+priv fn noise(n: u64, seed: u32) -> Vec<f32> {
+    let state = seed
+    let out: Vec<f32> = []
+    for i in 0..n {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+        out.push((state >> 8).to_f32() / 8388608.0f32 - 1.0f32)
+    }
+    out
+}
+
+/// What the processor makes of the products of `a` and `b`: `lanes` sums side by side, folded.
+priv fn processor_sum(a: Vec<f32>, b: Vec<f32>, lanes: u64) -> f32 {
+    let sum: Vec<f32> = std.Vec.filled(lanes, 0.0f32)
+    for j in 0..a.len() { sum[j % lanes] = std.f32.fma(a[j], b[j], sum[j % lanes]) }
+    let folds: Vec<u64> = if lanes == 32 { [16, 8, 4, 1, 2] } else { [32, 16, 8, 4, 2, 1] }
+    for half in folds {
+        if half >= lanes { continue }
+        // of the lanes that are left, those that differ in this bit
+        for i in 0..lanes { if i & half == 0 { sum[i] = sum[i] + sum[i + half] } }
+    }
+    sum[0]
+}
+
+/// A machine for one convolution: weights and a bias at the front of the buffer, then the input, then room
+/// for the output.
+priv const INPUT: u64 = 1048576
+priv const OUTPUT: u64 = 2097152
+
+priv fn in_eights(x: Vec<f32>, rows: u64, channels: u64) -> Vec<f32> {
+    let out: Vec<f32> = std.Vec.filled(lines(rows) * channels, 0.0f32)
+    // what lies past the end must not count
+    for i in 0..out.len() { out[i] = 1000.0 }
+    for t in 0..rows { for c in 0..channels { out[t / 8 * 8 * channels + c * 8 + t % 8] = x[t * channels + c] } }
+    out
+}
+
+test "convolutions add up in the processor's order" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let d = vulkan.Device.open(0) catch { vulkan.Error { .. } => return }
+        defer d.close()
+        let s = vulkan.Shaders.open("kernels/vulkan/spirv")
+        defer s.close(d)
+        let b = d.buffer(4194304)?
+        defer d.free(move b)
+        let n: u64 = 64
+        let bias = noise(n, 2)
+        // 77 and 75 rows take the other order than 76
+        for (register, kernel, dilation, rows) in [(16u64, 7u64, 1u64, 76u64), (16, 7, 9, 76), (16, 7, 3, 77), (16, 1, 1, 76), (16, 1, 1, 75), (8, 7, 3, 76), (8, 7, 9, 77), (8, 1, 1, 77), (16, 7, 9, 1)] {
+            let w = noise(kernel * n * n, 1)
+            let x = noise(rows * n, 3)
+            let packed: Vec<f32> = std.Vec.filled(w.len(), 0.0f32)
+            for c in 0..n { for i in 0..kernel * n { packed[c / 8 * 8 * kernel * n + weight_at(i, c % 8)] = w[c * kernel * n + i] } }
+            b.write_f32(0, packed)
+            b.write_f32(524288, bias)
+            b.write_f32(INPUT, in_eights(x, rows, n))
+            let pen = Pen { weights: b.region(0), register, p: vulkan.Program.new(), work: 0, timed: false }
+            let c = Conv { w: 0, bias: .Some(524288), from: n, to: n, kernel, dilation }
+            convolve(mut pen, d, mut s, c, rows, b.region(INPUT), b.region(OUTPUT), Finish { residual: .None, snake: .None, raw: .None })?
+            let _ = d.run(pen.p)?
+            let out: Vec<f32> = std.Vec.filled(lines(rows) * n, 0.0f32)
+            b.read_f32(OUTPUT, mut out)
+            let lanes = sums(register, rows, n)
+            for t in 0..rows {
+                for to in [0u64, 9, 63] {
+                    let row: Vec<f32> = []
+                    for from in 0..n {
+                        for k in 0..kernel {
+                            let at = (t + k * dilation).to_i64() - ((kernel - 1) / 2 * dilation).to_i64()
+                            row.push(if at < 0 || at >= rows.to_i64() { 0.0f32 } else { x[at.to_u64() * n + from] })
+                        }
+                    }
+                    let want = processor_sum(row, w[to * kernel * n..(to + 1) * kernel * n].to_vec(), lanes) + bias[to]
+                    assert out[t / 8 * 8 * n + to * 8 + t % 8].to_bits() == want.to_bits()
+                }
+            }
+        }
+    }
+}
+
+test "steps up add up in the processor's order" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let d = vulkan.Device.open(0) catch { vulkan.Error { .. } => return }
+        defer d.close()
+        let s = vulkan.Shaders.open("kernels/vulkan/spirv")
+        defer s.close(d)
+        let b = d.buffer(4194304)?
+        defer d.free(move b)
+        let n: u64 = 64
+        let bias = noise(n, 2)
+        for (stride, rows) in [(6u64, 33u64), (5, 40), (4, 31), (2, 34), (5, 1)] {
+            // as in the file: input channel, output channel, place
+            let each = 2 * stride * n
+            let w = noise(each * n, 1)
+            let x = noise(rows * n, 3)
+            let packed: Vec<f32> = std.Vec.filled(w.len(), 0.0f32)
+            for c in 0..each { for i in 0..n { packed[c / 8 * 8 * n + weight_at(i, c % 8)] = w[i * each + up_value(c, stride)] } }
+            b.write_f32(0, packed)
+            b.write_f32(524288, bias)
+            b.write_f32(INPUT, in_eights(x, rows, n))
+            let pen = Pen { weights: b.region(0), register: 16, p: vulkan.Program.new(), work: 0, timed: false }
+            let u = Upsample { snake: 0, w: 0, bias: 524288, from: n, to: n, stride }
+            step_up(mut pen, d, mut s, u, rows, b.region(INPUT), b.region(OUTPUT), Finish { residual: .None, snake: .None, raw: .None })?
+            let _ = d.run(pen.p)?
+            let longer = rows_after(u, rows)
+            let out: Vec<f32> = std.Vec.filled(lines(longer) * n, 0.0f32)
+            b.read_f32(OUTPUT, mut out)
+            for t in 0..longer {
+                for to in [0u64, 13, 63] {
+                    let place = t + (stride + 1) / 2
+                    let sum: f32 = 0.0
+                    for i in 0..rows {
+                        if place < i * stride || place - i * stride >= 2 * stride { continue }
+                        let k = to * 2 * stride + place - i * stride
+                        sum = sum + processor_sum(x[i * n..(i + 1) * n].to_vec(), [w[from * each + k] for from in 0..n], sums(16, each, rows))
+                    }
+                    assert out[t / 8 * 8 * n + to * 8 + t % 8].to_bits() == (sum + bias[to]).to_bits()
+                }
+            }
+        }
+    }
+}

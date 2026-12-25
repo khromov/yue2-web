@@ -19,7 +19,7 @@ pub layer Terminal(cell: Shared<Mutex<Readings>>): yue.Monitor needs { std.sys.S
     fn cancelled() -> bool { false }
 }
 
-priv fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Error } {
+pub fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Error } {
     std.sys.Fs.write_atomic(path, bytes) catch { std.sys.IoError { .. } => fail Error { message: "cannot write $path" } }
 }
 
@@ -94,51 +94,69 @@ priv fn open_model(f: Flags, decoder: Option<str>) -> (engine.State, yue.Tokeniz
     (state, t)
 }
 
-/// Makes the song a request asks for.
-pub fn generate(f: Flags) needs { metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Error } {
+/// What `yue2 generate` was asked for.
+pub struct Order {
+    /// When the program was asked, by [[std.perf.now_ns]].
+    priv from: u64
+    pub request: yue.Request
+    priv out: str
+}
+
+pub fn read_order(f: Flags) -> Order needs { std.sys.Fs, std.sys.Random } fails { Error } {
     let from = std.perf.now_ns()
     f.expect(["--model", "--vae", "--request", "--out", "--tokens", "--latent", "--score", "--duration", "--steps", "--seed", "--lm-seed", "--timings"])?
-    let r = read_request(f)?
+    let request = read_request(f)?
     let out = f.find("--out") ?? "song.wav"
     let outputs: Vec<str> = [out.clone(), beside(out)]
     for name in ["--tokens", "--latent", "--score", "--timings"] {
         if f.find(name) is .Some(path) { outputs.push(path) }
     }
     check_outputs(f.text("--request")?, outputs)?
-    let decoder = f.text("--vae")?
-    let (state, t) = open_model(f, .Some(decoder))?
-    let readings: Shared<Mutex<Readings>> = Shared.new_mutex(Readings.new())
-    let made = provide { Terminal(readings) } {
-        provide { engine.OnGpu(move state), engine.SystemLibm } {
-            provide { Metered(readings) } { try yue.generate(r, t, yue.RunOptions { fast_math: f.has("--fast-math") }) }
-        }
-    }
-    let measured = Shared.with_mutex(readings) { mut m => std.mem.replace(mut m, Readings.new()) }
-    Shared.release_mutex(move readings)
+    Order { from, request, out }
+}
+
+/// Writes a finished song and says what it took.
+pub fn deliver(f: Flags, o: Order, made: Result<yue.Song, yue.Error>, measured: Readings) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let r: view yue.Request = o.request
     match made {
         .Ok(song) => {
-            let written = try write_song(f, r, song, out)
-            let total = std.perf.now_ns() - from
+            let written = try write_song(f, r, song, o.out)
+            let total = std.perf.now_ns() - o.from
             for s in song.times { std.sys.Stdio.eprintln("${s.stage.label()}: ${millis(s.ns)} ms, ${s.units} units") }
             if written is .Err(e) { fail Error { message: e.message.clone() } }
             if f.find("--timings") is .Some(path) { save(path, std.bytes.of_str(measured.json(song, r.steps.to_u64(), total)))? }
-            std.sys.Stdio.eprintln("Wrote $out: ${song.codes.len().to_f64() / 25.0} s of music in ${millis(total) / 1000.0} s, seeds ${r.lm_seed} and ${r.seed}")
+            std.sys.Stdio.eprintln("Wrote ${o.out}: ${song.codes.len().to_f64() / 25.0} s of music in ${millis(total) / 1000.0} s, seeds ${r.lm_seed} and ${r.seed}")
         }
         .Err(e) => fail Error { message: e.message() }
     }
 }
 
-/// Writes the score of a request alone, to `--out` or to stdout.
-pub fn plan(f: Flags) needs { metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Error } {
+/// Makes the song a request asks for.
+pub fn generate(f: Flags) needs { metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Error } {
+    let o = read_order(f)?
+    let decoder = f.text("--vae")?
+    let (state, t) = open_model(f, .Some(decoder))?
+    let readings: Shared<Mutex<Readings>> = Shared.new_mutex(Readings.new())
+    let made = provide { Terminal(readings) } {
+        provide { engine.OnGpu(move state), engine.SystemLibm } {
+            provide { Metered(readings) } { try yue.generate(o.request, t, yue.RunOptions { fast_math: f.has("--fast-math") }) }
+        }
+    }
+    let measured = Shared.with_mutex(readings) { mut m => std.mem.replace(mut m, Readings.new()) }
+    Shared.release_mutex(move readings)
+    deliver(f, o, made, measured)?
+}
+
+/// The request `yue2 plan` was asked to write the score of.
+pub fn read_plan(f: Flags) -> yue.Request needs { std.sys.Fs, std.sys.Random } fails { Error } {
     f.expect(["--model", "--request", "--out", "--lm-seed"])?
     let r = read_request(f)?
     if f.find("--out") is .Some(path) { check_outputs(f.text("--request")?, [path])? }
-    let (state, t) = open_model(f, .None)?
-    let readings: Shared<Mutex<Readings>> = Shared.new_mutex(Readings.new())
-    let made = provide { Terminal(readings) } {
-        provide { engine.OnGpu(move state), engine.SystemLibm } { try yue.plan(r, t, yue.RunOptions { fast_math: f.has("--fast-math") }) }
-    }
-    Shared.release_mutex(move readings)
+    r
+}
+
+/// Writes a finished score to `--out` or to stdout.
+pub fn deliver_plan(f: Flags, made: Result<yue.Plan, yue.Error>) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
     match made {
         .Ok(p) => {
             if f.find("--out") is .Some(path) {
@@ -149,4 +167,16 @@ pub fn plan(f: Flags) needs { metal.Sys, engine.CMath, engine.TimeMath, engine.S
         }
         .Err(e) => fail Error { message: e.message() }
     }
+}
+
+/// Writes the score of a request alone.
+pub fn plan(f: Flags) needs { metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Error } {
+    let r = read_plan(f)?
+    let (state, t) = open_model(f, .None)?
+    let readings: Shared<Mutex<Readings>> = Shared.new_mutex(Readings.new())
+    let made = provide { Terminal(readings) } {
+        provide { engine.OnGpu(move state), engine.SystemLibm } { try yue.plan(r, t, yue.RunOptions { fast_math: f.has("--fast-math") }) }
+    }
+    Shared.release_mutex(move readings)
+    deliver_plan(f, made)?
 }

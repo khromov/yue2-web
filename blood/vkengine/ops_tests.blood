@@ -1,0 +1,12 @@
+namespace vkengine
+
+test "the tile of a product is ggml's" {
+    assert tile_of(2048, 32) == 0 && tile_of(64, 1502) == 1 && tile_of(4096, 299) == 2
+    assert parts_of(8, 64, 12, 2048, 32, 32) == 8 && parts_of(8, 4096, 299, 2048, 128, 128) == 1
+}
+
+test "RDNA 4 is told from what came before it" {
+    assert is_rdna4(4098, 32, 64, true)
+    // RDNA 3, a GPU of another maker, and one of AMD's with one size of subgroups
+    assert !is_rdna4(4098, 32, 64, false) && !is_rdna4(4318, 32, 64, true) && !is_rdna4(4098, 64, 64, true)
+}

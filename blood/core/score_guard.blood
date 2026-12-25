@@ -293,7 +293,7 @@ priv fn bar_quarters(s: [u8], unit: f64) -> Option<f64> {
         } else {
             (1u64 << std.num.min(slashes, 16)).to_f64()
         }
-        total = std.f64.fma(len / div * unit, 4.0, total)
+        total = mul_add_f64(len / div * unit, 4.0, total)
     }
     if found { .Some(total) } else { .None }
 }
@@ -329,7 +329,7 @@ pub fn score_length(abc: [u8]) -> ScoreLength {
         while at < voices.len() && !voices[at].name.view_of().eq(voice) { at += 1 }
         if at == voices.len() { voices.push(VoiceLength { name: voice.to_vec(), quarters: 0.0, bars: 0 }) }
         if whole_rests(bar) is .Some(k) {
-            voices[at].quarters = std.f64.fma(whole, k.to_f64(), voices[at].quarters)
+            voices[at].quarters = mul_add_f64(whole, k.to_f64(), voices[at].quarters)
             voices[at].bars += k
         } else {
             notes.clear()

@@ -1,0 +1,253 @@
+/// The backbone's KV cache, laid out as the C++ engine's. The cache is separate from the weights: the music tower
+/// fills it and the sound tower reads it.
+namespace vkengine
+
+/// Keys and values of every layer as float16, for a few independent sequences ("sets"). Each set
+/// has its own length. A tensor is `[head_dim, rows, kv_heads, sets]`, as in the reference.
+pub linear struct Cache {
+    // keys of layer `l` at `2 l`, its values at `2 l + 1`; none while the cache is empty. Each has
+    // its own buffer, so that a change of shape never holds more than one of them twice
+    priv tensors: Vec<vulkan.Buffer>
+    priv layers: u64
+    priv heads: u64
+    priv dim: u64
+    pub sets: u64
+    pub rows: u64
+    priv len: [u64; 8]
+    // rows from 0 that hold finite values. An attention window is padded past the length, and what
+    // it reads there is hidden by the mask only if it is not a NaN
+    priv clean: [u64; 8]
+    // the values that rows held before a step of several tokens wrote there, for every layer and head
+    priv before: vulkan.Buffer
+    priv kept: Kept
+    // sets that hold what a cache of another shape held, and nothing newer
+    priv brought: [bool; 8]
+    /// Changes whenever the memory moves: a recorded program is good for one version. No two caches
+    /// of one [[Gpu]] ever have the same.
+    pub version: u64
+}
+
+/// The rows `from .. from + n` of a set, whose values from before are kept.
+@derive(Copy)
+priv struct Kept { set: u64, from: u64, n: u64 }
+
+/// The most rows whose values from before are kept.
+priv const KEPT_MOST: u64 = 8
+
+/// An empty cache for the backbone `c`.
+pub fn Cache.open(g: Gpu, c: engine.Config) -> Cache needs { vulkan.Sys } fails { Error } {
+    Cache {
+        tensors: Vec.new_linear()
+        layers: c.layers
+        heads: c.kv_heads
+        dim: c.head_dim
+        sets: 0
+        rows: 0
+        len: [0; 8]
+        clean: [0; 8]
+        before: g.buffer(c.layers * c.kv_heads * KEPT_MOST * 2 * c.head_dim)?
+        kept: Kept { set: 0, from: 0, n: 0 }
+        brought: [false; 8]
+        version: next_version(g)
+    }
+}
+
+pub fn Cache.close(move c: Cache, g: Gpu) needs { vulkan.Sys } {
+    let Cache { tensors, before, .. } = c
+    g.device.free(move before)
+    tensors.drain_with { move b => g.device.free(move b) }
+}
+
+/// Gives all memory back: the cache is as [[Cache.open]] made it.
+pub fn Cache.clear(mut c: Cache, g: Gpu) needs { vulkan.Sys } {
+    let tensors = std.mem.replace(mut c.tensors, Vec.new_linear())
+    tensors.drain_with { move b => g.device.free(move b) }
+    c.sets = 0
+    c.rows = 0
+    c.len = [0; 8]
+    c.clean = [0; 8]
+    c.kept.n = 0
+    c.brought = [false; 8]
+    c.version = next_version(g)
+}
+
+/// Fails unless the cache has the layers and heads of the backbone `b`.
+priv fn check_fit(c: Cache, b: engine.Config) fails { Error } {
+    if c.layers != b.layers || c.heads != b.kv_heads || c.dim != b.head_dim {
+        fail Error { message: "the cache has ${c.layers} layers of ${c.heads} heads, the model ${b.layers} of ${b.kv_heads}" }
+    }
+}
+
+/// Bytes of one row of one head.
+@inline priv fn Cache.row(c: Cache) -> u64 { 2 * c.dim }
+
+/// Bytes from one set to the next within a tensor of `rows` rows.
+@inline priv fn Cache.stride(c: Cache, rows: u64) -> u64 { c.row() * rows * c.heads }
+
+/// Bytes a cache of this shape takes.
+pub fn Cache.bytes_for(c: Cache, sets: u64, rows: u64) -> u64 { 2 * c.layers * sets * c.stride(rows) }
+
+/// The rows a cache gets for a need of `n`: whole windows of 256, within the context.
+priv fn rows_for(n: u64) -> u64 fails { Error } {
+    if n > engine.CONTEXT { fail Error { message: "$n rows are more than the context of ${engine.CONTEXT} holds" } }
+    std.num.min(std.num.max(pad_to(n, 256), 256), engine.CONTEXT)
+}
+
+/// The first `rows` rows of sets `first .. first + sets` in tensor `t`.
+priv fn Cache.view(c: Cache, t: u64, first: u64, sets: u64, rows: u64) -> View {
+    let all = c.tensors.view_linear()
+    View.strided(
+        all[t].region(first * c.stride(c.rows)),
+        .F16,
+        [c.dim, rows, c.heads, sets],
+        [2, c.row(), c.row() * c.rows, c.stride(c.rows)],
+    )
+}
+
+pub fn Cache.keys(c: Cache, layer: u64, first: u64, sets: u64, rows: u64) -> View requires first + sets <= c.sets && rows <= c.rows { c.view(2 * layer, first, sets, rows) }
+
+pub fn Cache.values(c: Cache, layer: u64, first: u64, sets: u64, rows: u64) -> View requires first + sets <= c.sets && rows <= c.rows { c.view(2 * layer + 1, first, sets, rows) }
+
+/// Rows written to `set`.
+pub fn Cache.length(c: Cache, set: u64) -> u64 { c.len[set] }
+
+/// Drops the rows of `set` from `len` on. When this takes back some of the tokens of the step just run, their
+/// rows get the values back that they had before: what a hidden row holds counts, if only for the last bit
+/// (step_attention.comp). Any other rows stay as they are, hidden, as in the C++; but those that a change of
+/// shape brought over are zeroed, because the C++ starts with a new cache there.
+pub fn Cache.trim(mut c: Cache, set: u64, len: u64) needs { vulkan.Sys } {
+    c.len[set] = std.num.min(c.len[set], len)
+    if c.brought[set] { c.clean[set] = std.num.min(c.clean[set], len) }
+    let k = c.kept
+    if k.set == set { c.kept.n = 0 }
+    if k.n == 0 || k.set != set || len < k.from || len >= k.from + k.n { return }
+    let first = len - k.from
+    for l in 0..c.layers {
+        for h in 0..c.heads {
+            c.tensors.view_linear()[2 * l + 1].copy_from(c.place(set, h, k.from + first), c.before, c.kept_at(l, h) + first * c.row(), (k.n - first) * c.row())
+        }
+    }
+}
+
+
+/// Keeps the values of the `n` rows of `set` from its end on, which a step of `n` tokens is about to write.
+/// The last step's are forgotten.
+pub fn Cache.remember(mut c: Cache, set: u64, n: u64) needs { vulkan.Sys } requires n <= KEPT_MOST && c.len[set] + n <= c.rows {
+    let from = c.len[set]
+    for l in 0..c.layers {
+        for h in 0..c.heads {
+            c.before.copy_from(c.kept_at(l, h), c.tensors.view_linear()[2 * l + 1], c.place(set, h, from), n * c.row())
+        }
+    }
+    c.kept = Kept { set, from, n }
+}
+
+/// Where the first row of head `h` of layer `l` is in `before`.
+priv fn Cache.kept_at(c: Cache, l: u64, h: u64) -> u64 { (l * c.heads + h) * KEPT_MOST * c.row() }
+
+/// Where row `row` of head `h` of a set is in a tensor.
+priv fn Cache.place(c: Cache, set: u64, h: u64, row: u64) -> u64 { set * c.stride(c.rows) + (h * c.rows + row) * c.row() }
+
+/// The kept values of layer `l`: [[KEPT_MOST]] rows a head.
+pub fn Cache.kept_values(c: Cache, l: u64) -> vulkan.Arg { .read(c.before.region(c.kept_at(l, 0)), c.heads * KEPT_MOST * c.row()) }
+
+/// Makes the cache `sets` sets of at least `rows` rows (in whole windows of 256), giving further sets
+/// back. The rows that fit are kept.
+///
+/// When there is no memory for it the cache is left empty: it can be configured again.
+pub fn Cache.configure(mut c: Cache, g: Gpu, sets: u64, rows: u64) needs { vulkan.Sys } fails { Error } {
+    let need = rows_for(rows)?
+    if sets == c.sets && need <= c.rows { return }
+    c.reshape(g, sets, need)?
+}
+
+/// Makes the cache exactly `sets` sets of `rows` rows (in whole windows of 256), giving back the
+/// rest. As [[Cache.configure]] otherwise.
+pub fn Cache.keep(mut c: Cache, g: Gpu, sets: u64, rows: u64) needs { vulkan.Sys } fails { Error } {
+    let need = rows_for(rows)?
+    if sets == c.sets && need == c.rows { return }
+    c.reshape(g, sets, need)?
+}
+
+priv fn Cache.reshape(mut c: Cache, g: Gpu, sets: u64, rows: u64) needs { vulkan.Sys } fails { Error } {
+    if sets == 0 || sets > engine.MAX_SETS { fail Error { message: "a cache holds 1 to ${engine.MAX_SETS} sequences, not $sets" } }
+    let len: [u64; 8] = [0; 8]
+    for s in 0..std.num.min(sets, c.sets) { len[s] = std.num.min(c.len[s], rows) }
+    // one tensor after another: the old one goes before the next new one comes
+    for t in 0..2 * c.layers {
+        let fresh = g.buffer(sets * c.stride(rows)) catch {
+            Error { message } => {
+                c.clear(g)
+                fail Error { message }
+            }
+        }
+        if c.sets == 0 {
+            c.tensors.push_linear(move fresh)
+            continue
+        }
+        for s in 0..std.num.min(sets, c.sets) {
+            for h in 0..c.heads {
+                let to = s * c.stride(rows) + h * rows * c.row()
+                let from = s * c.stride(c.rows) + h * c.rows * c.row()
+                fresh.copy_from(to, c.tensors.view_linear()[t], from, len[s] * c.row())
+            }
+        }
+        g.device.free(move std.mem.replace(mut c.tensors[t], move fresh))
+    }
+    c.sets = sets
+    c.rows = rows
+    c.len = len
+    c.clean = len
+    c.kept.n = 0
+    c.brought = [true; 8]
+    c.version = next_version(g)
+}
+
+/// Copies set `src` into set `dst`, length included.
+pub fn Cache.copy_set(mut c: Cache, src: u64, dst: u64) needs { vulkan.Sys } requires src < c.sets && dst < c.sets {
+    if src == dst { return }
+    // what lies past the length is hidden, and counts all the same: see [[Cache.trim]]
+    let n = c.clean[src]
+    for b in c.tensors.view_linear() {
+        for h in 0..c.heads {
+            let at = h * c.rows * c.row()
+            b.copy_from(dst * c.stride(c.rows) + at, b, src * c.stride(c.rows) + at, n * c.row())
+        }
+    }
+    if c.kept.set == dst { c.kept.n = 0 }
+    c.brought[dst] = false
+    c.len[dst] = c.len[src]
+    c.clean[dst] = n
+}
+
+/// The keys an attention over the first `n` rows reads: whole windows of 256, so that a recorded
+/// decode step stays good for 256 steps.
+pub fn Cache.window(c: Cache, n: u64) -> u64 { std.num.min(pad_to(n, 256), c.rows) }
+
+/// Zeroes the rows of `set` up to `window` that nothing has written, except those before `n`: a
+/// forward is about to write these. It ends in [[Cache.wrote]] or [[Cache.spoiled]].
+pub fn Cache.clear_tail(c: Cache, set: u64, n: u64, window: u64) needs { vulkan.Sys } {
+    let from = std.num.max(c.clean[set], n)
+    if from >= window { return }
+    for b in c.tensors.view_linear() {
+        for h in 0..c.heads {
+            b.zero(set * c.stride(c.rows) + (h * c.rows + from) * c.row(), (window - from) * c.row())
+        }
+    }
+}
+
+/// Rows up to `window` have been zeroed by [[Cache.clear_tail]] where nothing had written them.
+pub fn Cache.cleared(mut c: Cache, set: u64, window: u64) { c.clean[set] = std.num.max(c.clean[set], window) }
+
+/// A forward has written `n` rows more to `set`, after [[Cache.clear_tail]] up to `window`.
+pub fn Cache.wrote(mut c: Cache, set: u64, n: u64, window: u64) {
+    c.brought[set] = false
+    // a step of several tokens may still be taken back; one after it settles that
+    if c.kept.set == set && c.len[set] >= c.kept.from + c.kept.n { c.kept.n = 0 }
+    c.len[set] += n
+    c.clean[set] = std.num.max(c.clean[set], window)
+}
+
+/// What the rows of `set` past its length hold is not known: a forward failed there, or the sound
+/// tower used them. They are zeroed before the music tower reads them again.
+pub fn Cache.spoiled(mut c: Cache, set: u64) { c.clean[set] = std.num.min(c.clean[set], c.len[set]) }

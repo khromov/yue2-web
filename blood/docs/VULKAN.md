@@ -1,0 +1,93 @@
+# The port on Vulkan
+
+The engine on Linux: `vulkan/` (device, shaders, recorded programs), `vkengine/` (weights, cache, towers,
+decoder) and `vkcli/` (the `yue2` command, with `cli/`'s command line). `core/` is shared with the Metal
+port, as are the model's config, the GGUF header and most of the command line. The rules of
+[PORT.md](PORT.md) hold.
+
+## What exact means here
+
+The same bytes as the C++ engine **built with ggml's Vulkan backend on the same machine**: score, tokens,
+latents, WAV. That depends on more than the GPU:
+
+- **The driver.** Mesa's compiler decides which multiplies and adds are fused.
+- **The processor.** ggml's Vulkan backend refuses the decoder's float32 products, so the C++ engine does
+  them on the CPU. With AVX-512 it adds up 16 numbers side by side, with AVX2 8. The decoder reads
+  `/proc/cpuinfo` and adds up in the same order, on the GPU.
+- **The C library.** glibc's `sincosf` and libstdc++'s sort order over ties (`core/platform.blood`).
+- **Which GPU.** Of several, the first that is not a software renderer, or the one `YUE2_GPU` counts to from 0.
+  The parity suite runs the C++ engine on the same one. No machine with two GPUs has run it.
+
+Tested on one machine: Radeon 760M (RDNA 3), Mesa 26.2.4, Ryzen 5 7640HS. ggml picks other shaders on other
+GPUs, and the port follows its choices only for GPUs like this one: elsewhere it may run and give another
+song than the C++ engine does. It needs 16 x 16 x 16 cooperative matrices of 8-bit integers and of halves,
+8-bit dot products, and subgroups of 32 and 64.
+
+**RDNA 4 is not validated.** Its matrix units lay out their results in another way. ggml's product shader is
+told so, and those of our own that assume RDNA 3's layout should fail their trial and leave the work to ggml's.
+Nobody has run it on such a card: the program refuses unless `YUE2_UNTESTED_GPU=1` is set, and then says on
+stderr that support is not fully validated. To validate it, run `blood/parity/parity.ts` there with that variable
+set.
+
+## The shaders
+
+`kernels/vulkan/ggml` holds ggml's, unmodified; `build.ts` compiles them with ggml's own flags, and
+`--check` compares the result with a build of the reference. `kernels/vulkan/own` holds the port's own. Each
+of these is tried against ggml's when it is first needed, on made-up values that show the differences we know
+of; if a bit differs, ggml's does the work and the program says so. The decoder's have no such stand-in: ggml
+has no shader for what it does there. Its trial covers the snake activation, and it tells of a difference.
+
+| Shader                              | Instead of                                                | Why it is faster                                                          |
+| ----------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `attention`, `attention_inputs`     | the sound stage's and prompts' attention                  | 32 queries a subgroup, everything in registers; no mask in memory         |
+| `product`, `product_pack`, `_tiles` | products of many rows, with norm, sum and gating          | weights repacked as the matrix units load them; what comes after is fused |
+| `step_attention`                    | attention of a decode step                                | up to 8 tokens share one read of the keys                                 |
+| `decoder_conv`, `_point`, `_up`     | the CPU's products, and unfolding and folding around them | runs on the GPU, reads its input where it is                              |
+
+## Scores are guessed ahead in exact mode too
+
+On Metal, checking several guessed tokens in one forward rounds differently, so only `--fast-math` does it.
+Here a forward of up to 8 tokens gives the bits of one after another:
+
+- the shader for a few columns does the same arithmetic for each (ggml's own choice for several rows, 8-bit
+  activations, is left out);
+- the keys are added up in the parts a single token would use, and tokens that would see different windows of
+  keys go one by one;
+- **hidden rows of the cache are what they would have been.** AMD's matrix units line up the terms of a sum by
+  the greatest exponent, and a hidden value counts there although its weight is 0. So the shader shows every
+  token the rows after it as they were before the forward, and rows of wrong guesses get their old values back.
+
+`--fast-math` therefore changes next to nothing here: it only leaves out a third stream that equals the first.
+
+## Working on it
+
+- `YUE2_GPU_TIMES=1` with `yue2 probe script` times every shader; `YUE2_TRACE_FILE` writes the dispatches;
+  `YUE2_GGML_STEP=1` has ggml's shaders do the decode steps.
+- `bun blood/parity/trace.ts diff` pairs the dispatches of such a file with the traced reference's by the hash
+  of each shader's file: ggml calls the same file by other names.
+- No part handed to the GPU may take long: the kernel stops a compute job after 2 s by default.
+- A shader marked `unchecked` that touches memory outside its bindings hangs the GPU for the length of that
+  timeout.
+- glslc may rewrite `1 / (a / b)`, and Mesa drops a conversion to half precision and back. Match ggml's
+  source form, then compare bytes.
+
+## Speed
+
+A song of 60 s with 32 steps on the Radeon 760M (8 cores, DDR5-4800), 24 December 2026, one run of each engine
+on an idle machine (`bun blood/parity/bench.ts`). Seconds, C++ on ggml-Vulkan / this port in exact mode:
+
+| Stage  | 3B Q6_K               | 4.6B Q8_0             |
+| ------ | --------------------- | --------------------- |
+| score  | 41.6 / 26.0           | 50.5 / 29.8           |
+| music  | 36.6 / 34.7           | 56.7 / 55.2           |
+| sound  | 165.9 / 71.9          | 224.7 / 79.4          |
+| decode | 17.1 / 3.1            | 34.8 / 6.3            |
+| total  | 263.1 / 136.8 (1.92x) | 369.6 / 172.0 (2.15x) |
+
+- **Music** is bound by memory: shaders can read 75.4 GB/s of the 76.8 the RAM has in theory, and a step moves
+  about 70. The C++ engine is close to that too.
+- **Sound** is bound by the matrix units, about 10 TOPS at best: products reach 6.4 to 7.1, attention 7.1. ggml
+  reached 3.4 to 4 and, on long songs, about 1.2: its attention read the keys from RAM again for every 16 queries.
+- **Decode** ran on the processor in the C++ engine.
+- **Memory:** the sound tower keeps a second copy of its weights, laid out for the matrix units: 2.3 GB for the
+  4.6B. Without room for it, ggml's shaders do the products.

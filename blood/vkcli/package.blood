@@ -1,0 +1,15 @@
+/// The `yue2` command on Linux: the same command line as `cli2`, on the Vulkan engine.
+Package {
+    name: "vkcli"
+    entry: "vkcli.main"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Scheduler, .Random]
+    deps: [
+        Dep { name: "vkengine", caps: [.Fs, .Clock], allow_ffi: true }
+        Dep { name: "vulkan", caps: [.Fs], allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Clock], allow_ffi: true }
+        Dep { name: "cli2", caps: [.Fs, .Env, .Stdio, .Clock, .Process, .Scheduler, .Random], allow_ffi: true }
+        Dep { name: "yue" }
+    ]
+    // it calls no C itself, but it wires layers that do
+    ffi: Ffi {}
+}

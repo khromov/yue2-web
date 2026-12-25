@@ -4,14 +4,16 @@
 //   bun blood/parity/trace.ts show FILE [--from N] [--count N] [--pipeline TEXT] [--node TEXT]
 //   bun blood/parity/trace.ts diff WANT GOT [--offsets] [--max N]
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { KERNEL_HEADER, main, UserError } from './lib/config.ts';
+import { KERNEL_HEADER, main, PUSH_CONSTANTS_HEADER, UserError } from './lib/config.ts';
 import {
 	align,
 	decodeArgs,
 	differences,
+	parsePushConstants,
 	parseStructs,
+	pipelineKey,
 	readTrace,
 	type Dispatch
 } from './lib/trace.ts';
@@ -32,7 +34,13 @@ await main(async () => {
 			max: { type: 'string', default: '10' }
 		}
 	});
-	const structs = parseStructs(readFileSync(KERNEL_HEADER, 'utf8'));
+	const structs = new Map([
+		...parseStructs(readFileSync(KERNEL_HEADER, 'utf8')),
+		// The submodule may not be there. Without it these arguments are shown as numbers alone.
+		...(existsSync(PUSH_CONSTANTS_HEADER)
+			? parsePushConstants(readFileSync(PUSH_CONSTANTS_HEADER, 'utf8'))
+			: [])
+	]);
 	const [command, first, second] = positionals;
 	const title = (d: Dispatch) => `#${d.index} ${d.node}`;
 
@@ -63,7 +71,9 @@ await main(async () => {
 				const args = decodeArgs(d.pipeline, size, hex, structs);
 				console.log(`    bytes ${index}: ${args.map(([k, v]) => `${k}=${v}`).join(' ')}`);
 			}
-			const buffers = d.buffers.map((b) => `${b.index}=${b.buffer}+${b.offset}`);
+			const buffers = d.buffers.map(
+				(b) => `${b.index}=${b.buffer}+${b.offset}${b.range === undefined ? '' : `:${b.range}`}`
+			);
 			console.log(`    buffers: ${buffers.join(' ')}`);
 			for (const [i, n] of d.threadgroupMemory) console.log(`    threadgroup memory ${i}: ${n}`);
 			console.log(`    dispatch ${d.size}`);
@@ -81,7 +91,7 @@ await main(async () => {
 		const report = (lines: string[]) => {
 			if (bad++ < max) console.log(lines.join('\n'));
 		};
-		for (const [a, b] of align(want, got, (d) => d.pipeline)) {
+		for (const [a, b] of align(want, got, (d) => pipelineKey(d.pipeline))) {
 			if (a && b) {
 				const lines = differences(a, b, structs, { offsets: values.offsets });
 				if (lines.length) {

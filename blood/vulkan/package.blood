@@ -1,0 +1,16 @@
+/// Vulkan for the engine: device, buffers, shaders, pipelines and recorded programs. The Linux
+/// counterpart of `metal`.
+Package {
+    name: "vulkan"
+    caps: [.Fs]
+    test_caps: [.Fs, .Env, .Clock]
+    ffi: Ffi {
+        symbols: ["*"]
+        common: Link { c_sources: ["csrc/vk.c"] }
+        linux: Link { libs: ["vulkan"] }
+    }
+    batches: [
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["vulkan/*_tests.blood"] }
+        Batch { name: "vulkan", include: ["vulkan/*.blood"] }
+    ]
+}

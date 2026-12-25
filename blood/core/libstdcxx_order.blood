@@ -1,0 +1,114 @@
+/// The order the reference leaves equal scores in where its C++ library is GNU's.
+///
+/// `libcxx_order.blood` says why this matters. These are the steps of libstdc++'s `std::partial_sort` and
+/// `std::sort` (GCC 15; they have not changed in many years), for "higher score first".
+namespace yue
+
+/// `__push_heap`: `t` goes up from the hole at `from`, no higher than `top`.
+priv fn gnu_push_heap(mut v: [Candidate], first: u64, from: u64, top: u64, t: Candidate) {
+    let hole = from
+    while hole > top && before(v[first + (hole - 1) / 2], t) {
+        v[first + hole] = v[first + (hole - 1) / 2]
+        hole = (hole - 1) / 2
+    }
+    v[first + hole] = t
+}
+
+/// `__adjust_heap`: the hole at `from` goes down to the bottom of the heap of `len`, then `t` up from there.
+priv fn gnu_adjust_heap(mut v: [Candidate], first: u64, from: u64, len: u64, t: Candidate) requires len > 0 {
+    let hole = from
+    let child = from
+    while child < (len - 1) / 2 {
+        child = 2 * (child + 1)
+        if before(v[first + child], v[first + child - 1]) { child -= 1 }
+        v[first + hole] = v[first + child]
+        hole = child
+    }
+    if len % 2 == 0 && child == (len - 2) / 2 {
+        child = 2 * child + 1
+        v[first + hole] = v[first + child]
+        hole = child
+    }
+    gnu_push_heap(mut v, first, hole, from, t)
+}
+
+/// `std::partial_sort(first, middle, last)`: `__heap_select`, then `__sort_heap`.
+priv fn gnu_partial_sort(mut v: [Candidate], first: u64, middle: u64, last: u64) {
+    if first == middle { return }
+    let len: u64 = middle - first
+    if len > 1 {
+        let parent: u64 = (len - 2) / 2 + 1
+        while parent > 0 {
+            parent -= 1
+            let t = v[first + parent]
+            gnu_adjust_heap(mut v, first, parent, len, t)
+        }
+    }
+    for i in middle..last {
+        if before(v[i], v[first]) {
+            let t = v[i]
+            v[i] = v[first]
+            gnu_adjust_heap(mut v, first, 0, len, t)
+        }
+    }
+    let n = len
+    while n > 1 {
+        n -= 1
+        let t = v[first + n]
+        v[first + n] = v[first]
+        gnu_adjust_heap(mut v, first, 0, n, t)
+    }
+}
+
+/// `__unguarded_partition_pivot`: where the right part begins.
+priv fn gnu_partition(mut v: [Candidate], first: u64, last: u64) -> u64 {
+    let (a, b, c): (u64, u64, u64) = (first + 1, first + (last - first) / 2, last - 1)
+    // `__move_median_to_first`
+    let median = if before(v[a], v[b]) {
+        if before(v[b], v[c]) { b } else if before(v[a], v[c]) { c } else { a }
+    } else if before(v[a], v[c]) {
+        a
+    } else if before(v[b], v[c]) {
+        c
+    } else {
+        b
+    }
+    swap_at(mut v, first, median)
+    let pivot = v[first]
+    let left = first + 1
+    let right = last
+    loop {
+        while before(v[left], pivot) { left += 1 }
+        right -= 1
+        while before(pivot, v[right]) { right -= 1 }
+        if left >= right { return left }
+        swap_at(mut v, left, right)
+        left += 1
+    }
+}
+
+/// `__introsort_loop`: leaves parts of 16 elements or fewer as they are.
+priv fn gnu_introsort(mut v: [Candidate], first: u64, to: u64, depth_left: u64) {
+    let last = to
+    let depth = depth_left
+    while last - first > 16 {
+        if depth == 0 {
+            gnu_partial_sort(mut v, first, last, last)
+            return
+        }
+        depth -= 1
+        let cut = gnu_partition(mut v, first, last)
+        gnu_introsort(mut v, cut, last, depth)
+        last = cut
+    }
+}
+
+/// `std::sort` over all of `v`.
+priv fn gnu_sort(mut v: [Candidate]) {
+    let n = v.len()
+    if n < 2 { return }
+    gnu_introsort(mut v, 0, n, 2 * (63 - n.leading_zeros()))
+    // `__final_insertion_sort`. An element that goes before the first one moves all the others in both of
+    // its loops, and the rest stop at the last one they do not go before: the guard changes nothing
+    for i in 1..n { insert_left(mut v, 0, i) }
+}

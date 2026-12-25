@@ -3,5 +3,5 @@
 Package {
     name: "libm"
     deps: [Dep { name: "yue" }]
-    ffi: Ffi { symbols: ["expf", "logf", "powf", "exp", "__sincosf_stret"] }
+    ffi: Ffi { symbols: ["expf", "logf", "powf", "exp", "__sincosf_stret", "sincosf"] }
 }

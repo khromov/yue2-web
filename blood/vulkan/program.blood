@@ -1,0 +1,260 @@
+/// A list of dispatches, recorded once for the GPU and then run as often as wanted. Barriers are placed
+/// wherever a dispatch touches memory an earlier one since the last barrier wrote (or writes memory one
+/// read), so independent dispatches overlap on the GPU.
+namespace vulkan;
+
+/// A shader's push constants, laid out as C lays a struct out.
+pub struct Args { priv bytes: std.bytes.Bytes }
+
+pub fn Args.new() -> Args { Args { bytes: std.bytes.Bytes.new() } }
+
+priv fn Args.pad(mut a: Args, n: u64) {
+    while a.bytes.len() % n != 0 { a.bytes.push_byte(0) }
+}
+
+@inline pub fn Args.u32(mut a: Args, v: u64) { a.bytes.push_u32_le(v.to_u32()) }
+@inline pub fn Args.i32(mut a: Args, v: i64) { a.bytes.push_u32_le(v.to_i32().cast_unsigned()) }
+@inline pub fn Args.f32(mut a: Args, v: f32) { a.bytes.push_u32_le(v.to_bits()) }
+@inline pub fn Args.u64(mut a: Args, v: u64) { a.pad(8); a.bytes.push_u64_le(v) }
+
+pub fn Args.view(a: Args) -> [u8] { a.bytes.view_of() }
+
+/// Workgroups in each direction.
+@derive(Copy)
+pub struct Groups { pub x: u64, pub y: u64, pub z: u64 }
+
+/// A shader's buffer argument: where, how many bytes it is bound with, and whether it writes them.
+@derive(Copy)
+pub struct Arg { pub at: Region, pub bytes: u64, pub writes: bool }
+
+@inline pub fn Arg.read(at: Region, bytes: u64) -> Arg { Arg { at, bytes, writes: false } }
+@inline pub fn Arg.write(at: Region, bytes: u64) -> Arg { Arg { at, bytes, writes: true } }
+
+@derive(Copy) priv struct Range { from: u64, to: u64 }
+
+@derive(Copy)
+priv struct Op {
+    pipeline: Pipeline
+    groups: Groups
+    bind_from: u32
+    bind_to: u32
+    bytes_from: u32
+    bytes_to: u32
+    barrier: bool
+    // the first of a part that is handed over by itself
+    first: bool
+}
+
+pub struct Program {
+    priv ops: Vec<Op>
+    // buffer, offset and range of every binding
+    priv binds: Vec<u64>
+    priv bytes: std.bytes.Bytes
+    // what the dispatches since the last barrier read and wrote
+    priv read: Vec<Range>
+    priv written: Vec<Range>
+    priv cut: bool
+}
+
+pub fn Program.new() -> Program {
+    Program { ops: [], binds: [], bytes: std.bytes.Bytes.new(), read: [], written: [], cut: false }
+}
+
+pub fn Program.len(p: Program) -> u64 { p.ops.len() }
+
+/// Ends a part of the program: what follows is handed to the GPU by itself. The driver gives a piece of
+/// work up that takes longer than a few seconds, and the desktop waits for its end.
+pub fn Program.cut(mut p: Program) { p.cut = true }
+
+priv fn hits(ranges: [Range], r: Range) -> bool {
+    for x in ranges {
+        if x.from < r.to && r.from < x.to { return true }
+    }
+    false
+}
+
+/// Records one dispatch: buffers from slot 0 on.
+pub fn Program.dispatch(mut p: Program, pipeline: Pipeline, args: Args, buffers: [Arg], groups: Groups)
+    requires buffers.len() <= 12 && args.bytes.len() <= 256 && args.bytes.len() % 4 == 0
+{
+    let first = p.cut || p.ops.len() == 0
+    let barrier = first
+    for a in buffers {
+        let r = Range { from: a.at.address(), to: a.at.address() + a.bytes }
+        if hits(p.written, r) || (a.writes && hits(p.read, r)) { barrier = true }
+    }
+    if barrier {
+        p.read.clear()
+        p.written.clear()
+    }
+    p.cut = false
+    let bind_from = p.binds.len()
+    for a in buffers {
+        let r = Range { from: a.at.address(), to: a.at.address() + a.bytes }
+        if a.writes { p.written.push(r) } else { p.read.push(r) }
+        p.binds.push(a.at.handle)
+        p.binds.push(a.at.offset)
+        p.binds.push(a.bytes)
+    }
+    let bytes_from = p.bytes.len()
+    p.bytes.push_bytes(args.bytes)
+    p.ops.push(Op {
+        pipeline
+        groups
+        bind_from: bind_from.to_u32()
+        bind_to: p.binds.len().to_u32()
+        bytes_from: bytes_from.to_u32()
+        bytes_to: p.bytes.len().to_u32()
+        barrier
+        first
+    })
+}
+
+/// The program's dispatches in the text format of the reference's traces (parity/README.md).
+pub fn Program.describe(p: Program, s: Shaders) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("encoder\n")
+    for op in p.ops {
+        if op.barrier { out.push_str("barrier\n") }
+        let (from, to) = (op.bytes_from.to_u64(), op.bytes_to.to_u64())
+        out.push_str("  pipeline ${s.trace_name(op.pipeline)}\n  bytes 0 ${to - from} ")
+        for i in from..to { out.push_hex(p.bytes.byte(i).to_u64(), 2, .Lower) }
+        out.push_str("\n")
+        let n = (op.bind_to - op.bind_from).to_u64() / 3
+        for i in 0..n {
+            let at = op.bind_from.to_u64() + 3 * i
+            out.push_str("  buffer $i ${p.binds[at]}+${p.binds[at + 1]}:${p.binds[at + 2]}\n")
+        }
+        let g = op.groups
+        out.push_str("  dispatch ${g.x} ${g.y} ${g.z}\n")
+    }
+    out.to_str() ?? ""
+}
+
+/// A program as the GPU takes it. The buffers it uses must stay until it is forgotten and no longer runs.
+pub linear struct Recorded {
+    priv ctx: u64
+    priv parts: Vec<u64>
+    // pipeline of each dispatch, when every one is timed
+    priv timed: Vec<Pipeline>
+    // dispatches in each part
+    priv lengths: Vec<u64>
+}
+
+/// Work handed to the GPU, which is done when the device's count reaches `value`. 0 is none.
+@derive(Copy)
+pub struct Pending { priv value: u64 }
+
+/// Records the program. With `timed`, every dispatch waits for the one before and its time is taken: see
+/// [[Device.times]].
+pub fn Device.record(d: Device, p: Program, timed: bool) -> Recorded needs { Sys } fails { Error } {
+    let r = Recorded { ctx: d.ctx, parts: [], timed: [], lengths: [] }
+    errdefer r.forget()
+    let bytes: [u8] = p.bytes
+    let at: u64 = 0
+    while at < p.ops.len() {
+        let end = at + 1
+        while end < p.ops.len() && !p.ops[end].first { end += 1 }
+        let commands = Sys.vk_begin(d.ctx, if timed { (end - at + 1).to_u32() } else { 2 })
+        if commands == 0 { fail Error { message: trouble() } }
+        r.parts.push(commands)
+        r.lengths.push(end - at)
+        // the first dispatch of a part waits for the part before it: its time starts after that
+        Sys.vk_barrier(commands, 0)
+        Sys.vk_stamp(commands, 0)
+        for i in at..end {
+            let op: view Op = p.ops[i]
+            if (op.barrier || timed) && i > at { Sys.vk_barrier(commands, 0) }
+            let (from, to) = (op.bind_from.to_u64(), op.bind_to.to_u64())
+            Sys.vk_dispatch(
+                d.ctx,
+                commands,
+                op.pipeline.handle,
+                bytes[op.bytes_from.to_u64()..op.bytes_to.to_u64()],
+                p.binds[from..to],
+                (to - from) / 3,
+                op.groups.x.to_u32(),
+                op.groups.y.to_u32(),
+                op.groups.z.to_u32(),
+            )
+            if timed {
+                Sys.vk_stamp(commands, (i - at + 1).to_u32())
+                r.timed.push(op.pipeline)
+            }
+        }
+        if end == p.ops.len() { Sys.vk_barrier(commands, 1) }
+        if !timed { Sys.vk_stamp(commands, 1) }
+        if Sys.vk_end(commands) == 0 { fail Error { message: trouble() } }
+        at = end
+    }
+    r
+}
+
+/// Gives back what the recording took. It must not be running.
+pub fn Recorded.forget(move r: Recorded) needs { Sys } {
+    let Recorded { ctx, parts, .. } = r
+    for c in parts { Sys.vk_forget(ctx, c) }
+}
+
+/// Hands the program to the GPU without waiting. Submissions run in order. It must not be running already.
+pub fn Device.submit(d: Device, r: Recorded) -> Pending needs { Sys } fails { Error } {
+    let last: u64 = 0
+    for c in r.parts {
+        let value = Sys.vk_submit(d.ctx, c)
+        if value == 0 {
+            let why = trouble()
+            if last > 0 { let _ = Sys.vk_wait(d.ctx, last, 0) }
+            fail Error { message: why }
+        }
+        last = value
+    }
+    Pending { value: last }
+}
+
+/// Waits for the work and all before it. The processor sleeps for `sleep` microseconds, then asks all the
+/// time for up to `ask` more, which hears of the end sooner, and then sleeps until told.
+pub fn Device.wait(d: Device, w: Pending, sleep: u64, ask: u64) needs { Sys } fails { Error } {
+    if w.value == 0 { return }
+    if sleep > 0 { let _ = Sys.c_usleep(std.num.min(sleep, 1000000).to_u32()) }
+    if Sys.vk_wait(d.ctx, w.value, ask) == 0 { fail Error { message: trouble() } }
+}
+
+/// The seconds the GPU spent on the last run of a program that is done.
+pub fn Device.seconds(d: Device, r: Recorded) -> f64 needs { Sys } {
+    let total: u64 = 0
+    for i in 0..r.parts.len() {
+        let n = if r.timed.len() > 0 { r.lengths[i] + 1 } else { 2 }
+        let at: Vec<u64> = Vec.filled(n, 0u64)
+        if Sys.vk_stamps(d.ctx, r.parts[i], mut at) != 0 { total += at[n - 1].saturating_sub(at[0]) }
+    }
+    total.to_f64() / 1.0e9
+}
+
+/// Nanoseconds each pipeline took in the last run of a program recorded with `timed`, and how often it ran.
+pub fn Device.times(d: Device, r: Recorded, s: Shaders) -> Map<str, (u64, u64)> needs { Sys } {
+    let out: Map<str, (u64, u64)> = Map.new()
+    if r.timed.len() == 0 { return out }
+    let from: u64 = 0
+    for i in 0..r.parts.len() {
+        let at: Vec<u64> = Vec.filled(r.lengths[i] + 1, 0u64)
+        if Sys.vk_stamps(d.ctx, r.parts[i], mut at) != 0 {
+            for k in 0..r.lengths[i] {
+                let name = s.name(r.timed[from + k])
+                let (ns, runs) = out.lookup(name) ?? (0, 0)
+                out.insert(move name, (ns + at[k + 1].saturating_sub(at[k]), runs + 1))
+            }
+        }
+        from += r.lengths[i]
+    }
+    out
+}
+
+/// Records and runs the program once and waits for it. Gives the seconds the GPU spent.
+pub fn Device.run(d: Device, p: Program) -> f64 needs { Sys } fails { Error } {
+    if p.ops.len() == 0 { return 0.0 }
+    let r = d.record(p, false)?
+    defer r.forget()
+    let w = d.submit(r)?
+    d.wait(w, 0, 0)?
+    d.seconds(r)
+}

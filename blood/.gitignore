@@ -1,3 +1,4 @@
 .blood/
 out/
 parity/.cache/
+kernels/vulkan/spirv/

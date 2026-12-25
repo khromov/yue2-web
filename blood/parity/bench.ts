@@ -42,7 +42,7 @@ import { toArgv, type Invocation } from './lib/contract.ts';
 import { outputsFor } from './lib/goldens.ts';
 import { checkIdle, LIMIT, RunWatch, waitUntilIdle, type IdleCheck } from './lib/idle.ts';
 import { sha256, store } from './lib/inputs.ts';
-import { describe, machine, pct } from './lib/machine.ts';
+import { describe, LINUX, machine, pct } from './lib/machine.ts';
 import { incomplete } from './lib/outputs.ts';
 import { howItEnded, run, tail } from './lib/process.ts';
 import { referenceCommit, runReference } from './lib/reference.ts';
@@ -165,8 +165,10 @@ function report(c: BenchCase, now: CaseResult, old: CaseResult | undefined) {
 	] as const) {
 		const clocks = samples.map((s) => s.meanwhile.clock).filter((x) => x !== undefined);
 		if (!clocks.length) continue;
-		const each = clocks.map((x) => `${x.mean.toFixed(1)} (least ${x.least.toFixed(1)})`);
-		console.log(`  Clock state of the GPU, ${name}: ${each.join(', ')}`);
+		const digits = LINUX ? 0 : 1;
+		const each = clocks.map((x) => `${x.mean.toFixed(digits)} (least ${x.least.toFixed(digits)})`);
+		const what = LINUX ? 'Clock of the GPU in MHz' : 'Clock state of the GPU';
+		console.log(`  ${what}, ${name}: ${each.join(', ')}`);
 	}
 	if (now.valid) return;
 	console.log('  ! These times are not valid: the machine was busy.');

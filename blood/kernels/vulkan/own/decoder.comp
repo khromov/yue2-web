@@ -1,0 +1,247 @@
+//! decoder_conv
+//! decoder_point DIRECT
+//! decoder_up DIRECT STEP_UP
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+// The decoder's convolutions, with the bits of the C++ engine's, and the element by element steps around
+// them.
+//
+// On Vulkan the C++ engine leaves the decoder's matrix products to the processor, where ggml adds a value's
+// products up in LANES sums, product j in sum j % LANES with one rounding a step, and then folds the sums
+// in half until one is left. A GPU's fma() is the same operation, so the same order gives the same bits.
+// With AVX-512, LANES is 16 where llamafile's product runs (the number of output rows is a multiple of 4
+// and there are two columns or more), and 64 where ggml_vec_dot_f32 does (all others). With AVX2 it is 8
+// and 32, and for 32 the last two folds change places.
+//
+// A subgroup of 64 invocations keeps one sum each for LANES of them, for blocks of 8 rows by 8 columns of the
+// output: one block if LANES is 64, 4 blocks one below the other if it is 16.
+//
+// Samples lie as [time / 8][channel][time % 8], and weights as
+// [column / 8][product / 16][column / 4 % 2][product % 16][column % 4]: a load of all lanes then takes whole
+// lines of the cache.
+
+layout(constant_id = 0) const uint LANES = 16;
+layout(constant_id = 1) const uint KERNEL = 7;
+layout(constant_id = 2) const uint DILATION = 1;
+// what happens to the output: a bias and the residual are added, it goes through the next step's snake, and
+// if TWICE, it is also kept as it was before that
+layout(constant_id = 3) const bool SNAKE = false;
+layout(constant_id = 4) const bool BIAS = true;
+layout(constant_id = 5) const bool RESIDUAL = false;
+layout(constant_id = 6) const bool TWICE = false;
+// subgroups in a workgroup: side by side over the columns, or over the phases of a step up
+layout(constant_id = 7) const uint THREADS = 256;
+// input channels read at a time
+layout(constant_id = 8) const uint CHUNK = 64;
+// the output lies as [time][channel]: the sound
+layout(constant_id = 9) const bool PLAIN = false;
+// tells pipelines apart in timings
+layout(constant_id = 10) const uint NAME = 0;
+
+// subgroups one below the other, which share the rows around theirs
+layout(constant_id = 11) const uint DOWN = 1;
+
+layout(local_size_x_id = 7) in;
+
+layout(push_constant) uniform Args {
+	uint rows;      // input samples a channel
+	uint out_rows;  // output samples a channel
+	uint from;      // input channels
+	uint to;        // output channels
+	uint tiles_r;   // workgroups over the rows
+	uint tiles_c;   // and over the columns
+	uint near;      // workgroups over the rows that are done for all columns before the next ones start
+	uint stride;    // of a step up
+} p;
+
+layout(binding = 0) readonly buffer X { vec4 x[]; };
+layout(binding = 1) readonly buffer W { vec4 w[]; };
+layout(binding = 2) readonly buffer B { float bias[]; };
+layout(binding = 3) readonly buffer S { vec2 snake[]; };
+layout(binding = 4) writeonly buffer Y { vec4 y[]; };
+layout(binding = 4) writeonly buffer YPlain { float plain[]; };
+layout(binding = 5) readonly buffer R { vec4 residual[]; };
+layout(binding = 6) writeonly buffer Z { vec4 raw[]; };
+layout(binding = 6) writeonly buffer ZPlain { float raw_plain[]; };
+
+const uint BLOCKS = 64 / LANES;
+const uint ROWS = DOWN * BLOCKS * 8;
+
+#ifndef DIRECT
+// the rows a workgroup reads start at a multiple of 4, some before the first it needs
+const uint BEFORE = (KERNEL - 1) / 2 * DILATION;
+const uint SKEW = (4 - BEFORE % 4) % 4;
+const uint HIGH = (SKEW + ROWS + 2 * BEFORE + 3) / 4;
+shared float a[CHUNK * HIGH * 4];
+#endif
+
+uint weight_at(uint product) { return product / 16 * 32 + product % 16; }
+
+// Four samples from `t` on, of which those past the end are nothing.
+vec4 within(vec4 v, uint t) { return t + 4 <= p.rows ? v : mix(v, vec4(0), greaterThanEqual(uvec4(t) + uvec4(0, 1, 2, 3), uvec4(p.rows))); }
+
+// The GPU's part of the C++ engine makes the smallest numbers zero; the processor's does not.
+vec4 flushed(vec4 v) { return mix(v, vec4(0), lessThan(abs(v), vec4(1.17549435e-38))); }
+
+// ggml's snake.comp. How it rounds is up to the driver's compiler, which multiplies the first factor in
+// sin(a * b) by 1 / 2 pi first: the order of factors counts. Decoder.prove tries it against ggml's.
+vec4 snaked(vec4 v, uint channel) {
+	const vec2 k = snake[channel];
+	const vec4 s = sin(vec4(k.x) * v);
+	return flushed(v + s * s * k.y);
+}
+
+// Finishes four samples of a channel, `at` the first, which lie together.
+void put(uint at, vec4 v, uint channel) {
+	const uint i = (at / 8 * p.to + channel) * 2 + at / 4 % 2;
+	if (BIAS) v = flushed(flushed(v) + bias[channel]);
+	if (RESIDUAL) v = flushed(residual[i] + v);
+	if (TWICE) raw[i] = v;
+	y[i] = SNAKE ? snaked(v, channel) : v;
+}
+
+void main() {
+	// which tile: near ones first, so that they share the weights in the cache, and the input too
+	const uint n = gl_WorkGroupID.x;
+	const uint group = n / (p.near * p.tiles_c);
+	const uint high = min(p.near, p.tiles_r - group * p.near);
+	const uint left = n - group * p.near * p.tiles_c;
+	const uint tile_r = group * p.near + left % high;
+	const uint tile_c = left / high;
+
+	const uint lane = gl_SubgroupInvocationID % LANES;
+	const uint block = gl_SubgroupID % DOWN * BLOCKS + gl_SubgroupInvocationID / LANES;
+	const uint row0 = tile_r * ROWS + block * 8;
+	const uint col8 = tile_c * (THREADS / 64 / DOWN) + gl_SubgroupID / DOWN;
+	const uint wc = col8 * p.from * KERNEL * 2;
+
+	precise vec4 sum[16];
+	[[unroll]] for (uint i = 0; i < 16; i++) sum[i] = vec4(0);
+
+#ifdef DIRECT
+	const uint x0 = row0 / 8 * p.from * 2;
+#ifdef STEP_UP
+	const bool first = row0 == 0;
+	const bool upper = row0 < p.rows;
+	const bool lower = row0 + 4 < p.rows;
+#endif
+	for (uint j = lane; j < p.from; j += LANES) {
+		const vec4 w0 = w[wc + weight_at(j)];
+		const vec4 w1 = w[wc + weight_at(j) + 16];
+#ifdef STEP_UP
+		// a sample is the sum of two products: one of the input before it and one of the input after
+		vec4 v0 = vec4(0);
+		vec4 v1 = vec4(0);
+		float v = 0.0;
+		if (upper) v0 = within(x[x0 + j * 2], row0);
+		if (lower) v1 = within(x[x0 + j * 2 + 1], row0 + 4);
+		if (!first && row0 <= p.rows) v = x[x0 - p.from * 2 + j * 2 + 1].w;
+		const float r[9] = float[9](v, v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w);
+		[[unroll]] for (uint i = 0; i < 8; i++) {
+			sum[i * 2] = fma(vec4(r[i]), w0, sum[i * 2]);
+			sum[i * 2 + 1] = fma(vec4(r[i + 1]), w1, sum[i * 2 + 1]);
+		}
+#else
+		vec4 v0 = vec4(0);
+		vec4 v1 = vec4(0);
+		if (row0 < p.rows) {
+			v0 = x[x0 + j * 2];
+			v1 = x[x0 + j * 2 + 1];
+		}
+		[[unroll]] for (uint i = 0; i < 4; i++) {
+			sum[i * 2] = fma(vec4(v0[i]), w0, sum[i * 2]);
+			sum[i * 2 + 1] = fma(vec4(v0[i]), w1, sum[i * 2 + 1]);
+		}
+		[[unroll]] for (uint i = 0; i < 4; i++) {
+			sum[i * 2 + 8] = fma(vec4(v1[i]), w0, sum[i * 2 + 8]);
+			sum[i * 2 + 9] = fma(vec4(v1[i]), w1, sum[i * 2 + 9]);
+		}
+#endif
+	}
+#else
+	const uint w1st = wc + weight_at(lane);
+	const int top = int(tile_r * ROWS) - int(BEFORE + SKEW);
+	for (uint c0 = 0; c0 < p.from; c0 += CHUNK) {
+		barrier();
+		for (uint i = gl_LocalInvocationIndex; i < CHUNK * HIGH; i += THREADS) {
+			const uint c = i / HIGH;
+			const int t = top + int(i % HIGH * 4);
+			vec4 v = vec4(0);
+			if (t >= 0 && t < int(p.rows)) v = within(x[(uint(t) / 8 * p.from + c0 + c) * 2 + uint(t) / 4 % 2], uint(t));
+			[[unroll]] for (uint k = 0; k < 4; k++) a[i * 4 + k] = v[k];
+		}
+		barrier();
+		// product j is of channel j / KERNEL and place j % KERNEL in the window: followed without divisions
+		uint place = lane % KERNEL;
+		uint at = lane / KERNEL * HIGH * 4 + place * DILATION + SKEW + block * 8;
+		const uint w0th = w1st + c0 * KERNEL * 2;
+		[[unroll]] for (uint j0 = 0; j0 < CHUNK * KERNEL; j0 += LANES) {
+			const vec4 w0 = w[w0th + weight_at(j0)];
+			const vec4 w1 = w[w0th + weight_at(j0) + 16];
+			[[unroll]] for (uint r = 0; r < 8; r++) {
+				const vec4 v = vec4(a[at + r]);
+				sum[r * 2] = fma(v, w0, sum[r * 2]);
+				sum[r * 2 + 1] = fma(v, w1, sum[r * 2 + 1]);
+			}
+			place += LANES % KERNEL;
+			at += LANES / KERNEL * HIGH * 4 + LANES % KERNEL * DILATION;
+			if (place >= KERNEL) {
+				place -= KERNEL;
+				at += HIGH * 4 - KERNEL * DILATION;
+			}
+		}
+	}
+#endif
+
+	[[unroll]] for (uint i = 0; i < 16; i++) {
+		precise vec4 v = sum[i];
+		if (LANES > 32) v += subgroupShuffleXor(v, 32);
+		if (LANES > 16) v += subgroupShuffleXor(v, 16);
+		if (LANES > 8) v += subgroupShuffleXor(v, 8);
+		v += subgroupShuffleXor(v, 4);
+		if (LANES == 32) v += subgroupShuffleXor(v, 1);
+		v += subgroupShuffleXor(v, 2);
+		if (LANES != 32) v += subgroupShuffleXor(v, 1);
+		sum[i] = v;
+	}
+
+#ifdef STEP_UP
+	// the subgroups are the phases, and each has 4 channels
+	const uint channel = tile_c * 4 + lane % 4;
+	const uint r = lane / 4;
+	if (lane < 32) {
+		[[unroll]] for (uint q = 0; q < 8 && r + q < 8; q += LANES / 4) {
+			const uint i = r + q;
+			const int t = int((row0 + i) * p.stride + gl_SubgroupID) - int((p.stride + 1) / 2);
+			if (row0 + i > p.rows || t < 0 || t >= int(p.out_rows)) continue;
+			// the first sum starts from zero, which turns a negative zero into a positive one
+			precise float v = sum[i * 2][lane % 4];
+			if (v == 0.0) v = 0.0;
+			v += sum[i * 2 + 1][lane % 4];
+			const uint at = (uint(t) / 8 * p.to + channel) * 8 + uint(t) % 8;
+			const vec4 done = flushed(flushed(vec4(v)) + bias[channel]);
+			if (TWICE) raw_plain[at] = done.x;
+			plain[at] = SNAKE ? snaked(done, channel).x : done.x;
+		}
+	}
+#else
+	// they share the writing: four rows of a column each
+	if (lane < 16) {
+		const uint channel = col8 * 8 + lane % 8;
+		[[unroll]] for (uint q = lane / 8; q < 2; q += LANES / 8) {
+			vec4 v;
+			[[unroll]] for (uint i = 0; i < 4; i++) v[i] = sum[(q * 4 + i) * 2 + lane % 8 / 4][lane % 4];
+			const uint at = row0 + q * 4;
+			if (at >= p.out_rows || channel >= p.to) continue;
+			if (PLAIN) {
+				[[unroll]] for (uint i = 0; i < 4; i++) if (at + i < p.out_rows) plain[(at + i) * p.to + channel] = v[i];
+			} else {
+				put(at, v, channel);
+			}
+		}
+	}
+#endif
+}
