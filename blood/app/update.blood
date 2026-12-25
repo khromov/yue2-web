@@ -3,7 +3,7 @@ namespace app
 
 /// What a key pressed in an area asks for.
 @derive(Copy, Eq)
-pub enum Stroke { Go { step: Move }, Erase { step: Move }, NewLine, All, Copy, Cut, Paste, Undo, Redo }
+pub enum Stroke { Go { step: Move }, Erase { step: Move }, NewLine, Space, All, Copy, Cut, Paste, Undo, Redo }
 
 /// The usual keys of a Mac text field; none for a key that is not the area's.
 pub fn stroke_of(key: ui.KeyIn, m: ui.Mods) -> Option<Stroke> {
@@ -19,6 +19,8 @@ pub fn stroke_of(key: ui.KeyIn, m: ui.Mods) -> Option<Stroke> {
         .Backspace => .Some(.Erase { step: if m.cmd { .LineStart } else if m.opt { .WordLeft } else { .Left } })
         .Delete => .Some(.Erase { step: if m.opt { .WordRight } else { .Right } })
         .Enter => if m.cmd || m.ctrl { .None } else { .Some(.NewLine) }
+        // the space bar comes as a key, not as text
+        .Space => if m.cmd || m.ctrl { .None } else { .Some(.Space) }
         .Char { ch } => {
             if !m.cmd || m.ctrl || m.opt { return .None }
             let c: u32 = if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }
@@ -102,6 +104,7 @@ priv fn edit(mut a: Area, stroke: Stroke, g: Grid) needs { Clipboard } {
     match stroke {
         .Erase { step } => a.erase(step, g)
         .NewLine => a.insert("\n")
+        .Space => a.insert(" ")
         .Cut => {
             if a.caret != a.anchor {
                 Clipboard.copy(a.selected())
