@@ -3,7 +3,7 @@
 // noise to a latent that encodes that melody, and its "decoder" sings it back as sine tones.
 // Enabled with ?mock in the URL.
 
-import type { DeviceInfo, YuE2Backend } from '../../yue2/backend';
+import type { DeviceInfo, KernelReport, YuE2Backend } from '../../yue2/backend';
 import {
 	ABC_END,
 	CODEC_OFFSET,
@@ -44,6 +44,17 @@ class MockBackend implements YuE2Backend {
 		this.abcIds = tok.encode(SCORE);
 		this.bodyStart = tok.encode(SCORE.slice(0, SCORE.indexOf('"G"'))).length;
 		return { adapter: 'mock engine (no GPU)', features: [], limits: {} };
+	}
+
+	private fast = true;
+	setFastMode(on: boolean) {
+		this.fast = on;
+	}
+	/** What an M5 Mac's report looks like, for the run panel. */
+	kernels(): KernelReport {
+		return this.fast
+			? { use: 'fast', music: ['fast', 'exact'], sound: ['f16'], decoder: ['fast'] }
+			: { use: 'off', music: ['exact'], sound: ['exact'], decoder: ['exact'] };
 	}
 
 	private async load(

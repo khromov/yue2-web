@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { external, fixed, show, shownInEnglish, t } from '../i18n/i18n.svelte';
+	import type { KernelKind } from '../yue2/backend';
 	import { app, type StageState } from './app.svelte';
 	import Bars from './Bars.svelte';
 	import { formatBytes, formatDuration } from './format';
@@ -117,6 +118,12 @@
 	}
 
 	const num = (n: number) => fixed(n, 0);
+
+	/** The kernels of a part of the model: "f16", "fast + exact". */
+	const kinds = (used: KernelKind[]) =>
+		used
+			.map((k) => (k === 'f16' ? k : t(k === 'fast' ? 'run.kernelFast' : 'run.kernelExact')))
+			.join(' + ');
 </script>
 
 {#if run}
@@ -246,6 +253,23 @@
 					</li>
 				{/each}
 			</ol>
+			{#if pro && run!.kernels}
+				{@const k = run!.kernels}
+				<p class="kernels">
+					<span>{t('run.kernels')}</span>
+					{#if k.use === 'fast'}
+						<span>{t('run.kernelsMusic')} <span class="mono">{kinds(k.music)}</span></span>
+						<span>{t('run.kernelsSound')} <span class="mono">{kinds(k.sound)}</span></span>
+						<span>{t('run.kernelsDecoder')} <span class="mono">{kinds(k.decoder)}</span></span>
+					{:else if k.use === 'off'}
+						<span>{t('run.kernelsOff')}</span>
+					{:else if k.use === 'untimed'}
+						<span>{t('run.kernelsUntimed')}</span>
+					{:else}
+						<span>{t('run.kernelsUnfit')}</span>
+					{/if}
+				</p>
+			{/if}
 		{/snippet}
 
 		{#if phase === 'done'}
@@ -503,6 +527,21 @@
 	}
 	.bar {
 		margin-top: 7px;
+	}
+	/* under the stages, in line with their names */
+	.kernels {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 2px 14px;
+		margin: 0 0 0 32px;
+		font-size: 0.72rem;
+		color: var(--faint);
+	}
+	.chain .kernels {
+		margin-top: 8px;
+	}
+	.kernels .mono {
+		color: var(--muted);
 	}
 	pre {
 		margin: 8px 0 0;

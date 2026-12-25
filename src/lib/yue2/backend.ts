@@ -66,6 +66,21 @@ export interface DeviceInfo {
 	limits: Record<string, number>;
 }
 
+/** What a GPU kernel is: exact (yue2.cpp's rounding), fast, or fast with half-precision sums. */
+export type KernelKind = 'f16' | 'fast' | 'exact';
+
+/** The kernels a run gets on this device, for the page to show (Pro mode's run panel). */
+export interface KernelReport {
+	/**
+	 * 'fast': some fast kernel runs, and the parts below say where. Else every kernel is exact:
+	 * fast mode is off, nobody has timed this kind of GPU, or the fast kernels do not run on it.
+	 */
+	use: 'fast' | 'off' | 'untimed' | 'unfit';
+	music: KernelKind[];
+	sound: KernelKind[];
+	decoder: KernelKind[];
+}
+
 /**
  * A backend instance. All methods may be called from a Web Worker (the pipeline runs in one).
  * Calls are strictly sequential: the pipeline never issues a call before the previous resolved.
@@ -168,6 +183,9 @@ export interface YuE2Backend {
 
 	/** Optional. False: do not guess score tokens on this device, though arForwardEach is there. */
 	readonly guesses?: boolean;
+
+	/** Optional. The kernels the next run gets, once setFastMode has settled. */
+	kernels?(): KernelReport;
 
 	// ---------------------------------------------------------------- NAR (sound tower)
 
