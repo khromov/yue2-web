@@ -23,11 +23,13 @@ pub struct Build {
 pub linear struct Shaders {
     priv dir: str
     priv made: Map<str, Pipeline>
-    // the key of each, for traces and timings
+    // the key of each, for timings
     priv names: Map<u64, str>
+    // and what a trace calls each: the key with the hash of the shader's file in it
+    priv traced: Map<u64, str>
 }
 
-pub fn Shaders.open(dir: str) -> Shaders { Shaders { dir: dir.clone(), made: Map.new(), names: Map.new() } }
+pub fn Shaders.open(dir: str) -> Shaders { Shaders { dir: dir.clone(), made: Map.new(), names: Map.new(), traced: Map.new() } }
 
 pub fn Shaders.close(move s: Shaders, d: Device) needs { Sys } {
     let Shaders { made, .. } = s
@@ -47,8 +49,29 @@ priv fn key_of(shader: str, b: Build) -> str {
     key
 }
 
+/// The FNV-1a hash of a shader's file: what the reference's traces call it by, whatever its name is there.
+priv fn file_hash(code: [u8]) -> u64 {
+    let hash: u64 = 14695981039346656037
+    for b in code { hash = (hash ^ b.to_u64()).wrapping_mul(1099511628211) }
+    hash
+}
+
+/// [[key_of]] with the hash of the shader's file after the name, as the reference's traces have it. They
+/// have `denoms` too, which only ggml knows: the parity suite pairs dispatches without these.
+priv fn trace_name_of(shader: str, hash: u64, b: Build) -> str {
+    let key = key_of(shader, b)
+    let out = std.bytes.Bytes.new()
+    out.push_str("$shader spv=")
+    out.push_hex(hash, 16, .Lower)
+    out.push_str(key[shader.len()..key.len()])
+    out.to_str() ?? key
+}
+
 /// What a pipeline was built from: `NAME spec=1,2 subgroup=64 full`.
 pub fn Shaders.name(s: Shaders, p: Pipeline) -> str { s.names.lookup(p.handle) ?? "unknown" }
+
+/// The same for a trace: `NAME spv=0123456789abcdef spec=1,2 subgroup=64 full` (parity/README.md).
+pub fn Shaders.trace_name(s: Shaders, p: Pipeline) -> str { s.traced.lookup(p.handle) ?? "unknown" }
 
 /// The pipeline of the shader `NAME.spv`, built as `b` says.
 pub fn Shaders.get(mut s: Shaders, d: Device, shader: str, b: Build) -> Pipeline needs { Sys, std.sys.Fs } fails { Error } {
@@ -60,6 +83,7 @@ pub fn Shaders.get(mut s: Shaders, d: Device, shader: str, b: Build) -> Pipeline
     let handle = Sys.vk_pipeline(d.ctx, words, b.constants, b.subgroup.to_u32(), flags)
     if handle == 0 { fail Error { message: "$shader: ${trouble()}" } }
     let p = Pipeline { handle }
+    s.traced.insert(handle, trace_name_of(shader, file_hash(raw), b))
     s.names.insert(handle, key.clone())
     s.made.insert(move key, p)
     p

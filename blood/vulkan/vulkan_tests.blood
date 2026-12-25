@@ -36,6 +36,17 @@ test "execution modes go where SPIR-V wants them" {
     assert with_modes(code, false, false, false)?.view_of() == code.view_of()
 }
 
+test "a trace names a shader's file by the hash the reference gives it" {
+    // FNV-1a's own examples: nothing, "a" and "foobar"
+    assert file_hash([]) == 14695981039346656037
+    assert file_hash(std.bytes.of_str("a")) == 12638187200555641996 && file_hash(std.bytes.of_str("foobar")) == 9625390261332436968
+    let build = Build { constants: [1, 2], subgroup: 64, full: true, unchecked: true }
+    assert key_of("add_f32_f32_f32", build) == "add_f32_f32_f32 spec=1,2 subgroup=64 full unchecked"
+    assert trace_name_of("add_f32_f32_f32", 12638187200555641996, build) == "add_f32_f32_f32 spv=af63dc4c8601ec8c spec=1,2 subgroup=64 full unchecked"
+    // 16 digits whatever the hash, and no constants
+    assert trace_name_of("snake_f32", 255, Build {}) == "snake_f32 spv=00000000000000ff spec= subgroup=0"
+}
+
 test "a shader runs, keeps small numbers on request, and is timed" {
     provide { std.sys.Host, Sys } {
         let d = Device.open(0) catch { Error { .. } => return }

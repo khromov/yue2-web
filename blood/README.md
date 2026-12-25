@@ -39,6 +39,10 @@ blood build vkcli.main -o out/yue2
 
 The command line is the same. The shaders are looked for in `kernels/vulkan/spirv` beside the executable or its
 folder, then under the current folder; `YUE2_KERNELS` names another place.
+
+Of several GPUs the engine opens the first that Vulkan lists, software renderers left out. `YUE2_GPU=1` opens
+the second, and so on: `vulkaninfo --summary` shows the order. Mesa's `MESA_VK_DEVICE_SELECT=vendor:device`
+changes which one is first.
 [docs/VULKAN.md](docs/VULKAN.md) says what "exact" means there and how the engine works.
 
 ## The app

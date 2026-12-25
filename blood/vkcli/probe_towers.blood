@@ -16,8 +16,9 @@ priv linear struct Bench {
 pub fn open_bench(model: str) -> Bench needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
     let trace = std.sys.Env.var("YUE2_TRACE_FILE").is_some()
     let timing = std.sys.Env.var("YUE2_GPU_TIMES").is_some()
+    let index = gpu_index()?
     try {
-        let gpu = vkengine.Gpu.open(kernels_dir(), trace, timing, untested_gpus())?
+        let gpu = vkengine.Gpu.open(kernels_dir(), trace, timing, index, untested_gpus())?
         errdefer vkengine.Gpu.close(move gpu)
         warn(gpu.warning())
         let weights = vkengine.Weights.open(model)?

@@ -11,8 +11,9 @@ pub fn probe_vae(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, s
     let path = f.text("--vae")?
     let out = f.text("--out")?
     let trace = std.sys.Env.var("YUE2_TRACE_FILE")
+    let index = gpu_index()?
     try {
-        let g = vkengine.Gpu.open(kernels_dir(), false, false, untested_gpus())?
+        let g = vkengine.Gpu.open(kernels_dir(), false, false, index, untested_gpus())?
         defer vkengine.Gpu.close(move g)
         warn(g.warning())
         let began = std.perf.now_ns()

@@ -18,7 +18,7 @@ import {
 import { clockOf } from './clock.ts';
 import { cleanEnv, KERNEL_HEADER } from './config.ts';
 import { parseArgv, toArgv } from './contract.ts';
-import { clientTimes } from './machine.ts';
+import { chosenGpu, clientTimes } from './machine.ts';
 import { problemsOf, type Disturbance, type IdleCheck } from './idle.ts';
 import { latents, noise, promptIds, Random } from './inputs.ts';
 import { incomplete, readWav, VOCAB } from './outputs.ts';
@@ -31,6 +31,7 @@ import {
 	parsePushConstants,
 	parseStructs,
 	parseTrace,
+	pipelineKey,
 	structFor,
 	type Dispatch
 } from './trace.ts';
@@ -450,6 +451,47 @@ node ADD node_10
 		assert.deepEqual(both.at(-1), ['rope.ne00', '5']);
 	});
 
+	test('a Vulkan shader is the same one by the hash of its file, whatever it is called', () => {
+		const ggml = 'matmul_q8_0_q8_1 spv=0123456789abcdef spec=64,32 denoms=1,1,1 subgroup=32 full';
+		const port = 'matmul_q8_0_q8_1_cm1 spv=0123456789abcdef spec=64,32 subgroup=32 full';
+		assert.equal(pipelineKey(ggml), pipelineKey(port));
+		for (const other of [
+			port.replace('spec=64,32', 'spec=64,64'),
+			port.replace('subgroup=32', 'subgroup=64'),
+			port.replace('cdef', 'cdee'),
+			`${port} unchecked`,
+			// a trace of a port that names no file
+			port.replace(' spv=0123456789abcdef', '')
+		]) {
+			assert.notEqual(pipelineKey(ggml), pipelineKey(other), other);
+		}
+		// Metal's kernels have no hash: all of the name counts
+		assert.equal(pipelineKey('kernel_snake_f32'), 'kernel_snake_f32');
+
+		const trace = (pipeline: string, address: string) => `encoder
+  pipeline ${pipeline}
+  bytes 0 12 ${hex([1, 0, 0])}
+  buffer 0 ${address}+0:64
+  dispatch 1 1 1
+`;
+		const [want] = parseTrace(trace(ggml, '0xa'));
+		const [got] = parseTrace(trace(port, '0xb'));
+		assert.deepEqual(
+			align([want], [got], (d) => pipelineKey(d.pipeline)),
+			[[want, got]]
+		);
+		assert.deepEqual(differences(want, got, new Map()), []);
+		const [built] = parseTrace(trace(port.replace('spec=64,32', 'spec=64,64'), '0xb'));
+		assert.deepEqual(differences(want, built, new Map()), [
+			`pipeline: ${ggml} | ${built.pipeline}`
+		]);
+		// Between two runs of the reference, what ggml divides by counts too
+		const [divided] = parseTrace(trace(ggml.replace('denoms=1,1,1', 'denoms=2,1,1'), '0xb'));
+		assert.deepEqual(differences(want, divided, new Map()), [
+			'denoms: denoms=1,1,1 | denoms=2,1,1'
+		]);
+	});
+
 	test('a missing or an added dispatch does not upset the rest', () => {
 		const pairs = align([...'abcabba'], [...'cbabac'], (x) => x);
 		assert.deepEqual(pairs.map(([x]) => x ?? '').join(''), 'abcabba');
@@ -517,4 +559,33 @@ test('the reference runs on the GPU the candidate was sent to, without the switc
 			else delete process.env[name];
 		}
 	}
+});
+
+test('the reference is sent to the GPU the port counts to, software renderers left out', () => {
+	const gpu = (n: number, type: string, name: string) => `GPU${n}:
+	apiVersion         = 1.4.318
+	vendorID           = 0x1002
+	deviceType         = PHYSICAL_DEVICE_TYPE_${type}
+	deviceName         = ${name}
+	driverInfo         = Mesa 26.2.4
+`;
+	const head = 'Vulkan Instance Version: 1.4.321\n\nDevices:\n========\n';
+	const two =
+		head +
+		gpu(0, 'INTEGRATED_GPU', 'AMD Radeon 760M (RADV PHOENIX)') +
+		gpu(1, 'CPU', 'llvmpipe (LLVM 21.1.0, 256 bits)') +
+		gpu(2, 'DISCRETE_GPU', 'AMD Radeon RX 7800 XT (RADV NAVI32)');
+	const first = chosenGpu(two, 0);
+	assert.equal(first?.index, 0);
+	assert.match(first?.about ?? '', /deviceName\s+= AMD Radeon 760M/);
+	assert.doesNotMatch(first?.about ?? '', /llvmpipe|7800/);
+	// YUE2_GPU=1 is the second GPU, which ggml counts as its third device
+	const second = chosenGpu(two, 1);
+	assert.equal(second?.index, 2);
+	assert.match(second?.about ?? '', /deviceName\s+= AMD Radeon RX 7800 XT/);
+	assert.equal(chosenGpu(two, 2), undefined);
+	const softwareFirst =
+		head + gpu(0, 'CPU', 'llvmpipe') + gpu(1, 'INTEGRATED_GPU', 'AMD Radeon 760M');
+	assert.equal(chosenGpu(softwareFirst, 0)?.index, 1);
+	assert.equal(chosenGpu('no GPUs here', 0), undefined);
 });

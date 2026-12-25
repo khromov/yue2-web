@@ -284,6 +284,22 @@ function letters(n: number): string {
 
 export const readTrace = (path: string) => parseTrace(readFileSync(path, 'utf8'));
 
+/**
+ * What makes two pipelines the same one. A Vulkan shader goes by the hash of its file, its constants,
+ * its subgroups and its flags: ggml and a port call one file by different names, and only ggml has
+ * `denoms`. A kernel without a hash goes by all that is written of it.
+ */
+export function pipelineKey(pipeline: string): string {
+	const words = pipeline.split(' ');
+	if (!words.some((w) => w.startsWith('spv='))) return pipeline;
+	return words
+		.slice(1)
+		.filter((w) => !w.startsWith('denoms='))
+		.join(' ');
+}
+
+const denomsOf = (pipeline: string) => pipeline.split(' ').find((w) => w.startsWith('denoms='));
+
 export interface DiffOptions {
 	/** Compare buffer offsets too: only of use between two runs of the same program. */
 	offsets?: boolean;
@@ -300,7 +316,10 @@ export function differences(
 	const say = (what: string, x: string, y: string) => {
 		if (x !== y) out.push(`${what}: ${x} | ${y}`);
 	};
-	say('pipeline', a.pipeline, b.pipeline);
+	if (pipelineKey(a.pipeline) !== pipelineKey(b.pipeline)) say('pipeline', a.pipeline, b.pipeline);
+	// Between two runs of ggml, what it divides the elements by counts as well
+	const [x, y] = [denomsOf(a.pipeline), denomsOf(b.pipeline)];
+	if (x && y) say('denoms', x, y);
 	for (const index of new Set([...a.bytes, ...b.bytes].map((x) => x.index))) {
 		const x = a.bytes.find((s) => s.index === index);
 		const y = b.bytes.find((s) => s.index === index);

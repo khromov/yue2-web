@@ -2,7 +2,7 @@ namespace vkengine
 
 test "our attention gives ggml's bytes, where there is a GPU for it" {
     provide { std.sys.Host, vulkan.Sys } {
-        let g = Gpu.open("kernels/vulkan/spirv", false, false, false) catch { Error { .. } => return }
+        let g = Gpu.open("kernels/vulkan/spirv", false, false, 0, false) catch { Error { .. } => return }
         defer Gpu.close(move g)
         assert compare_attentions(mut g)?
         assert wide_proven(mut g) && g.attention_note().is_none()
@@ -11,7 +11,7 @@ test "our attention gives ggml's bytes, where there is a GPU for it" {
 
 test "without its shader the attention is ggml's, and says so" {
     provide { std.sys.Host, vulkan.Sys } {
-        let g = Gpu.open("nowhere", false, false, false) catch { Error { .. } => return }
+        let g = Gpu.open("nowhere", false, false, 0, false) catch { Error { .. } => return }
         defer Gpu.close(move g)
         assert !wide_proven(mut g) && (g.attention_note() ?? "").contains("cannot read the shader")
     }

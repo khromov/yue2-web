@@ -50,14 +50,17 @@ priv fn check_device(d: vulkan.Device, untested: bool) fails { Error } {
     } else {
         return
     }
-    fail Error { message: "the GPU ${d.name} lacks $lacks, which the engine needs" }
+    fail Error { message: "the GPU ${d.name} lacks $lacks, which the engine needs. If this machine has another GPU, YUE2_GPU picks it by its number, counted from 0" }
 }
 
 /// The GPU and the shader folder `dir`. With `trace` on, the dispatches of every run are also written down
-/// as the traced reference writes them; with `timing`, each is timed by itself, which takes longer. `untested`
+/// as the traced reference writes them; with `timing`, each is timed by itself, which takes longer. `index`
+/// counts this machine's GPUs from 0 as Vulkan lists them, those that are a processor left out. `untested`
 /// admits GPUs that [[Gpu.warning]] has something to say of.
-pub fn Gpu.open(dir: str, trace: bool, timing: bool, untested: bool) -> Gpu needs { vulkan.Sys } fails { Error } {
-    let device = vulkan.Device.open(0) catch { vulkan.Error { message } => fail Error { message } }
+pub fn Gpu.open(dir: str, trace: bool, timing: bool, index: u64, untested: bool) -> Gpu needs { vulkan.Sys } fails { Error } {
+    let device = vulkan.Device.open(index) catch {
+        vulkan.Error { message } => fail Error { message: if index > 0 && message.contains("no such Vulkan GPU") { "this machine has no GPU number $index: YUE2_GPU counts them from 0, in the order of vulkaninfo --summary" } else { message } }
+    }
     errdefer vulkan.Device.close(move device)
     check_device(device, untested)?
     Gpu {

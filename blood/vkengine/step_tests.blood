@@ -3,7 +3,7 @@ namespace vkengine;
 test "the step shaders of our own give ggml's bits here" {
     provide { std.sys.Host, vulkan.Sys } {
         // no GPU that runs the engine is no failure
-        let g = Gpu.open("kernels/vulkan/spirv", false, false, false) catch { Error { .. } => return }
+        let g = Gpu.open("kernels/vulkan/spirv", false, false, 0, false) catch { Error { .. } => return }
         defer Gpu.close(move g)
         prove_step(mut g)?
     }

@@ -22,6 +22,7 @@ import {
 	VENDOR
 } from './config.ts';
 import type { Invocation } from './contract.ts';
+import { referenceGpu } from './machine.ts';
 import { howItEnded, run, tail, type Ran } from './process.ts';
 import { incomplete, outputsOf, sequences } from './outputs.ts';
 import { parseReferenceLog, type Timings } from './timings.ts';
@@ -213,9 +214,9 @@ export async function runReference(
 	const outputs = outputsOf(inv, inv.command === 'generate' && hasScore(inv.request));
 	// A file left from before must not pass for this run's.
 	for (const { path } of outputs) rmSync(path, { force: true });
-	// The first GPU, which machine.ts describes and the port takes too.
+	// The GPU that machine.ts describes and the port takes too: the first, or the one YUE2_GPU picks.
 	const extra: NodeJS.ProcessEnv =
-		process.platform === 'darwin' ? {} : { GGML_VK_VISIBLE_DEVICES: '0' };
+		process.platform === 'darwin' ? {} : { GGML_VK_VISIBLE_DEVICES: String(referenceGpu()) };
 	if (options.trace) {
 		rmSync(options.trace, { force: true });
 		extra.GGML_TRACE_FILE = resolve(options.trace);

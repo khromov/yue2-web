@@ -26,6 +26,32 @@ const text = (command: string, ...args: string[]) =>
 	execFileSync(command, args, { encoding: 'utf8', maxBuffer: 1 << 28 });
 
 let known: Machine | undefined;
+/** Where the GPU of [[machine]] stands among all that Vulkan lists. */
+let listedAt = 0;
+
+/**
+ * The GPU the port opens, in what `vulkaninfo --summary` says: number `wanted` of the GPUs that are
+ * not a processor, as its `YUE2_GPU` counts them. `index` counts every one, as ggml's
+ * GGML_VK_VISIBLE_DEVICES does.
+ */
+export function chosenGpu(
+	summary: string,
+	wanted: number
+): { index: number; about: string } | undefined {
+	const listed = summary.split(/^GPU\d+:\n/m).slice(1);
+	let n = 0;
+	for (const [index, about] of listed.entries()) {
+		if (/^\s*deviceType\s*= PHYSICAL_DEVICE_TYPE_CPU\s*$/m.test(about)) continue;
+		if (n++ === wanted) return { index, about };
+	}
+	return undefined;
+}
+
+/** The GPU the reference has to run on, by ggml's count: the one the port opens. */
+export function referenceGpu(): number {
+	machine();
+	return listedAt;
+}
 
 export function machine(): Machine {
 	if (known) return known;
@@ -45,7 +71,7 @@ export function machine(): Machine {
 function linuxMachine(): Machine {
 	let summary: string;
 	try {
-		// The reference takes the first GPU: this lists them in the same order.
+		// The reference and the port take a GPU by its number: this lists them in the same order.
 		summary = execFileSync('vulkaninfo', ['--summary'], {
 			encoding: 'utf8',
 			stdio: ['ignore', 'pipe', 'ignore'],
@@ -54,8 +80,16 @@ function linuxMachine(): Machine {
 	} catch {
 		throw new UserError('vulkaninfo does not run: the package vulkan-tools has it');
 	}
-	const first = /^GPU0:\n([\s\S]*?)(?=^GPU1:|$(?![\s\S]))/m.exec(summary)?.[1] ?? '';
-	const value = (key: string) => new RegExp(`^\\s*${key}\\s*= (.*)$`, 'm').exec(first)?.[1].trim();
+	// cleanEnv keeps YUE2_GPU from the reference: it is told the same GPU in ggml's way
+	const asked = process.env.YUE2_GPU ?? '';
+	if (!/^\d*$/.test(asked)) throw new UserError(`YUE2_GPU is "${asked}", not the number of a GPU`);
+	const chosen = chosenGpu(summary, Number(asked));
+	if (!chosen && Number(asked) > 0) {
+		throw new UserError(`YUE2_GPU=${asked}: vulkaninfo lists no such GPU. It counts them from 0`);
+	}
+	listedAt = chosen?.index ?? 0;
+	const about = chosen?.about ?? '';
+	const value = (key: string) => new RegExp(`^\\s*${key}\\s*= (.*)$`, 'm').exec(about)?.[1].trim();
 	// ggml's processor code is built for the machine: with AVX-512 it adds up in another order.
 	const flags =
 		/^flags\s*:(.*)$/m.exec(readFileSync('/proc/cpuinfo', 'utf8'))?.[1].split(' ') ?? [];

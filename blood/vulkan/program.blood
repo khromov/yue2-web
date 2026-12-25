@@ -117,7 +117,7 @@ pub fn Program.describe(p: Program, s: Shaders) -> str {
     for op in p.ops {
         if op.barrier { out.push_str("barrier\n") }
         let (from, to) = (op.bytes_from.to_u64(), op.bytes_to.to_u64())
-        out.push_str("  pipeline ${s.name(op.pipeline)}\n  bytes 0 ${to - from} ")
+        out.push_str("  pipeline ${s.trace_name(op.pipeline)}\n  bytes 0 ${to - from} ")
         for i in from..to { out.push_hex(p.bytes.byte(i).to_u64(), 2, .Lower) }
         out.push_str("\n")
         let n = (op.bind_to - op.bind_from).to_u64() / 3

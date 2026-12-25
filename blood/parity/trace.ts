@@ -13,6 +13,7 @@ import {
 	differences,
 	parsePushConstants,
 	parseStructs,
+	pipelineKey,
 	readTrace,
 	type Dispatch
 } from './lib/trace.ts';
@@ -90,7 +91,7 @@ await main(async () => {
 		const report = (lines: string[]) => {
 			if (bad++ < max) console.log(lines.join('\n'));
 		};
-		for (const [a, b] of align(want, got, (d) => d.pipeline)) {
+		for (const [a, b] of align(want, got, (d) => pipelineKey(d.pipeline))) {
 			if (a && b) {
 				const lines = differences(a, b, structs, { offsets: values.offsets });
 				if (lines.length) {

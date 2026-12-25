@@ -27,7 +27,8 @@ or the macOS build changes; on Linux, instead of the last, the GPU's driver or t
 
 ## Linux
 
-The same scripts run on Linux, where the reference is ggml's Vulkan backend on the first GPU:
+The same scripts run on Linux, where the reference is ggml's Vulkan backend on the GPU the port opens: the
+first, or the one `YUE2_GPU` names.
 
 - **Needs** what ggml needs to build for Vulkan (cmake, ninja, `libvulkan-dev`, `glslc`,
   `spirv-headers`), and `vulkaninfo`, which names the GPU and its driver.
@@ -43,6 +44,9 @@ The same scripts run on Linux, where the reference is ggml's Vulkan backend on t
   known of your own ones. The clock under the times is in MHz.
 - **`--candidate reference --fast-math`** turns ggml's cooperative matrices and integer dot products off
   (`GGML_VK_DISABLE_COOPMAT`, `GGML_VK_DISABLE_INTEGER_DOT_PRODUCT`).
+- **Two GPUs:** with `YUE2_GPU=N` the reference runs on that GPU too, and the goldens are kept for it.
+  `MESA_VK_DEVICE_SELECT` and the loader's `VK_DRIVER_FILES` reach the reference as they reach the candidate.
+  The idle check still reads the first GPU that says how busy it is. None of this was run on such a machine.
 
 ## The candidate's command line
 
@@ -219,6 +223,10 @@ a binding has its length, and the shader knows its threads:
 `denoms` what ggml divides the elements by to get workgroups, `subgroup` the size asked for (0: any),
 `full` whether subgroups must be full, `unchecked` that robust buffer access is off. A program's first
 encoder is ggml's self-test.
+
+The port writes the same line without `denoms`, and with its own name for the shader's file: ggml calls one
+file by several names. So `diff` pairs Vulkan dispatches by `spv`, `spec`, `subgroup` and the flags. The names
+do not count, and `denoms` only between two traces that both have them.
 
 ## Benchmark
 

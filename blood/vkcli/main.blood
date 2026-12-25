@@ -14,6 +14,16 @@ pub fn kernels_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     "kernels/vulkan/spirv"
 }
 
+/// The GPU `$YUE2_GPU` picks, by its number among this machine's GPUs, counted from 0 in Vulkan's order: the
+/// first one without it.
+pub fn gpu_index() -> u64 needs { std.sys.Env } fails { cli2.Error } {
+    let .Some(text) = std.sys.Env.var("YUE2_GPU") else { return 0 }
+    if text.len() == 0 { return 0 }
+    let n = std.num.parse_u64(text) ?? 256
+    if n > 255 { fail cli2.Error { message: "YUE2_GPU is \"$text\", not the number of a GPU: they are counted from 0" } }
+    n
+}
+
 /// Whether `$YUE2_UNTESTED_GPU` asks to run on GPUs the engine was not tested on.
 pub fn untested_gpus() -> bool needs { std.sys.Env } { (std.sys.Env.var("YUE2_UNTESTED_GPU") ?? "0") == "1" }
 

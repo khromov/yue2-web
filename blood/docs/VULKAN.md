@@ -15,6 +15,8 @@ latents, WAV. That depends on more than the GPU:
   them on the CPU. With AVX-512 it adds up 16 numbers side by side, with AVX2 8. The decoder reads
   `/proc/cpuinfo` and adds up in the same order, on the GPU.
 - **The C library.** glibc's `sincosf` and libstdc++'s sort order over ties (`core/platform.blood`).
+- **Which GPU.** Of several, the first that is not a software renderer, or the one `YUE2_GPU` counts to from 0.
+  The parity suite runs the C++ engine on the same one. No machine with two GPUs has run it.
 
 Tested on one machine: Radeon 760M (RDNA 3), Mesa 26.2.4, Ryzen 5 7640HS. ggml picks other shaders on other
 GPUs, and the port follows its choices only for GPUs like this one: elsewhere it may run and give another
@@ -61,6 +63,8 @@ Here a forward of up to 8 tokens gives the bits of one after another:
 
 - `YUE2_GPU_TIMES=1` with `yue2 probe script` times every shader; `YUE2_TRACE_FILE` writes the dispatches;
   `YUE2_GGML_STEP=1` has ggml's shaders do the decode steps.
+- `bun blood/parity/trace.ts diff` pairs the dispatches of such a file with the traced reference's by the hash
+  of each shader's file: ggml calls the same file by other names.
 - No part handed to the GPU may take long: the kernel stops a compute job after 2 s by default.
 - A shader marked `unchecked` that touches memory outside its bindings hangs the GPU for the length of that
   timeout.
