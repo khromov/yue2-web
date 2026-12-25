@@ -4,12 +4,17 @@ import { Gpu } from './gpu';
 /** A device whose submitted work ends when the test says so. */
 function stand() {
 	const done: (() => void)[] = [];
+	const fail: ((e: Error) => void)[] = [];
 	let submits = 0;
 	const device = {
 		createCommandEncoder: () => ({ finish: () => ({}) }),
 		queue: {
 			submit: () => void submits++,
-			onSubmittedWorkDone: () => new Promise<void>((r) => done.push(r))
+			onSubmittedWorkDone: () =>
+				new Promise<void>((resolve, reject) => {
+					done.push(resolve);
+					fail.push(reject);
+				})
 		}
 	};
 	const gpu = new Gpu();
@@ -22,7 +27,7 @@ function stand() {
 		const p = gpu.pace().then(() => (settled = true));
 		return { p, settled: () => settled };
 	};
-	return { gpu, done, piece, submits: () => submits };
+	return { gpu, done, fail, piece, submits: () => submits };
 }
 
 const turn = () => new Promise((r) => setTimeout(r));
@@ -45,6 +50,21 @@ describe('Gpu.pace', () => {
 		s.done[1]();
 		await c.p;
 		expect(s.submits()).toBe(3);
+	});
+
+	it('forgets a failure of the work before discard(), but still waits for that work', async () => {
+		const s = stand();
+		await s.piece().p;
+		const b = s.piece();
+		s.fail[0](new Error('the first piece failed'));
+		await expect(b.p).rejects.toThrow('the first piece failed');
+		s.gpu.discard();
+		// the next run's first piece: the second one of the failed run is still on the GPU
+		const c = s.piece();
+		await turn();
+		expect(c.settled()).toBe(false);
+		s.fail[1](new Error('and so did the second'));
+		await c.p;
 	});
 
 	it('does nothing when unpaced or with nothing queued', async () => {

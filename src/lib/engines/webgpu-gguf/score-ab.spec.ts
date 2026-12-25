@@ -60,5 +60,13 @@ describe('scoreAB', () => {
 		).seed5;
 		expect(exact.guess.forwards).toBe(41);
 		expect(exact.guess.guessed).toBe(0);
+
+		// nor on a device whose engine says no
+		Object.defineProperty(b, 'guesses', { value: false });
+		const no = (
+			await scoreAB(b, sel, () => {}, { fast: true, seeds: [5], rounds: 1, maxTokens: 40 })
+		).seed5;
+		expect(no.guess.forwards).toBe(41);
+		expect(no.guess.guessed).toBe(0);
 	}, 60000);
 });

@@ -268,6 +268,8 @@ export class Gpu {
 	discard() {
 		this.pending = [];
 		this.encoder = null;
+		// what was submitted still runs, so the next pace() waits for it, but its failure is reported
+		this.ahead = this.ahead?.catch(() => {}) ?? null;
 		for (const b of this.transient) b.destroy();
 		this.transient = [];
 		// the open ones were never submitted, the pooled ones are idle: no GPU work reads them

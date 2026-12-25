@@ -527,6 +527,10 @@ function counted(b: YuE2Backend, each: boolean) {
 		},
 		narVelocity: (...a) => b.narVelocity(...a),
 		vaeDecode: (...a) => b.vaeDecode(...a),
+		// as the engine says for this device (--kernels all guesses on one nobody has timed)
+		get guesses() {
+			return b.guesses;
+		},
 		// the backend is the caller's to dispose
 		dispose: async () => {}
 	};
@@ -1927,7 +1931,7 @@ export async function validateAttention(b: WebGpuGgufBackend, log: Log) {
 			}
 			if (canSg2) {
 				// its Q scaled and rounded to f16 first; then the same rows in chunks of 64 and the rest
-				const qh = gpu.buffer(S * 2048 * 2, 'attn.qh');
+				const qh = gpu.buffer(Math.ceil(S / 32) * 32 * 2048 * 2, 'attn.qh');
 				bufs.push(qh);
 				b.lm.qHalf(qb, qh, S);
 				const sg2 = (s: number, q0: number) =>

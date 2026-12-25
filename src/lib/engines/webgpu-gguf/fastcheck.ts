@@ -107,6 +107,19 @@ export async function enableFastMode(lm: Backbone, probe: () => Promise<void>): 
 	await stored(adapter, null);
 }
 
+/** After setFastMode(true), in a line: the fast families this GPU runs, and those that failed. */
+export function fastSummary(lm: Backbone): string {
+	const used = FAST_FAMILIES.filter((f) => lm.gains(f));
+	if (!used.length)
+		return 'none on this GPU, which nobody has timed (fastprofile.ts): exact ones run';
+	const on = used.filter((f) => lm.fastFor(f));
+	const off = used.filter((f) => !lm.fastFor(f));
+	return (
+		(on.join(', ') || 'none') +
+		(off.length ? `; off for ${off.join(', ')}, which failed the test (exact ones run)` : '')
+	);
+}
+
 /**
  * Largest relative RMS difference from the exact kernel a family may show: rounding is ~1e-5,
  * and ~1e-3 for the sound tower's kernels that sum products in f16 (flash2, gemmHalf).
