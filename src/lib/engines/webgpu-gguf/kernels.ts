@@ -654,6 +654,131 @@ ${U(TN, (j) => `      { let n = n0 + tx + ${tnx * j}u; if (n < pr.N) { store(m, 
 }`;
 }
 
+/** Workgroup memory of a half-tile GEMM: both tiles of (BK / 4 + 1) vec4<f16> a row. */
+export function gemmHalfBytes(sh: GemmShape): number {
+	return (sh.BM + sh.BN) * (sh.BK / 4 + 1) * 8;
+}
+
+/**
+ * Fast mode's GEMM of the sound tower: gemmKernel's contract, grid, tiles and thread ownership,
+ * with the arithmetic in f16. Both shared tiles are f16 (X clamped to the f16 range and rounded
+ * as it is staged, the weights rounded as they are dequantized), and the products of a K step
+ * (BK of them, k in order, by FMA) sum into f16 registers that go to the f32 sum after the step.
+ * Apple's GPUs multiply-add f16 about 1.6 times as fast as f32, and the tiles take half the
+ * shared memory (13,824 bytes for 128 x 64 x 32). Needs shader-f16.
+ * Rounding: about 8e-4 relative an output (operands to 11 bits, 32 products summed in f16); a
+ * row's sums depend on neither the tile nor the row chunk, only on BK. An f16 sum overflows past
+ * 65,504: the sound tower's largest is 30 on songs and 84 on noise ten times too loud
+ * (validate.ts halfRange, which reads them with `probe`).
+ */
+export function gemmHalfKernel(fmt: WFormat, sh: GemmShape, probe = false): string {
+	return cached(`gemmhalf ${fmt} ${shapeKey(sh)} ${probe}`, () => gemmHalfSource(fmt, sh, probe));
+}
+/**
+ * `probe` (debug): binding 4 holds atomic maxima, as f32 bits, at slot pr.p1: [2 p1] the largest
+ * |f16 sum of a K step|, [2 p1 + 1] the largest |X| staged; the uniform moves to binding 5.
+ */
+function gemmHalfSource(fmt: WFormat, sh: GemmShape, probe: boolean): string {
+	const { BM, BN, TM, TN, BK } = sh;
+	const P = BK / 4 + 1; // vec4 per shared row
+	const tnx = BN / TN; // threads along n
+	const tny = BM / TM; // threads along m
+	const aPer = (BM * BK) / 4 / 256; // vec4 of A per thread
+	const aVecRow = BK / 4;
+	const bThreads = (BN * BK) / 16; // one 16-value group each
+	const nb = TN / 4;
+	if (tny * tnx !== 256 || TN % 4 || !Number.isInteger(aPer) || bThreads > 256)
+		throw new Error('bad GEMM shape');
+	const xload = (r: number, idx: string) =>
+		probe
+			? `{ let xv = X[${idx}]; xmax = max(xmax, abs(xv)); areg${r} = half4(xv); }`
+			: `{ areg${r} = half4(X[${idx}]); }`;
+	const head = probe
+		? MM_PARAMS.replace(
+				'@group(0) @binding(4) var<uniform> pr: P;',
+				'@group(0) @binding(4) var<storage, read_write> Cnt: array<atomic<u32>>;\n@group(0) @binding(5) var<uniform> pr: P;'
+			)
+		: MM_PARAMS;
+	return /* wgsl */ `enable f16;
+${head}
+${wfetch(fmt)}
+// the nearest f16, never an infinity (it would turn into NaN further on)
+fn half4(v: vec4<f32>) -> vec4<f16> { return vec4<f16>(clamp(v, vec4<f32>(-65504.0), vec4<f32>(65504.0))); }
+fn wh(base: u32, g: u32) -> mat4x4<f16> {
+  let w = wq(base, g);
+  return mat4x4<f16>(vec4<f16>(w[0]), vec4<f16>(w[1]), vec4<f16>(w[2]), vec4<f16>(w[3]));
+}
+var<workgroup> As: array<vec4<f16>, ${BM * P}>;
+var<workgroup> Bs: array<vec4<f16>, ${BN * P}>;
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+  let tx = li % ${tnx}u;
+  let ty = li / ${tnx}u;
+  let m0 = wid.y * ${BM}u;
+  let n0 = wid.x * ${BN}u;
+${U(TM, (i) => U(nb, (q) => `  var acc${i}_${q} = vec4<f32>(0.0);`))}
+${probe ? '  var pmax = vec4<f16>(0.0);\n  var xmax = vec4<f32>(0.0);' : ''}
+${U(
+	aPer,
+	(r) => `  let arow${r} = (li + ${r * 256}u) / ${aVecRow}u;
+  let acol${r} = (li + ${r * 256}u) % ${aVecRow}u;
+  let aok${r} = m0 + arow${r} < pr.M;
+  let abase${r} = ((pr.xoff + (m0 + arow${r}) * pr.ldx) >> 2u) + acol${r};
+  var areg${r} = vec4<f16>(0.0);
+  if (aok${r}) ${xload(r, `abase${r}`)}`
+)}
+  let br = li / ${BK / 16}u;
+  let bg = li % ${BK / 16}u;
+  let bok = li < ${bThreads}u && n0 + br < pr.N;
+  let bbase = (n0 + br + pr.wrow) * pr.rw;
+  var wreg = mat4x4<f16>();
+  if (bok) { wreg = wh(bbase, bg); }
+  for (var k0 = 0u; k0 < pr.K; k0 += ${BK}u) {
+${U(aPer, (r) => `    As[arow${r} * ${P}u + acol${r}] = areg${r};`)}
+    if (li < ${bThreads}u) {
+      let o = br * ${P}u + bg * 4u;
+      Bs[o] = wreg[0];
+      Bs[o + 1u] = wreg[1];
+      Bs[o + 2u] = wreg[2];
+      Bs[o + 3u] = wreg[3];
+    }
+    workgroupBarrier();
+    let kn = k0 + ${BK}u;
+    if (kn < pr.K) {
+${U(aPer, (r) => `      if (aok${r}) ${xload(r, `abase${r} + (kn >> 2u)`)}`)}
+      if (bok) { wreg = wh(bbase, (kn >> 4u) + bg); }
+    }
+    // this K step's products, in f16
+${U(TM, (i) => U(nb, (q) => `    var part${i}_${q} = vec4<f16>(0.0);`))}
+    for (var kk = 0u; kk < ${BK / 4}u; kk++) {
+${U(TN, (j) => `      let b${j} = Bs[(tx + ${tnx * j}u) * ${P}u + kk];`)}
+${U(nb, (q) => U(4, (c) => `      let t${q}${XYZW[c]} = vec4<f16>(b${4 * q}.${XYZW[c]}, b${4 * q + 1}.${XYZW[c]}, b${4 * q + 2}.${XYZW[c]}, b${4 * q + 3}.${XYZW[c]});`))}
+${U(
+	TM,
+	(i) => `      { let a = As[(ty + ${tny * i}u) * ${P}u + kk];
+${U(nb, (q) => `        part${i}_${q} = fma(vec4<f16>(a.w), t${q}w, fma(vec4<f16>(a.z), t${q}z, fma(vec4<f16>(a.y), t${q}y, fma(vec4<f16>(a.x), t${q}x, part${i}_${q}))));`)} }`
+)}
+    }
+${probe ? U(TM, (i) => U(nb, (q) => `    pmax = max(pmax, abs(part${i}_${q}));`)) : ''}
+${U(TM, (i) => U(nb, (q) => `    acc${i}_${q} += vec4<f32>(part${i}_${q});`))}
+    workgroupBarrier();
+  }
+${U(
+	TM,
+	(i) => `  { let m = m0 + ty + ${tny * i}u;
+    if (m < pr.M) {
+${U(TN, (j) => `      { let n = n0 + tx + ${tnx * j}u; if (n < pr.N) { store(m, n, acc${i}_${j >> 2}.${XYZW[j & 3]}); } }`)}
+    } }`
+)}
+${
+	probe
+		? `  atomicMax(&Cnt[2u * pr.p1], bitcast<u32>(f32(max(max(pmax.x, pmax.y), max(pmax.z, pmax.w)))));
+  atomicMax(&Cnt[2u * pr.p1 + 1u], bitcast<u32>(max(max(xmax.x, xmax.y), max(xmax.z, xmax.w))));`
+		: ''
+}
+}`;
+}
+
 // ---------------------------------------------------------------------------------- elementwise
 
 /** y[r] = x[r] * rsqrt(mean(x[r]^2) + eps) * w, rows of width H (multiple of 4). */
@@ -1595,6 +1720,183 @@ ${U(
 )}
 }`;
 }
+
+/** One 64-key tile of ATTN_FLASH_SG2; `masked`: the per-key causal / bounds checks (see flashSplit). */
+const flashSg2Tile = (
+	masked: boolean,
+	probe: boolean
+) => `${U(8, (i) => `    KV[(lj + ${8 * i}u) * 32u + (lq ^ ((lj + ${8 * i}u) & 15u))] = kr${i};`)}
+    workgroupBarrier();
+    // this tile's V in flight during the scores
+${U(8, (i) => `    let vr${i} = kv(kb + lj + ${8 * i}u, h, lq, true);`)}
+    // s{k}: the scores of key c + 16k with the thread's four rows, f32 sums by FMA, dims in order
+${U(4, (k) => `    var s${k} = vec4<f32>(0.0);`)}
+    for (var d = 0u; d < 32u; d++) {
+${U(4, (i) => `      let q${i} = vec4<f32>(Q[qrow + ${512 * i}u + d]);`)}
+${U(4, (x) => `      let q${XYZW[x]} = vec4<f32>(q0.${XYZW[x]}, q1.${XYZW[x]}, q2.${XYZW[x]}, q3.${XYZW[x]});`)}
+      let kd = d ^ c;
+${U(4, (k) => `      { let kk = vec4<f32>(KV[(c + ${16 * k}u) * 32u + kd]); s${k} = fma(qw, vec4<f32>(kk.w), fma(qz, vec4<f32>(kk.z), fma(qy, vec4<f32>(kk.y), fma(qx, vec4<f32>(kk.x), s${k})))); }`)}
+    }
+${
+	masked
+		? U(
+				4,
+				(k) => `    { let key = kb + c + ${16 * k}u;
+${U(4, (i) => `      if (key >= total || key > lim${i} || pp + ${i}u >= pr.S) { s${k}.${XYZW[i]} = -3.0e38; }`)} }`
+			)
+		: ''
+}
+    // row maxima and sums over the 16 lanes of the row group, in registers
+    var mx = max(max(s0, s1), max(s2, s3));
+    mx = max(mx, subgroupShuffleXor(mx, 8u));
+    mx = max(mx, subgroupShuffleXor(mx, 4u));
+    mx = max(mx, subgroupShuffleXor(mx, 2u));
+    mx = max(mx, subgroupShuffleXor(mx, 1u));
+    let mn = max(m, mx);
+    let a = select(exp(m - mn), vec4<f32>(0.0), m <= vec4<f32>(-1.0e38));
+    // P rounded to f16; the row sums add the same rounded weights the P V products use
+${U(4, (k) => `    let pw${k} = vec4<f16>(select(exp(s${k} - mn), vec4<f32>(0.0), s${k} <= vec4<f32>(-1.0e38)));`)}
+    var ls = vec4<f32>(pw0) + vec4<f32>(pw1) + vec4<f32>(pw2) + vec4<f32>(pw3);
+    ls += subgroupShuffleXor(ls, 8u);
+    ls += subgroupShuffleXor(ls, 4u);
+    ls += subgroupShuffleXor(ls, 2u);
+    ls += subgroupShuffleXor(ls, 1u);
+    l = l * a + ls;
+    m = mn;
+${U(4, (i) => `    o${i}a *= a.${XYZW[i]}; o${i}b *= a.${XYZW[i]};`)}
+${U(4, (k) => `    Ps[rg * 64u + c + ${16 * k}u] = pw${k};`)}
+    workgroupBarrier();
+    // V tile over the K tile
+${U(8, (i) => `    KV[(lj + ${8 * i}u) * 32u + (lq ^ ((lj + ${8 * i}u) & 15u))] = vr${i};`)}
+    workgroupBarrier();
+    // the next tile's K in flight during P V
+    if (kb + 64u < kend) {
+${U(8, (i) => `      kr${i} = kv(kb + 64u + lj + ${8 * i}u, h, lq, false);`)}
+    }
+    // P V of the tile's 64 keys, in f16
+${U(4, (i) => `    var po${i}a = vec4<f16>(0.0); var po${i}b = vec4<f16>(0.0);`)}
+    for (var j = 0u; j < 64u; j++) {
+      let pw = Ps[rg * 64u + j];
+      let va = KV[j * 32u + (c ^ (j & 15u))];
+      let vb = KV[j * 32u + 16u + (c ^ (j & 15u))];
+${U(4, (i) => `      po${i}a = fma(vec4<f16>(pw.${XYZW[i]}), va, po${i}a); po${i}b = fma(vec4<f16>(pw.${XYZW[i]}), vb, po${i}b);`)}
+    }
+${probe ? U(4, (i) => `    pmax = max(pmax, max(abs(po${i}a), abs(po${i}b)));`) : ''}
+${U(4, (i) => `    o${i}a += vec4<f32>(po${i}a); o${i}b += vec4<f32>(po${i}b);`)}
+    workgroupBarrier();
+`;
+
+/** Workgroup memory of ATTN_FLASH_SG2: one K/V tile and the tile's P. */
+export const FLASH_SG2_BYTES = 24576;
+
+/**
+ * Fast mode's flash attention of the sound tower: ATTN_FLASH_SG64's contract, grid, K/V tile and
+ * thread ownership (t = 16 rg + c owns rows 4 rg .. 4 rg + 3: keys c + 16k of the scores, the
+ * vec4 columns c and c + 16 of P V), with three changes.
+ *   Q is read from a buffer of f16 already scaled (Q_HALF writes it; binding 0, pr.scale unused),
+ *   not staged in shared memory: the scores are f32 sums of f16 products by FMA chains.
+ *   Each thread's P goes to the P V threads of its row group through shared memory ([16 row
+ *   groups][64 keys] of the four rows in f16) and not by subgroupShuffle: one load a key.
+ *   The P V products of a key tile sum into f16 registers that go to the f32 output after the
+ *   tile (f16 multiply-adds are the faster ones on Apple's GPUs). A sum of 64 keys stays below
+ *   64 times the largest |V|, and the weights bound |V| by 192 in the 3B and the 4.6B: a fifth
+ *   of the f16 range (validate.ts halfRange computes the bound and reads the largest sums).
+ * Shared memory: 24,576 bytes; 4 barriers per 64 keys. Needs what ATTN_FLASH_SG64 needs.
+ * Rounding against ATTN_FLASH_SG64: the P V sums (about 1e-3 relative on random inputs).
+ * `probe` (debug): binding 6 holds atomic maxima as f32 bits: [pr.p0] the largest |f16 P V sum|;
+ * the uniform moves to binding 7.
+ */
+export const ATTN_FLASH_SG2 = flashSg2Source(false);
+export const ATTN_FLASH_SG2_PROBE = flashSg2Source(true);
+function flashSg2Source(probe: boolean): string {
+	return /* wgsl */ `
+enable f16;
+enable subgroups;
+diagnostic(off, subgroup_uniformity);
+struct P { S: u32, nA: u32, nB: u32, aBase: u32, aStride: u32, bStride: u32, causal0: u32, qoff: u32, yoff: u32, scale: f32, p0: u32, p1: u32 }
+@group(0) @binding(0) var<storage, read> Q: array<vec4<f16>>;
+@group(0) @binding(1) var<storage, read> Kc: array<vec2<u32>>;
+@group(0) @binding(2) var<storage, read> Vc: array<vec2<u32>>;
+@group(0) @binding(3) var<storage, read> Kb: array<vec2<u32>>;
+@group(0) @binding(4) var<storage, read> Vb: array<vec2<u32>>;
+@group(0) @binding(5) var<storage, read_write> Y: array<vec4<f32>>;
+${probe ? '@group(0) @binding(6) var<storage, read_write> Cnt: array<atomic<u32>>;\n@group(0) @binding(7) var<uniform> pr: P;' : '@group(0) @binding(6) var<uniform> pr: P;'}
+var<workgroup> KV: array<vec4<f16>, 2048>;   // [64 keys][32], K then V, swizzled
+var<workgroup> Ps: array<vec4<f16>, 1024>;   // [16 row groups][64 keys]: P of the group's four rows
+fn kv(j: u32, h: u32, q: u32, isv: bool) -> vec4<f16> {
+  var w = vec2<u32>(0u);
+  if (j >= pr.nA + pr.nB) { return vec4<f16>(0.0); }
+  if (j < pr.nA) {
+    let o = (pr.aBase + h * pr.aStride + j) * 32u + q;
+    if (isv) { w = Vc[o]; } else { w = Kc[o]; }
+  } else {
+    let o = (h * pr.bStride + j - pr.nA) * 32u + q;
+    if (isv) { w = Vb[o]; } else { w = Kb[o]; }
+  }
+  return bitcast<vec4<f16>>(w);
+}
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+  let h = wid.y;
+  let p0 = wid.x * 32u;
+  let total = pr.nA + pr.nB;
+  var kend = total;
+  if (pr.causal0 != 0xffffffffu) { kend = min(total, pr.causal0 + min(p0 + 32u, pr.S)); }
+  let rg = t >> 4u;
+  let c = t & 15u;
+  // rows 4 rg + i: position pp + i, q head 2h + (rg >> 3); their Q from vec4 qrow + 512 i on
+  let pp = p0 + ((4u * rg) & 31u);
+  let qrow = (pr.qoff + pp) * 512u + (2u * h + (rg >> 3u)) * 32u;
+${U(4, (i) => `  var lim${i} = 0xffffffffu;`)}
+  if (pr.causal0 != 0xffffffffu) {
+${U(4, (i) => `    lim${i} = pr.causal0 + pp + ${i}u;`)}
+  }
+  // the four rows' running maximum and sum, and their outputs
+  var m = vec4<f32>(-3.0e38);
+  var l = vec4<f32>(0.0);
+${U(4, (i) => `  var o${i}a = vec4<f32>(0.0);\n  var o${i}b = vec4<f32>(0.0);`)}
+${probe ? '  var pmax = vec4<f16>(0.0);' : ''}
+  // tile loads: thread t moves vec4 lq of keys lj + 8i
+  let lj = t >> 5u;
+  let lq = t & 31u;
+${U(8, (i) => `  var kr${i} = kv(lj + ${8 * i}u, h, lq, false);`)}
+  workgroupBarrier();
+${flashSplit('32u', '64u')}
+  var kb = 0u;
+  for (; kb < kfull; kb += 64u) {
+${flashSg2Tile(false, probe)}  }
+  for (; kb < kend; kb += 64u) {
+${flashSg2Tile(true, probe)}  }
+${probe ? '  atomicMax(&Cnt[pr.p0], bitcast<u32>(f32(max(max(pmax.x, pmax.y), max(pmax.z, pmax.w)))));' : ''}
+  let yh = (2u * h + (rg >> 3u)) * 32u + c;
+${U(
+	4,
+	(i) => `  if (pp + ${i}u < pr.S) {
+    let inv = select(1.0 / l.${XYZW[i]}, 0.0, l.${XYZW[i]} == 0.0);
+    let yo = (pr.yoff + pp + ${i}u) * 512u + yh;
+    Y[yo] = o${i}a * inv;
+    Y[yo + 16u] = o${i}b * inv;
+  }`
+)}
+}`;
+}
+
+/**
+ * Q [rows, 2048] f32 times the attention scale, rounded to f16: the Q that ATTN_FLASH_SG2 reads
+ * (what ATTN_FLASH_SG64 stages in shared memory, the same values). One vec4 a thread.
+ */
+export const Q_HALF = /* wgsl */ `
+enable f16;
+struct P { n4: u32, scale: f32, p0: u32, p1: u32 }
+@group(0) @binding(0) var<storage, read> X: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> Y: array<vec4<f16>>;
+@group(0) @binding(2) var<uniform> pr: P;
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+  let i = g.y * nw.x * 256u + g.x;
+  if (i >= pr.n4) { return; }
+  Y[i] = vec4<f16>(X[i] * pr.scale);
+}`;
 
 /** Fast mode's subgroup layout probe: each invocation's subgroup lane, size and first invocation. */
 export const SUBGROUP_PROBE = /* wgsl */ `

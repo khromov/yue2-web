@@ -45,6 +45,24 @@ Only the LM-head rows of the phase are computed (`PHASES` in `src/lib/yue2/const
 
 yue2.cpp: `src/qwen3-lm.h` (`qw3lm_build_attn`, `qw3lm_forward`, `qw3lm_forward_batch`).
 
+#### `arForwardEach` (optional)
+
+`arForwardEach(set, tokens, row0, rows)` appends 1 to 4 tokens (`EACH_MOST` in
+`src/lib/yue2/guess.ts`) to **one** set, in one forward, and returns the logits of every one of
+them: `[tokens.length × rows]` float32, token after token (empty for `rows = 0`).
+
+- Row `i` is what a decode step of its own would return after `tokens[0..i]`: token `i` attends to
+  the cache and to the tokens of the call before it, never to those after it.
+- The set ends `tokens.length` rows longer. The caller may keep the first rows and `kvTrim` the
+  others away.
+- Several tokens in one forward may round differently than one after another (an engine picks
+  kernels by the row count). So the pipeline calls it only when the request's `fast` flag is on,
+  and its rows must stay within fast mode's tolerances (below) of one step per token.
+- An engine without it omits the method, as the ONNX engine does. The pipeline then makes one
+  `arForwardBatch` per token.
+
+The pipeline uses it for the score's guessed tokens (see the score stage below).
+
 ### NAR tower: `narVelocity`
 
 Inputs: `x` [T, 64] (the ODE state of T content frames), `arLen`, cache `set`, flow time `t`.
@@ -97,9 +115,13 @@ the algorithm. The pipeline calls it before every run with the request's `fast` 
 - **Off:** the engine's exact kernels. A seed gives the same song as yue2.cpp / Ruach Studio,
   within the engine's usual parity.
 - **On:** the result must stay within the yue2.cpp tolerances:
-  - logits rel. RMS ~1e-4 with the same top token;
+  - logits rel. RMS ≤ 3e-4 with the same top token;
   - sound-tower velocity cos ≥ 0.9999;
-  - decoders ≤ 1e-5 against float32.
+  - decoders no further from a float32 decode than yue2.cpp's own, about 3.6e-3 max abs (today's
+    fast ones stay below 1e-5).
+
+  A fast kernel runs only on GPUs where it was timed and won (webgpu-gguf's `fastprofile.ts`); on
+  the others the switch changes nothing.
 
   Same-seed songs then differ from yue2.cpp's by rounding, so they become a different take once
   sampling diverges.
@@ -124,6 +146,19 @@ WebGPU · GGUF engine paces phones and tablets by default (`pacing.ts`); the ONN
   unconditional stream `[EOD] + bpe(instruction) + [ABC_START] + score + [ABC_END, MUSIC_START]`;
   dual guidance adds the style-only stream (lyrics section left empty).
 - **Score stage**: no guidance, one set, prefix up to ABC_START.
+  - Exact mode: one forward per token, as yue2.cpp makes them.
+  - Fast mode, on an engine with `arForwardEach`: the tokens are **guessed and checked**
+    (`writeAhead` in `pipeline.ts`, the guesser in `guess.ts`; from the Blood port). A forward reads
+    the last token and up to three guesses at the tokens after it: what followed the same tokens
+    the last time the score had them. An engine can say no for a device (`guesses`).
+  - Every token is still drawn by the sampler from its own row's logits, with the step, seed,
+    history, penalties and end-token rules it has without guessing. A guess is kept only while the
+    sampler draws that very token; the rows after the first wrong guess are trimmed (`kvTrim`).
+  - So guessing changes how many forwards a score takes, not what is drawn from which logits. A
+    score differs from the one-forward-per-token score only where the rounding of a several-row
+    forward tips a draw.
+  - No guess reaches past the token budget, so the cache never holds more rows than without
+    guessing. The last token (if no guess read it) and the end token share the sealing forward.
 - **Music stage**: sets = 1 (no guidance), 2 (`cfg_scale`), 3 (`cfg_scale` + `cfg_lyrics`), decoded in lockstep with `arForwardBatch`.
   `logits = U + g·(C − U)` or `U + g_music·(S − U) + g_lyrics·(C − S)`.
 - **Sampler** (`sampling.h`): phase window, end-token ban below `min_tokens`, windowed frequency repetition penalty, temperature, top-k with ties, top-p, then the Philox-4x32-10 exponential-race draw keyed on `(seed + song, step, token id)`.

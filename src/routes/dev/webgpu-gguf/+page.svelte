@@ -146,15 +146,41 @@
 			const { isIpad } = await import('../../../lib/engines/webgpu-gguf/pacing');
 			log(`paced: ${b.setPacing(pacedPref, isIpad())}`);
 			if (q.get('replayCheck') === '1') b.lm.replayCheck = true;
+			// kernels=all: every fast kernel, not only those this GPU gains from (fastprofile.ts);
+			// kernels={"decode":false,...}: that profile with changes
+			const kernels = q.get('kernels');
+			if (kernels) {
+				const { ALL_FAST } = await import('../../../lib/engines/webgpu-gguf/fastprofile');
+				const change = kernels === 'all' ? {} : (JSON.parse(kernels) as Partial<typeof ALL_FAST>);
+				b.lm.setProfile({ ...ALL_FAST, ...change });
+			}
+			// tuning: smallGrid=N (grids of fewer workgroups take the small GEMM tile), tile={GemmShape}
+			// for both modes' large tile
+			if (q.has('smallGrid')) b.lm.smallGrid = Number(q.get('smallGrid'));
+			if (q.has('tile')) b.lm.gemmShape = b.lm.fastShape = JSON.parse(q.get('tile')!) as GemmShape;
+			// halfTile={GemmShape}: the large tile of the sound tower's f16 GEMM
+			if (q.has('halfTile')) b.lm.halfShape = JSON.parse(q.get('halfTile')!) as GemmShape;
 			// fast=0: the exact kernels (bit-identical to the engine before fast mode); default on
 			await b.setFastMode(q.get('fast') !== '0');
 			log(`fast mode ${b.lm.fast ? 'on' : 'off'}: ${JSON.stringify(b.lm.fastPaths())}`);
+			const { selfTest } = await import('../../../lib/engines/webgpu-gguf/fastcheck');
+			log(`fast mode self-test, rel. RMS from exact: ${JSON.stringify(selfTest.measured)}`);
 			log(`flash attention ${b.lm.flashVariant}, subgroups used ${b.lm.useSubgroups}`);
 			log(
 				`adapter ${info.adapter}; f16 ${b.gpu.info.f16}; subgroups ${b.gpu.info.subgroups} (${b.gpu.info.subgroupMin}-${b.gpu.info.subgroupMax})`
 			);
 			results.device = { adapter: info.adapter, limits: info.limits };
+			// the longest waits between the page's frames, per run: does the display get the GPU?
+			let gaps: number[] = [];
+			let lastFrame = 0;
+			const frame = (t: number) => {
+				if (lastFrame) gaps.push(t - lastFrame);
+				lastFrame = t;
+				if (!w.__wg.done) requestAnimationFrame(frame);
+			};
+			requestAnimationFrame(frame);
 			for (const r of run) {
+				gaps = [];
 				const t0 = performance.now();
 				log(`== ${r} (${model} ${quant})`);
 				if (r === 'lm') results.lm = await v.validateLM(b, ref, model, quant, log);
@@ -186,7 +212,7 @@
 						decoders,
 						log,
 						Number(q.get('vaeCore') ?? 0),
-						(q.get('sections') ?? 'ar,nar,vae').split(',')
+						(q.get('sections') ?? 'ar,each,nar,vae').split(',')
 					);
 					if (b.lm.replayCheck)
 						log(
@@ -206,6 +232,31 @@
 				else if (r === 'attention') results.attention = await v.validateAttention(b, log);
 				else if (r === 'sparsity')
 					results.sparsity = await v.attentionSparsity(b, ref, model, quant, log);
+				else if (r === 'tune-flash')
+					// variants=[{name, kernels}, ...] in turns over narT[0] + 2 rows and prefix cached keys
+					results.tuneFlash = await v.tuneFlash(
+						b,
+						log,
+						JSON.parse(
+							q.get('variants')!
+						) as import('../../../lib/engines/webgpu-gguf/validate').FlashVariant[],
+						narT[0] + 2,
+						prefix,
+						Number(q.get('rounds') ?? 5),
+						Number(q.get('reps') ?? 2)
+					);
+				else if (r === 'bench-sgmat')
+					// a probe: the GEMM on Chrome's experimental subgroup matrices next to the stock one
+					results.subgroupMatrix = await v.benchSubgroupMatrix(
+						b,
+						log,
+						(JSON.parse(q.get('shapes') ?? '[[1024,2048,4096]]') as number[][])[0],
+						Number(q.get('rounds') ?? 7),
+						Number(q.get('reps') ?? 8)
+					);
+				else if (r === 'nar-drift') results.narDrift = await v.narDrift(b, ref, model, quant, log);
+				else if (r === 'half-range')
+					results.halfRange = await v.halfRange(b, ref, model, quant, log);
 				else if (r === 'robust') {
 					// last: it destroys the device
 					results.robust = await v.validateRobust(bk, model, quant, log);
@@ -227,7 +278,21 @@
 						[3, 6144, 2048],
 						[1, 2048, 32769]
 					]);
-				} else if (r === 'tune-gemm')
+				} else if (r === 'tune-gemm' && q.has('variants'))
+					// the sound tower's GEMM: variants=[{name, tile, kernels}, ...] in turns over rounds=N
+					// rounds of reps=N products, shapes=[[M,K,N], ...], fmts=q6k,q8,f32
+					results.tuneGemm = await v.tuneGemm(
+						b,
+						log,
+						JSON.parse(
+							q.get('variants')!
+						) as import('../../../lib/engines/webgpu-gguf/validate').GemmVariant[],
+						JSON.parse(q.get('shapes') ?? '[[1024,2048,4096]]') as number[][],
+						(q.get('fmts') ?? 'q6k').split(',') as ('q6k' | 'q8' | 'f32')[],
+						Number(q.get('rounds') ?? 5),
+						Number(q.get('reps') ?? 8)
+					);
+				else if (r === 'tune-gemm')
 					results.tuneGemm = await v.benchGemm(
 						b,
 						log,
@@ -237,6 +302,33 @@
 				else if (r === 'bench-ar') results.benchAR = await v.benchAR(b, model, quant, log);
 				else if (r === 'bench-decode-ab')
 					results.decodeAB = await v.benchDecodeAB(b, model, quant, log);
+				else if (r === 'bench-guess')
+					// guessed score tokens: ms per forward of 1 to 4 rows of one set (prefix=N: KV rows)
+					results.benchGuess = await v.benchGuess(
+						b,
+						model,
+						quant,
+						log,
+						q.has('prefix') ? prefix : 1000,
+						Number(q.get('rounds') ?? 6)
+					);
+				else if (r === 'score-ab')
+					// the score stage with guessed tokens and with a forward a token, in turns:
+					// lmSeed=42,43 (seeds), rounds=N, maxTokens=N (shorter scores)
+					results.scoreAB = await v.scoreAB(
+						b,
+						{ engine: 'webgpu-gguf', model, weights: quant, decoder: decoders[0] },
+						log,
+						{
+							fast: b.lm.fast,
+							seeds: (q.get('lmSeed') ?? '42').split(',').map(Number),
+							rounds: Number(q.get('rounds') ?? 3),
+							maxTokens: Number(q.get('maxTokens') ?? 0)
+						}
+					);
+				else if (r === 'guess-parity')
+					// several rows of one set in one forward against a step a token
+					results.guessParity = await v.guessParity(b, model, quant, log);
 				else if (r === 'bench-nar')
 					results.benchNAR = await v.benchNAR(b, model, quant, narT, prefix, log);
 				else if (r === 'bench-vae')
@@ -281,6 +373,15 @@
 					await b.unloadVAE();
 					await b.kvFree();
 				}
+				gaps.sort((a, c) => c - a);
+				log(
+					`   frames: ${gaps.length}, longest waits ${gaps
+						.slice(0, 5)
+						.map((x) => x.toFixed(0))
+						.join(
+							', '
+						)} ms, 1 in 100 over ${(gaps[Math.floor(gaps.length / 100)] ?? 0).toFixed(0)} ms`
+				);
 				log(
 					`   ${r}: ${((performance.now() - t0) / 1000).toFixed(1)} s, GPU now ${(b.gpu.bytes / 2 ** 20).toFixed(0)} MiB, peak ${(b.gpu.peak / 2 ** 20).toFixed(0)} MiB`
 				);

@@ -15,6 +15,7 @@ import {
 	PHASES
 } from './constants';
 import type { Phase } from './constants';
+import { EACH_MOST, Guesser } from './guess';
 import {
 	buildLyriclessIds,
 	buildNegativeIds,
@@ -235,9 +236,90 @@ interface TokenRun {
 }
 
 /**
+ * The tokens runStage's loop writes in one stream, with fewer forwards (fast mode's score stage;
+ * the Blood port's write_ahead): each forward reads the last token and a guess at those after it
+ * (guess.ts), and gives the logits of every one of them (arForwardEach). The tokens are drawn
+ * one by one all the same, each by the sampler call runStage's loop makes for it: its own row's
+ * logits, the same step, seed and history. As long as the guess is right those logits are there
+ * already; where it goes wrong, the rows after the last right token are trimmed away.
+ *
+ * `logits` holds EACH_MOST rows, the first the prompt's. Set 0 ends as it would have: the prompt,
+ * the tokens and the end token. No guess goes past the token budget, so the cache never holds
+ * more rows than runStage sized it for. Gives how the stage ended and the forwards it made.
+ */
+async function writeAhead(
+	b: YuE2Backend,
+	logits: Float32Array,
+	s: SamplingParams,
+	seed: number,
+	phase: Phase,
+	tokens: number[],
+	onToken: (id: number, count: number) => void,
+	signal?: AbortSignal
+): Promise<{ truncated: boolean; forwards: number }> {
+	const { row0, rows, end } = PHASES[phase];
+	// runStage's loop stops at the first count that reaches the budget
+	const budget = Math.ceil(s.maxTokens);
+	const start = b.kvLength(0);
+	const guesser = new Guesser();
+	// what the last forward read: the last token, then the guess (the prompt's read no guess)
+	const ahead = new Int32Array(EACH_MOST);
+	let guessed = 0;
+	// views made once (the loop allocates nothing): the first n tokens of `ahead`, a row of logits
+	const reads = Array.from({ length: EACH_MOST + 1 }, (_, n) => ahead.subarray(0, n));
+	const row = Array.from({ length: EACH_MOST }, (_, i) =>
+		logits.subarray(i * rows, (i + 1) * rows)
+	);
+	// tokens the cache holds, wrong guesses left out
+	let fed = 0;
+	let forwards = 0;
+	for (;;) {
+		// the guesses the sampler draws too, from the first on
+		let right = 0;
+		let ended = false;
+		for (;;) {
+			signal?.throwIfAborted();
+			const step = tokens.length;
+			const token = draw(distribution(row[right], s, tokens, step, phase), seed, step);
+			if (token === end) {
+				ended = true;
+				break;
+			}
+			tokens.push(token);
+			onToken(token, tokens.length);
+			if (right === guessed || ahead[right + 1] !== token) break;
+			right++;
+		}
+		fed += right;
+		if (right < guessed) b.kvTrim(0, start + fed);
+		if (ended || tokens.length >= budget) {
+			// the sealing forward: the last token, if no guess has read it, and the end token;
+			// nobody reads its logits (rows = 0, backend.ts)
+			signal?.throwIfAborted();
+			const seal = tokens.length > fed ? Int32Array.of(tokens[fed], end) : Int32Array.of(end);
+			await b.arForwardEach!(0, seal, row0, 0);
+			signal?.throwIfAborted();
+			return { truncated: !ended, forwards: forwards + 1 };
+		}
+		guesser.learn(guessed, right, right + 1);
+		// no guess goes past the budget: the token after it is the last there can be
+		guessed = guesser.guess(tokens, ahead, Math.min(EACH_MOST - 1, budget - tokens.length - 1), 1);
+		ahead[0] = tokens[fed];
+		const out = await b.arForwardEach!(0, reads[guessed + 1], row0, rows);
+		// a row short would leave the logits of an earlier forward to be drawn from
+		if (out.length !== (guessed + 1) * rows)
+			throw new Error(`arForwardEach gave ${out.length} logits for ${guessed + 1} tokens.`);
+		logits.set(out);
+		forwards++;
+		fed++;
+	}
+}
+
+/**
  * One AR stage over 1–3 guidance streams decoded in lockstep (yue2_generate, B = 1).
  * Streams: [conditional, unconditional?, lyricless?]. Set 0 ends holding its whole sequence, end
  * token included, which is what the NAR reads; the other sets end without the end token.
+ * `guess`: a single stream may read guessed tokens ahead where the engine can (writeAhead).
  */
 async function runStage(
 	b: YuE2Backend,
@@ -248,7 +330,8 @@ async function runStage(
 	seed: number,
 	phase: Phase,
 	onToken: (id: number, count: number) => void,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	guess = false
 ): Promise<TokenRun> {
 	const N = prefixes.length;
 	const { row0, rows, end } = PHASES[phase];
@@ -260,7 +343,9 @@ async function runStage(
 	}
 	await b.kvConfigure(N, Math.min(CONTEXT, roundUp(longest + s.maxTokens + 1, 256)));
 
-	const logits = new Float32Array(N * rows);
+	// guessed tokens: one stream, and an engine that gives the logits of every token of a forward
+	const each = guess && N === 1 && !!b.arForwardEach && b.guesses !== false;
+	const logits = new Float32Array((each ? EACH_MOST : N) * rows);
 	const t0 = performance.now();
 	let prefillTokens = 0;
 	for (let i = 0; i < N; i++) {
@@ -276,6 +361,29 @@ async function runStage(
 		prefillTokens += prefixes[i].length;
 	}
 	const prefillMs = performance.now() - t0;
+
+	if (each) {
+		const tokens: number[] = [];
+		const t1 = performance.now();
+		const { truncated, forwards } = await writeAhead(
+			b,
+			logits,
+			s,
+			seed,
+			phase,
+			tokens,
+			onToken,
+			signal
+		);
+		return {
+			tokens,
+			truncated,
+			prefillTokens,
+			prefillMs,
+			decodeMs: performance.now() - t1,
+			steps: forwards
+		};
+	}
 
 	const cond = logits.subarray(0, rows);
 	const uncond = N >= 2 ? logits.subarray(rows, 2 * rows) : null;
@@ -325,7 +433,10 @@ async function runStage(
 	};
 }
 
-/** Stage 1: the model writes the ABC score. AR must be resident. */
+/**
+ * Stage 1: the model writes the ABC score. AR must be resident. In fast mode its tokens are
+ * guessed and checked (writeAhead); exact mode makes one forward per token, as yue2.cpp does.
+ */
 async function planOnce(
 	b: YuE2Backend,
 	tok: Tokenizer,
@@ -356,7 +467,8 @@ async function planOnce(
 				emit({ type: 'score', text });
 			}
 		},
-		signal
+		signal,
+		req.fast !== false
 	);
 	text += stream.flush();
 	emit({ type: 'score', text });

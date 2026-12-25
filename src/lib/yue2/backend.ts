@@ -149,6 +149,26 @@ export interface YuE2Backend {
 		rows: number
 	): Promise<Float32Array>;
 
+	/**
+	 * Optional. Append `tokens` (1 to EACH_MOST of them, guess.ts) to ONE set at positions
+	 * kvLength(set).. and run them causally in one forward, as arForward does, but return the
+	 * logits of EVERY token: [tokens.length * rows] float32, token after token (empty for rows = 0,
+	 * see arForward). Row i is what one step per token would give after tokens[0..i], so the
+	 * caller may keep the first rows and kvTrim the rest away.
+	 * Several tokens in one forward may round differently than one after another, so the pipeline
+	 * calls it in fast mode only (the request's `fast`), for the score's guessed tokens
+	 * (pipeline.ts writeAhead). Without it the pipeline makes one arForwardBatch per token.
+	 */
+	arForwardEach?(
+		set: number,
+		tokens: Int32Array,
+		row0: number,
+		rows: number
+	): Promise<Float32Array>;
+
+	/** Optional. False: do not guess score tokens on this device, though arForwardEach is there. */
+	readonly guesses?: boolean;
+
 	// ---------------------------------------------------------------- NAR (sound tower)
 
 	/**

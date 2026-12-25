@@ -4,7 +4,7 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebGpuGgufBackend } from './engine';
-import { enableFastMode } from './fastcheck';
+import { enableFastMode, fastSummary } from './fastcheck';
 import { GGML, type GGUFFile } from './gguf';
 import { Gpu, gpuErrorText, p } from './gpu';
 import { Backbone, type NARWeights } from './model';
@@ -95,7 +95,9 @@ function runtime() {
 	gpu.device = device as unknown as GPUDevice;
 	gpu.info = {
 		adapter: 'stand-in',
-		vendor: '',
+		// a GPU with fast kernels to test (fastprofile.ts)
+		vendor: 'apple',
+		architecture: 'metal-3',
 		features: [],
 		limits: {
 			maxBufferSize: 2 ** 30,
@@ -301,6 +303,27 @@ describe('enableFastMode', () => {
 		await enableFastMode(lm, async () => {});
 		warn.mockRestore();
 		expect(lm.fastFor('gemm')).toBe(false);
+	});
+
+	it('tests nothing on a GPU without fast kernels, and runs none there', async () => {
+		const { gpu } = runtime();
+		Object.assign(gpu.info, { vendor: 'nvidia', architecture: 'lovelace' });
+		const lm = new Backbone(gpu);
+		await enableFastMode(lm, () => Promise.reject(new Error('probed')));
+		expect(lm.fastReady).toBe(true);
+		for (const f of ['flash', 'decode', 'gemv', 'gemm'] as const) expect(lm.fastFor(f)).toBe(false);
+		// nothing failed, and the server's self-test (backend/src/selftest.ts) must not say they run
+		expect(lm.fastBroken.size).toBe(0);
+		expect(fastSummary(lm)).toMatch(/^none on this GPU/);
+	});
+
+	it('sums up the kernels a timed GPU runs and the ones that failed there', () => {
+		const lm = new Backbone(runtime().gpu);
+		lm.fastReady = true;
+		expect(fastSummary(lm)).toContain('flash');
+		expect(fastSummary(lm)).not.toContain('off for');
+		lm.fastBroken.add('gemm');
+		expect(fastSummary(lm)).toContain('off for gemm,');
 	});
 
 	it('leaves the test undone after a failure that did not stop the GPU: it runs again', async () => {

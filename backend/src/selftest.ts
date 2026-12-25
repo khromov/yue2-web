@@ -9,6 +9,7 @@
 
 import { descriptor as gguf } from '../../src/lib/engines/webgpu-gguf/descriptor';
 import type { WebGpuGgufBackend } from '../../src/lib/engines/webgpu-gguf/engine';
+import { fastSummary } from '../../src/lib/engines/webgpu-gguf/fastcheck';
 import { validateAttention, validateFormats } from '../../src/lib/engines/webgpu-gguf/validate';
 import { config } from './config';
 import { adapterName, installWebGpu, isSoftware } from './webgpu';
@@ -36,10 +37,7 @@ const check = (name: string, ok: boolean, detail: string) => {
 // Fast mode tests its kernels against the exact ones and turns off a family that disagrees: a
 // family off is not a failure (the exact kernels run), but worth knowing
 await b.setFastMode(true);
-const broken = [...b.lm.fastBroken];
-console.log(
-	`fast kernels: ${broken.length ? `off for ${broken.join(', ')} (exact ones run)` : 'all on'}`
-);
+console.log(`fast kernels: ${fastSummary(b.lm)}`);
 
 const quiet = () => {};
 // the bars of tools/webgpu-gguf/webgpu-gguf.e2e.ts

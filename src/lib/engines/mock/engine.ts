@@ -77,7 +77,10 @@ class MockBackend implements YuE2Backend {
 		return this.lengths[set] ?? 0;
 	}
 	kvTrim(set: number, len: number) {
-		this.lengths[set] = Math.min(this.lengths[set], len);
+		// the rows dropped were drawn for (a wrong guess of arForwardEach): the tune goes back too
+		const cut = Math.max(0, (this.lengths[set] ?? 0) - len);
+		this.lengths[set] = (this.lengths[set] ?? 0) - cut;
+		this.drawn[set] = Math.max(0, (this.drawn[set] ?? 0) - cut);
 	}
 	async kvCopy(src: number, dst: number) {
 		this.lengths[dst] = this.lengths[src];
@@ -122,6 +125,18 @@ class MockBackend implements YuE2Backend {
 			this.drawn[s] += 1;
 			out.set(this.logits(s, row0, rows), i * rows);
 		});
+		return out;
+	}
+
+	/** The tokens of one set a step each, in one call: the pipeline's guessed score tokens. */
+	async arForwardEach(set: number, tokens: Int32Array, row0: number, rows: number) {
+		await sleep(2);
+		const out = new Float32Array(tokens.length * rows);
+		for (let i = 0; i < tokens.length; i++) {
+			this.lengths[set] += 1;
+			this.drawn[set] += 1;
+			if (rows) out.set(this.logits(set, row0, rows), i * rows);
+		}
 		return out;
 	}
 
