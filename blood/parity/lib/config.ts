@@ -61,10 +61,25 @@ export function missingFiles(paths: string[]): string[] {
 	return paths.filter((p) => !existsSync(p));
 }
 
-/** The environment without the switches that change what ggml and the engine compute. */
+/** What chooses the GPU or its driver: the reference, vulkaninfo and the candidate must agree on these. */
+const CHOOSES_GPU = new Set([
+	'MESA_VK_DEVICE_SELECT',
+	'MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE',
+	'VK_DRIVER_FILES',
+	'VK_ICD_FILENAMES',
+	'VK_ADD_DRIVER_FILES',
+	'VK_LOADER_DRIVERS_SELECT',
+	'VK_LOADER_DRIVERS_DISABLE'
+]);
+
+/**
+ * The environment without the switches that change what ggml and the engine compute. What chooses
+ * the GPU stays: the candidate keeps its whole environment, and would otherwise run on another GPU
+ * than the reference it is compared with.
+ */
 export function cleanEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 	const kept = Object.entries(process.env).filter(
-		([name]) => !/^(GGML|YUE2|MTL|METAL|RADV|MESA|VK)_/.test(name)
+		([name]) => CHOOSES_GPU.has(name) || !/^(GGML|YUE2|MTL|METAL|RADV|MESA|VK)_/.test(name)
 	);
 	return { ...Object.fromEntries(kept), ...extra };
 }

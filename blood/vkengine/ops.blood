@@ -577,9 +577,15 @@ priv fn Attention.scanned_bytes(a: Attention) -> u64 {
 /// GGML_OP_FLASH_ATTN_EXT: softmax(q · k × scale + mask) · v. Writes float32 `[128, heads, queries, streams]`
 /// to `out` and uses `scratch` in between.
 pub fn flash_attention(mut g: Gpu, mut p: vulkan.Program, a: Attention, scale: f32, scratch: vulkan.Region, out: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    flash_attention_in(mut g, mut p, a, scale, a.parts(g.device.cores), scratch, out)?
+}
+
+/// [[flash_attention]] with the keys in `wanted` parts: [[Attention.parts]] is ggml's count on this GPU, and 1
+/// is what ggml does wherever the queries are many enough for it. `scratch` must do for the greater of these.
+priv fn flash_attention_in(mut g: Gpu, mut p: vulkan.Program, a: Attention, scale: f32, wanted: u64, scratch: vulkan.Region, out: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let (queries, heads, streams) = (a.q.ne[1], a.q.ne[2], a.q.ne[3])
     let (keys, group) = (a.k.ne[1], a.group())
-    let parts = a.parts(g.device.cores)
+    let parts = wanted
     let part = keys
     if parts > 1 {
         part = pad_to(std.num.max(1, keys / parts), KEYS)

@@ -79,9 +79,12 @@ uint64_t yue_vk_open(uint32_t index) {
 	vkEnumerateDeviceExtensionProperties(c->physical, NULL, &ne, ext);
 	int cm = has(ext, ne, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
 	int rob = has(ext, ne, VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME);
+#ifdef VK_KHR_shader_bfloat16
 	int bf = has(ext, ne, VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME);
+#endif
 	int push = has(ext, ne, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
-	int float8 = has(ext, ne, VK_EXT_SHADER_FLOAT8_EXTENSION_NAME);
+	/* by its name: headers older than the extension have no word for it */
+	int float8 = has(ext, ne, "VK_EXT_shader_float8");
 	int amd = has(ext, ne, VK_AMD_SHADER_CORE_PROPERTIES_2_EXTENSION_NAME);
 	free(ext);
 	if (!push) { vkDestroyInstance(c->instance, NULL); free(c); return failed("the GPU's driver has no push descriptors", 0); }
@@ -111,7 +114,9 @@ uint64_t yue_vk_open(uint32_t index) {
 	c->facts[F_GROUPS] = c->properties.limits.maxComputeWorkGroupCount[0];
 
 	/* features: what the device has of what the shaders use */
+#ifdef VK_KHR_shader_bfloat16
 	VkPhysicalDeviceShaderBfloat16FeaturesKHR fbf = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_BFLOAT16_FEATURES_KHR };
+#endif
 	VkPhysicalDeviceCooperativeMatrixFeaturesKHR fcm = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR };
 	VkPhysicalDevicePipelineRobustnessFeaturesEXT frob = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_ROBUSTNESS_FEATURES_EXT };
 	VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
@@ -124,7 +129,9 @@ uint64_t yue_vk_open(uint32_t index) {
 	want[nw++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
 	if (cm) { *end = &fcm; end = &fcm.pNext; want[nw++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME; }
 	if (rob) { *end = &frob; end = &frob.pNext; want[nw++] = VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME; }
+#ifdef VK_KHR_shader_bfloat16
 	if (bf) { *end = &fbf; end = &fbf.pNext; want[nw++] = VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME; }
+#endif
 	vkGetPhysicalDeviceFeatures2(c->physical, &f2);
 	fcm.cooperativeMatrixRobustBufferAccess = 0;
 	c->facts[F_ROBUST] = frob.pipelineRobustness;

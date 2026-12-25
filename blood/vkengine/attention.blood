@@ -107,7 +107,7 @@ priv fn wide_attention(
 
 /// The shapes tried: queries, keys, and how many of them the first query sees, or 0 if all queries see all.
 /// They have whole and ragged blocks of keys, rows and tiles, and masks that ggml looks through first and ones
-/// it does not.
+/// it does not. Every one of them is tried on every GPU: its keys must fit [[MOST_KEYS]] in whole blocks.
 priv const WIDE_TRIALS: [(u64, u64, u64); 7] = [(9, 64, 0), (33, 130, 0), (100, 448, 0), (40, 1091, 0), (20, 256, 1), (100, 512, 301), (70, 1024, 900)]
 
 /// Queries and keys to make up for all of them.
@@ -166,7 +166,7 @@ priv fn compare_attentions(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } 
     made.write_f32(2 * key_bytes, floats)
     let same = true
     for (queries, keys, first) in WIDE_TRIALS {
-        let rows = pad_to(keys, 256)
+        let part = pad_to(keys, WIDE_KEYS)
         let nb: [u64; 4] = [2, 256, 256 * MOST_KEYS, key_bytes]
         // the mask, both results and the scratch memory
         let answer = 512 * 16 * queries
@@ -180,8 +180,7 @@ priv fn compare_attentions(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } 
             v: View.strided(made.region(key_bytes), .F16, [128, keys, 8, 1], nb)
             mask: View.of(any, .F16, [keys, mask_rows, 1, 1])
         }
-        if !a.is_wide() || rows > MOST_KEYS || a.parts(g.device.cores) > 1 && keys > KEYS { continue }
-        let part = pad_to(keys, WIDE_KEYS)
+        if !a.is_wide() || part > MOST_KEYS || queries > MOST_QUERIES { continue }
         // ggml's results of two parts, of which the first is all there is: values, then sums and maxima
         let split_values = answer * 2
         let split = split_values + 256 * queries
@@ -208,7 +207,9 @@ priv fn compare_attentions(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } 
         let sight: Sight = if first == 0 { .All } else { .Causal { first } }
         let p = vulkan.Program.new()
         let scale = 0.088388346f32
-        flash_attention(mut g, mut p, asked, scale, work.region(scratch), work.region(theirs_at))?
+        // ggml's with the keys in one part, as it does them wherever ours stands in for it ([[suits_wide]]): for
+        // queries as few as these, it would take the keys in parts on a GPU of many cores
+        flash_attention_in(mut g, mut p, asked, scale, 1, work.region(scratch), work.region(theirs_at))?
         flash_parts(mut g, mut p, asked, scale, part, work.region(scratch), .write(work.region(split_at), split))?
         own_attention(mut g, mut p, asked, sight, scale, work.region(own_scratch), work.region(ours_at))?
         wide_attention(mut g, mut p, asked, sight, scale, work.region(own_scratch + a.own_scratch()), work.region(sums_at), true)?

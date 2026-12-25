@@ -38,6 +38,10 @@ priv fn close_bench(move b: Bench) needs { vulkan.Sys, std.sys.Fs, std.sys.Env, 
         if std.sys.Env.var("YUE2_TRACE_FILE") is .Some(path) { std.sys.Fs.write(path, gpu.traced().to_vec())? }
     }
     if std.sys.Env.var("YUE2_GPU_TIMES").is_some() { std.sys.Stdio.eprintln(gpu.take_times()) }
+    // whether ggml's shaders stood in for ours, as a song says it
+    for note in [gpu.products_note(), gpu.attention_note()] {
+        if note is .Some(text) { std.sys.Stdio.eprintln("Note: $text") }
+    }
     ar.free(gpu)
     cache.close(gpu)
     weights.close()

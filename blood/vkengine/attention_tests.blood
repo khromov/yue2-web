@@ -16,3 +16,11 @@ test "without its shader the attention is ggml's, and says so" {
         assert !wide_proven(mut g) && (g.attention_note() ?? "").contains("cannot read the shader")
     }
 }
+
+test "every shape of the attention's trial fits the memory made up for it" {
+    for (queries, keys, first) in WIDE_TRIALS {
+        assert queries <= MOST_QUERIES && pad_to(keys, WIDE_KEYS) <= MOST_KEYS
+        // the last query of a causal trial sees no more keys than there are
+        assert first == 0 || first + queries <= keys
+    }
+}

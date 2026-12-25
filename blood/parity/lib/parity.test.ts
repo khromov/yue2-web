@@ -16,7 +16,7 @@ import {
 	TOLERANCE
 } from './compare.ts';
 import { clockOf } from './clock.ts';
-import { KERNEL_HEADER } from './config.ts';
+import { cleanEnv, KERNEL_HEADER } from './config.ts';
 import { parseArgv, toArgv } from './contract.ts';
 import { clientTimes } from './machine.ts';
 import { problemsOf, type Disturbance, type IdleCheck } from './idle.ts';
@@ -490,4 +490,31 @@ drm-engine-capacity-compute:	4
 `;
 	assert.equal(clientTimes([]), 0);
 	assert.equal(clientTimes([client(1, 1e6, 2e6), client(1, 1e6, 2e6), client(2, 0, 5e5)]), 3.5);
+});
+
+test('the reference runs on the GPU the candidate was sent to, without the switches of either', () => {
+	const set = {
+		MESA_VK_DEVICE_SELECT: '1002:7550',
+		VK_DRIVER_FILES: '/x/radeon_icd.json',
+		RADV_DEBUG: 'nocache',
+		MESA_SHADER_CACHE_DISABLE: '1',
+		VK_LOADER_DEBUG: 'all',
+		GGML_VK_DISABLE_COOPMAT: '1',
+		YUE2_UNTESTED_GPU: '1'
+	};
+	const before = { ...process.env };
+	try {
+		Object.assign(process.env, set);
+		const env = cleanEnv({ GGML_VK_VISIBLE_DEVICES: '0' });
+		assert.equal(env.MESA_VK_DEVICE_SELECT, '1002:7550');
+		assert.equal(env.VK_DRIVER_FILES, '/x/radeon_icd.json');
+		for (const name of Object.keys(set).slice(2)) assert.equal(env[name], undefined, name);
+		assert.equal(env.GGML_VK_VISIBLE_DEVICES, '0');
+		assert.equal(env.PATH, process.env.PATH);
+	} finally {
+		for (const name of Object.keys(set)) {
+			if (name in before) process.env[name] = before[name];
+			else delete process.env[name];
+		}
+	}
 });
