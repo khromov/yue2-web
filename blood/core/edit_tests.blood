@@ -1,0 +1,439 @@
+namespace yue
+
+priv fn studio_request() -> Request {
+    let r = quick_request()
+    r.abc = GOOD
+    r
+}
+
+/// The code the stand-in network writes after `tokens`: see [[answer]].
+priv fn next_code(tokens: [i32]) -> i32 {
+    let sum: u64 = 0
+    for id in tokens { sum = (sum * 31 + id.to_u64()) % 32768 }
+    sum.to_i32()
+}
+
+test "music goes on from the codes that are kept, and makes no sound" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([], 12), Monitor.Silent } {
+        let r = studio_request()
+        let whole = write_music(r, t, [], RunOptions {})?
+        assert whole.codes.len() == 12 && whole.kept == 0 && !whole.truncated
+        let n = music_prompt(t, .Full, r.style, r.lyrics, t.encode(GOOD)).len()
+        assert PuppetStrings.log() == ["load ar", "read $n into 0 at 0", "free"]
+        assert generate(r, t, RunOptions {})?.codes == whole.codes
+        let _ = PuppetStrings.log()
+
+        // The stand-in network goes by all that was written before, so the kept start brings the same end
+        r.keep = whole.codes.slice(0, 5)
+        r.cfg_scale = 2.4
+        r.cfg_lyrics = 1.6
+        let again = write_music(r, t, [], RunOptions {})?
+        let u = negative_prompt(t, .Full, t.encode(GOOD)).len()
+        assert PuppetStrings.log() == ["load ar", "read ${n + 5} into 0 at 0", "read ${u + 5} into 1 at 0", "read ${n - 5} into 2 at 0", "free"]
+        assert again.kept == 5 && again.codes.view_of()[..5].to_vec() == r.keep
+
+        r.cfg_scale = 1.0
+        r.cfg_lyrics = -1.0
+        assert write_music(r, t, [], RunOptions {})?.codes == whole.codes
+    }
+}
+
+test "the kept codes count in the budget and in the floor" {
+    let t = small_tokenizer()?
+    let keep = [10i32, 11, 12, 13]
+    provide { Libm.Pure, Backend.Puppet([], 100), Monitor.Silent } {
+        let r = studio_request()
+        r.keep = keep.to_vec()
+        r.duration = 0.4
+        let m = write_music(r, t, [], RunOptions {})?
+        assert m.codes.len() == 10 && m.truncated && m.codes.view_of()[..4].to_vec() == r.keep
+        // The reference wants room for two more
+        r.keep = Vec.filled(8, 1i32)
+        assert write_music(r, t, [], RunOptions {})?.codes.len() == 10
+        r.keep = Vec.filled(9, 1i32)
+        assert (try write_music(r, t, [], RunOptions {})) is .Err(.BadRequest(why)) && why == "the 9 kept frames leave nothing of the budget of 10"
+        assert PuppetStrings.log().contains("free")
+    }
+    // A network that wants to end at once
+    provide { Libm.Pure, Backend.Puppet([], 0), Monitor.Silent } {
+        let r = studio_request()
+        r.mode = .Off
+        r.keep = keep.to_vec()
+        for floor in [0i32, 4, 5, 9] {
+            r.music_sampling.min_tokens = floor
+            assert write_music(r, t, [], RunOptions {})?.codes.len() == std.num.max(floor, 5).to_u64()
+        }
+    }
+}
+
+test "the floor holds to the score's last bar, where a whole song's gives way 10 s before it" {
+    let t = small_tokenizer()?
+    // A network that wants to end at once
+    provide { Libm.Pure, Backend.Puppet([], 0), Monitor.Silent } {
+        let r = studio_request()
+        r.duration = 60.0
+        r.music_sampling.min_tokens = 900
+        r.music_sampling.max_tokens = 2000
+        // Seconds of the score: under 40 of them a whole song's floor is 750
+        assert score_length(r.abc).seconds > 0.0 && score_length(r.abc).seconds < 40.0
+        assert generate(r, t, RunOptions {})?.codes.len() == 750
+        assert write_music(r, t, [], RunOptions {})?.codes.len() == 900
+        r.keep = [10, 11, 12, 13]
+        assert write_music(r, t, [], RunOptions {})?.codes.len() == 900
+    }
+}
+
+test "a song may begin with kept codes, and its sound hears them" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([], 9), Monitor.Silent } {
+        let r = studio_request()
+        r.keep = [7, 8, 9]
+        let s = generate(r, t, RunOptions {})?
+        assert s.codes.len() == 9 && s.codes.view_of()[..3].to_vec() == r.keep
+        let held = PuppetStrings.set(0)
+        let n = music_prompt(t, .Full, r.style, r.lyrics, t.encode(GOOD)).len()
+        assert held.len() == n + 10 && held[held.len() - 1] == MUSIC_END
+        assert [id - CODEC_OFFSET for id in held.view_of()[n..n + 9]] == s.codes
+        // Its replay file makes it again, from all its codes and not from the kept ones
+        let again = Request.parse(r.replay_json(s.score, s.codes))?
+        assert again.keep == r.keep
+        let u = generate(again, t, RunOptions {})?
+        assert u.codes == s.codes && u.latents == s.latents
+    }
+}
+
+test "the guidance changes at the frames asked for" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([], 14), Monitor.Silent } {
+        let r = studio_request()
+        r.keep = [5, 6]
+        let score = t.encode(GOOD)
+        // The words and the style, then nothing but the score, then the style without the words
+        let spans = [
+            GuidanceSpan { from: 0, cfg_scale: 9.0, cfg_lyrics: 9.0 },
+            GuidanceSpan { from: 1, cfg_scale: 1.0, cfg_lyrics: -1.0 },
+            GuidanceSpan { from: 6, cfg_scale: 0.0, cfg_lyrics: 0.0 },
+            GuidanceSpan { from: 10, cfg_scale: 1.0, cfg_lyrics: 0.0 }
+        ]
+        let m = write_music(r, t, spans, RunOptions {})?
+        assert m.codes.len() == 14
+        // What each of the three streams would have written next
+        let prompts = [music_prompt(t, .Full, r.style, r.lyrics, score), negative_prompt(t, .Full, score), music_prompt(t, .Full, r.style, "", score)]
+        for i in 2..14 {
+            let stream: u64 = if i < 6 { 0 } else if i < 10 { 1 } else { 2 }
+            let read = prompts[stream].clone()
+            for code in m.codes.view_of()[..i] { read.push(code + CODEC_OFFSET) }
+            assert m.codes[i] == next_code(read)
+        }
+    }
+}
+
+/// Networks whose streams say nothing usable at the frames that do not ask for them. `asked` holds how many
+/// of the streams each frame mixes, and `prompt` is how long the first one's is.
+priv layer Backend.Mute(prompt: u64, asked: Vec<u64>): Backend needs { Backend } {
+    fn ar_forward(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) fails { Error } {
+        Backend.ar_forward(set, tokens, row0, mut logits)?
+        mute(set, asked[0], mut logits)
+    }
+    fn ar_forward_batch(tokens: [i32], sets: [u64], row0: u64, mut logits: [f32]) fails { Error } {
+        Backend.ar_forward_batch(tokens, sets, row0, mut logits)?
+        let rows = logits.len() / sets.len()
+        // Without rows nobody listens: the song has ended
+        if rows == 0 { return }
+        let frame = Backend.kv_len(0) - prompt
+        for i in 0..sets.len() { mute(sets[i], asked[frame], mut logits[i * rows..(i + 1) * rows]) }
+    }
+    ..
+}
+
+priv fn mute(set: u64, asked: u64, mut logits: [f32]) {
+    if set >= asked { for x in mut logits { x = std.f32.NAN } }
+}
+
+test "a frame is mixed from the streams of its own guidance alone" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([], 12), Monitor.Silent } {
+        let r = studio_request()
+        // By turns one, three and two streams, all of which run from the start for the one stretch of three.
+        // Through the formula of more streams than it needs a frame comes out the same but for rounding, so
+        // the others are made to say nothing
+        let spans = [
+            GuidanceSpan { from: 0, cfg_scale: 1.0, cfg_lyrics: -1.0 },
+            GuidanceSpan { from: 3, cfg_scale: 2.4, cfg_lyrics: 1.6 },
+            GuidanceSpan { from: 6, cfg_scale: 2.4, cfg_lyrics: 2.4 },
+            GuidanceSpan { from: 9, cfg_scale: 1.0, cfg_lyrics: 1.0 }
+        ]
+        let want = write_music(r, t, spans, RunOptions {})?.codes
+        assert want.len() == 12
+        let n = music_prompt(t, .Full, r.style, r.lyrics, t.encode(GOOD)).len()
+        // The last is for the draw of the end
+        let asked: Vec<u64> = [1, 1, 1, 3, 3, 3, 2, 2, 2, 1, 1, 1, 1]
+        for fast_math in [false, true] {
+            provide { Backend.Mute(n, asked) } { assert write_music(r, t, spans, RunOptions { fast_math })?.codes == want }
+        }
+        // What is muted is heard where it is asked for
+        for (frame, streams) in [(4u64, 2u64), (7, 1), (10, 0)] {
+            let fewer = asked.clone()
+            fewer[frame] = streams
+            provide { Backend.Mute(n, fewer) } {
+                assert (try write_music(r, t, spans, RunOptions {})) is .Err(.Engine(why)) && why.ends_with("at token $frame")
+            }
+        }
+    }
+}
+
+test "streams that no frame asks for are not decoded" {
+    let r = studio_request()
+    let plain = GuidanceSpan { from: 0, cfg_scale: 1.0, cfg_lyrics: -1.0 }
+    let strong = GuidanceSpan { from: 0, cfg_scale: 1.0, cfg_lyrics: 3.0 }
+    // From frame 20 on 30 are written: what ends before them or begins after them does not count
+    assert pulls_of(r, [strong, GuidanceSpan { from: 20, ..plain }, GuidanceSpan { from: 50, ..strong }], 20, 30) == [Pull { from: 0, cfg: 1.0, lyrics: 1.0 }]
+    assert pulls_of(r, [plain, GuidanceSpan { from: 21, ..strong }, GuidanceSpan { from: 49, ..plain }], 20, 30)
+        == [Pull { from: 0, cfg: 1.0, lyrics: 1.0 }, Pull { from: 1, cfg: 1.0, lyrics: 3.0 }, Pull { from: 29, cfg: 1.0, lyrics: 1.0 }]
+    r.cfg_scale = -1.0
+    assert pulls_of(r, [], 20, 30) == [Pull { from: 0, cfg: DEFAULT_GUIDANCE, lyrics: DEFAULT_GUIDANCE }]
+}
+
+test "one span that says what the request says changes nothing" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([], 8), Monitor.Silent } {
+        let r = studio_request()
+        r.cfg_scale = 2.4
+        r.cfg_lyrics = 1.6
+        let want = write_music(r, t, [], RunOptions {})?.codes
+        let log = PuppetStrings.log()
+        r.cfg_scale = 1.0
+        r.cfg_lyrics = -1.0
+        assert write_music(r, t, [GuidanceSpan { from: 0, cfg_scale: 2.4, cfg_lyrics: 1.6 }], RunOptions {})?.codes == want
+        // The same reads, with the music tower still there
+        assert log[0] == "load ar" && PuppetStrings.log() == log.view_of()[1..].to_vec()
+    }
+}
+
+test "music alone is refused without its score, its seed or an order in its guidance" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([], 3), Monitor.Silent } {
+        let r = studio_request()
+        let span = GuidanceSpan { from: 0, cfg_scale: 1.0, cfg_lyrics: 1.0 }
+        let bad: Vec<Vec<GuidanceSpan>> = [[GuidanceSpan { from: 1, ..span }], [span, span], [span, GuidanceSpan { from: 5, ..span }, GuidanceSpan { from: 4, ..span }], [GuidanceSpan { cfg_scale: std.f32.NAN, ..span }]]
+        for spans in bad {
+            assert (try write_music(r, t, spans, RunOptions {})) is .Err(.BadRequest(_))
+        }
+        r.seed = -1
+        assert write_music(r, t, [span], RunOptions {})?.codes.len() == 3
+        r.lm_seed = -1
+        assert (try write_music(r, t, [], RunOptions {})) is .Err(.BadRequest(_))
+        r.lm_seed = 1
+        r.abc = ""
+        assert (try write_music(r, t, [], RunOptions {})) is .Err(.BadRequest(_))
+        r.mode = .Off
+        assert write_music(r, t, [], RunOptions {})?.codes.len() == 3
+    }
+}
+
+test "the exact ids of a score win over its text" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([], 3), Monitor.Silent } {
+        let r = studio_request()
+        r.abc_ids = [70, 71, 72]
+        let _ = write_music(r, t, [], RunOptions {})?
+        let n = music_prompt(t, .Full, r.style, r.lyrics, r.abc_ids).len()
+        assert PuppetStrings.log()[1] == "read $n into 0 at 0"
+        r.tokens = [1, 2]
+        let _ = render(r, t, .None, RunOptions {})?
+        assert PuppetStrings.set(0).view_of()[..n].to_vec() == music_prompt(t, .Full, r.style, r.lyrics, r.abc_ids)
+        r.abc_ids = [-1]
+        assert (try render(r, t, .None, RunOptions {})) is .Err(.BadRequest(_))
+    }
+}
+
+/// A song of `n` codes to paint.
+priv fn song_of(n: u64) -> Request {
+    let r = studio_request()
+    r.tokens = [(i * 7919 % 32768).to_i32() for i in 0..n]
+    r
+}
+
+/// The whole noise of a song.
+priv fn noise_of(r: Request) -> Vec<f32> needs { Libm } {
+    let out: Vec<f32> = Vec.filled(r.tokens.len() * LATENT_DIM, 0.0)
+    fill_noise(mut out.view_of_mut(), r.seed)
+    out
+}
+
+/// Latents that are no noise: 64 a frame.
+priv fn known_of(frames: u64) -> Vec<f32> { [((i * 37 % 200).to_f32() - 100.0) * 0.013 for i in 0..frames * LATENT_DIM] }
+
+/// A sound network that leaves the noise as it is, so that the latents show which noise it was.
+priv layer Backend.Still: Backend needs { Backend } {
+    fn nar_velocity(_x: [f32], _ar_len: u64, _set: u64, _t: f32, mut v: [f32]) { for y in mut v { y = 0.0 } }
+    ..
+}
+
+/// A network that pushes every frame far away, and checks that the first `lead` and the last `tail`
+/// frames it reads are on the straight way from `noise` to `known`.
+priv layer Backend.Pushy(noise: Vec<f32>, known: Vec<f32>, lead: u64, tail: u64): Backend needs { Backend } {
+    fn nar_velocity(x: [f32], _ar_len: u64, _set: u64, t: f32, mut v: [f32]) {
+        let n = x.len()
+        assert n == known.len()
+        for i in 0..n {
+            v[i] = 50.0
+            if i < lead * LATENT_DIM || i >= n - tail * LATENT_DIM {
+                assert (x[i] - (t * noise[i] + (1.0 - t) * known[i])).abs() < 0.0001
+            }
+        }
+    }
+    ..
+}
+
+test "the whole song is painted as a replay is" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([], 5), Monitor.Silent } {
+        let r = song_of(40)
+        let want = generate(r, t, RunOptions {})?
+        let log = PuppetStrings.log()
+        let got = render(r, t, .None, RunOptions {})?
+        assert PuppetStrings.log() == log
+        assert got.latents == want.latents && got.audio == want.audio && got.audio_from == 0 && got.audio_frames == 40
+        // A stretch that is all of the song is the same
+        let all = render(r, t, .Some(Window { from: 0, to: 40, margin: 150, known: [] }), RunOptions {})?
+        assert all.latents == want.latents && all.audio == want.audio && all.audio_from == 0 && all.audio_frames == 40
+    }
+}
+
+test "a stretch is read with its margins alone, and begins in its place of the song's noise" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([], 5), Monitor.Silent } {
+        let r = song_of(400)
+        let n = music_prompt(t, .Full, r.style, r.lyrics, t.encode(GOOD)).len()
+        let noise = noise_of(r)
+        provide { Backend.Still } {
+            // Margins whole, cut at the start, cut at the end, shorter than what is given to crossfade, none
+            for (from, to, margin, first, last, heard, until) in [
+                (200u64, 230u64, 150u64, 50u64, 380u64, 175u64, 255u64), (10, 20, 150, 0, 170, 0, 45), (0, 20, 30, 0, 50, 0, 45),
+                (380, 400, 100, 280, 400, 355, 400), (390, 399, 150, 240, 400, 365, 400), (100, 101, 10, 90, 111, 90, 111), (100, 130, 0, 100, 130, 100, 130)
+            ] {
+                let s = render(r, t, .Some(Window { from, to, margin, known: [] }), RunOptions {})?
+                let held = PuppetStrings.set(0)
+                assert [id - CODEC_OFFSET for id in held.view_of()[n..held.len() - 1]] == r.tokens.slice(first, last)
+                assert s.latents == noise.slice(from * LATENT_DIM, to * LATENT_DIM)
+                assert s.audio_from == heard && s.audio_frames == until - heard
+                // Where the painted frames end, the decoder gives 64 samples fewer
+                let samples = (until - heard) * HOP - (if until == last { 64 } else { 0 })
+                assert s.audio.len() == 2 * samples
+                // The stand-in decoder's samples are the latents it was given, over and over, all channels on
+                let span = (last - first) * LATENT_DIM
+                let one = (last - first) * HOP - 64
+                for i in [0u64, 1, samples - 1] {
+                    let at = (heard - first) * HOP + i
+                    assert s.audio[i] == noise[first * LATENT_DIM + at % span] * 0.1
+                    assert s.audio[samples + i] == noise[first * LATENT_DIM + (one + at) % span] * 0.1
+                }
+            }
+        }
+    }
+}
+
+test "margins that are held end exactly as they were given, whatever the network says" {
+    let t = small_tokenizer()?
+    let heard: Shared<Mutex<Vec<f32>>> = Shared.new_mutex<Vec<f32>>([])
+    defer Shared.release_mutex(move heard)
+    provide { Libm.Pure, Backend.Puppet([], 5), Monitor.Silent } {
+        let r = song_of(300)
+        r.steps = 7
+        let noise = noise_of(r)
+        for solver in [Solver.Multistep, .Midpoint, .Heun, .Euler] {
+            r.solver = solver
+            for (from, to, margin, first, last) in [(100u64, 120u64, 60u64, 40u64, 180u64), (5, 20, 60, 0, 80), (280, 300, 60, 220, 300), (0, 300, 60, 0, 300)] {
+                let known = known_of(last - first)
+                // What is known of the stretch itself is not looked at
+                for i in (from - first) * LATENT_DIM..(to - first) * LATENT_DIM { known[i] = std.f32.NAN }
+                provide { Backend.Pushy(noise.slice(first * LATENT_DIM, last * LATENT_DIM), known.clone(), from - first, last - to), Backend.Listening(heard) } {
+                    let s = render(r, t, .Some(Window { from, to, margin, known: known.clone() }), RunOptions {})?
+                    let decoded = Shared.with_mutex(heard) { mut h => std.mem.take(mut h) }
+                    assert decoded.len() == known.len()
+                    for i in 0..decoded.len() {
+                        let inside = i >= (from - first) * LATENT_DIM && i < (to - first) * LATENT_DIM
+                        if inside {
+                            assert (decoded[i] - (noise[first * LATENT_DIM + i] - 50.0)).abs() < 0.001
+                            assert decoded[i] == s.latents[i - (from - first) * LATENT_DIM]
+                        } else {
+                            assert decoded[i].to_bits() == known[i].to_bits()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Keeps what the decoder was given.
+priv layer Backend.Listening(heard: Shared<Mutex<Vec<f32>>>): Backend needs { Backend } {
+    fn vae_decode(latents: [f32], mut audio: [f32]) fails { Error } {
+        Shared.with_mutex(heard) { mut h => h = latents.to_vec() }
+        Backend.vae_decode(latents, mut audio)?
+    }
+    ..
+}
+
+test "a stretch that is none, or whose latents do not fit it, is refused" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([], 5), Monitor.Silent } {
+        let r = song_of(100)
+        for (from, to) in [(50u64, 50u64), (60, 50), (90, 101), (100, 101)] {
+            assert (try render(r, t, .Some(Window { from, to, margin: 5, known: [] }), RunOptions {})) is .Err(.BadRequest(_))
+        }
+        let window = Window { from: 50, to: 60, margin: 5, known: known_of(19) }
+        assert (try render(r, t, .Some(window.clone()), RunOptions {})) is .Err(.BadRequest(why)) && why == "the known latents hold 1216 numbers, and frames 45 to 65 have 1280"
+        window.known = known_of(20)
+        let _ = render(r, t, .Some(window.clone()), RunOptions {})?
+        window.known[64 * 20 - 1] = std.f32.INFINITY
+        assert (try render(r, t, .Some(window.clone()), RunOptions {})) is .Err(.BadRequest(_))
+        r.tokens = []
+        assert (try render(r, t, .None, RunOptions {})) is .Err(.BadRequest(_))
+    }
+}
+
+test "a song too long for the sound tower is painted in stretches" {
+    let t = small_tokenizer()?
+    provide { Libm.Pure, Backend.Puppet([], 5), Monitor.Silent } {
+        let r = song_of(3000)
+        let n = music_prompt(t, .Full, r.style, r.lyrics, t.encode(GOOD)).len()
+        let room = (4096 - n - 3) / 2
+        let why = "more than the $room one window of the sound tower holds"
+        assert (try render(r, t, .None, RunOptions {})) is .Err(.BadRequest(says)) && says.starts_with("3000 frames are $why")
+        // Frames 90 to 91 + room with the margins: one too many
+        let most = Window { from: 100, to: 81 + room, margin: 10, known: [] }
+        assert (try render(r, t, .Some(most.clone()), RunOptions {})) is .Err(.BadRequest(says)) && says.starts_with("${room + 1} frames are $why")
+        most.to -= 1
+        provide { Backend.Still } {
+            assert render(r, t, .Some(most.clone()), RunOptions {})?.latents.len() == (room - 20) * LATENT_DIM
+            let last = render(r, t, .Some(Window { from: 2950, to: 3000, margin: 150, known: [] }), RunOptions {})?
+            assert last.latents == noise_of(r).slice(2950 * LATENT_DIM, 3000 * LATENT_DIM)
+        }
+    }
+}
+
+test "both operations stop wherever they are told to, and free the cache" {
+    let t = small_tokenizer()?
+    // Asked before the load, the prompt and every token, the end's own forwards too: 10 times
+    for limit in [1u64, 2, 3, 9, 10] {
+        provide { Libm.Pure, Backend.Puppet([], 6), Monitor.Impatient(limit) } {
+            assert (try write_music(studio_request(), t, [], RunOptions {})) is .Err(.Cancelled)
+            let log = PuppetStrings.log()
+            assert log[log.len() - 1] == "free"
+        }
+    }
+    provide { Libm.Pure, Backend.Puppet([], 6), Monitor.Impatient(11) } { assert (try write_music(studio_request(), t, [], RunOptions {})).is_ok() }
+    // Before each of the three loads and each of the three steps
+    let window = Window { from: 20, to: 30, margin: 5, known: known_of(20) }
+    for limit in 1u64..=6 {
+        provide { Libm.Pure, Backend.Puppet([], 6), Monitor.Impatient(limit) } {
+            assert (try render(song_of(50), t, .Some(window.clone()), RunOptions {})) is .Err(.Cancelled)
+            let log = PuppetStrings.log()
+            assert log[log.len() - 1] == "free"
+        }
+    }
+    provide { Libm.Pure, Backend.Puppet([], 6), Monitor.Impatient(7) } { assert (try render(song_of(50), t, .Some(window.clone()), RunOptions {})).is_ok() }
+}

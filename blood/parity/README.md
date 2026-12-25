@@ -154,7 +154,8 @@ ggml picks another kernel:
   reference does not split it.
 - **Decoder**: one tile, one whole tile, a last tile of one frame, three tiles.
 - **Songs**: one, two and three streams; `full`, `melody` and `off`; supplied score, supplied tokens;
-  all four solvers; a score planned again; a refused request; 10 s songs with 32 steps.
+  kept tokens to go on from; all four solvers; a score planned again; refused requests; 10 s songs with
+  32 steps.
 
 The two windows of the LM head are only reached by the songs: `test-lm` always takes the whole head.
 

@@ -89,6 +89,18 @@ test "the integer -0 has no sign, and the real one keeps it" {
         == "{\n  \"duration\": -0.0,\n  \"cfg_scale\": 0.0\n}"
 }
 
+test "kept codes are read, written and checked" {
+    let r = Request.parse(r#"{"semantic_keep": "5, 32767", "semantic_tokens": "", "seed": 3}"#)?
+    assert r.keep == [5, 32767] && r.tokens.is_empty()
+    // As the reference has them, behind the codes of the song they began
+    assert r.replay_json(b"", [5, 32767, 8]) == "{\n  \"seed\": 3,\n  \"semantic_tokens\": \"5,32767,8\",\n  \"semantic_keep\": \"5,32767\"\n}"
+    assert refusal(r#"{"semantic_keep": " , "}"#) == "semantic_keep holds no music token"
+    assert refusal(r#"{"semantic_keep": "32768"}"#).contains("outside")
+    r.validate()?
+    r.keep = [-1]
+    assert (try r.validate()).is_err()
+}
+
 test "validation" {
     let r = Request.new()
     r.validate()?

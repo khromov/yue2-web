@@ -182,7 +182,7 @@ test "a score is written into the form, changed and put back" {
         s.set.pro = true
         update(mut s, .WriteScore, mut cmds)
         assert s.planning() && asked(cell)[1].contains("\"plan\":true")
-        says(cell, [.Planned { score: "X:1\nK:C\n\"C\" C2 |", truncated: false }])
+        says(cell, [.Planned { score: "X:1\nK:C\n\"C\" C2 |", truncated: false, abc_ids: [] }])
         update(mut s, .Tick, mut cmds)
         assert s.score.text == "X:1\nK:C\n\"C\" C2 |" && !s.busy()
         update(mut s, Msg.Transpose { by: 2 }, mut cmds)
@@ -346,7 +346,7 @@ test "a score for a song that was put aside is not taken" {
         s.suggestions = ["x"]
         update(mut s, Msg.PickSong { i: 0 }, mut cmds)
         assert asked(cell)[2] == "Engine < \"Cancel\"" && s.suggestions.is_empty()
-        says(cell, [.Planned { score: "score of A", truncated: false }])
+        says(cell, [.Planned { score: "score of A", truncated: false, abc_ids: [] }])
         update(mut s, .Tick, mut cmds)
         assert !s.busy() && s.score.text.is_empty() && s.set.planned.is_empty()
     }

@@ -45,14 +45,29 @@ outputs are made locally by the parity suite and never committed.
 What the WebGPU engine supports (`src/lib/yue2/pipeline.ts`): one song at a time; YuE2-3B and
 YuE2-RS-FTW-4.6B in Q8_0 and Q6_K; both decoders (m-a-p's, Ruach's RS x3); score modes `full`,
 `melody` and `off`; a supplied score; replay of music tokens; single and dual guidance (1 to 3
-streams); the solvers `multistep`, `midpoint`, `heun` and `euler`; the score guard with re-plans;
-plan-only runs; progress and cancellation; WAV output. Not in scope: LoRAs, sliders, batches,
-harmony steering, transcription, the audio tokenizer, the VAE encoder, MP3, the HTTP server.
+streams); music that goes on from kept tokens (`semantic_keep`); the solvers `multistep`, `midpoint`,
+`heun` and `euler`; the score guard with re-plans; plan-only runs; progress and cancellation; WAV output.
+Not in scope: LoRAs, sliders, batches, harmony steering, transcription, the audio tokenizer, the VAE
+encoder, MP3, the HTTP server.
 
 Where the C++ fork and the TypeScript pipeline differ, the C++ is the reference for numbers (what
 is computed) and the TypeScript for features (what is offered). One difference changes a song: a
 replay longer than one window of the sound stage is cut there, with a note, as in the web app. The C++
-renders it in joined pieces.
+renders it in joined pieces. For the same reason kept tokens that fill the window are refused.
+
+`core/edit.blood` has what the web app's editor asks for beyond the C++ ([STUDIO.md](../../docs/STUDIO.md)):
+
+- **Music without its sound.** With kept tokens, the same tokens as the C++ draws. One thing differs:
+  the floor (`min_tokens`) holds as asked. The C++, and `generate` here, lower it to 10 s before the score's
+  end, and a song then stopped a bar or more before the last section was over.
+- **Guidance that changes at given frames.** All streams that any new frame needs are decoded from the
+  start, and every frame is mixed from those its own guidance needs. One span for the whole song gives the
+  bytes of a request with its scales.
+- **The sound of given tokens, whole or a stretch.** Whole, it is a replay, byte for byte. A stretch is a
+  short song of its own to the network: the prompt, then the tokens of the stretch and its margins, from the
+  same piece of the noise. Margins whose latents are known get the velocity `noise - known` instead of the
+  network's, which keeps them on the straight path between the two under every solver. What rounding leaves
+  of them (a few millionths) is written over at the end.
 
 ## Packages
 

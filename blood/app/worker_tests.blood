@@ -1,0 +1,264 @@
+namespace app
+
+/// A tokenizer with a token for each byte, and the tokens of `more` (base64 and rank), which have merges.
+priv fn byte_tokenizer(more: str) -> yue.Tokenizer fails { yue.BadVocabulary } {
+    let digits = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..256u64 {
+        // base64 of the one byte, then its rank
+        out.push_byte(digits[i >> 2])
+        out.push_byte(digits[(i & 3) << 4])
+        out.push_str("== $i\n")
+    }
+    out.push_str(more)
+    yue.Tokenizer.from_tiktoken(out)?
+}
+
+/// Networks of an engine: the score is `ab` in two tokens, the music counts on from its last code and ends after code 19, the sound tower
+/// pushes everything far away, and the decoder plays each frame's first number.
+priv layer Toy: yue.Backend {
+    let row: Shared<Mutex<Vec<i32>>> = Shared.new_mutex<Vec<i32>>([])
+    fn context() -> u64 { 4096 }
+    fn set_fast_math(_on: bool) {}
+    fn load_ar() {}
+    fn unload_ar() {}
+    fn load_nar() {}
+    fn unload_nar() {}
+    fn load_vae() {}
+    fn unload_vae() {}
+    fn kv_configure(_sets: u64, _rows: u64) {}
+    fn kv_len(_set: u64) -> u64 { Shared.with_mutex(row) { mut r => r.len() } }
+    fn kv_trim(_set: u64, len: u64) { Shared.with_mutex(row) { mut r => r.truncate(len) } }
+    fn kv_copy(_from: u64, _to: u64) {}
+    fn kv_free() { Shared.with_mutex(row) { mut r => r.clear() } }
+    fn ar_forward(_set: u64, tokens: [i32], row0: u64, mut logits: [f32]) {
+        let last = tokens[tokens.len() - 1]
+        Shared.with_mutex(row) { mut r => for id in tokens { r.push(id) } }
+        if logits.len() > 0 { count_on(last, row0, mut logits) }
+    }
+    fn ar_forward_batch(tokens: [i32], _sets: [u64], row0: u64, mut logits: [f32]) {
+        Shared.with_mutex(row) { mut r => r.push(tokens[0]) }
+        if logits.len() > 0 { count_on(tokens[0], row0, mut logits) }
+    }
+    fn ar_forward_each(_set: u64, _tokens: [i32], _row0: u64, mut _logits: [f32]) {}
+    fn timestep_shift() -> f32 { 1.0 }
+    fn nar_velocity(_x: [f32], _ar_len: u64, _set: u64, _t: f32, mut v: [f32]) { for y in mut v { y = 100.0 } }
+    fn vae_samples(frames: u64) -> u64 { frames * yue.HOP - 64 }
+    fn vae_decode(latents: [f32], mut audio: [f32]) {
+        let n = audio.len() / 2
+        for i in 0..n {
+            audio[i] = latents[i / yue.HOP * 64]
+            audio[n + i] = - audio[i]
+        }
+    }
+}
+
+priv fn count_on(last: i32, row0: u64, mut logits: [f32]) {
+    for x in mut logits { x = 0.0 }
+    if row0 == 0 {
+        // the score's rows begin at token 0
+        logits[if last == yue.ABC_START { 97 } else if last == 97 { 98 } else { yue.ABC_END.to_u64() }] = 90.0
+        return
+    }
+    let next: u64 = if last < yue.CODEC_OFFSET { 0 } else { (last - yue.CODEC_OFFSET).to_u64() + 1 }
+    logits[if next < 20 { next + 1 } else { 0 }] = 90.0
+}
+
+/// Stops everything at once.
+priv layer Stubborn: yue.Monitor {
+    fn event(_e: yue.Event) {}
+    fn cancelled() -> bool { true }
+}
+
+priv const SONG: str = r#"{"style": "folk", "cot": "off", "steps": 2, "solver": "euler", "seed": 5, "lm_seed": 6, "cfg_scale": 1, "semantic_sampling": {"min_tokens": 0, "repetition_penalty": 1}}"#
+
+priv fn music_job(keep: Vec<i32>, request: str) -> MusicJob {
+    MusicJob { model: "/m", decoder: "/d", request: request.clone(), fast: false, keep: keep.clone(), guidance: [], abc_ids: .None, folder: "/out/a" }
+}
+
+priv fn render_job(window: Option<Stretch>, request: str) -> RenderJob {
+    RenderJob { model: "/m", decoder: "/d", request: request.clone(), fast: false, tokens: "/out/a/tokens.json", window: window.clone(), abc_ids: .None, folder: "/out/b" }
+}
+
+/// What the engine answers to an order.
+priv fn answer_to(order: Order, t: yue.Tokenizer) -> Report
+    needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.json.Bad, std.Malformed }
+{
+    std.sys.Stdio.Capture.clear_stdout()
+    carry_out(order, t)
+    std.json.decode<Report>(std.sys.Stdio.Capture.stdout_text()?)?
+}
+
+test "music is written behind the codes that are kept" {
+    let t = byte_tokenizer("")?
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Stdio.Capture, yue.Libm.Pure, yue.Monitor.Silent, Toy } {
+        assert answer_to(Order.Music { job: music_job([30, 7, 14], SONG) }, t)? == Report.Wrote { kept: 3, lm_seed: 6, truncated: false }
+        assert std.sys.Fs.read_text("/out/a/tokens.json")? == "[30,7,14,15,16,17,18,19]"
+        // the job's codes count, and not those a request brings
+        assert answer_to(Order.Music { job: music_job([], SONG.replace("{\"style\"", "{\"duration\": 0.2, \"semantic_tokens\": \"9\", \"semantic_keep\": \"8\", \"style\"")) }, t)?
+            == Report.Wrote { kept: 0, lm_seed: 6, truncated: true }
+        assert std.sys.Fs.read_text("/out/a/tokens.json")? == "[0,1,2,3,4]"
+        let refused = answer_to(Order.Music { job: music_job([40000], SONG) }, t)?
+        assert refused == Report.Failed { why: "a music token is outside [0, 32768)" }
+        let job = music_job([], SONG)
+        job.guidance = [Guidance { from: 3, cfg_scale: 1.0, cfg_lyrics: .None }]
+        assert answer_to(Order.Music { job: job.clone() }, t)? is .Failed { why } && why.contains("begin at frame 0")
+        job.guidance = [Guidance { from: 0, cfg_scale: 2.0, cfg_lyrics: .None }, Guidance { from: 3, cfg_scale: 1.0, cfg_lyrics: .Some(3.0) }]
+        assert answer_to(Order.Music { job }, t)? is .Wrote { .. }
+    }
+}
+
+/// A song whose score is written, or given, whatever the guard would say of it.
+priv const SUNG: str = r#"{"style": "folk", "cot": "full", "abc": "", "steps": 2, "solver": "euler", "seed": 5, "lm_seed": 6, "cfg_scale": 1, "score_guard": false, "abc_sampling": {"min_tokens": 0}, "semantic_sampling": {"min_tokens": 0, "repetition_penalty": 1}}"#
+
+test "a score goes with the tokens it is made of, which its text may not give again" {
+    // "ab" is a token too
+    let t = byte_tokenizer("YWI= 256\n")?
+    assert t.encode(b"ab") == [256]
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Stdio.Capture, yue.Libm.Pure, yue.Monitor.Silent, Toy } {
+        let job = Job { model: "/m", decoder: "/d", request: SUNG, fast: false, plan: true, folder: "/out/a" }
+        assert answer_to(Order.Make { job: job.clone() }, t)? == Report.Planned { score: "ab", truncated: false, abc_ids: [97, 98] }
+
+        // a song says them of the score it wrote on the way
+        job.plan = false
+        assert answer_to(Order.Make { job: job.clone() }, t)? is .Song { made } && made.score == "ab" && made.abc_ids == [97, 98]
+
+        // and the song of that score is made of the same
+        job.request = SUNG.replace("\"abc\": \"\"", "\"abc\": \"ab\"")
+        job.abc_ids = .Some([97, 98])
+        assert answer_to(Order.Make { job: job.clone() }, t)? is .Song { made } && made.score == "ab" && made.abc_ids == [97, 98]
+        job.abc_ids = .Some([-1])
+        assert answer_to(Order.Make { job: job.clone() }, t)? is .Failed { why } && why.contains("a token of the score")
+        // a text alone is read as the tokenizer has it
+        job.abc_ids = .None
+        assert answer_to(Order.Make { job: job.clone() }, t)? is .Song { made } && made.abc_ids == [256]
+    }
+}
+
+test "the sound of a stretch goes into two files" {
+    let t = byte_tokenizer("")?
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Stdio.Capture, yue.Libm.Pure, yue.Monitor.Silent, Toy } {
+        std.sys.Fs.make_dir_all("/out/a")?
+        let codes: Vec<i32> = [i for i in 0i32..200i32]
+        std.sys.write_text("/out/a/tokens.json", std.json.encode(codes))?
+        assert answer_to(Order.Render { job: render_job(.None, SONG) }, t)? == Report.Painted { audio_from: 0, audio_frames: 200, seed: 5 }
+        let whole = unpack_floats(std.sys.Fs.read("/out/b/latents.f32")?)?
+        let sound = unpack_floats(std.sys.Fs.read("/out/b/audio.f32")?)?
+        assert whole.len() == 200 * 64 && sound.len() == 2 * (200 * 1920 - 64)
+        // no gain: the noise less 100 is far past full scale
+        assert (whole[0] - sound[0]).abs() == 0.0 && sound[0] < -90.0
+
+        // frames 60 to 160 with their margins
+        let known: Vec<f32> = [i.to_f32() * 0.001 for i in 0u64..100u64 * 64]
+        std.sys.Fs.write("/known", std.bytes.Bytes.into_vec(pack_floats(known)))?
+        let stretch = Stretch { from: 100, to: 120, margin: 40, known: .Some("/known") }
+        assert answer_to(Order.Render { job: render_job(.Some(stretch), SONG) }, t)? == Report.Painted { audio_from: 75, audio_frames: 70, seed: 5 }
+        let part = unpack_floats(std.sys.Fs.read("/out/b/latents.f32")?)?
+        let heard = unpack_floats(std.sys.Fs.read("/out/b/audio.f32")?)?
+        assert part == whole.slice(100 * 64, 120 * 64) && heard.len() == 2 * 70 * 1920
+        // frame 75 is the 15th of those known, frame 100 the first that is new, frame 144 the last given
+        assert heard[0] == known[15 * 64] && heard[25 * 1920] == part[0] && heard[69 * 1920] == known[84 * 64] && heard[70 * 1920] == - heard[0]
+    }
+}
+
+test "a seed left open is drawn, told, and small enough for JavaScript" {
+    let t = byte_tokenizer("")?
+    provide { std.sys.MemFs, std.sys.Random.Live, std.sys.Stdio.Capture, yue.Libm.Pure, yue.Monitor.Silent, Toy } {
+        let open = SONG.replace("\"seed\": 5, \"lm_seed\": 6, ", "")
+        assert open != SONG
+        let drawn: Vec<i64> = []
+        for _ in 0..8 {
+            let .Wrote { lm_seed, .. } = answer_to(Order.Music { job: music_job([1], open) }, t)? else {
+                assert false
+                return
+            }
+            let .Painted { seed, .. } = answer_to(Order.Render { job: render_job(.None, open) }, t)? else {
+                assert false
+                return
+            }
+            drawn.push(lm_seed)
+            drawn.push(seed)
+        }
+        for i in 0..drawn.len() {
+            assert drawn[i] >= 0 && drawn[i] < 1i64 << 53
+            for j in 0..i { assert drawn[i] != drawn[j] }
+        }
+        assert drawn.any({ s => s > 1i64 << 40 })
+    }
+}
+
+test "a job that cannot be done says why, and one that is stopped says so" {
+    let t = byte_tokenizer("")?
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Stdio.Capture, yue.Libm.Pure, Toy } {
+        provide { yue.Monitor.Silent } {
+            assert answer_to(Order.Render { job: render_job(.None, SONG) }, t)? == Report.Failed { why: "There are no music tokens to read in /out/a/tokens.json." }
+            std.sys.Fs.make_dir_all("/out/a")?
+            std.sys.write_text("/out/a/tokens.json", "[1,2,3,4,5,6]")?
+            std.sys.write_text("/short", "12345678")?
+            std.sys.write_text("/torn", "123")?
+            std.sys.write_text("/empty", "")?
+            for (path, says) in [("/none", "no latents to read in /none"), ("/torn", "no latents to read in /torn"), ("/empty", "is empty"), ("/short", "hold 2 numbers, and frames 1 to 5 have 256")] {
+                let stretch = Stretch { from: 2, to: 4, margin: 1, known: .Some(path.clone()) }
+                assert answer_to(Order.Render { job: render_job(.Some(stretch), SONG) }, t)? is .Failed { why } && why.contains(says)
+            }
+            assert answer_to(Order.Render { job: render_job(.Some(Stretch { from: 2, to: 7, margin: 1, known: .None }), SONG) }, t)? is .Failed { .. }
+            assert answer_to(Order.Music { job: music_job([], "{") }, t)? is .Failed { .. }
+            // a score is asked for unless the request says there is none
+            assert answer_to(Order.Music { job: music_job([], SONG.replace("\"off\"", "\"full\"")) }, t)? is .Failed { why } && why.contains("needs its score")
+        }
+        provide { Stubborn } {
+            assert answer_to(Order.Render { job: render_job(.None, SONG) }, t)? == Report.Stopped
+            assert answer_to(Order.Music { job: music_job([], SONG) }, t)? == Report.Stopped
+        }
+    }
+}
+
+test "the engine takes its orders in turn, and answers what it cannot read" {
+    let cell: Shared<Mutex<Inbox>> = Shared.new_mutex(new_inbox())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.Stdio.Capture, Wire } {
+        // as a server writes them: what may be missing is left out
+        let music = r#"{"Music":{"job":{"model":"/m","decoder":"/d","request":"{}","fast":true,"keep":[1,2],"guidance":[{"from":0,"cfg_scale":2,"cfg_lyrics":null}],"folder":"/f"}}}"#
+        let render = r#"{"Render":{"job":{"model":"/m","decoder":"/d","request":"{}","fast":true,"tokens":"/t","window":{"from":5,"to":9,"margin":150,"known":null},"folder":"/f"}}}"#
+        std.sys.Stdio.Capture.feed_text("\"Cancel\"\n{\"Sing\":{}}\n$music\n\n$render\n")
+        let .Some(.Music { job }) = wait(cell) else {
+            assert false
+            return
+        }
+        assert job.keep == [1, 2] && job.guidance == [Guidance { from: 0, cfg_scale: 2.0, cfg_lyrics: .None }] && job.abc_ids.is_none()
+        assert std.sys.Stdio.Capture.stdout_text()? == "${std.json.encode(Report.Failed { why: "The engine cannot read this order." })}\n"
+        let .Some(.Render { job }) = wait(cell) else {
+            assert false
+            return
+        }
+        assert job.window == .Some(Stretch { from: 5, to: 9, margin: 150, known: .None })
+        assert wait(cell).is_none()
+    }
+}
+
+test "a line that is no text is answered like any other that is no order" {
+    let refusal = "${std.json.encode(Report.Failed { why: "The engine cannot read this order." })}\n"
+    let order = std.json.encode(Order.Render { job: render_job(.None, SONG) })
+    let broken = std.bytes.Bytes.new()
+    // an order but for one byte in its request: it is refused, and not carried out with another character
+    for b in std.bytes.of_str(order.replace("folk", "f~lk")) { broken.push_byte(if b == '~' { 0xFF } else { b }) }
+    broken.push_byte('\n')
+    for line in [std.bytes.of_str("{\"Sing\":{}}\n"), [0x7B, 0xFF, 0xFE, 0x0A], std.bytes.Bytes.into_vec(move broken)] {
+        let cell: Shared<Mutex<Inbox>> = Shared.new_mutex(new_inbox())
+        defer Shared.release_mutex(move cell)
+        provide { std.sys.Stdio.Capture, Wire } {
+            std.sys.Stdio.Capture.feed(line)
+            // it is the last that comes, and still told before the engine ends
+            assert wait(cell).is_none()
+            assert std.sys.Stdio.Capture.stdout_text()? == refusal
+        }
+    }
+    // blank lines ask for nothing
+    let cell: Shared<Mutex<Inbox>> = Shared.new_mutex(new_inbox())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.Stdio.Capture, Wire } {
+        std.sys.Stdio.Capture.feed_text("\n  \r\n$order\n")
+        assert wait(cell) is .Some(.Render { .. })
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}

@@ -40,6 +40,8 @@ pub struct Plan {
 pub struct Song {
     /// Empty when the song has none. See [[Plan.score]].
     pub score: Vec<u8>
+    /// The score's exact tokens. See [[Plan.ids]].
+    pub ids: Vec<i32>
     /// Music codes, 25 a second, below [[CODEC_SIZE]].
     pub codes: Vec<i32>
     /// `[codes, 64]`
@@ -77,7 +79,7 @@ pub fn plan(r: Request, t: Tokenizer, options: RunOptions) -> Plan needs { Backe
         fail .BadRequest { why: "plan_only needs full or melody mode and no supplied score" }
     }
     Backend.set_fast_math(options.fast_math)?
-    let w = Writer.new()
+    let w = new_writer()
     let times: Vec<StageTime> = []
     let made = try {
         load(.LoadAr, mut times)?
@@ -103,6 +105,7 @@ pub fn generate(r: Request, t: Tokenizer, options: RunOptions) -> Song needs { B
         let p = plan(r, t, options)?
         return Song {
             score: move p.score
+            ids: move p.ids
             codes: []
             latents: []
             audio: []
@@ -129,7 +132,7 @@ priv fn check_request(r: Request) fails { Error } {
 }
 
 priv fn make_song(r: Request, t: Tokenizer, options: RunOptions) -> Song needs { Backend, Libm, Monitor } fails { Error } {
-    let w = Writer.new()
+    let w = new_writer()
     let times: Vec<StageTime> = []
     let replay = r.tokens.len() > 0
     // A replay that brings no score is rendered without one: a score planned now would not be the
@@ -137,40 +140,20 @@ priv fn make_song(r: Request, t: Tokenizer, options: RunOptions) -> Song needs {
     let mode: ScoreMode = if replay && r.abc.len() == 0 { .Off } else { r.mode }
     if !replay { load(.LoadAr, mut times)? }
 
-    let p = if mode == .Off {
-        Plan.supplied("", [])
-    } else if r.abc.len() > 0 {
-        Plan.supplied(r.abc, t.encode(r.abc))
+    let p = if mode == .Off || r.abc.len() > 0 {
+        given_score(r, t, mode)
     } else {
         write_plan(r, t, mut w, mut times, options)?
     }
 
     let prompt = music_prompt(t, mode, r.style, r.lyrics, p.ids)
-    let context = Backend.context()
-    // One window of the sound tower holds the prompt, the codes and two rows for each of their
-    // frames: the music's budget keeps the song whole in it
-    let window: i64 = (context.to_i64() - prompt.len().to_i64() - 3) / 2
-    let no_room = "the prompt and score take ${prompt.len()} tokens and leave the sound no room in the context of $context"
-
     let truncated = p.truncated
     let codes: Vec<i32> = []
     if replay {
-        if window < 1 { fail .BadRequest { why: no_room } }
-        let n = std.num.min(r.tokens.len(), window.to_u64())
-        if n < r.tokens.len() {
-            truncated = true
-            Monitor.event(.Note("the replay's ${r.tokens.len()} frames are cut to the $n one window of the sound tower holds"))
-        }
-        for i in 0..n { codes.push(r.tokens[i] + CODEC_OFFSET) }
+        codes = replayed(r.tokens, sound_room(prompt.len())?)
+        truncated = truncated || codes.len() < r.tokens.len()
     } else {
-        let streams = Streams.new(r, t, mode, p.ids, prompt)
-        // Refused before anything is said of the budget
-        check_room(streams.longest(), context)?
-        if window < 1 { fail .BadRequest { why: no_room } }
-        let sampling = music_budget(r, p.score, mode, window.to_i32())
-        let from = begin(.Music)
-        let music = w.write(streams, sampling, r.lm_seed, .Music, options) { _ => () }?
-        times.push(StageTime { stage: .Music, ns: std.perf.now_ns() - from, units: music.tokens.len() })
+        let music = write_codes(r, t, mode, p, prompt, [], .OfTheScore, mut w, mut times, options)?
         truncated = truncated || music.truncated
         codes = move music.tokens
     }
@@ -183,33 +166,14 @@ priv fn make_song(r: Request, t: Tokenizer, options: RunOptions) -> Song needs {
     // after them, one for each frame and two around those. The other sets go before it is loaded
     let ar_len: u64 = prompt.len() + codes.len() + 1
     Backend.kv_configure(1, ar_len + codes.len() + 2)?
-    if replay {
-        load(.LoadAr, mut times)?
-        let from = begin(.Music)
-        let sequence = move prompt
-        for id in codes { sequence.push(id) }
-        sequence.push(MUSIC_END)
-        Backend.kv_trim(0, 0)
-        let none: [f32; 0] = []
-        Backend.ar_forward(0, sequence, Phase.Music.window().row0, mut none)?
-        times.push(StageTime { stage: .Music, ns: std.perf.now_ns() - from, units: 0 })
-    }
-    Backend.unload_ar()
-    load(.LoadNar, mut times)?
-    render_sound(r, ar_len, mut latents, mut times)?
-    Backend.unload_nar()
-    Backend.kv_free()
-
-    load(.LoadVae, mut times)?
-    let from = begin(.Decode)
-    let audio: Vec<f32> = Vec.filled(2 * Backend.vae_samples(codes.len()), 0.0)
-    Backend.vae_decode(latents, mut audio.view_of_mut())?
-    times.push(StageTime { stage: .Decode, ns: std.perf.now_ns() - from, units: codes.len() })
-    Backend.unload_vae()
+    if replay { read_codes(prompt, codes, mut times)? }
+    make_latents(r, ar_len, no_pins(), mut latents, mut times)?
+    let audio = decode_latents(latents, mut times)?
 
     for id in mut codes { id -= CODEC_OFFSET }
     Song {
         score: move p.score
+        ids: move p.ids
         codes
         latents
         audio
@@ -235,6 +199,66 @@ priv fn load(stage: Stage, mut times: Vec<StageTime>) needs { Backend, Monitor }
         _ => Backend.load_vae()?
     }
     times.push(StageTime { stage, ns: std.perf.now_ns() - from, units: 0 })
+}
+
+/// Frames that fit one window of the sound tower beside a prompt: it holds the prompt, the codes and two
+/// rows for each of their frames, so the music's budget keeps a song whole in it.
+priv fn sound_room(prompt: u64) -> u64 needs { Backend } fails { Error } {
+    let context = Backend.context()
+    if prompt + 5 > context {
+        fail .BadRequest { why: "the prompt and score take $prompt tokens and leave the sound no room in the context of $context" }
+    }
+    (context - prompt - 3) / 2
+}
+
+/// The tokens of given codes, as many as the sound tower has room for.
+priv fn replayed(codes: [i32], room: u64) -> Vec<i32> needs { Monitor } {
+    let n = std.num.min(codes.len(), room)
+    if n < codes.len() {
+        Monitor.event(.Note("the replay's ${codes.len()} frames are cut to the $n one window of the sound tower holds"))
+    }
+    [code + CODEC_OFFSET for code in codes[..n]]
+}
+
+/// Fills set 0 with what the sound tower reads when the music was not written just now.
+priv fn read_codes(prompt: [i32], codes: [i32], mut times: Vec<StageTime>) needs { Backend, Monitor } fails { Error } {
+    load(.LoadAr, mut times)?
+    let from = begin(.Music)
+    let sequence = prompt.to_vec()
+    for id in codes { sequence.push(id) }
+    sequence.push(MUSIC_END)
+    Backend.kv_trim(0, 0)
+    let none: [f32; 0] = []
+    Backend.ar_forward(0, sequence, Phase.Music.window().row0, mut none)?
+    times.push(StageTime { stage: .Music, ns: std.perf.now_ns() - from, units: 0 })
+}
+
+/// Turns the noise in `latents` into the sound of what set 0 holds, and frees the cache.
+priv fn make_latents(r: Request, ar_len: u64, pins: Pins, mut latents: Vec<f32>, mut times: Vec<StageTime>)
+    needs { Backend, Libm, Monitor } fails { Error }
+{
+    Backend.unload_ar()
+    load(.LoadNar, mut times)?
+    render_sound(r, ar_len, pins, mut latents, mut times)?
+    Backend.unload_nar()
+    Backend.kv_free()
+}
+
+priv fn decode_latents(latents: [f32], mut times: Vec<StageTime>) -> Vec<f32> needs { Backend, Monitor } fails { Error } {
+    load(.LoadVae, mut times)?
+    let from = begin(.Decode)
+    let frames = latents.len() / LATENT_DIM
+    let audio: Vec<f32> = Vec.filled(2 * Backend.vae_samples(frames), 0.0)
+    Backend.vae_decode(latents, mut audio.view_of_mut())?
+    times.push(StageTime { stage: .Decode, ns: std.perf.now_ns() - from, units: frames })
+    Backend.unload_vae()
+    audio
+}
+
+/// The score the request brings, or none in `Off` mode.
+priv fn given_score(r: Request, t: Tokenizer, mode: ScoreMode) -> Plan {
+    if mode == .Off { return Plan.supplied("", []) }
+    Plan.supplied(r.abc, if r.abc_ids.len() > 0 { r.abc_ids.clone() } else { t.encode(r.abc) })
 }
 
 priv fn Plan.supplied(score: [u8], move ids: Vec<i32>) -> Plan {
@@ -299,11 +323,21 @@ priv fn Plan.fill_header(mut p: Plan, t: Tokenizer, mut verdict: ScoreVerdict) {
     verdict.fault = ""
 }
 
+/// What the least number of music tokens goes by.
+@derive(Copy, Eq)
+priv enum Floor {
+    /// Held to 10 s before the score's end, as the reference has it: a general floor must not make a
+    /// short score wander.
+    OfTheScore
+    /// As it was asked for: the studio counts it from the very score it sends.
+    AsAsked
+}
+
 /// The music's sampling with its budget and its floor held to what was asked, to the score's length
 /// and to the window.
-priv fn music_budget(r: Request, score: [u8], mode: ScoreMode, window: i32) -> Sampling needs { Monitor } {
+priv fn music_budget(r: Request, score: [u8], mode: ScoreMode, window: i32, floor: Floor) -> Sampling needs { Monitor } {
     let s = r.music_sampling
-    if mode != .Off { s.min_tokens = floor_for_plan(s.min_tokens, score_length(score).seconds) }
+    if mode != .Off && floor == .OfTheScore { s.min_tokens = floor_for_plan(s.min_tokens, score_length(score).seconds) }
     let asked: i32 = (r.duration * FRAME_RATE.to_f32()).to_i32()
     if asked > 0 && asked < s.max_tokens { s.max_tokens = asked }
     if window < s.max_tokens {
@@ -314,25 +348,97 @@ priv fn music_budget(r: Request, score: [u8], mode: ScoreMode, window: i32) -> S
     s
 }
 
-/// The prompts of the guidance streams, decoded side by side: the conditional one, then the
-/// unconditional one, then the one without lyrics.
-priv struct Streams {
-    prompts: Vec<Vec<i32>>
-    cfg: f32
-    lyrics: f32
+/// Writes the music that follows the prompt and the request's kept codes, which come first in what it
+/// gives. The spans say how hard the guidance pulls; without any, the request does.
+priv fn write_codes(
+    r: Request,
+    t: Tokenizer,
+    mode: ScoreMode,
+    p: Plan,
+    prompt: Vec<i32>,
+    spans: [GuidanceSpan],
+    floor: Floor,
+    mut w: Writer,
+    mut times: Vec<StageTime>,
+    options: RunOptions,
+) -> Written needs { Backend, Libm, Monitor } fails { Error } {
+    // Refused before anything is said of the budget
+    check_room(prompt.len(), Backend.context())?
+    let s = music_budget(r, p.score, mode, sound_room(prompt.len())?.to_i32(), floor)
+    let kept = r.keep.len()
+    if kept > 0 {
+        // The kept codes count in the budget and in the floor. Where one window of the sound tower set the
+        // budget, the reference goes on past it, in pieces, which this engine does not make
+        if kept + 1 >= s.max_tokens.to_u64() {
+            fail .BadRequest { why: "the $kept kept frames leave nothing of the budget of ${s.max_tokens}" }
+        }
+        s.max_tokens -= kept.to_i32()
+        s.min_tokens = std.num.clamp(s.min_tokens - kept.to_i32(), 1, s.max_tokens)
+    }
+    let streams = Streams.new(r, t, mode, p.ids, prompt, pulls_of(r, spans, kept, s.max_tokens.to_u64()))
+    let from = begin(.Music)
+    let music = w.write(streams, s, r.lm_seed, .Music, options) { _ => () }?
+    times.push(StageTime { stage: .Music, ns: std.perf.now_ns() - from, units: music.tokens.len() })
+    if kept == 0 { return music }
+    let all: Vec<i32> = [code + CODEC_OFFSET for code in r.keep]
+    for id in music.tokens { all.push(id) }
+    Written { tokens: move all, truncated: music.truncated }
 }
 
-priv fn Streams.single(move prompt: Vec<i32>) -> Streams { Streams { prompts: [prompt], cfg: 1.0, lyrics: 1.0 } }
+/// How hard the style and the lyrics pull from a step of the stage on, until the next one's.
+@derive(Copy, Eq, Show)
+priv struct Pull { from: u64, cfg: f32, lyrics: f32 }
 
-priv fn Streams.new(r: Request, t: Tokenizer, mode: ScoreMode, score: [i32], prompt: Vec<i32>) -> Streams {
-    let cfg = if r.cfg_scale < 0.0 { DEFAULT_GUIDANCE } else { r.cfg_scale }
-    let lyrics = if r.cfg_lyrics < 0.0 { cfg } else { r.cfg_lyrics }
-    let s = Streams.single(prompt.clone())
-    s.cfg = cfg
-    s.lyrics = lyrics
-    if cfg != 1.0 || lyrics != cfg { s.prompts.push(negative_prompt(t, mode, score)) }
-    if lyrics != cfg { s.prompts.push(music_prompt(t, mode, r.style, "", score)) }
+/// With the two scales as a request has them: negative for the default.
+priv fn Pull.new(from: u64, cfg_scale: f32, cfg_lyrics: f32) -> Pull {
+    let cfg = if cfg_scale < 0.0 { DEFAULT_GUIDANCE } else { cfg_scale }
+    Pull { from, cfg, lyrics: if cfg_lyrics < 0.0 { cfg } else { cfg_lyrics } }
+}
+
+/// How many of the streams it mixes.
+priv fn Pull.streams(p: Pull) -> u64 { if p.lyrics != p.cfg { 3 } else if p.cfg != 1.0 { 2 } else { 1 } }
+
+/// The spans in steps, of which the first new code is 0. Those that end before it, or begin after the
+/// budget's last, are left out: they would cost streams that nothing reads.
+priv fn pulls_of(r: Request, spans: [GuidanceSpan], kept: u64, budget: u64) -> Vec<Pull> {
+    if spans.is_empty() { return [Pull.new(0, r.cfg_scale, r.cfg_lyrics)] }
+    let out: Vec<Pull> = []
+    for i in 0..spans.len() {
+        let s = spans[i]
+        if (i + 1 < spans.len() && spans[i + 1].from <= kept) || s.from >= kept + budget { continue }
+        out.push(Pull.new(s.from - std.num.min(s.from, kept), s.cfg_scale, s.cfg_lyrics))
+    }
+    out
+}
+
+/// The prompts of the guidance streams, decoded side by side: the conditional one, then the
+/// unconditional one, then the one without lyrics. There are as many as the most any pull mixes.
+priv struct Streams {
+    prompts: Vec<Vec<i32>>
+    /// By the step they begin at, the first at 0.
+    pulls: Vec<Pull>
+}
+
+priv fn Streams.single(move prompt: Vec<i32>) -> Streams { Streams { prompts: [prompt], pulls: [Pull { from: 0, cfg: 1.0, lyrics: 1.0 }] } }
+
+/// Each prompt is followed by the codes the request keeps.
+priv fn Streams.new(r: Request, t: Tokenizer, mode: ScoreMode, score: [i32], prompt: Vec<i32>, move pulls: Vec<Pull>) -> Streams {
+    let most: u64 = 1
+    for p in pulls { most = std.num.max(most, p.streams()) }
+    let s = Streams { prompts: [prompt.clone()], pulls }
+    if most > 1 { s.prompts.push(negative_prompt(t, mode, score)) }
+    if most > 2 { s.prompts.push(music_prompt(t, mode, r.style, "", score)) }
+    for p in mut s.prompts {
+        for code in r.keep { p.push(code + CODEC_OFFSET) }
+    }
     s
+}
+
+/// The pull at a step.
+priv fn Streams.at(s: Streams, step: u64) -> Pull {
+    let i = s.pulls.len() - 1
+    while s.pulls[i].from > step { i -= 1 }
+    s.pulls[i]
 }
 
 priv fn Streams.longest(s: Streams) -> u64 {
@@ -348,7 +454,7 @@ priv fn check_room(longest: u64, context: u64) fails { Error } {
     }
 }
 
-priv fn Writer.new() -> Writer { Writer { sampler: Sampler.new(), logits: [], mixed: [], held: [] } }
+priv fn new_writer() -> Writer { Writer { sampler: Sampler.new(), logits: [], mixed: [], held: [] } }
 
 /// Reads the streams' prompts and writes tokens until the phase's end token or the budget. Set 0
 /// ends with the whole sequence, end token included, which the sound tower reads.
@@ -561,19 +667,43 @@ priv fn Writer.draw(mut w: Writer, n: u64, answer: u64, streams: Streams, s: Sam
 {
     let rows = phase.window().rows
     let all = w.logits.view_of()[answer * rows..]
-    if n == 3 {
-        mix_dual_guidance(mut w.mixed.slice_mut(0, rows), all[..rows], all[rows..2 * rows], all[2 * rows..3 * rows], streams.cfg, streams.lyrics)
-    } else if n == 2 {
-        mix_guidance(mut w.mixed.slice_mut(0, rows), all[..rows], all[rows..2 * rows], streams.cfg)
+    let pull = streams.at(step)
+    let mixed = std.num.min(n, pull.streams())
+    if mixed == 3 {
+        mix_dual_guidance(mut w.mixed.slice_mut(0, rows), all[..rows], all[rows..2 * rows], all[2 * rows..3 * rows], pull.cfg, pull.lyrics)
+    } else if mixed == 2 {
+        mix_guidance(mut w.mixed.slice_mut(0, rows), all[..rows], all[rows..2 * rows], pull.cfg)
     }
-    let logits = if n > 1 { w.mixed.view_of()[..rows] } else { all[..rows] }
+    let logits = if mixed > 1 { w.mixed.view_of()[..rows] } else { all[..rows] }
     try { w.sampler.sample(logits, s, tokens, step, phase, seed)? } catch {
         BadLogits { .. } => fail .Engine { why: "the model's logits are not numbers at token $step" }
     }
 }
 
-/// Solves the flow from the noise in `latents`.
-priv fn render_sound(r: Request, ar_len: u64, mut latents: Vec<f32>, mut times: Vec<StageTime>)
+/// Frames at both ends of a stretch that are held to latents they have already, while those between
+/// them are painted. Each goes from its noise straight to its latents: that is the path the network was
+/// taught, so it reads the known frames at every step as they would be there.
+priv struct Pins {
+    /// Numbers held at the start and at the end, 64 a frame.
+    lead: u64
+    tail: u64
+    /// The latents of the whole stretch, of which only the ends count.
+    known: Vec<f32>
+    /// The velocity of the straight path: the noise less the latents.
+    pull: Vec<f32>
+}
+
+priv fn no_pins() -> Pins { Pins { lead: 0, tail: 0, known: [], pull: [] } }
+
+/// Copies the held ends of `from`, one of the two lists above, over those of `out`.
+priv fn Pins.put(p: Pins, from: [f32], mut out: [f32]) {
+    let n = out.len()
+    for i in 0..p.lead { out[i] = from[i] }
+    for i in n - p.tail..n { out[i] = from[i] }
+}
+
+/// Solves the flow from the noise in `latents`. What is pinned ends as the very numbers it was given.
+priv fn render_sound(r: Request, ar_len: u64, pins: Pins, mut latents: Vec<f32>, mut times: Vec<StageTime>)
     needs { Backend, Libm, Monitor } fails { Error }
 {
     let from = begin(.Sound)
@@ -583,8 +713,11 @@ priv fn render_sound(r: Request, ar_len: u64, mut latents: Vec<f32>, mut times: 
     let done: u64 = 0
     solve(mut latents.view_of_mut(), r.solver, steps, { _ => if Monitor.cancelled() { fail .Cancelled } }) { x, raw, mut v =>
         Backend.nar_velocity(x, ar_len, 0, network_time(raw, shift), mut v)?
+        pins.put(pins.pull, mut v)
         done += 1
         Monitor.event(.Progress { stage: .Sound, done, total })
     }?
+    // The steps' rounding leaves them a few millionths off
+    pins.put(pins.known, mut latents.view_of_mut())
     times.push(StageTime { stage: .Sound, ns: std.perf.now_ns() - from, units: done })
 }
