@@ -87,7 +87,11 @@ export async function packProject(p: Project): Promise<PackedProject> {
 		size: Number(predictLength(entries.map(({ name, input }) => ({ name, size: input.size })))),
 		missing: [...missing],
 		stream,
-		blob: () => new Response(stream(), { headers: { 'Content-Type': 'application/zip' } }).blob()
+		// the type is put on by hand: not every runtime takes a response's over (Bun before 1.5)
+		blob: async () => {
+			const zip = await new Response(stream()).blob();
+			return zip.slice(0, zip.size, 'application/zip');
+		}
 	};
 }
 
