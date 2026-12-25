@@ -497,8 +497,9 @@ priv fn State.poll_fetch(mut s: State) needs { Children, std.sys.Env, std.sys.Fs
     s.fetch_next()
 }
 
-/// Gets the full list of style tags, quietly: the starter words do until then.
-priv fn State.fetch_words(mut s: State) needs { Children, std.sys.Env, std.sys.Fs } {
+/// Gets the full list of style tags, quietly: the starter words do until then. The window asks when it
+/// opens, and the browser of tags again if it did not come.
+pub fn State.fetch_words(mut s: State) needs { Children, std.sys.Env, std.sys.Fs } {
     // it may have come while the browser was closed
     s.poll_words()
     let output = std.bytes.Bytes.new()
@@ -517,6 +518,8 @@ priv fn State.poll_words(mut s: State) needs { Children, std.sys.Env, std.sys.Fs
         let _ = try std.sys.Fs.rename("${words_path()}.part", words_path())
         s.load_words()
         s.group = ""
+        // a tag may be half typed
+        s.suggest_again()
     }
 }
 
