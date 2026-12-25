@@ -2,32 +2,18 @@
 // activations. The structure is read from the tensor shapes: conv1 -> pre units (RS x3) -> 6 x
 // [snake -> ConvTranspose -> units] -> snake -> conv2. Unit i of a block uses dilation
 // [1, 3, 9][i % 3]. Weight norm is folded at load (w = g * v / ||v||, per output channel).
+// Ruach Studio's D256 is RS x3 behind another conv1: it reads 128 channels at 50 Hz with stride 2,
+// the latents upscaler.ts makes of YuE2's.
 //
 // The stride-5 transposed convolution keeps output_padding = 1 (Ruach Studio's trainer, ComfyUI),
 // so T latent frames give exactly 1920 * T samples; m-a-p's code and yue2.cpp end 64 samples
 // earlier and differ only in the last few milliseconds.
 
-import type { GGUFFile } from './gguf';
-import { Gpu, p, type Binding } from './gpu';
-import {
-	CONV_OUT2,
-	CONV_SHAPE,
-	CONV_SMALL,
-	convKernel,
-	gemmBytes,
-	snakeKernel,
-	type GemmShape
-} from './kernels';
+import { ConvRunner, freeConv, tapsFirst, uploadF32, type Conv, type Snake } from './conv';
+import { metaString, type TensorFile } from './gguf';
+import { p, type Binding, type Gpu } from './gpu';
+import { CONV_OUT2, convKernel, snakeKernel } from './kernels';
 import type { WeightLoader } from './weights';
-
-interface Conv {
-	w: GPUBuffer; // [N][taps][C]
-	b: GPUBuffer | null;
-	N: number;
-	C: number;
-	taps: number;
-	dil: number;
-}
 
 interface ConvT {
 	w: GPUBuffer; // the s phases stacked: [s][OC][2][IC] (phase r, tap j reads input q - j)
@@ -35,11 +21,6 @@ interface ConvT {
 	IC: number;
 	OC: number;
 	stride: number;
-}
-
-interface Snake {
-	a: GPUBuffer; // exp(alpha)
-	ib: GPUBuffer; // 1 / (exp(beta) + 1e-9)
 }
 
 interface Unit {
@@ -62,6 +43,8 @@ export interface VaeWeights {
 	snake: Snake;
 	conv2: Conv;
 	halo: number;
+	/** Values of one latent frame (1/25 s): 64, or 2 x 128 for D256. */
+	frame: number;
 	name: string;
 }
 
@@ -81,7 +64,7 @@ function foldWeightNorm(v: Float32Array, g: Float32Array): Float32Array {
 	return out;
 }
 
-function count(f: GGUFFile, re: RegExp): number {
+function count(f: TensorFile, re: RegExp): number {
 	const seen = new Set<string>();
 	for (const n of f.tensors.keys()) {
 		const m = re.exec(n);
@@ -92,21 +75,13 @@ function count(f: GGUFFile, re: RegExp): number {
 
 export async function loadVae(
 	ld: WeightLoader,
-	f: GGUFFile,
+	f: TensorFile,
 	onLabel?: (s: string) => void
 ): Promise<VaeWeights> {
 	const gpu = ld.gpu;
 	const names = [...f.tensors.keys()].filter((n) => n.startsWith('decoder.'));
 	ld.plan(names);
-	const up = (data: Float32Array, label: string) => {
-		if (data.byteLength > gpu.maxBinding)
-			throw new Error(
-				`The decoder weight ${label} (${(data.byteLength / 2 ** 20).toFixed(0)} MiB) exceeds this GPU's buffer binding limit of ${(gpu.maxBinding / 2 ** 20).toFixed(0)} MiB.`
-			);
-		const b = gpu.buffer(data.byteLength, label);
-		gpu.write(b, 0, data);
-		return b;
-	};
+	const up = (data: Float32Array, label: string) => uploadF32(gpu, data, label);
 	const snake = async (pre: string): Promise<Snake> => {
 		const a = await ld.f32(pre + '.alpha');
 		const b = await ld.f32(pre + '.beta');
@@ -118,12 +93,8 @@ export async function loadVae(
 		const t = ld.tensor(pre + '.weight_v');
 		const [K, C, N] = t.dims; // PyTorch [N][C][K]
 		const w = foldWeightNorm(await ld.f32(pre + '.weight_v'), await ld.f32(pre + '.weight_g'));
-		const r = new Float32Array(w.length);
-		for (let n = 0; n < N; n++)
-			for (let c = 0; c < C; c++)
-				for (let k = 0; k < K; k++) r[(n * K + k) * C + c] = w[(n * C + c) * K + k];
 		return {
-			w: up(r, pre + '.w'),
+			w: up(tapsFirst(w, N, C, K), pre + '.w'),
 			b: bias ? up(await ld.f32(pre + '.bias'), pre + '.b') : null,
 			N,
 			C,
@@ -157,7 +128,10 @@ export async function loadVae(
 	});
 
 	onLabel?.('Uploading the decoder');
-	const conv1 = await conv('decoder.conv1', 1);
+	// the 256 decoder says in its config that it reads two 50 Hz frames per latent frame
+	const config = JSON.parse(metaString(f, 'config') ?? '{}') as { in_stride?: number };
+	const stride = config.in_stride ?? 1;
+	const conv1 = { ...(await conv('decoder.conv1', 1)), stride };
 	const nPre = count(f, /^decoder\.pre\.(\d+)\./);
 	const pre: Unit[] = [];
 	for (let i = 0; i < nPre; i++) pre.push(await unit(`decoder.pre.${i}`, DILATIONS[i % 3]));
@@ -173,15 +147,17 @@ export async function loadVae(
 	}
 	const fin = await snake('decoder.snake1');
 	const conv2 = await conv('decoder.conv2', 1, false);
-	const metaHalo = Number(f.metadata.get('yue2-vae.halo_frames') ?? 0);
+	const metaHalo = Number(f.metadata.get('yue2-vae.halo_frames') ?? (stride > 1 ? 64 : 0));
 	return {
 		conv1,
 		pre,
 		blocks,
 		snake: fin,
 		conv2,
-		// m-a-p's decoder needs 12 frames of context each side, RS x3 says so in its metadata (60)
+		// m-a-p's decoder needs 12 frames of context each side, RS x3 says so in its metadata (60);
+		// D256's reference takes 64
 		halo: Math.max(16, metaHalo),
+		frame: conv1.C * stride,
 		name: String(f.metadata.get('general.name') ?? 'vae')
 	};
 }
@@ -191,10 +167,7 @@ export function freeVae(gpu: Gpu, v: VaeWeights) {
 		gpu.free(s.a);
 		gpu.free(s.ib);
 	};
-	const fc = (c: Conv) => {
-		gpu.free(c.w);
-		gpu.free(c.b);
-	};
+	const fc = (c: Conv) => freeConv(gpu, c);
 	const fu = (u: Unit) => {
 		fs(u.s1);
 		fc(u.c1);
@@ -231,22 +204,10 @@ const HEAVY = 3;
 /** Frames [a, b) of one level of a decoder window. */
 type Span = [number, number];
 
-export class VaeRunner {
-	gpu: Gpu;
+export class VaeRunner extends ConvRunner {
 	w: VaeWeights;
 	private bufs: GPUBuffer[] = [];
 	private cap = 0;
-	private dummy: GPUBuffer;
-	private shape: GemmShape;
-	/** Fast mode (backend.ts): the conv kernels accumulate with FMA (rounding only). */
-	fast = false;
-	private get code() {
-		return convKernel(this.shape, false, false, this.fast);
-	}
-	/** The conv kernel with a read_write input, for an input and output in one buffer. */
-	private get codeRw() {
-		return convKernel(this.shape, true, false, this.fast);
-	}
 	/** The conv kernel of the stacked transposed-conv phases. */
 	private get codeT() {
 		return convKernel(this.shape, false, true, this.fast);
@@ -268,7 +229,7 @@ export class VaeRunner {
 	}
 
 	constructor(gpu: Gpu, w: VaeWeights) {
-		this.gpu = gpu;
+		super(gpu);
 		this.w = w;
 		const tileBytes = (core: number) =>
 			this.plan(core + 2 * w.halo, w.halo * HOP, (w.halo + core) * HOP).floats * 4;
@@ -285,8 +246,6 @@ export class VaeRunner {
 			else hi = mid - 1;
 		}
 		this.core = lo;
-		this.shape = gpu.wgMem >= gemmBytes(CONV_SHAPE) ? CONV_SHAPE : CONV_SMALL;
-		this.dummy = gpu.buffer(256, 'vae.dummy');
 	}
 
 	/**
@@ -364,79 +323,6 @@ export class VaeRunner {
 		this.bufs.forEach((b) => this.gpu.free(b));
 		this.bufs = fresh;
 		this.cap = floats;
-	}
-
-	/** Y[(o*oa+ob), :] (+)= conv over X; see convKernel. */
-	private convGemm(
-		w: GPUBuffer,
-		bias: GPUBuffer | null,
-		x: Binding,
-		y: Binding,
-		snake: Snake | null,
-		a: {
-			M: number;
-			N: number;
-			C: number;
-			taps: number;
-			Tin: number;
-			ia: number;
-			ib: number;
-			ic: number;
-			oa: number;
-			ob: number;
-			acc?: boolean;
-			/** x and y are ranges of one buffer (the read_write kernel) */
-			shared?: boolean;
-		}
-	) {
-		const flags = (bias ? 1 : 0) | (a.acc ? 2 : 0) | (snake ? 4 : 0);
-		const params = p(
-			a.M,
-			a.N,
-			a.C,
-			a.taps,
-			a.Tin,
-			['i', a.ia],
-			['i', a.ib],
-			['i', a.ic],
-			a.oa,
-			a.ob,
-			a.N,
-			flags
-		);
-		this.gpu.dispatch(
-			a.shared ? this.codeRw : this.code,
-			[w, x, y, bias ?? this.dummy, snake?.a ?? this.dummy, snake?.ib ?? this.dummy],
-			params,
-			[Math.ceil(a.N / this.shape.BN), Math.ceil(a.M / this.shape.BM)],
-			'conv'
-		);
-	}
-
-	private conv(
-		c: Conv,
-		x: Binding,
-		y: Binding,
-		T: number,
-		snake: Snake | null,
-		acc = false,
-		shared = false
-	) {
-		const half = (c.taps - 1) / 2;
-		this.convGemm(c.w, c.b, x, y, snake, {
-			M: T,
-			N: c.N,
-			C: c.C,
-			taps: c.taps,
-			Tin: T,
-			ia: 1,
-			ib: -half * c.dil,
-			ic: c.dil,
-			oa: 1,
-			ob: 0,
-			acc,
-			shared
-		});
 	}
 
 	/**
@@ -592,18 +478,18 @@ export class VaeRunner {
 	}
 
 	/**
-	 * Decode one window of latents [T, 64] to the interleaved stereo samples [o0, o1) of its
+	 * Decode one window of T latent frames to the interleaved stereo samples [o0, o1) of its
 	 * output, [o1 - o0, 2] from row 0 of the returned GPU buffer. Every block computes only the
 	 * frames the kept samples need (plan: the halo crop).
 	 */
 	private async window(lat: Float32Array, T: number, o0: number, o1: number): Promise<GPUBuffer> {
 		const plan = this.plan(T, o0, o1);
-		await this.ensure(Math.max(plan.floats, T * 64));
-		if (!this.lat || this.lat.size < T * 64 * 4) {
+		await this.ensure(Math.max(plan.floats, lat.length));
+		if (!this.lat || this.lat.size < lat.byteLength) {
 			// submitted work that reads the old one keeps it alive until it completes
 			this.gpu.free(this.lat);
 			this.lat = null;
-			this.lat = this.gpu.buffer(T * 64 * 4, 'vae.lat');
+			this.lat = this.gpu.buffer(lat.byteLength, 'vae.lat');
 		}
 		const inp = this.lat;
 		let [a, b] = this.bufs;
@@ -654,8 +540,9 @@ export class VaeRunner {
 		onProgress?: (done: number, total: number) => void,
 		signal?: AbortSignal
 	) {
-		if (!(Number.isInteger(T) && T >= 1) || latents.length < T * 64)
-			throw new Error(`vaeDecode: ${latents.length} values cannot hold ${T} frames of 64`);
+		const F = this.w.frame;
+		if (!(Number.isInteger(T) && T >= 1) || latents.length < T * F)
+			throw new Error(`vaeDecode: ${latents.length} values cannot hold ${T} frames of ${F}`);
 		const total = T * HOP;
 		const out = new Float32Array(2 * total);
 		const core = this.tileCore;
@@ -686,7 +573,7 @@ export class VaeRunner {
 				signal?.throwIfAborted();
 				const crop = (start - left) * HOP;
 				const len = (end - start) * HOP;
-				const y = await this.window(latents.subarray(left * 64, right * 64), n, crop, crop + len);
+				const y = await this.window(latents.subarray(left * F, right * F), n, crop, crop + len);
 				const prev = last;
 				const read = this.gpu.readF32(y, 0, len * 2);
 				// observed at once: it can fail while the tile before it is awaited or the next one
@@ -710,12 +597,12 @@ export class VaeRunner {
 		return out;
 	}
 
-	dispose() {
+	override dispose() {
 		this.bufs.forEach((b) => this.gpu.free(b));
 		this.bufs = [];
 		this.cap = 0;
 		this.gpu.free(this.lat);
 		this.lat = null;
-		this.gpu.free(this.dummy);
+		super.dispose();
 	}
 }

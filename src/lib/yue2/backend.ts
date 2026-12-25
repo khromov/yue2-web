@@ -13,7 +13,7 @@ export type BackendId = 'webgpu-gguf' | 'onnx-webgpu' | 'mock';
 export type ModelFamily = 'ftw-4.6b' | 'yue2-3b';
 
 /** Logical decoder (VAE). */
-export type DecoderId = 'map-vae' | 'rs-x3-v1' | 'rs-x3-v2';
+export type DecoderId = 'map-vae' | 'rs-x3-v1' | 'rs-x3-v2' | 'rs-256';
 
 export interface LoadProgress {
 	/** What is happening, for the UI: "Downloading YuE2-RS-FTW-4.6B-Q6_K.gguf", "Uploading weights". */

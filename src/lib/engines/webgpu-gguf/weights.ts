@@ -3,7 +3,7 @@
 // more than a few chunks of a multi-GB file. Matrices larger than the storage binding limit are
 // split by rows into several buffers.
 
-import type { ByteSource, GGUFFile, GGUFTensorInfo } from './gguf';
+import type { ByteSource, GGUFTensorInfo, TensorFile } from './gguf';
 import { BLOCK, GGML, GGML_TYPE_NAMES, requireTensor } from './gguf';
 import { Gpu, p } from './gpu';
 import { repackKernel, rowWords, type WFormat } from './kernels';
@@ -75,7 +75,7 @@ export class WeightLoader {
 	readMs = 0;
 	gpu: Gpu;
 	src: ByteSource;
-	file: GGUFFile;
+	file: TensorFile;
 	onBytes: (done: number, total: number) => void;
 	/** Checked before every read: an aborted load stops between tensors and chunks. */
 	signal?: AbortSignal;
@@ -83,7 +83,7 @@ export class WeightLoader {
 	constructor(
 		gpu: Gpu,
 		src: ByteSource,
-		file: GGUFFile,
+		file: TensorFile,
 		onBytes: (done: number, total: number) => void = () => {},
 		signal?: AbortSignal
 	) {

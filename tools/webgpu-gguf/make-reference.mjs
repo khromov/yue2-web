@@ -9,7 +9,8 @@
 // runs on fixed inputs drawn from a seeded generator; every input and output is raw little-endian
 // float32 / int32, listed in manifest.json. The RS x3 decoder is not in that yue2.cpp revision:
 // its reference is Ruach Studio's own (VAE-RS/kit/reference/yue2_vae_rs_reference.npz from
-// goldhub/YuE2-VAE-RS-x3), converted here to the same raw layout.
+// goldhub/YuE2-VAE-RS-x3), converted here to the same raw layout. It lacks the 256 chain:
+// chain-reference.py adds that to a copy of the npz.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -238,7 +239,7 @@ function rsCases() {
 	for (let c = 0; c < C; c++) for (let t = 0; t < T; t++) lat[t * C + c] = z.latents.arr[c * T + t];
 	save('rs_lat.f32', lat);
 	const offsets = Array.from(z.offsets.arr, Number);
-	for (const which of ['v1', 'v2', 'standard']) {
+	for (const which of ['v1', 'v2', 'standard', 'chain']) {
 		const e = z[`${which}_excerpts`];
 		if (!e) continue;
 		save(`rs_${which}_excerpts.f32`, e.arr); // [5, 2, 4096]
@@ -248,7 +249,12 @@ function rsCases() {
 		T,
 		offsets,
 		win: 4096,
-		decoders: { 'rs-x3-v1': 'v1', 'rs-x3-v2': 'v2', 'map-vae': 'standard' }
+		decoders: {
+			'rs-x3-v1': 'v1',
+			'rs-x3-v2': 'v2',
+			'map-vae': 'standard',
+			...(z.chain_excerpts && { 'rs-256': 'chain' })
+		}
 	});
 }
 

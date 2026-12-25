@@ -98,14 +98,16 @@ describe('modelFiles', () => {
 	test('lists the tokenizer, the allowed weights and decoders, each once', () => {
 		const files = modelFiles({
 			models: { 'ftw-4.6b': ['Q6_K', 'Q6_K'], 'yue2-3b': ['Q6_K'] },
-			decoders: ['rs-x3-v1', 'map-vae']
+			decoders: ['rs-x3-v1', 'map-vae', 'rs-256']
 		});
 		expect(files.map((f) => f.path)).toEqual([
 			'qwen.tiktoken',
 			'YuE2-RS-FTW-4.6B-Q6_K.gguf',
 			'YuE2-3B-Q6_K.gguf',
 			'VAE-RS/YuE2-VAE-RS-x3_v1-F32.gguf',
-			'YuE2-Vae-F32.gguf'
+			'YuE2-Vae-F32.gguf',
+			'VAE-RS/YuE2-VAE-RS-D256_v1_60K.safetensors',
+			'VAE-RS/YuE2-VAE-RS-U1_v1_165K.safetensors'
 		]);
 	});
 });

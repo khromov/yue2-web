@@ -1,6 +1,6 @@
 // Checks the app's engine on this machine's GPU through Dawn, without any model file: the
-// device, fast mode's kernel self-test, every weight format and matmul path, and attention,
-// each against the CPU. Run it on a new server (or after a driver update) before taking jobs:
+// device, fast mode's kernel self-test, every weight format and matmul path, attention, and the
+// 256 chain's latent upscaler, each against the CPU. Run it on a new server (or after a driver update) before taking jobs:
 //
 //   bun run selftest                     (from backend/)
 //   docker run --device /dev/dri … yue2-server bun dist/selftest.js
@@ -9,7 +9,11 @@
 
 import { descriptor as gguf } from '../../src/lib/engines/webgpu-gguf/descriptor';
 import type { WebGpuGgufBackend } from '../../src/lib/engines/webgpu-gguf/engine';
-import { validateAttention, validateFormats } from '../../src/lib/engines/webgpu-gguf/validate';
+import {
+	validateAttention,
+	validateFormats,
+	validateUpscaler
+} from '../../src/lib/engines/webgpu-gguf/validate';
 import { config } from './config';
 import { adapterName, installWebGpu, isSoftware } from './webgpu';
 
@@ -47,6 +51,8 @@ for (const [k, m] of Object.entries(await validateFormats(b, quiet)))
 	check(`format ${k}`, m.relRms < 1e-5, `rel. RMS ${m.relRms.toExponential(2)}`);
 for (const [k, m] of Object.entries(await validateAttention(b, quiet)))
 	check(`attention ${k}`, m.cos > 0.9999, `cos ${m.cos.toFixed(6)}`);
+for (const [k, m] of Object.entries(await validateUpscaler(b, quiet)))
+	check(`upscaler ${k}`, m.relRms < 1e-5, `rel. RMS ${m.relRms.toExponential(2)}`);
 
 await b.dispose();
 console.log(

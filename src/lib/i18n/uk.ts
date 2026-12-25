@@ -595,6 +595,8 @@ export const ukExternal: ExternalCatalog = {
 		'float32, ~0,77 ГБ ваг + ~0,62 ГБ буферів для тайлів',
 	'Ruach Studio’s pick of the x3 decoders; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers':
 		'вибір Ruach Studio серед декодерів x3; float32, ~0,77 ГБ ваг + ~0,62 ГБ буферів для тайлів',
+	'Ruach Studio’s 256 chain: slightly lighter treble than RS x3; float32, about as much GPU memory':
+		'ланцюжок 256 від Ruach Studio: трохи легші верхи, ніж у RS x3; float32, приблизно стільки ж памʼяті GPU',
 	'8-bit weights in blocks of 32 (as GGUF Q8_0); recommended':
 		'8-бітні ваги блоками по 32 (як у GGUF Q8_0); рекомендовано',
 	'4-bit weights: smaller and lower quality, not recommended for the 4.6B':

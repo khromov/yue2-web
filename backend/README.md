@@ -19,7 +19,7 @@ new one; the job running fails, the queue carries on).
 From the repository root:
 
 ```sh
-bun run server:models   # download the allowed models into backend/models/ (17.5 GB), then exit
+bun run server:models   # download the allowed models into backend/models/ (18.4 GB), then exit
 bun run server          # http://localhost:8787 (it downloads what is missing itself, too)
 bun run dev:server      # the app (vite dev), offering this server: pick "Remote server" under Model
 ```
@@ -72,7 +72,7 @@ docker run --device /dev/dri --group-add "$(getent group render | cut -d: -f3)" 
 
 The image has the Vulkan loader and Mesa's drivers (RADV for AMD). `/dev/dri` gives the container
 the GPU, the render group lets its `bun` user open it. Model files go to the `/models` volume
-(17.5 GB for every model, quantization and decoder; `ALLOW_MODELS=ftw-4.6b:Q6_K` with
+(18.4 GB for every model, quantization and decoder; `ALLOW_MODELS=ftw-4.6b:Q6_K` with
 `ALLOW_DECODERS=rs-x3-v2` is 4.6 GB), downloaded from Hugging Face at the first start; a folder
 laid out as `<repo>/<path>` (a local mirror) can be mounted there instead.
 
@@ -137,7 +137,7 @@ All from the environment (Bun reads `.env`).
 | `CORS_ORIGINS`     | `*`                    | origins that may use the API, comma-separated (e.g. the site's)                                                                                                     |
 | `TRUST_PROXY`      | `0`                    | reverse proxies in front: the client IP is the `X-Forwarded-For` entry that many hops from the end (believed only from a peer on this machine or a private network) |
 | `ALLOW_MODELS`     | `all`                  | `model:weights` pairs the server runs (the first of a model is its default); `all`: both models in Q6_K and Q8_0, Q6_K first                                        |
-| `ALLOW_DECODERS`   | `all`                  | decoders it runs (the first is the default); `all`: `rs-x3-v2`, `map-vae`, `rs-x3-v1`                                                                               |
+| `ALLOW_DECODERS`   | `all`                  | decoders it runs (the first is the default); `all`: `rs-x3-v2`, `map-vae`, `rs-x3-v1`, `rs-256`                                                                     |
 | `ALLOW_MOCK`       | off                    | accept the mock engine (testing)                                                                                                                                    |
 | `MAX_QUEUE`        | `20`                   | waiting jobs at most                                                                                                                                                |
 | `MAX_DURATION_S`   | `480`                  | longest song (a longer one is held to it)                                                                                                                           |

@@ -59,10 +59,14 @@ export interface GGUFTensorInfo {
 
 export type GGUFValue = number | bigint | boolean | string | GGUFValue[];
 
-export interface GGUFFile {
-	version: number;
+/** What the engine reads of a weights file: its metadata and where each tensor is. */
+export interface TensorFile {
 	metadata: Map<string, GGUFValue>;
 	tensors: Map<string, GGUFTensorInfo>;
+}
+
+export interface GGUFFile extends TensorFile {
+	version: number;
 	dataOffset: number;
 	alignment: number;
 }
@@ -255,13 +259,13 @@ export async function parseGGUF(src: ByteSource, keepArrays = false): Promise<GG
 	return { version, metadata, tensors, dataOffset, alignment };
 }
 
-export function metaString(f: GGUFFile, key: string): string | undefined {
+export function metaString(f: TensorFile, key: string): string | undefined {
 	const v = f.metadata.get(key);
 	return typeof v === 'string' ? v : undefined;
 }
 
-export function requireTensor(f: GGUFFile, name: string): GGUFTensorInfo {
+export function requireTensor(f: TensorFile, name: string): GGUFTensorInfo {
 	const t = f.tensors.get(name);
-	if (!t) throw new Error(`GGUF: tensor ${name} not found`);
+	if (!t) throw new Error(`Tensor ${name} not found`);
 	return t;
 }
