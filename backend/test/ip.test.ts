@@ -114,6 +114,12 @@ describe('trusting X-Forwarded-For', () => {
 		const dev = new Request('http://x/', { headers: { origin: 'http://localhost:5173' } });
 		expect(isLocalClient(dev, '127.0.0.1', 0)).toBe(true);
 	});
+	test('a site that points its own name at this machine is not local: its GETs have no Origin', () => {
+		const ask = (host: string) => new Request('http://x/', { headers: { host } });
+		expect(isLocalClient(ask('rebound.example:8787'), '127.0.0.1', 0)).toBe(false);
+		for (const host of ['localhost:8787', '127.0.0.1:8787', '[::1]:8787'])
+			expect(isLocalClient(ask(host), '127.0.0.1', 0), host).toBe(true);
+	});
 	test('with trusted proxies but no X-Forwarded-For, a proxy header still means a visitor', () => {
 		const realIp = new Request('http://x/', { headers: { 'x-real-ip': '203.0.113.7' } });
 		expect(isLocalClient(realIp, '127.0.0.1', 1)).toBe(false);

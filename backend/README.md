@@ -1,18 +1,22 @@
 # yue2 remote server
 
-Makes songs for visitors whose own GPU can't: the page sends the request here, waits in a queue,
-and follows the run with the same stages it shows for a local one. The server runs the app's own
-pipeline and WebGPU engine (`src/lib/yue2`, `src/lib/engines/webgpu-gguf`), the same code and
-kernels as the browser, with [Dawn](https://github.com/dawn-gpu/node-webgpu) (the `webgpu`
-package) as `navigator.gpu`. Bun only.
+Makes songs for visitors whose own GPU can't, and does the studio's jobs ([docs/STUDIO.md](../docs/STUDIO.md)):
+the page sends the request here, waits in a queue, and follows the run with the same stages it
+shows for a local one. Bun only. One of two engines does the work (`ENGINE`):
+
+- `webgpu`, the default: the app's own pipeline and WebGPU engine (`src/lib/yue2`,
+  `src/lib/engines/webgpu-gguf`), the same code and kernels as the browser, with
+  [Dawn](https://github.com/dawn-gpu/node-webgpu) (the `webgpu` package) as `navigator.gpu`.
+- `blood`: the Blood engine for Macs with Apple silicon ([blood/](../blood/README.md)), a program of its own.
 
 ```
 page ──HTTP/SSE──▶ index.ts (Bun.serve: queue, PoW, CORS) ──IPC──▶ runner.ts (Dawn + engine)
+                                                       or ──JSON lines──▶ yue2-app engine (Blood)
 ```
 
-The GPU work runs in a child process (`runner.ts`), one job at a time: Dawn crashes Bun when used
-from a Worker thread, and a process of its own lets the server outlive a driver crash (it starts a
-new one; the job running fails, the queue carries on).
+The GPU work runs in a child process, one job at a time: Dawn crashes Bun when used from a Worker
+thread, and a process of its own lets the server outlive a driver crash (it starts a new one; the
+job running fails, the queue carries on).
 
 ## Run it
 
@@ -21,7 +25,8 @@ From the repository root:
 ```sh
 bun run server:models   # download the allowed models into backend/models/ (17.5 GB), then exit
 bun run server          # http://localhost:8787 (it downloads what is missing itself, too)
-bun run dev:server      # the app (vite dev), offering this server: pick "Remote server" under Model
+bun run dev:server      # the app (vite dev), offering this server: pick it in the studio's settings
+                        # ("Where songs are made"), or under Model in Quick song
 ```
 
 Or in `backend/`:
@@ -53,8 +58,68 @@ uses Metal there.
 `bun run start` runs the bundle. `webgpu`
 stays a runtime dependency (a native addon).
 
-`bun test` runs the unit tests and an end-to-end test of the server with the mock engine, driven
-by the page's own client (it downloads the 2.5 MB tokenizer once, into `models/`).
+`bun test` runs the unit tests and end-to-end tests of the server, driven by the page's own
+clients: with the mock engine, and with a stand-in for the Blood engine's program (it downloads
+the 2.5 MB tokenizer once, into `models/`).
+
+## On your own Mac or PC
+
+`LOCAL=1` sets the server up for the person at its machine, and `SERVE_SITE` serves the built site
+beside the API. The page and the server then share an origin: no permission prompt in Chrome, no
+blocked request in Safari, and the page finds the server by itself.
+
+```sh
+bun run build                                          # the site into build/ (without BASE_PATH)
+cd backend && bun install
+LOCAL=1 SERVE_SITE=../build bun src/index.ts           # http://localhost:8787
+LOCAL=1 SERVE_SITE=../build ENGINE=blood bun src/index.ts   # the same with the Blood engine
+```
+
+With `LOCAL=1`:
+
+- a page on this machine needs no proof of work, queues as many jobs as `MAX_QUEUE` takes, and may
+  ask for the GPU's memory back (`POST /api/release`: the studio's splitter needs it). A job that
+  still has it, one just cancelled for example, is waited for;
+- the server listens on `127.0.0.1`, unless `HOST` says otherwise;
+- only pages of this machine may call it, unless `CORS_ORIGINS` says otherwise: with `*`, any site
+  you visit could;
+- it answers to its own names only: `localhost`, an address, this machine's `<name>.local`. Any
+  site can point its own name at your machine (DNS rebinding) and would else pass for a page of this
+  server. If yours goes by another name, behind a proxy for example, list its own address beside
+  the pages of this machine: `CORS_ORIGINS=local,https://studio.example`. The same holds without
+  `LOCAL=1` whenever `CORS_ORIGINS` has `local`.
+
+A page on another device needs HTTPS in front of the server (a reverse proxy). Over plain `http://`
+(with `HOST=0.0.0.0`) the server takes its jobs, with a proof of work and one at a time, but there
+browsers withhold what the studio needs besides: the storage for its sounds, the audio worklets,
+the microphone.
+
+`SERVE_SITE` serves as GitHub Pages does: addresses without `.html`, a folder's `index.html`,
+`404.html` for the rest, but no developer pages (`/dev/…`), which start by themselves on localhost. It
+works for a public server as well.
+
+### The Blood engine
+
+`ENGINE=blood` runs `yue2-app engine` and talks to it in JSON lines (`src/blood-protocol.ts`). Build
+the program first ([blood/README.md](../blood/README.md), "The app"); `BLOOD_APP` names it where it isn't at
+`blood/out/yue2-app` (kept outside `blood/`, it finds its shaders with `YUE2_BLOOD` set to that
+folder). It reads the same model files from `MODELS_DIR`, downloaded the same way (`fetch-models`).
+
+The Mac app keeps its own in that layout too:
+`MODELS_DIR="$HOME/Library/Application Support/YuE2/models"`. Name the ones you have in
+`ALLOW_MODELS` and `ALLOW_DECODERS`, or set `PREFETCH=0`: else the server downloads all the others
+there as well. The tokenizer may be missing there. It is downloaded once (2.5 MB), and without it the
+server refuses to write a score or a whole song.
+
+- The page asks for the same selections as ever (`webgpu-gguf` ids): they name the files.
+- In exact mode it wrote the same music tokens as the WebGPU engine for the same requests and seeds,
+  in a few short tests; the sound differs by rounding.
+- It can't make a single line or tag stronger or weaker (`emphasis`): such a job is refused.
+- The page gets the guidance, solver, steps and seeds it asked for: this server says all of them,
+  as Blood's own defaults are others.
+- After three minutes with nothing to do the engine gives its memory back.
+- The program is under the AGPL with additional terms ([blood/NOTICE.md](../blood/NOTICE.md)): read them before you
+  let other people use such a server.
 
 ## Docker (Linux, AMD GPU)
 
@@ -87,15 +152,29 @@ over HTTPS and may not call an `http:` server.
 
 `src/lib/remote/protocol.ts` (shared with the page):
 
-| Method | Path                   | What                                                         |
-| ------ | ---------------------- | ------------------------------------------------------------ |
-| GET    | `/api/info`            | the queue (`waiting`, `running`), models, decoders, GPU      |
-| GET    | `/api/challenge`       | a proof-of-work puzzle                                       |
-| POST   | `/api/jobs`            | queue a song or a score: `{ pow, kind, selection, request }` |
-| GET    | `/api/jobs/:id/events` | server-sent events: queue place, the pipeline's events, end  |
-| GET    | `/api/jobs/:id/audio`  | the finished WAV (24-bit, 48 kHz stereo)                     |
-| DELETE | `/api/jobs/:id`        | cancel                                                       |
-| GET    | `/healthz`             | `200` once the GPU process is up (`gpu`, `cpu`, the queue)   |
+| Method | Path                    | What                                                                             |
+| ------ | ----------------------- | -------------------------------------------------------------------------------- |
+| GET    | `/api/info`             | the queue (`waiting`, `running`), models, decoders, GPU, engine, kinds of job    |
+| GET    | `/api/challenge`        | a proof-of-work puzzle                                                           |
+| POST   | `/api/jobs`             | queue a job: `{ pow, kind, selection, request, … }`                              |
+| GET    | `/api/jobs/:id/events`  | server-sent events: queue place, the pipeline's events, end                      |
+| GET    | `/api/jobs/:id/audio`   | a song's finished WAV (24-bit, 48 kHz stereo), or a render's raw sound (float32) |
+| GET    | `/api/jobs/:id/latents` | a render's latents (float32, 64 a frame)                                         |
+| DELETE | `/api/jobs/:id`         | cancel                                                                           |
+| POST   | `/api/release`          | free the GPU's memory until the next job (`LOCAL=1`, a page on this machine)     |
+| GET    | `/healthz`              | `200` once the GPU process is up (`gpu`, `cpu`, the queue)                       |
+
+The studio splits songs into stems and listens to recordings in the browser, whatever server makes the music.
+
+Four kinds of job:
+
+- `plan` and `generate`, the old page's: a score, a whole song. The song is finished as the page
+  finishes a take (normalised, a 10 ms fade-in).
+- `music` and `render`, the studio's (`src/lib/yue2/edit-types.ts`): music tokens, after kept ones if there
+  are any (`keep`, `guidance`, `emphasis`); and the sound of `tokens`, or of a `window` of them.
+  The sound is as the decoder gave it, never normalised or faded: planar float32, little-endian,
+  whole frames of 1920 samples, and it may pass 1. A window's known latents travel as base64 in
+  its JSON, those of the margins only.
 
 A job's id is a random UUID only its creator learns; it is the key to its events, audio and
 cancellation. An event stream that drops can reconnect with `?after=<last id>` (or
@@ -119,9 +198,10 @@ cancellation. An event stream that drops can reconnect with `?after=<last id>` (
   sound steps (`MAX_STEPS`), the score's budget (`MAX_SCORE_TOKENS`) and its retries
   (`MAX_PLAN_RETRIES`). A request past them is held to them, not refused (the visitor has paid
   the proof of work already); the run's log says what changed. `JOB_TIMEOUT_S` stops the rest.
-- **A bounded queue** (`MAX_QUEUE`), a 1 MB body, the app's own request validation, the models
-  it runs, four event streams per job. A job's request is dropped once it is over; a failed or
-  cancelled job is forgotten after a minute.
+  A studio job that would come out shorter than its tokens is refused: they are never cut.
+- **A bounded queue** (`MAX_QUEUE`), a 1 MB body (`MAX_BODY_MB`), the app's own request
+  validation, the models it runs, four event streams per job. A job's request is dropped once it
+  is over; a failed or cancelled job is forgotten after a minute.
 - **Nobody listening:** a queued or running job whose page has gone for `ABANDON_S` is cancelled
   (a closing page cancels at once).
 - **Errors:** what a visitor reads of a failure has no internal URL or path of the server (the
@@ -131,27 +211,32 @@ cancellation. An event stream that drops can reconnect with `?after=<last id>` (
 
 All from the environment (Bun reads `.env`).
 
-| Variable           | Default                | What                                                                                                                                                                |
-| ------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PORT`, `HOST`     | `8787`, `0.0.0.0`      | where to listen                                                                                                                                                     |
-| `CORS_ORIGINS`     | `*`                    | origins that may use the API, comma-separated (e.g. the site's)                                                                                                     |
-| `TRUST_PROXY`      | `0`                    | reverse proxies in front: the client IP is the `X-Forwarded-For` entry that many hops from the end (believed only from a peer on this machine or a private network) |
-| `ALLOW_MODELS`     | `all`                  | `model:weights` pairs the server runs (the first of a model is its default); `all`: both models in Q6_K and Q8_0, Q6_K first                                        |
-| `ALLOW_DECODERS`   | `all`                  | decoders it runs (the first is the default); `all`: `rs-x3-v2`, `map-vae`, `rs-x3-v1`                                                                               |
-| `ALLOW_MOCK`       | off                    | accept the mock engine (testing)                                                                                                                                    |
-| `MAX_QUEUE`        | `20`                   | waiting jobs at most                                                                                                                                                |
-| `MAX_DURATION_S`   | `480`                  | longest song (a longer one is held to it)                                                                                                                           |
-| `MAX_STEPS`        | `200`                  | most sound steps (likewise)                                                                                                                                         |
-| `MAX_SCORE_TOKENS` | `6144`                 | longest score the model may write, in tokens (likewise)                                                                                                             |
-| `MAX_PLAN_RETRIES` | `2`                    | times a broken score is written again, at most (likewise)                                                                                                           |
-| `POW_BITS`         | `18`                   | proof-of-work difficulty: 2^bits hashes a job                                                                                                                       |
-| `POW_TTL_S`        | `300`                  | how long a challenge is valid                                                                                                                                       |
-| `POW_SECRET`       | random per start       | HMAC key of the challenges (set it for several replicas)                                                                                                            |
-| `MODELS_DIR`       | `./models`             | model files, as `<repo>/<path>`                                                                                                                                     |
-| `MODELS_BASE`      | Hugging Face           | download from this mirror (`<base>/<repo>/<path>`) instead                                                                                                          |
-| `PREFETCH`         | on                     | download the allowed model files at start, not at the first job                                                                                                     |
-| `RESULTS_DIR`      | `$TMPDIR/yue2-results` | finished WAVs                                                                                                                                                       |
-| `RESULT_TTL_S`     | `900`                  | how long a finished song stays downloadable                                                                                                                         |
-| `ABANDON_S`        | `60`                   | cancel a job nobody has listened to for this long                                                                                                                   |
-| `JOB_TIMEOUT_S`    | `2700`                 | stop a job running longer than this                                                                                                                                 |
-| `DAWN_FLAGS`       | none                   | Dawn toggles, comma-separated (e.g. `backend=vulkan`)                                                                                                               |
+| Variable           | Default                | What                                                                                                                                                                                                                            |
+| ------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ENGINE`           | `webgpu`               | what runs the jobs: `webgpu` or `blood`                                                                                                                                                                                         |
+| `BLOOD_APP`        | `blood/out/yue2-app`   | the Blood engine's program                                                                                                                                                                                                      |
+| `LOCAL`            | off                    | a server for the person at its machine: see above                                                                                                                                                                               |
+| `SERVE_SITE`       | none                   | a build of the site to serve beside the API                                                                                                                                                                                     |
+| `MAX_BODY_MB`      | `1`                    | largest request                                                                                                                                                                                                                 |
+| `PORT`, `HOST`     | `8787`, `0.0.0.0`      | where to listen (`127.0.0.1` with `LOCAL=1`)                                                                                                                                                                                    |
+| `CORS_ORIGINS`     | `*`                    | origins that may use the API, comma-separated (e.g. the site's); `local`, the default with `LOCAL=1`: the pages of this machine; list the server's own address too then, if it has a public one ([why](#on-your-own-mac-or-pc)) |
+| `TRUST_PROXY`      | `0`                    | reverse proxies in front: the client IP is the `X-Forwarded-For` entry that many hops from the end (believed only from a peer on this machine or a private network)                                                             |
+| `ALLOW_MODELS`     | `all`                  | `model:weights` pairs the server runs (the first of a model is its default); `all`: both models in Q6_K and Q8_0, Q6_K first                                                                                                    |
+| `ALLOW_DECODERS`   | `all`                  | decoders it runs (the first is the default); `all`: `rs-x3-v2`, `map-vae`, `rs-x3-v1`                                                                                                                                           |
+| `ALLOW_MOCK`       | off                    | accept the mock engine (testing)                                                                                                                                                                                                |
+| `MAX_QUEUE`        | `20`                   | waiting jobs at most                                                                                                                                                                                                            |
+| `MAX_DURATION_S`   | `480`                  | longest song (a longer one is held to it)                                                                                                                                                                                       |
+| `MAX_STEPS`        | `200`                  | most sound steps (likewise)                                                                                                                                                                                                     |
+| `MAX_SCORE_TOKENS` | `6144`                 | longest score the model may write, in tokens (likewise)                                                                                                                                                                         |
+| `MAX_PLAN_RETRIES` | `2`                    | times a broken score is written again, at most (likewise)                                                                                                                                                                       |
+| `POW_BITS`         | `18`                   | proof-of-work difficulty: 2^bits hashes a job                                                                                                                                                                                   |
+| `POW_TTL_S`        | `300`                  | how long a challenge is valid                                                                                                                                                                                                   |
+| `POW_SECRET`       | random per start       | HMAC key of the challenges (set it for several replicas)                                                                                                                                                                        |
+| `MODELS_DIR`       | `./models`             | model files, as `<repo>/<path>`                                                                                                                                                                                                 |
+| `MODELS_BASE`      | Hugging Face           | download from this mirror (`<base>/<repo>/<path>`) instead                                                                                                                                                                      |
+| `PREFETCH`         | on                     | download the allowed model files at start, not at the first job                                                                                                                                                                 |
+| `RESULTS_DIR`      | `$TMPDIR/yue2-results` | finished songs and sounds, a folder a job that only the server's user can read                                                                                                                                                  |
+| `RESULT_TTL_S`     | `900`                  | how long a finished song stays downloadable                                                                                                                                                                                     |
+| `ABANDON_S`        | `60`                   | cancel a job nobody has listened to for this long                                                                                                                                                                               |
+| `JOB_TIMEOUT_S`    | `2700`                 | stop a job running longer than this                                                                                                                                                                                             |
+| `DAWN_FLAGS`       | none                   | Dawn toggles, comma-separated (e.g. `backend=vulkan`)                                                                                                                                                                           |

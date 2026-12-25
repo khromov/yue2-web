@@ -3,6 +3,7 @@
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { descriptor as gguf } from '../../src/lib/engines/webgpu-gguf/descriptor';
+import type { ServerEngineId } from '../../src/lib/remote/protocol';
 import type { DecoderId, ModelFamily } from '../../src/lib/yue2/backend';
 import { GGUF, GGUF_DECODERS } from '../../src/lib/yue2/models';
 
@@ -80,11 +81,36 @@ export function allowedDecoders(raw: string | undefined): DecoderId[] {
 	return out;
 }
 
+/** ENGINE: what runs the jobs. */
+export function engineId(raw: string | undefined): ServerEngineId {
+	const id = raw?.trim() || 'webgpu';
+	if (id !== 'webgpu' && id !== 'blood')
+		throw new Error(`ENGINE must be webgpu or blood, not “${id}”.`);
+	return id;
+}
+
+/** A person's own server, for the pages of this machine: see LOCAL in README.md. */
+const local = flag('LOCAL', false);
+
 export const config = {
 	port: int('PORT', 8787, 0, 65535),
-	host: env.HOST || '0.0.0.0',
-	/** Origins allowed to call the API (CORS); "*" allows any. */
-	corsOrigins: list('CORS_ORIGINS', '*'),
+	local,
+	host: env.HOST || (local ? '127.0.0.1' : '0.0.0.0'),
+	/**
+	 * Origins allowed to call the API (CORS); "*" allows any, "local" the pages of this machine.
+	 * That of the server's own pages (SERVE_SITE) always is.
+	 * With "local" the server answers to its own names only, and to those of the origins listed
+	 * here: see hostAllowed in origin.ts.
+	 */
+	corsOrigins: list('CORS_ORIGINS', local ? 'local' : '*'),
+	/** The app's own WebGPU engine on Dawn (runner.ts), or the Blood engine (blood-host.ts). */
+	engine: engineId(env.ENGINE),
+	/** The Blood engine's program: `yue2-app`, by default where blood/README.md builds it. */
+	bloodApp: resolve(env.BLOOD_APP || join(import.meta.dir, '../../blood/out/yue2-app')),
+	/** A build of the site to serve beside the API, or null. */
+	serveSite: env.SERVE_SITE ? resolve(env.SERVE_SITE) : null,
+	/** Largest request. 1 MB holds every job of the page and the studio with room to spare. */
+	maxBodyBytes: int('MAX_BODY_MB', 1, 1, 1024) * (1 << 20),
 	/** Reverse proxies in front of the server: the client IP is the X-Forwarded-For entry that
 	 *  many hops from the end. 0 = use the TCP peer and ignore the header. */
 	trustProxy: int('TRUST_PROXY', 0, 0, 10),
@@ -111,7 +137,9 @@ export const config = {
 	/** Download every allowed model file when the GPU process starts, not at the first job. */
 	prefetch: flag('PREFETCH', true),
 	resultsDir: resolve(env.RESULTS_DIR || join(tmpdir(), 'yue2-results')),
-	/** How long a finished job's result (and WAV) stays downloadable. */
+	/** The person chose none: the folder is the server's own to close to others. */
+	ownResultsDir: !env.RESULTS_DIR,
+	/** How long a finished job's result (and its sound) stays downloadable. */
 	resultTtlMs: int('RESULT_TTL_S', 900, 10) * 1000,
 	/** A queued or running job nobody has listened to for this long is cancelled. */
 	abandonMs: int('ABANDON_S', 60, 5) * 1000,

@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import type { Selection } from '../../src/lib/yue2/pipeline';
 import { defaultRequest } from '../../src/lib/yue2/request';
 import { config } from '../src/config';
+import { packRender } from '../../src/lib/remote/codec';
 import { parseJob } from '../src/request';
 
 const cfg = { ...config, models: { 'ftw-4.6b': ['Q6_K'] }, decoders: ['rs-x3-v2' as const] };
@@ -107,5 +109,117 @@ describe('parseJob', () => {
 		const fine = parseJob(body(), cfg);
 		if ('code' in fine) throw new Error(fine.error);
 		expect(fine.notes).toEqual([]);
+	});
+});
+
+describe('parseJob, the studio’s jobs', () => {
+	const abc = 'X:1\nM:4/4\nK:G\nG4 B4 |';
+	const request = { ...defaultRequest(), abc, duration: 8 };
+	const music = (over: Record<string, unknown> = {}, engine: 'webgpu' | 'blood' = 'webgpu') =>
+		parseJob(body({ kind: 'music', request, ...over }), { ...cfg, engine });
+	const tokens = Array.from({ length: 200 }, (_, i) => i);
+	const render = (over: Record<string, unknown> = {}) =>
+		parseJob(body({ kind: 'render', request, tokens, ...over }), cfg);
+	const bad = { code: 'bad-request' };
+
+	test('takes a music job with all it can have, and only what it knows', () => {
+		const job = {
+			keep: [1, 2, 3],
+			abcIds: [55, 25],
+			guidance: [
+				{ from: 0, cfgScale: 2, cfgLyrics: null },
+				{ from: 50, cfgScale: 2, cfgLyrics: 3 }
+			],
+			emphasis: [{ kind: 'tag', text: 'cello', weight: -1 }]
+		};
+		const spec = music({
+			...job,
+			guidance: job.guidance.map((g) => ({ ...g, junk: 1 })),
+			request: { ...request, semanticTokens: [9] },
+			tokens
+		});
+		if ('code' in spec) throw new Error(spec.error);
+		expect(spec).toEqual({ kind: 'music', selection, request, ...job, notes: [] } as typeof spec);
+	});
+
+	test('refuses music it can’t write as asked', () => {
+		expect(music()).not.toHaveProperty('code');
+		expect(music({ request: { ...request, abc: '' } })).toMatchObject(bad);
+		expect(music({ request: { ...request, abc: '', cot: 'off' } })).not.toHaveProperty('code');
+		expect(music({ keep: [32768] })).toMatchObject(bad);
+		expect(music({ keep: 'all' })).toMatchObject(bad);
+		// 8 s are 200 frames: with 199 kept nothing can be written
+		expect(music({ keep: tokens.slice(0, 198) })).not.toHaveProperty('code');
+		expect(music({ keep: tokens.slice(0, 199) })).toMatchObject(bad);
+		const spans = (...from: unknown[]) =>
+			music({ guidance: from.map((f) => ({ from: f, cfgScale: 2, cfgLyrics: null })) });
+		expect(spans(0, 10)).not.toHaveProperty('code');
+		for (const from of [[5], [0, 10, 10], [0, 9, 4], [0, 1.5], ['0'], [-1]])
+			expect(spans(...from)).toMatchObject(bad);
+		expect(music({ guidance: [{ from: 0, cfgScale: 99, cfgLyrics: null }] })).toMatchObject(bad);
+		expect(music({ guidance: [{ from: 0, cfgScale: 2 }] })).toMatchObject(bad);
+		expect(music({ guidance: [null] })).toMatchObject(bad);
+		expect(music({ emphasis: [{ kind: 'word', text: 'cello', weight: 1 }] })).toMatchObject(bad);
+		expect(music({ emphasis: [{ kind: 'tag', text: 'kazoo', weight: 1 }] })).toMatchObject(bad);
+	});
+
+	test('an emphasis is the WebGPU engine’s alone', () => {
+		const emphasis = [{ kind: 'tag', text: 'cello', weight: 1 }];
+		expect(music({ emphasis }, 'webgpu')).not.toHaveProperty('code');
+		const refusal = music({ emphasis }, 'blood');
+		expect(refusal).toMatchObject({ code: 'not-offered' });
+		expect((refusal as { error: string }).error).toContain('Blood');
+		expect(music({ emphasis: [] }, 'blood')).not.toHaveProperty('code');
+	});
+
+	test('Blood runs no mock, whatever the server allows', () => {
+		const mock = body({ selection: { ...selection, engine: 'mock', weights: 'mock' } });
+		expect(parseJob(mock, { ...cfg, allowMock: true, engine: 'blood' })).toMatchObject({
+			code: 'not-offered'
+		});
+	});
+
+	test('takes a render, and a window with its known latents back in place', () => {
+		const whole = render();
+		if ('code' in whole || whole.kind !== 'render') throw new Error('refused');
+		expect(whole.tokens).toEqual(tokens);
+		expect(whole.window).toBeUndefined();
+		// a replay's rule: with tokens neither words nor style nor a score are needed
+		expect(render({ request: { ...request, style: '', lyrics: '', abc: '' } })).not.toHaveProperty(
+			'code'
+		);
+		const known = Float32Array.from({ length: 40 * 64 }, (_, i) => i / 8);
+		const window = { from: 0, to: 30, margin: 10, known };
+		const spec = parseJob(
+			packRender({ selection: selection as Selection, request, tokens, window }),
+			cfg
+		);
+		if ('code' in spec || spec.kind !== 'render') throw new Error('refused');
+		expect(spec.window).toMatchObject({ from: 0, to: 30, margin: 10 });
+		expect(spec.window!.known).toHaveLength(40 * 64);
+		expect(spec.window!.known!.subarray(30 * 64)).toEqual(known.subarray(30 * 64));
+	});
+
+	test('refuses a render that doesn’t fit its song', () => {
+		expect(render({ tokens: [] })).toMatchObject(bad);
+		expect(render({ tokens: [1, 40000] })).toMatchObject(bad);
+		const window = (w: object) => render({ window: { from: 50, to: 60, margin: 5, ...w } });
+		expect(window({})).not.toHaveProperty('code');
+		for (const w of [
+			{ from: 60 },
+			{ to: 201 },
+			{ from: -1 },
+			{ from: 50.5 },
+			{ margin: -1 },
+			{ margin: undefined },
+			{ known: 'AAAA' },
+			{ known: '*' },
+			{ known: [1, 2] },
+			{ known: Buffer.from(new Float32Array(640).fill(NaN).buffer).toString('base64') }
+		])
+			expect([w, window(w)]).toMatchObject([w, bad]);
+		// never cut to this server's limit: the editor's sound must be as long as its tokens
+		const long = parseJob(body({ kind: 'render', request, tokens }), { ...cfg, maxDuration: 7 });
+		expect(long).toMatchObject(bad);
 	});
 });
