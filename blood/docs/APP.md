@@ -34,6 +34,8 @@ Everything of the person's is in `~/Library/Application Support/YuE2` (`YUE2_HOM
 - `settings.json`: the form, saved while it is changed.
 - `takes/ID/`: `song.wav`, `song.json` (the request that makes the take again, which
   `yue2 generate --request` reads too) and `take.json`.
+- `ftw-vocabulary.json`: the training vocabulary behind the tag suggestions (about 630 KB), fetched from
+  Hugging Face when the window first opens. Without it there are only the built-in starter tags.
 - `models/OWNER/REPO/FILE`: downloads. `YUE2_MODELS` lists more folders laid out like that, separated by
   colons, and "I have it…" in the Files sheet points to a single file.
 

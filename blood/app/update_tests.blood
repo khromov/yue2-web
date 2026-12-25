@@ -382,6 +382,27 @@ test "a run is not tried again without its model" {
     }
 }
 
+test "the full list of tags is asked for once, and helps with what is being typed" {
+    let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
+    defer Shared.release_mutex(move cell)
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.SystemProcess, ui.desktop.Host.Memory, Scripted(cell), Quiet(cell) } {
+        let s = fresh_state()?
+        let cmds = ui.Cmds<Msg>.new()
+        s.style = Area.of("folk, menac")
+        s.style.focused = true
+        s.fetch_words()
+        assert asked(cell) == ["Words $VOCABULARY_URL"] && s.restless()
+        std.sys.write_text("/h/ftw-vocabulary.json.part", "{\"tags\": [{\"tag\": \"menacing\"}]}")?
+        Shared.with_mutex(cell) { mut k => k.words = Health.Ended { ok: true } }
+        update(mut s, .Tick, mut cmds)
+        assert s.full_words && s.suggestions == ["menacing"] && !s.restless()
+        // the next window has it from the start
+        let next = State.open()
+        next.fetch_words()
+        assert next.full_words && asked(cell).is_empty()
+    }
+}
+
 test "tags that came while the browser was closed are taken, and one is put in whole" {
     let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())
     defer Shared.release_mutex(move cell)
