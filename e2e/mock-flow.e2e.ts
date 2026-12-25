@@ -46,10 +46,18 @@ test('simple mode makes a song, pro mode edits the chords and makes another', as
 	const takes = page.locator('article.take');
 	await expect(takes).toHaveCount(1);
 	await expect(takes.first().locator('audio')).toHaveAttribute('src', /^blob:/);
+	// simple mode names no kernels
+	const progress = page.getByRole('region', { name: 'Progress' });
+	await progress.getByText('All 9 stages').click();
+	await expect(progress.getByText('GPU kernels')).toHaveCount(0);
 
 	// Pro mode: write the score, change a chord everywhere, make the song from it
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await page.getByRole('button', { name: /Write (the|a new) score/ }).click();
+	// under the stages, the kernels the run gets
+	await expect(progress.getByText('GPU kernels')).toBeVisible();
+	await expect(progress).toContainText(/music tower\s+fast \+ exact/);
+	await expect(progress).toContainText(/sound tower\s+f16/);
 	await expect(page.getByRole('heading', { name: 'Done' })).toBeVisible({ timeout: 60_000 });
 	const em = page.locator('button.chord', { hasText: 'Em' });
 	await expect(em).toBeVisible();

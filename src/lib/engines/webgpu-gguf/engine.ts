@@ -68,6 +68,10 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		return this.lm.profile.guess;
 	}
 
+	kernels() {
+		return this.lm.kernelReport();
+	}
+
 	/** Paced mode as asked: true, false, or null for this device's default (pacing.ts). */
 	private pacing: boolean | null = null;
 	/** The page's word that this is a phone or tablet (an iPad, which names itself a Mac). */
