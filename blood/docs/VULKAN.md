@@ -10,7 +10,9 @@ port, as are the model's config, the GGUF header and most of the command line. T
 The same bytes as the C++ engine **built with ggml's Vulkan backend on the same machine**: score, tokens,
 latents, WAV. That depends on more than the GPU:
 
-- **The driver.** Mesa's compiler decides which multiplies and adds are fused.
+- **The driver.** Its compiler decides which multiplies and adds are fused, whether a conversion to half precision
+  and back stays, and how closely an exponential is worked out. Our attention can be built for Mesa's choices or
+  for those of AMD's Windows driver; its trial finds which give ggml's bits.
 - **The processor.** ggml's Vulkan backend refuses the decoder's float32 products, so the C++ engine does
   them on the CPU. With AVX-512 it adds up 16 numbers side by side, with AVX2 8. The decoder reads
   `/proc/cpuinfo` and adds up in the same order, on the GPU.
@@ -38,8 +40,9 @@ and cosine).
 - **Tested on one machine:** Radeon 760M (RDNA 3), AMD's driver 26.9.2, Ryzen 5 7640HS. Both models make songs
   there, and Vulkan's validation layer finds nothing wrong. An Intel N100, whose GPU has no matrix units and no
   subgroups of 64, is refused with a message.
-- **The sound stage's attention falls back on ggml's shader:** ours rounds differently with AMD's driver, and its trial
-  turns it down. The song is right, but takes longer. The products and the decode steps pass theirs.
+- **All of our shaders pass their trials there.** With AMD's compiler ggml's attention rounds the sums of weights in
+  another way than with Mesa's (`Manner` in `vkengine/attention.blood`), and a new driver may choose yet another: if
+  none that we know of fits, ggml's shader does the work, and the program says so.
 - **Smaller limits than Mesa's.** A workgroup shares 32 KB: products of Q8_0 weights take ggml's 64 x 64 tile, as ggml
   does there, and the decoder reads 64 channels at a time. Neither changes a bit. A buffer holds 2 GB, so a tower's
   weights may lie in several.
@@ -85,6 +88,11 @@ Here a forward of up to 8 tokens gives the bits of one after another:
 - `bun blood/parity/trace.ts diff` pairs the dispatches of such a file with the traced reference's by the hash
   of each shader's file: ggml calls the same file by other names.
 - No part handed to the GPU may take long: the kernel stops a compute job after 2 s by default.
+- AMD's Windows compiler leaves long loops marked `[[unroll]]` as they are, and then picks matrices out of registers
+  by comparing indices: repeat such steps by macros. It builds ggml's `coopMatLoad` as reads of 16 bits each; ours
+  read 16 bytes at a time and fill the matrices by element.
+- Time a shader in the engine too (`YUE2_GPU_TIMES`), not only by itself: touching memory ahead of its use made the
+  attention 4% faster alone, and 13% slower between the products.
 - A shader marked `unchecked` that touches memory outside its bindings hangs the GPU for the length of that
   timeout.
 - glslc may rewrite `1 / (a / b)`, and Mesa drops a conversion to half precision and back. Match ggml's

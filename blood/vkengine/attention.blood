@@ -12,6 +12,38 @@ pub enum Sight {
     Causal { first: u64 }
 }
 
+/// When the scaling of a running sum of weights is fused with the addition after it.
+@derive(Copy)
+priv enum Fusing {
+    Never
+    /// If the keys are whole blocks: ggml's shader is built in another way when they are not.
+    Whole
+    Always
+}
+
+/// How our shader must be built to give the bits of ggml's as the driver at hand builds that: the shader's
+/// constants, which it explains.
+@derive(Copy)
+pub struct Manner {
+    priv fused: Fusing
+    priv rounded: bool
+    priv close: bool
+}
+
+/// What compilers are known to do, Mesa's first and then AMD's own for Windows (26.9.2), and what others of the
+/// kind may do. The first that passes the trial is taken.
+priv const MANNERS: [Manner; 6] = [
+    Manner { fused: .Whole, rounded: false, close: false }
+    Manner { fused: .Never, rounded: true, close: true }
+    Manner { fused: .Never, rounded: true, close: false }
+    Manner { fused: .Always, rounded: true, close: true }
+    Manner { fused: .Always, rounded: true, close: false }
+    Manner { fused: .Never, rounded: false, close: false }
+]
+
+/// The outcome of the trial of our attention.
+pub enum WideProof { Unknown, Exact { manner: Manner }, Wanting { why: str } }
+
 /// Queries a workgroup does together, and keys in a block.
 priv const WIDE_ROWS: u64 = 32
 priv const WIDE_KEYS: u64 = 64
@@ -51,10 +83,11 @@ pub fn own_attention(
 ) needs { vulkan.Sys, std.sys.Fs } fails { Error }
     requires a.is_wide()
 {
-    wide_attention(mut g, mut p, a, sight, scale, scratch, out, false)?
+    let manner = if g.wide is .Exact { manner } { manner } else { fail Error { message: "the attention was not tried on this GPU" } }
+    wide_attention(mut g, mut p, a, sight, scale, scratch, out, manner, false)?
 }
 
-/// [[own_attention]], or with `tell` each row's sum of weights and maximum, in turns, in place of its result.
+/// [[own_attention]] as `manner` says, or with `tell` each row's sum of weights and maximum, in turns, in place of its result.
 priv fn wide_attention(
     mut g: Gpu,
     mut p: vulkan.Program,
@@ -63,6 +96,7 @@ priv fn wide_attention(
     scale: f32,
     scratch: vulkan.Region,
     out: vulkan.Region,
+    manner: Manner,
     tell: bool,
 ) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let (queries, heads, keys, key_heads) = (a.q.ne[1], a.q.ne[2], a.k.ne[1], a.k.ne[2])
@@ -88,9 +122,14 @@ priv fn wide_attention(
         .Causal { first } => (first, 1)
     }
     let args = vulkan.Args.new()
-    for n in [queries, first, step, blocks, a.k.nb[2] / 16, blocks * WIDE_KEYS * 16, rows / WIDE_ROWS] { args.u32(n) }
+    for n in [queries, first, step, blocks, a.k.nb[2] / 16, blocks * WIDE_KEYS * 16, rows / WIDE_ROWS, if tell { 1 } else { 0 }] { args.u32(n) }
+    let fused = match manner.fused {
+        .Never => false
+        .Whole => keys % WIDE_KEYS == 0
+        .Always => true
+    }
     let pipe = g.pipeline("attention", vulkan.Build {
-        constants: [if keys % WIDE_KEYS == 0 { 1 } else { 0 }, if tell { 1 } else { 0 }]
+        constants: [if yes { 1 } else { 0 } for yes in [fused, manner.rounded, manner.close]]
         subgroup: 32
         full: true
         unchecked: true
@@ -105,10 +144,12 @@ priv fn wide_attention(
 
 // ---------------------------------------------------------------- the trial
 
-/// The shapes tried: queries, keys, and how many of them the first query sees, or 0 if all queries see all.
-/// They have whole and ragged blocks of keys, rows and tiles, and masks that ggml looks through first and ones
-/// it does not. Every one of them is tried on every GPU: its keys must fit [[MOST_KEYS]] in whole blocks.
-priv const WIDE_TRIALS: [(u64, u64, u64); 7] = [(9, 64, 0), (33, 130, 0), (100, 448, 0), (40, 1091, 0), (20, 256, 1), (100, 512, 301), (70, 1024, 900)]
+/// The shapes tried: queries, keys, how many of them the first query sees, or 0 if all queries see all, and by what
+/// the scores are greater than a tower's. They have whole and ragged blocks of keys, rows and tiles, and masks that
+/// ggml looks through first and ones it does not: its shader is built in four ways for these. Great scores make the
+/// maximum of a row rise far, and what was summed up before shrink to next to nothing. Every one of them is tried
+/// on every GPU: its keys must fit [[MOST_KEYS]] in whole blocks.
+priv const WIDE_TRIALS: [(u64, u64, u64, f32); 8] = [(33, 130, 0, 1.0), (9, 64, 0, 1.0), (100, 448, 0, 1.0), (40, 1091, 0, 1.0), (20, 256, 1, 1.0), (100, 512, 301, 1.0), (70, 1024, 900, 1.0), (40, 448, 0, 8.0)]
 
 /// Queries and keys to make up for all of them.
 priv const MOST_QUERIES: u64 = 100
@@ -125,14 +166,24 @@ priv fn next_noise(mut state: u32) -> u32 {
 /// Whether the shader may be used on this GPU: tried when first asked.
 pub fn wide_proven(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } {
     if g.wide is .Unknown {
-        let same = try compare_attentions(mut g)
-        g.wide = match same {
-            .Ok(true) => .Exact
-            .Ok(false) => .Wanting { why: "its own rounds differently on this GPU" }
+        let fit = try find_manner(mut g)
+        g.wide = match fit {
+            .Ok(.Some(manner)) => .Exact { manner }
+            .Ok(.None) => .Wanting { why: "its own rounds differently on this GPU" }
             .Err(e) => .Wanting { why: e.message.clone() }
         }
     }
     g.wide is .Exact
+}
+
+/// The first of [[MANNERS]] that passes the trial.
+priv fn find_manner(mut g: Gpu) -> Option<Manner> needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let made = trial_values(g)?
+    defer g.device.free(move made)
+    for manner in MANNERS {
+        if compare_attentions(mut g, made, manner)? { return .Some(manner) }
+    }
+    .None
 }
 
 /// What people should know about how the attention runs, once it was tried.
@@ -140,12 +191,11 @@ pub fn Gpu.attention_note(g: Gpu) -> Option<str> {
     if g.wide is .Wanting { why } { .Some("the attention falls back on ggml's shader ($why): the song is the same, but it takes longer") } else { .None }
 }
 
-/// Whether both shaders give the same bytes for [[WIDE_TRIALS]].
-priv fn compare_attentions(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+/// Made-up keys, values and queries for all of [[WIDE_TRIALS]], one after the other.
+priv fn trial_values(g: Gpu) -> vulkan.Buffer needs { vulkan.Sys } fails { Error } {
     let key_bytes = MOST_KEYS * 8 * 256
     let query_bytes = MOST_QUERIES * 16 * 512
     let made = g.buffer(2 * key_bytes + query_bytes)?
-    defer g.device.free(move made)
     // sizes from 1/8 to 2 for keys and values, and to 4 for queries, of either sign. Some keys are smaller, so that
     // the greatest score of a row rises now and then
     let state: u32 = 1
@@ -164,8 +214,14 @@ priv fn compare_attentions(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } 
         } for _ in 0..query_bytes / 4
     ]
     made.write_f32(2 * key_bytes, floats)
-    let same = true
-    for (queries, keys, first) in WIDE_TRIALS {
+    made
+}
+
+/// Whether both shaders give the same bytes for [[WIDE_TRIALS]] with the values `made`, ours built as `manner`
+/// says. The first difference ends it.
+priv fn compare_attentions(mut g: Gpu, made: vulkan.Buffer, manner: Manner) -> bool needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let key_bytes = MOST_KEYS * 8 * 256
+    for (queries, keys, first, times) in WIDE_TRIALS {
         let part = pad_to(keys, WIDE_KEYS)
         let nb: [u64; 4] = [2, 256, 256 * MOST_KEYS, key_bytes]
         // the mask, both results and the scratch memory
@@ -206,19 +262,19 @@ priv fn compare_attentions(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } 
         let asked = Attention { mask: View.of(work.region(0), .F16, [keys, mask_rows, 1, 1]), q: a.q, k: a.k, v: a.v }
         let sight: Sight = if first == 0 { .All } else { .Causal { first } }
         let p = vulkan.Program.new()
-        let scale = 0.088388346f32
+        let scale = 0.088388346f32 * times
         // ggml's with the keys in one part, as it does them wherever ours stands in for it ([[suits_wide]]): for
         // queries as few as these, it would take the keys in parts on a GPU of many cores
         flash_attention_in(mut g, mut p, asked, scale, 1, work.region(scratch), work.region(theirs_at))?
         flash_parts(mut g, mut p, asked, scale, part, work.region(scratch), .write(work.region(split_at), split))?
-        own_attention(mut g, mut p, asked, sight, scale, work.region(own_scratch), work.region(ours_at))?
-        wide_attention(mut g, mut p, asked, sight, scale, work.region(own_scratch + a.own_scratch()), work.region(sums_at), true)?
+        wide_attention(mut g, mut p, asked, sight, scale, work.region(own_scratch), work.region(ours_at), manner, false)?
+        wide_attention(mut g, mut p, asked, sight, scale, work.region(own_scratch + a.own_scratch()), work.region(sums_at), manner, true)?
         let _ = g.device.run(p) catch { vulkan.Error { message } => fail Error { message } }
         let theirs = std.Vec.zeroed_u8(answer)
         let ours = std.Vec.zeroed_u8(answer)
         work.read(theirs_at, mut theirs)
         work.read(ours_at, mut ours)
-        if theirs != ours { same = false }
+        if theirs != ours { return false }
         // a sum's last bit seldom shows in the result, but it would in a song
         let row = std.Vec.zeroed_u8(128)
         for i in 0..queries {
@@ -226,11 +282,11 @@ priv fn compare_attentions(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } 
             for h in 0..16 {
                 let told = std.Vec.zeroed_u8(8)
                 work.read(sums_at + 512 * (16 * i + h), mut told)
-                if told[0..4] != row[4 * h..4 * h + 4] || told[4..8] != row[64 + 4 * h..68 + 4 * h] { same = false }
+                if told[0..4] != row[4 * h..4 * h + 4] || told[4..8] != row[64 + 4 * h..68 + 4 * h] { return false }
             }
         }
     }
-    same
+    true
 }
 
 /// ggml's shader as it runs for the first of two parts of the keys, but with all of them in it: it gives the

@@ -9,8 +9,13 @@ test "our attention gives ggml's bytes, where there is a GPU for it" {
             }
         }
         defer Gpu.close(move g)
-        assert compare_attentions(mut g)?
         assert wide_proven(mut g) && g.attention_note().is_none()
+        // the trial tells the ways to build it apart
+        let fit: u64 = 0
+        let made = trial_values(g)?
+        defer g.device.free(move made)
+        for manner in MANNERS { if compare_attentions(mut g, made, manner)? { fit += 1 } }
+        assert fit == 1
     }
 }
 
@@ -28,7 +33,7 @@ test "without its shader the attention is ggml's, and says so" {
 }
 
 test "every shape of the attention's trial fits the memory made up for it" {
-    for (queries, keys, first) in WIDE_TRIALS {
+    for (queries, keys, first, _) in WIDE_TRIALS {
         assert queries <= MOST_QUERIES && pad_to(keys, WIDE_KEYS) <= MOST_KEYS
         // the last query of a causal trial sees no more keys than there are
         assert first == 0 || first + queries <= keys

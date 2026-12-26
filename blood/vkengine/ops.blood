@@ -21,7 +21,7 @@ pub linear struct Gpu {
     /// Whether products may run in panels (product.blood).
     pub panels: Proof
     /// Whether many queries may go through the attention of our own (attention.blood).
-    pub wide: Proof
+    pub wide: WideProof
 }
 
 /// AMD's generation RDNA 4, told as ggml tells it: from the subgroups it can have and 8-bit floats.
