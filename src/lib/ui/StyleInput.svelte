@@ -163,7 +163,7 @@
 					id={`${listId}-${i}`}
 					role="option"
 					aria-selected={i === active}
-					class:active={i === active}
+					class={{ active: i === active }}
 					onmousedown={(e) => {
 						e.preventDefault();
 						if (e.button === 0) accept(tag);

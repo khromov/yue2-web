@@ -108,7 +108,8 @@ pub fn songs(mut out: Shard, t: yue.Tokenizer, files: [str]) needs { std.sys.Fs 
                 if mode != .Off && r.abc.len() == 0 {
                     out.out.push_str("score prompt ${yue.score_prompt(t, mode, r.style, r.lyrics).len()}\n")
                 }
-                out.out.push_str("music prompt ${yue.music_prompt(t, mode, r.style, r.lyrics, t.encode(score)).len()}\n")
+                // The kept codes are read with the prompt
+                out.out.push_str("music prompt ${yue.music_prompt(t, mode, r.style, r.lyrics, t.encode(score)).len() + r.keep.len()}\n")
             }
             out.out.push_str("${r.replay_json(score, yue.parse_tokens(tokens)?)}\n")
         } catch { e => out.out.push_str("REFUSED ${e.message()}\n") }

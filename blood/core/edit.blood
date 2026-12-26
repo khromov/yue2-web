@@ -1,0 +1,210 @@
+/// The two operations of the studio, the web app's editor (`docs/STUDIO.md`), apart from whole songs:
+/// music without its sound, and the sound of music that is given, all of it or a stretch.
+///
+/// Keeping the start of the music ([[Request.keep]]) is the reference's. Guidance that changes on the
+/// way, emphasis and stretches with held ends are not in it.
+namespace yue
+
+/// How hard the style and the lyrics pull from a music frame on, until the next span's.
+@derive(Copy, Eq)
+pub struct GuidanceSpan {
+    /// Counted from the song's start, the kept frames too.
+    pub from: u64
+    /// As [[Request.cfg_scale]] and [[Request.cfg_lyrics]].
+    pub cfg_scale: f32
+    pub cfg_lyrics: f32
+}
+
+/// A guidance stream more, for something in the prompt that shall pull harder: its own prompt has the style
+/// and the words without it. Every logit moves by `weight` times what the thing left out adds to it.
+///
+/// What is left out is the caller's to say: this package knows no tags and no lines.
+pub struct Emphasis {
+    pub style: str
+    pub lyrics: str
+    /// 0 does nothing, and takes no stream; below 0 it pulls less.
+    pub weight: f32
+}
+
+pub struct Music {
+    /// The codes the request kept, then the new ones.
+    pub codes: Vec<i32>
+    pub kept: u64
+    /// The budget ended the music before the model did.
+    pub truncated: bool
+    pub times: Vec<StageTime>
+}
+
+/// A stretch of a song to paint, in music frames.
+pub struct Window {
+    /// The first frame wanted, and one past the last.
+    pub from: u64
+    pub to: u64
+    /// Frames read and painted on each side as well, as far as the song has them, for the stretch to
+    /// join on.
+    pub margin: u64
+    /// The latents the song has now, `[frames, 64]` for the stretch and its margins. The margins are
+    /// held to them, and end as they are given; those of the stretch itself are not looked at. Empty:
+    /// the margins are painted freely.
+    pub known: Vec<f32>
+}
+
+pub struct Sound {
+    /// `[frames, 64]` for the frames asked for.
+    pub latents: Vec<f32>
+    /// 48 kHz stereo, planar, as the decoder gives it: no gain, no fade, and it may pass 1.
+    ///
+    /// Each frame has [[HOP]] samples a channel. Where the painted frames end the last has 64 fewer: at
+    /// the song's end, or at the stretch's when its margin is no longer than [[SPARE]].
+    pub audio: Vec<f32>
+    /// The music frame the audio begins at, and how many it holds. For a stretch those are up to
+    /// [[SPARE]] more on each side than asked, to crossfade in.
+    pub audio_from: u64
+    pub audio_frames: u64
+    pub times: Vec<StageTime>
+}
+
+/// A second of sound.
+pub const SPARE: u64 = FRAME_RATE
+
+/// Writes the music to the score the request brings, and makes no sound. It goes on from the codes the
+/// request keeps, if any. The spans, sorted and the first from frame 0, take the place of the request's
+/// own guidance; without any, that holds throughout. Each emphasis comes on top of it, in all of the new
+/// music. Only `lm_seed` must be resolved.
+///
+/// It may not end before the request's floor, where [[generate]] lets it end 10 s before the score does.
+///
+/// The music tower stays loaded, as after [[plan]].
+pub fn write_music(r: Request, t: Tokenizer, spans: [GuidanceSpan], emphasis: [Emphasis], options: RunOptions) -> Music
+    needs { Backend, Libm, Monitor } fails { Error }
+{
+    r.validate()?
+    if r.lm_seed < 0 { fail .BadRequest { why: "the music's seed is not resolved" } }
+    if r.mode != .Off && r.abc.is_empty() { fail .BadRequest { why: "music alone needs its score: abc, or cot off" } }
+    check_spans(spans)?
+    if emphasis.any({ e => !e.weight.is_finite() }) { fail .BadRequest { why: "the weight of an emphasis must be a finite number" } }
+    Backend.set_fast_math(options.fast_math)?
+    let times: Vec<StageTime> = []
+    let written = try {
+        load(.LoadAr, mut times)?
+        let p = given_score(r, t, r.mode)
+        let prompt = music_prompt(t, r.mode, r.style, r.lyrics, p.ids)
+        let w = new_writer()
+        write_codes(r, t, r.mode, p, prompt, spans, emphasis, .AsAsked, mut w, mut times, options)?
+    } catch {
+        e => {
+            Backend.kv_free()
+            fail move e
+        }
+    }
+    Backend.kv_free()
+    let codes = move written.tokens
+    for id in mut codes { id -= CODEC_OFFSET }
+    Music { codes, kept: r.keep.len(), truncated: written.truncated, times }
+}
+
+priv fn check_spans(spans: [GuidanceSpan]) fails { Error } {
+    for i in 0..spans.len() {
+        let s = spans[i]
+        if !s.cfg_scale.is_finite() || !s.cfg_lyrics.is_finite() { fail .BadRequest { why: "the guidance's scales must be finite numbers" } }
+        if if i == 0 { s.from != 0 } else { s.from <= spans[i - 1].from } {
+            fail .BadRequest { why: "the guidance must begin at frame 0 and go on in order" }
+        }
+    }
+}
+
+/// Paints and decodes the sound of the request's `tokens`: the whole song, as a replay does, or a
+/// stretch of it. `tokens` is the whole song's in both cases. A stretch is read as a short song of its own
+/// frames and their margins, from the same piece of the whole song's noise. Only `seed` must be resolved.
+///
+/// Fails when there are more frames than one window of the sound tower holds, about 7 minutes.
+pub fn render(r: Request, t: Tokenizer, window: Option<Window>, options: RunOptions) -> Sound
+    needs { Backend, Libm, Monitor } fails { Error }
+{
+    r.validate()?
+    if r.seed < 0 { fail .BadRequest { why: "the sound's seed is not resolved" } }
+    if r.tokens.is_empty() { fail .BadRequest { why: "there are no music tokens to make a sound of" } }
+    if window is .Some(w) { check_window(w, r.tokens.len())? }
+    Backend.set_fast_math(options.fast_math)?
+    try { paint(r, t, window)? } catch {
+        e => {
+            Backend.kv_free()
+            fail move e
+        }
+    }
+}
+
+/// The frames of a render: those it reads and paints, `first..last`, and those asked for, `from..to`.
+@derive(Copy, Eq, Show)
+priv struct Part { first: u64, from: u64, to: u64, last: u64 }
+
+priv fn Window.part(w: Window, frames: u64) -> Part {
+    Part { first: w.from - std.num.min(w.from, w.margin), from: w.from, to: w.to, last: w.to + std.num.min(frames - w.to, w.margin) }
+}
+
+priv fn check_window(w: Window, frames: u64) fails { Error } {
+    if w.from >= w.to || w.to > frames { fail .BadRequest { why: "frames ${w.from} to ${w.to} are no stretch of a song of $frames" } }
+    if w.known.is_empty() { return }
+    let p = w.part(frames)
+    let n = (p.last - p.first) * LATENT_DIM
+    if w.known.len() != n {
+        fail .BadRequest { why: "the known latents hold ${w.known.len()} numbers, and frames ${p.first} to ${p.last} have $n" }
+    }
+    let known = w.known.view_of()
+    let lead = (p.from - p.first) * LATENT_DIM
+    let tail = (p.last - p.to) * LATENT_DIM
+    if known[..lead].any({ x => !x.is_finite() }) || known[n - tail..].any({ x => !x.is_finite() }) {
+        fail .BadRequest { why: "the known latents hold something that is no number" }
+    }
+}
+
+/// Holds a stretch's margins to its known latents, which start from `noise`.
+priv fn Pins.new(w: Window, p: Part, noise: [f32]) -> Pins {
+    if w.known.is_empty() { return no_pins() }
+    Pins {
+        lead: (p.from - p.first) * LATENT_DIM
+        tail: (p.last - p.to) * LATENT_DIM
+        known: w.known.clone()
+        pull: [noise[i] - w.known[i] for i in 0..noise.len()]
+    }
+}
+
+priv fn paint(r: Request, t: Tokenizer, window: Option<Window>) -> Sound needs { Backend, Libm, Monitor } fails { Error } {
+    let mode: ScoreMode = if r.abc.is_empty() { .Off } else { r.mode }
+    let prompt = music_prompt(t, mode, r.style, r.lyrics, given_score(r, t, mode).ids)
+    let room = sound_room(prompt.len())?
+    let all = r.tokens.view_of()
+    let p = if window is .Some(w) { w.part(all.len()) } else { Part { first: 0, from: 0, to: all.len(), last: all.len() } }
+    // Not cut to what fits, as a replay is: whoever asks for frames has a place for all of them
+    let n = p.last - p.first
+    if n > room { fail .BadRequest { why: "$n frames are more than the $room one window of the sound tower holds: paint a shorter stretch" } }
+    let codes: Vec<i32> = [code + CODEC_OFFSET for code in all[p.first..p.last]]
+
+    // The noise of a longer song begins with that of a shorter one, so what comes after can be left out
+    let noise: Vec<f32> = Vec.filled(p.last * LATENT_DIM, 0.0)
+    fill_noise(mut noise.view_of_mut(), r.seed)
+    let latents = noise.slice(p.first * LATENT_DIM, p.last * LATENT_DIM)
+    let pins = if window is .Some(w) { Pins.new(w, p, latents) } else { no_pins() }
+
+    let times: Vec<StageTime> = []
+    let ar_len: u64 = prompt.len() + codes.len() + 1
+    Backend.kv_configure(1, ar_len + codes.len() + 2)?
+    read_codes(prompt, codes, mut times)?
+    make_latents(r, ar_len, pins, mut latents, mut times)?
+    // The decoder hears the margins too: a frame sounds by those around it
+    let audio = decode_latents(latents, mut times)?
+
+    let from = p.from - std.num.min(p.from - p.first, SPARE)
+    let to = p.to + std.num.min(p.last - p.to, SPARE)
+    let side = audio.len() / 2
+    let (a, b) = ((from - p.first) * HOP, std.num.min((to - p.first) * HOP, side))
+    let heard = audio.slice(a, b)
+    for x in audio.view_of()[side + a..side + b] { heard.push(x) }
+    Sound {
+        latents: latents.slice((p.from - p.first) * LATENT_DIM, (p.to - p.first) * LATENT_DIM)
+        audio: heard
+        audio_from: from
+        audio_frames: to - from
+        times
+    }
+}

@@ -8,15 +8,19 @@
 	import favicon from '#lib/assets/favicon.svg';
 	import { onMount, tick } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
+	import { page } from '$app/state';
 	import { locale, startLocale, t } from '../lib/i18n/i18n.svelte';
 	import { heldWork, release } from '../lib/ui/hold';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 
+	/** Quick song has a title and a description of its own; the rest are the studio's. */
+	const quick = $derived(page.route.id === '/quick');
+
 	// The page hydrated as it was prerendered: in English, with the default settings. Now the
-	// visitor's language (and, in the page's own onMount, their saved settings, and a share link's
-	// song once read); once the page shows them, it is shown if src/app.html held it
+	// visitor's language (and, in the page's own onMount, the studio, or Quick song's saved settings
+	// and a share link's song once read); once the page shows them, it is shown if src/app.html held it
 	// (src/lib/ui/hold.ts). Shown even if the start fails: the page, or its error, beats a hidden one.
 	onMount(() => {
 		try {
@@ -43,8 +47,8 @@
 <svelte:head>
 	<link rel="icon" href={favicon} />
 	<meta name="theme-color" content="#09090b" />
-	<title>{t('meta.title')}</title>
-	<meta name="description" content={t('meta.description')} />
+	<title>{t(quick ? 'meta.quickTitle' : 'meta.title')}</title>
+	<meta name="description" content={t(quick ? 'meta.quickDescription' : 'meta.description')} />
 </svelte:head>
 
 {@render children()}

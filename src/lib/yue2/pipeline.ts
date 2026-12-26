@@ -23,13 +23,7 @@ import {
 } from './constants';
 import type { Phase } from './constants';
 import { EACH_MOST, Guesser } from './guess';
-import {
-	buildLyriclessIds,
-	buildNegativeIds,
-	buildPromptIds,
-	defaultGuidance,
-	type Cot
-} from './prompt';
+import { buildPromptIds, buildStreams, resolveGuidance, type Cot } from './prompt';
 import type { GenerateRequest } from './request';
 import { randomSeed, torchRandn } from './rng';
 import { distribution, draw, mixGuidance, type SamplingParams } from './sampling';
@@ -107,7 +101,7 @@ const sameIds = (a: number[], b: number[]) =>
 	a.length === b.length && a.every((v, i) => v === b[i]);
 
 /** Fast mode as the request has it, and the kernels the engine then runs. */
-async function setKernels(b: YuE2Backend, req: GenerateRequest, emit: Emit) {
+export async function setKernels(b: YuE2Backend, req: GenerateRequest, emit: Emit) {
 	await b.setFastMode?.(req.fast !== false);
 	const kernels = b.kernels?.();
 	if (kernels) emit({ type: 'kernels', kernels });
@@ -242,6 +236,21 @@ export class Session {
 	}
 }
 
+/**
+ * The logits a step draws from, made of its streams' (`streams`, in the prefixes' order). `out` is
+ * room for them; one stream alone is sampled in place.
+ */
+export type Mix = (streams: Float32Array[], out: Float32Array, step: number) => Float32Array;
+
+/** The guidance of a whole stage: [conditional, unconditional?, lyricless?]. */
+export function guidanceMix(cfgScale: number, cfgLyrics: number): Mix {
+	return ([cond, uncond, styled], out) => {
+		if (!uncond) return cond;
+		mixGuidance(out, cond, uncond, styled ?? null, cfgScale, cfgLyrics);
+		return out;
+	};
+}
+
 interface TokenRun {
 	tokens: number[];
 	truncated: boolean;
@@ -332,16 +341,18 @@ async function writeAhead(
 }
 
 /**
- * One AR stage over 1–3 guidance streams decoded in lockstep (yue2_generate, B = 1).
- * Streams: [conditional, unconditional?, lyricless?]. Set 0 ends holding its whole sequence, end
- * token included, which is what the NAR reads; the other sets end without the end token.
+ * One AR stage over its guidance streams decoded in lockstep (yue2_generate, B = 1): one for each
+ * of `prefixes`, the conditional one first, and `mix` makes the sampler's logits of theirs. A
+ * song has 1 to 3 (guidanceMix), the studio's emphasis adds more (edit.ts). Set 0 ends holding its
+ * whole sequence, end token included, which is what the NAR reads; the other sets end without
+ * the end token. The draw's step and the repetition penalty's history start with the stage: what a
+ * prefix holds counts for neither.
  * `guess`: a single stream may read guessed tokens ahead where the engine can (writeAhead).
  */
-async function runStage(
+export async function runStage(
 	b: YuE2Backend,
 	prefixes: number[][],
-	cfgScale: number,
-	cfgLyrics: number,
+	mix: Mix,
 	s: SamplingParams,
 	seed: number,
 	phase: Phase,
@@ -401,11 +412,9 @@ async function runStage(
 		};
 	}
 
-	const cond = logits.subarray(0, rows);
-	const uncond = N >= 2 ? logits.subarray(rows, 2 * rows) : null;
-	const styled = N >= 3 ? logits.subarray(2 * rows, 3 * rows) : null;
-	// one stream samples its logits in place (mixGuidance would only copy them)
-	const mixed = uncond ? new Float32Array(rows) : cond;
+	const streams = prefixes.map((_, i) => logits.subarray(i * rows, (i + 1) * rows));
+	// one stream samples its logits in place: no room for a mix
+	const mixed = N >= 2 ? new Float32Array(rows) : streams[0];
 	const sets = Int32Array.from({ length: N }, (_, i) => i);
 	const batch = new Int32Array(N);
 	const endOnly = Int32Array.of(end);
@@ -419,8 +428,7 @@ async function runStage(
 		signal?.throwIfAborted();
 		let token = end;
 		if (owed < 0) {
-			if (uncond) mixGuidance(mixed, cond, uncond, styled, cfgScale, cfgLyrics);
-			token = draw(distribution(mixed, s, tokens, step, phase), seed, step);
+			token = draw(distribution(mix(streams, mixed, step), s, tokens, step, phase), seed, step);
 			if (token === end) {
 				truncated = false;
 				owed = 1;
@@ -469,8 +477,7 @@ async function planOnce(
 	const run = await runStage(
 		b,
 		[open],
-		1,
-		1,
+		guidanceMix(1, 1),
 		s,
 		lmSeed,
 		'abc',
@@ -492,7 +499,7 @@ async function planOnce(
 }
 
 /** Run `fn`; on any failure or cancellation free the KV cache before rethrowing. */
-async function withCleanUp<T>(session: Session, fn: () => Promise<T>): Promise<T> {
+export async function withCleanUp<T>(session: Session, fn: () => Promise<T>): Promise<T> {
 	try {
 		return await fn();
 	} catch (e) {
@@ -557,6 +564,118 @@ async function planScoreInner(
 	}
 }
 
+/** The most music frames one window of the sound stage holds beside a prompt of `prompt` ids. */
+export function soundRoom(prompt: number): number {
+	// the prompt, the codes and their latent frames, with the frames' start and end and MUSIC_END
+	const room = Math.floor((CONTEXT - prompt - 3) / 2);
+	if (room < 1) throw new Error('The prompt leaves no room for music in the context.');
+	return room;
+}
+
+/** The music tokens' sampling with its budget: the length asked, at most `room` frames. */
+export function musicBudget(req: GenerateRequest, room: number, emit: Emit): SamplingParams {
+	const s: SamplingParams = { ...req.semanticSampling };
+	const budget = Math.floor(req.duration * FRAME_RATE);
+	if (budget > 0 && budget < s.maxTokens) s.maxTokens = budget;
+	if (s.maxTokens > room) {
+		emit({
+			type: 'log',
+			message: `Music budget held to ${room} frames (${(room / FRAME_RATE).toFixed(0)} s): one window of the sound stage.`
+		});
+		s.maxTokens = room;
+	}
+	s.minTokens = Math.min(s.minTokens, s.maxTokens);
+	return s;
+}
+
+/**
+ * Leave the cache as the sound tower reads it, set 0 alone holding prompt + codes + MUSIC_END, and
+ * give that length. The AR must be resident. `reuse`: set 0 may hold it from the music stage.
+ */
+export async function readMusic(
+	b: YuE2Backend,
+	prompt: number[],
+	codes: number[],
+	emit: Emit,
+	reuse: boolean
+): Promise<number> {
+	const arLen = prompt.length + codes.length + 1;
+	await b.kvConfigure(1, Math.min(CONTEXT, roundUp(arLen, 256)));
+	if (!reuse || b.kvLength(0) !== arLen) {
+		const sequence = Int32Array.from([...prompt, ...codes, MUSIC_END]);
+		b.kvTrim(0, 0);
+		emit({ type: 'stage', stage: 'music', label: 'Reading the musical tokens' });
+		await b.arForward(0, sequence, PHASES.semantic.row0, PHASES.semantic.rows);
+	}
+	return arLen;
+}
+
+/**
+ * Sound: flow matching from noise, one velocity evaluation per network call. `x` [T, 64] is the
+ * noise and becomes the latents. `hold` may change a velocity before the solver has it (the
+ * studio keeps known frames on their course).
+ */
+export async function paintSound(
+	session: Session,
+	sel: Selection,
+	req: GenerateRequest,
+	x: Float32Array,
+	arLen: number,
+	emit: Emit,
+	signal?: AbortSignal,
+	hold?: (v: Float32Array) => void
+): Promise<StageTiming> {
+	const b = session.backend!;
+	const T = x.length / LATENT_DIM;
+	signal?.throwIfAborted();
+	await session.useNAR(sel, emit, signal);
+	emit({ type: 'stage', stage: 'sound', label: 'Painting the sound' });
+	const total = evaluations(req.solver, req.steps);
+	let evals = 0;
+	const t0 = performance.now();
+	await solve(
+		x,
+		req.steps,
+		req.solver,
+		async (state, t) => {
+			const v = await b.narVelocity(state, T, arLen, 0, networkTime(t));
+			hold?.(v);
+			emit({ type: 'progress', stage: 'sound', done: ++evals, total });
+			return v;
+		},
+		undefined,
+		signal
+	);
+	const timing = { ms: performance.now() - t0, units: evals };
+	signal?.throwIfAborted();
+	return timing;
+}
+
+/** The decoder: latents [T, 64] to planar stereo. The sound tower and the cache make room for it. */
+export async function decodeSound(
+	session: Session,
+	sel: Selection,
+	latents: Float32Array,
+	emit: Emit,
+	signal?: AbortSignal
+): Promise<{ audio: Float32Array; timing: StageTiming }> {
+	const b = session.backend!;
+	const T = latents.length / LATENT_DIM;
+	await session.release(['nar']);
+	await b.kvFree();
+	await session.useVAE(sel, emit, signal);
+	emit({ type: 'stage', stage: 'decode', label: 'Decoding the audio' });
+	const t0 = performance.now();
+	const audio = await b.vaeDecode(
+		latents,
+		T,
+		(done, all) => emit({ type: 'progress', stage: 'decode', done, total: all }),
+		signal
+	);
+	signal?.throwIfAborted();
+	return { audio, timing: { ms: performance.now() - t0, units: T } };
+}
+
 export interface GenerateOptions {
 	/** Ids of a score planned earlier whose text is req.abc (avoids a decode/encode round trip). */
 	abcIds?: number[];
@@ -612,9 +731,7 @@ async function generateInner(
 		}
 	}
 	const prompt = buildPromptIds(encode, cot, req.style, req.lyrics, cot === 'off' ? null : abcIds);
-	// One window of the sound stage holds the prompt, the codes and their latent frames
-	const window = Math.floor((CONTEXT - prompt.length - 3) / 2);
-	if (window < 1) throw new Error('The prompt leaves no room for music in the context.');
+	const window = soundRoom(prompt.length);
 
 	let codes: number[];
 	await session.useAR(sel, emit, signal);
@@ -632,34 +749,16 @@ async function generateInner(
 		}
 		codes = given.slice(0, window).map((c) => c + CODEC_OFFSET);
 	} else {
-		const s: SamplingParams = { ...req.semanticSampling };
-		const budget = Math.floor(req.duration * FRAME_RATE);
-		if (budget > 0 && budget < s.maxTokens) s.maxTokens = budget;
-		if (s.maxTokens > window) {
-			emit({
-				type: 'log',
-				message: `Music budget held to ${window} frames (${(window / FRAME_RATE).toFixed(0)} s): one window of the sound stage.`
-			});
-			s.maxTokens = window;
-		}
-		s.minTokens = Math.min(s.minTokens, s.maxTokens);
-
-		// A negative guidance means the protocol default (yue2_default_guidance: 1.01 in off mode)
-		const cfgScale = req.cfgScale < 0 ? defaultGuidance(cot) : req.cfgScale;
-		const lyricsScale = req.cfgLyrics ?? cfgScale;
-		const split = lyricsScale >= 0 && lyricsScale !== cfgScale;
-		const guided = cfgScale !== 1 || split;
-		const prefixes = [prompt];
-		if (guided) prefixes.push(buildNegativeIds(encode, cot, cot === 'off' ? null : abcIds));
-		if (split)
-			prefixes.push(buildLyriclessIds(encode, cot, req.style, cot === 'off' ? null : abcIds));
+		const s = musicBudget(req, window, emit);
+		const g = resolveGuidance(cot, req.cfgScale, req.cfgLyrics);
+		const ids = cot === 'off' ? null : abcIds;
+		const prefixes = buildStreams(encode, cot, req.style, req.lyrics, ids, g);
 		emit({ type: 'stage', stage: 'music', label: 'Writing the musical tokens' });
 		const t0 = performance.now();
 		const run = await runStage(
 			b,
 			prefixes,
-			cfgScale,
-			lyricsScale,
+			guidanceMix(g.scale, g.lyrics),
 			s,
 			lmSeed,
 			'semantic',
@@ -682,52 +781,12 @@ async function generateInner(
 	const T = codes.length;
 	if (T < 1) throw new Error('The model wrote no music tokens.');
 
-	// The NAR reads set 0: prompt + codes + MUSIC_END
-	const arLen = prompt.length + T + 1;
-	await b.kvConfigure(1, Math.min(CONTEXT, roundUp(arLen, 256)));
-	if (replay || b.kvLength(0) !== arLen) {
-		const sequence = Int32Array.from([...prompt, ...codes, MUSIC_END]);
-		b.kvTrim(0, 0);
-		emit({ type: 'stage', stage: 'music', label: 'Reading the musical tokens' });
-		await b.arForward(0, sequence, PHASES.semantic.row0, PHASES.semantic.rows);
-	}
-
-	// Sound: flow matching from noise, one velocity evaluation per network call
-	signal?.throwIfAborted();
-	await session.useNAR(sel, emit, signal);
-	emit({ type: 'stage', stage: 'sound', label: 'Painting the sound' });
+	// The NAR reads set 0, which the music stage left complete; a replay reads it all again
+	const arLen = await readMusic(b, prompt, codes, emit, !replay);
 	const latents = torchRandn(seed, T * LATENT_DIM);
-	const total = evaluations(req.solver, req.steps);
-	let evals = 0;
-	const t2 = performance.now();
-	await solve(
-		latents,
-		req.steps,
-		req.solver,
-		async (x, t) => {
-			const v = await b.narVelocity(x, T, arLen, 0, networkTime(t));
-			emit({ type: 'progress', stage: 'sound', done: ++evals, total });
-			return v;
-		},
-		undefined,
-		signal
-	);
-	timings.sound = { ms: performance.now() - t2, units: evals };
-	signal?.throwIfAborted();
-
-	await session.release(['nar']);
-	await b.kvFree();
-	await session.useVAE(sel, emit, signal);
-	emit({ type: 'stage', stage: 'decode', label: 'Decoding the audio' });
-	const t3 = performance.now();
-	const audio = await b.vaeDecode(
-		latents,
-		T,
-		(done, all) => emit({ type: 'progress', stage: 'decode', done, total: all }),
-		signal
-	);
-	signal?.throwIfAborted();
-	timings.decode = { ms: performance.now() - t3, units: T };
+	timings.sound = await paintSound(session, sel, req, latents, arLen, emit, signal);
+	const { audio, timing } = await decodeSound(session, sel, latents, emit, signal);
+	timings.decode = timing;
 	if (opts.releaseAfter) await session.release(['vae']);
 
 	return {

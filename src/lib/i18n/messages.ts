@@ -9,29 +9,34 @@ import type { Locale } from './locales';
 export type PluralForms = Partial<Record<Intl.LDMLPluralRule, string>> & { other: string };
 export type Message = string | PluralForms;
 
-type Source = typeof en;
-export type MessageKey = keyof Source;
+/** The English texts a dictionary's keys and parameters are read from. */
+export type SourceTexts = Readonly<Record<string, Message>>;
 
 /** The forms a language's plural messages must have (Intl.PluralRules categories for integers). */
 type Forms<C extends Intl.LDMLPluralRule> = Record<C, string> & PluralForms;
 
-/** A dictionary with every key of the English one: a missing or extra key is a type error. */
-export type Dictionary<C extends Intl.LDMLPluralRule> = {
-	-readonly [K in MessageKey]: Source[K] extends string ? string : Forms<C>;
+/** A dictionary with every key of the English `S`: a missing or extra key is a type error. */
+export type DictionaryOf<S, C extends Intl.LDMLPluralRule> = {
+	-readonly [K in keyof S]: S[K] extends string ? string : Forms<C>;
 };
 
 /** `{name}` placeholders of a message (plural messages also take `count`). */
 type Names<S> = S extends `${string}{${infer P}}${infer Rest}` ? P | Names<Rest> : never;
-export type ParamName<K extends MessageKey> = Source[K] extends string
-	? Names<Source[K]>
-	: 'count' | Names<Source[K][keyof Source[K]]>;
+export type ParamNameOf<M> = M extends string ? Names<M> : 'count' | Names<M[keyof M]>;
 
 export type Params = Record<string, string | number>;
 
 /** t()'s arguments after the key: none for a message without placeholders, else all of them. */
-export type ParamsArg<K extends MessageKey> = [ParamName<K>] extends [never]
+export type ParamsArgOf<M> = [ParamNameOf<M>] extends [never]
 	? []
-	: [params: Record<ParamName<K>, string | number>];
+	: [params: Record<ParamNameOf<M>, string | number>];
+
+// the same for the app's own dictionary (en.ts); the studio's are in studio/i18n
+type Source = typeof en;
+export type MessageKey = keyof Source;
+export type Dictionary<C extends Intl.LDMLPluralRule> = DictionaryOf<Source, C>;
+export type ParamName<K extends MessageKey> = ParamNameOf<Source[K]>;
+export type ParamsArg<K extends MessageKey> = ParamsArgOf<Source[K]>;
 
 const pluralRules = new Map<Locale, Intl.PluralRules>();
 const numberFormats = new Map<string, Intl.NumberFormat>();

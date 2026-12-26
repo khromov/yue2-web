@@ -106,7 +106,7 @@ pub service PuppetStrings {
     fn set(i: u64) -> Vec<i32>;
 }
 
-priv layer Backend.Puppet(move scores: Vec<Vec<i32>>, music: u64): Backend, PuppetStrings {
+pub layer Backend.Puppet(move scores: Vec<Vec<i32>>, music: u64): Backend, PuppetStrings {
     let state: Shared<Mutex<Option<Puppet>>> = puppet(move scores, music)
     fn context() -> u64 { 4096 }
     fn set_fast_math(on: bool) { if on { note(state, "fast") } }
@@ -212,7 +212,7 @@ priv fn tower_of(state: Shared<Mutex<Option<Puppet>>>) -> str {
 }
 
 /// Stops a run at its `limit`-th question.
-priv layer Monitor.Impatient(limit: u64): Monitor {
+pub layer Monitor.Impatient(limit: u64): Monitor {
     let asked: Shared<Atomic<u64>> = Shared.new_atomic(0u64)
     fn event(_e: Event) {}
     fn cancelled() -> bool { Shared.with(asked) { a => a.fetch_add(1, .SeqCst) + 1 >= limit } }
@@ -231,7 +231,7 @@ priv layer Backend.Tiled: Backend needs { Backend, Monitor } {
 }
 
 /// Keeps what a run says.
-priv layer Monitor.Diary: Monitor, DiaryPages {
+pub layer Monitor.Diary: Monitor, DiaryPages {
     let pages: Shared<Mutex<Vec<str>>> = Shared.new_mutex<Vec<str>>([])
     fn event(e: Event) {
         let line = match e {

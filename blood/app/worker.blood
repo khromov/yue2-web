@@ -1,5 +1,5 @@
-/// The engine's process. It makes one song at a time, says how it goes, and keeps the model open
-/// for the next one. It ends when the window does.
+/// The engine's process. It does one job at a time, a song or a part of one, says how it goes, and
+/// keeps the model open for the next one. It ends when the window does.
 namespace app
 
 /// `poll` of the C library.
@@ -11,6 +11,8 @@ pub shareable extern service Wire {
 priv struct Inbox {
     buffer: std.bytes.Bytes
     orders: Vec<Order>
+    /// A line came that is no order.
+    odd: bool
     /// The window is gone.
     closed: bool
     /// When a progress report was last written, and of which stage.
@@ -23,7 +25,7 @@ priv struct Inbox {
     fresh: bool
 }
 
-priv fn Inbox.new() -> Inbox { Inbox { buffer: std.bytes.Bytes.new(), orders: [], closed: false, told: 0, stage: .Open, score: "", told_score: 0, fresh: true } }
+priv fn new_inbox() -> Inbox { Inbox { buffer: std.bytes.Bytes.new(), orders: [], odd: false, closed: false, told: 0, stage: .Open, score: "", told_score: 0, fresh: true } }
 
 /// Reads what is there. It waits for something unless `at_once`.
 priv fn Inbox.read(mut b: Inbox, at_once: bool) needs { Wire, std.sys.Stdio } {
@@ -36,8 +38,15 @@ priv fn Inbox.read(mut b: Inbox, at_once: bool) needs { Wire, std.sys.Stdio } {
     let n = std.sys.Stdio.read_in(mut b.buffer) catch { std.sys.IoError { .. } => 0 }
     if n == 0 { b.closed = true }
     for line in take_lines(mut b.buffer) {
-        // a line that is no order comes from a program other than the window
-        if (try std.json.decode<Order>(line)) is .Ok(o) { b.orders.push(o.clone()) }
+        if line is .Some(text) {
+            if text.trim().is_empty() { continue }
+            if (try std.json.decode<Order>(text)) is .Ok(o) {
+                b.orders.push(o.clone())
+                continue
+            }
+        }
+        // it comes from a program other than the window: it is told in [[wait]]
+        b.odd = true
     }
 }
 
@@ -116,28 +125,30 @@ priv layer Reporter(cell: Shared<Mutex<Inbox>>): yue.Monitor needs { std.sys.Std
     }
 }
 
-/// The next song to make; none when the window is gone. A cancel that came too late is dropped.
-priv fn wait(cell: Shared<Mutex<Inbox>>) -> Option<Job> needs { Wire, std.sys.Stdio } {
+/// The next job; none when the window is gone. A cancel that came too late is dropped. A line that was no
+/// order gets an answer, for whoever sent it waits for one.
+priv fn wait(cell: Shared<Mutex<Inbox>>) -> Option<Order> needs { Wire, std.sys.Stdio } {
     loop {
-        let (order, closed) = Shared.with_mutex(cell) { mut b =>
-            if b.orders.is_empty() { b.read(false) }
+        let (order, closed, odd) = Shared.with_mutex(cell) { mut b =>
+            if b.orders.is_empty() && !b.odd { b.read(false) }
             let first: Option<Order> = if b.orders.is_empty() { .None } else {
                 let got = try b.orders.remove(0)
                 Result.ok(move got)
             }
-            (move first, b.closed)
+            (move first, b.closed, std.mem.replace(mut b.odd, false))
         }
+        if odd { report(.Failed { why: "The engine cannot read this order." }) }
         if move order is .Some(o) {
-            if move o is .Make { job } {
+            if o != .Cancel {
                 // nothing of the last song's score belongs to this one
                 Shared.with_mutex(cell) { mut b =>
                     b.score = ""
                     b.fresh = true
                     b.stage = .Open
                 }
-                return .Some(job)
+                return .Some(o)
             }
-        } else if closed {
+        } else if closed && !odd {
             return .None
         }
     }
@@ -151,45 +162,98 @@ priv fn keep_song(job: Job, r: yue.Request, song: yue.Song) needs { std.sys.Fs }
     std.sys.Fs.write_atomic(std.path.join(job.folder, "song.json"), std.bytes.of_str(kept))?
 }
 
-/// Makes what the job asks for and reports how it ended.
-priv fn make(job: Job, t: yue.Tokenizer) needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Stdio } {
-    let r = yue.Request.parse(std.bytes.of_str(job.request)) catch { e => {
-        report(.Failed { why: e.message() })
-        return
-    } }
+/// Makes the song, or the score, that the job asks for.
+priv fn make(job: Job, t: yue.Tokenizer) -> Report needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs } fails { yue.Error } {
+    let r = yue.Request.parse(std.bytes.of_str(job.request))?
+    r.abc_ids = job.abc_ids.clone() ?? []
     let options = yue.RunOptions { fast_math: job.fast }
-    let ended: Report = if job.plan {
-        let made = try yue.plan(r, t, options)
-        match move made {
-            .Ok(p) => Report.Planned { score: std.text.from_utf8_lossy(p.score), truncated: p.truncated }
-            .Err(e) => failure(e)
-        }
-    } else {
-        let made = try yue.generate(r, t, options)
-        match move made {
-            .Ok(song) => {
-                let kept = try keep_song(job, r, song)
-                if kept is .Err(_) {
-                    Report.Failed { why: "The song is made but could not be saved in ${job.folder}." }
-                } else {
-                    Report.Song {
-                        made: Made { seconds: song.codes.len().to_f64() / 25.0, score: std.text.from_utf8_lossy(song.score), truncated: song.truncated, lm_seed: r.lm_seed, seed: r.seed, peaks: peaks_of(song.audio) }
-                    }
-                }
-            }
-            .Err(e) => failure(e)
-        }
+    if job.plan {
+        let p = yue.plan(r, t, options)?
+        return .Planned { score: std.text.from_utf8_lossy(p.score), truncated: p.truncated, abc_ids: move p.ids }
     }
+    let song = yue.generate(r, t, options)?
+    keep_song(job, r, song) catch { std.sys.IoError { .. } => fail not_saved("song", job.folder) }
+    .Song { made: Made { seconds: song.codes.len().to_f64() / 25.0, score: std.text.from_utf8_lossy(song.score), abc_ids: move song.ids, truncated: song.truncated, lm_seed: r.lm_seed, seed: r.seed, peaks: peaks_of(song.audio) } }
+}
+
+priv fn not_saved(what: str, folder: str) -> yue.Error { yue.Error.Engine { why: "The $what is made but could not be saved in $folder." } }
+
+/// The request of a job of the editor, with seeds for those it leaves open. They stay below 2^53, which is
+/// as far as the numbers of JavaScript are exact.
+priv fn read_job(request: str, abc_ids: Option<Vec<i32>>) -> yue.Request needs { std.sys.Random } fails { yue.Error } {
+    let r = yue.Request.parse(std.bytes.of_str(request))?
+    r.abc_ids = abc_ids.clone() ?? []
+    let noise = std.sys.Random.bytes(16) catch { _ => fail yue.Error.Engine { why: "The system gave no random seed." } }
+    r.resolve_seeds([std.bytes.load_u64_le(noise, 0) >> 10, std.bytes.load_u64_le(noise, 8) >> 10, 0])
+    r
+}
+
+/// Writes music: `tokens.json` in the job's folder.
+priv fn write_music(job: MusicJob, emphasis: [Emphasis], t: yue.Tokenizer) -> Report
+    needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Random } fails { yue.Error }
+{
+    let r = read_job(job.request, job.abc_ids)?
+    r.tokens = []
+    r.keep = job.keep.clone()
+    let spans = [yue.GuidanceSpan { from: g.from, cfg_scale: g.cfg_scale.to_f32(), cfg_lyrics: (g.cfg_lyrics ?? -1.0).to_f32() } for g in job.guidance]
+    let more = [yue.Emphasis { style: e.style.clone(), lyrics: e.lyrics.clone(), weight: e.weight.to_f32() } for e in emphasis]
+    let music = yue.write_music(r, t, spans, more, yue.RunOptions { fast_math: job.fast })?
+    try {
+        std.sys.Fs.make_dir_all(job.folder)?
+        std.sys.Fs.write_atomic(std.path.join(job.folder, "tokens.json"), std.bytes.of_str(std.json.encode(music.codes)))?
+    } catch { std.sys.IoError { .. } => fail not_saved("music", job.folder) }
+    .Wrote { kept: music.kept, lm_seed: r.lm_seed, truncated: music.truncated }
+}
+
+/// Makes the sound of given music: `audio.f32` and `latents.f32` in the job's folder.
+priv fn render(job: RenderJob, t: yue.Tokenizer) -> Report
+    needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Random } fails { yue.Error }
+{
+    let r = read_job(job.request, job.abc_ids)?
+    r.tokens = try { std.json.decode<Vec<i32>>(std.sys.Fs.read_text(job.tokens)?)? } catch {
+        _ => fail yue.Error.BadRequest { why: "There are no music tokens to read in ${job.tokens}." }
+    }
+    let window: Option<yue.Window> = .None
+    if job.window is .Some(w) {
+        let known: Vec<f32> = if w.known is .Some(path) {
+            try { unpack_floats(std.sys.Fs.read(path)?)? } catch { _ => fail yue.Error.BadRequest { why: "There are no latents to read in $path." } }
+        } else {
+            []
+        }
+        if w.known.is_some() && known.is_empty() { fail yue.Error.BadRequest { why: "The file of the known latents is empty." } }
+        window = .Some(yue.Window { from: w.from, to: w.to, margin: w.margin, known: move known })
+    }
+    let sound = yue.render(r, t, window, yue.RunOptions { fast_math: job.fast })?
+    try {
+        std.sys.Fs.make_dir_all(job.folder)?
+        std.sys.Fs.write_atomic(std.path.join(job.folder, "audio.f32"), pack_floats(sound.audio))?
+        std.sys.Fs.write_atomic(std.path.join(job.folder, "latents.f32"), pack_floats(sound.latents))?
+    } catch { std.sys.IoError { .. } => fail not_saved("sound", job.folder) }
+    .Painted { audio_from: sound.audio_from, audio_frames: sound.audio_frames, seed: r.seed }
+}
+
+/// Does what an order asks for and reports how it ended.
+priv fn carry_out(order: Order, t: yue.Tokenizer) needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let ended = try {
+        match order {
+            .Make { job } => make(job, t)?
+            .Music { job } => write_music(job, [], t)?
+            .Emphasised { job, emphasis } => write_music(job, emphasis, t)?
+            .Render { job } => render(job, t)?
+            .Cancel => Report.Stopped
+        }
+    } catch { e => failure(e) }
     report(ended)
 }
 
 priv fn failure(e: yue.Error) -> Report { if e is .Cancelled { Report.Stopped } else { Report.Failed { why: e.message() } } }
 
-/// Opens a job's model, makes its song, and goes on while the next jobs use the same files. The job
-/// that needs others.
-priv fn with_model(first: Job, cell: Shared<Mutex<Inbox>>) -> Option<Job> needs { Wire, metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+/// Opens the model an order needs, carries it out, and goes on while the next ones use the same files. The
+/// order that needs others.
+priv fn with_model(first: Order, cell: Shared<Mutex<Inbox>>) -> Option<Order> needs { Wire, metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let (model, decoder) = first.files()
     report(.Begin { stage: .Open })
-    let state = engine.State.open(resource("kernels/ggml"), first.model, .Some(first.decoder.clone())) catch { engine.Error { message } => {
+    let state = engine.State.open(resource("kernels/ggml"), model, .Some(decoder.clone())) catch { engine.Error { message } => {
         report(.Failed { why: message })
         return wait(cell)
     } }
@@ -200,23 +264,23 @@ priv fn with_model(first: Job, cell: Shared<Mutex<Inbox>>) -> Option<Job> needs 
     } }
     provide { Reporter(cell) } {
         provide { engine.OnGpu(move state), engine.SystemLibm } {
-            let job = Job { model: first.model.clone(), decoder: first.decoder.clone(), request: first.request.clone(), folder: first.folder.clone(), ..first }
+            let order = first.clone()
             loop {
-                make(job, t)
+                carry_out(order, t)
                 let .Some(next) = wait(cell) else { return .None }
-                if next.model != first.model || next.decoder != first.decoder { return .Some(next) }
+                if next.files() != (model.clone(), decoder.clone()) { return .Some(next) }
                 report(.Begin { stage: .Open })
-                job = move next
+                order = move next
             }
         }
     }
 }
 
 /// Runs the engine's process: `yue2-app engine`.
-pub fn work() -> u8 needs { Wire, metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    let cell: Shared<Mutex<Inbox>> = Shared.new_mutex(Inbox.new())
+pub fn work() -> u8 needs { Wire, metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let cell: Shared<Mutex<Inbox>> = Shared.new_mutex(new_inbox())
     let next = wait(cell)
-    while next is .Some(job) { next = with_model(job, cell) }
+    while next is .Some(order) { next = with_model(order, cell) }
     Shared.release_mutex(move cell)
     0
 }

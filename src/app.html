@@ -5,9 +5,14 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="text-scale" content="scale" />
 		<script>
-			// Before the page shows (src/lib/ui/hold.ts). The page is prerendered in English with the
-			// default settings and stays lang="en" until the app switches it. It is held hidden until
-			// the app has started when the app will change it:
+			// Before the page shows (src/lib/ui/hold.ts). A share link to the front page (#song=…,
+			// made before the editor was there) goes on to Quick song, query and all; a link pasted
+			// into the open page does so in src/routes/forward.ts.
+			//
+			// The page is prerendered in English with the default settings and stays lang="en" until
+			// the app switches it. It is held hidden until the app has started when the app will
+			// change it. The front page always: it is a page about the studio, whose place the studio
+			// takes. The others for
 			// - a language other than English, as src/lib/i18n/locales.ts detectLocale() chooses it:
 			//   the one picked in the switch, else the first browser language the UI has;
 			// - saved settings (stored only when they differ from the defaults, ui/settings.ts);
@@ -21,6 +26,14 @@
 				var known = /^(en|sv|uk)$/;
 				var lang = null;
 				var changed = false;
+				var studio = false;
+				try {
+					// the base path with its slash, from wherever this page lies
+					var base = new URL('%sveltekit.assets%/', location.href).pathname;
+					studio = location.pathname === base || location.pathname === base + 'index.html';
+				} catch (e) {
+					/* not a URL */
+				}
 				try {
 					lang = localStorage.getItem('yue2.locale');
 					changed =
@@ -32,9 +45,13 @@
 				try {
 					var params = new URLSearchParams(location.search);
 					var models = params.get('models');
+					var song = new URLSearchParams(location.hash.replace(/^#/, '')).has('song');
+					if (studio && song) {
+						location.replace(base + 'quick' + location.search + location.hash);
+					}
 					if (
 						params.has('mock') ||
-						new URLSearchParams(location.hash.replace(/^#/, '')).has('song') ||
+						song ||
 						(models && /^(localhost|\[::1\]|127(\.\d{1,3}){3})$/.test(new URL(models).hostname))
 					) {
 						changed = true;
@@ -59,11 +76,11 @@
 						}
 					}
 				}
-				if (lang === 'en' && !changed) return;
+				if (lang === 'en' && !changed && !studio) return;
 
 				// Held until the app lets go (release() in hold.ts calls stop()). Should the app fail to
 				// load or start, or hang for 12 s, the English page shows as prerendered instead.
-				root.setAttribute('data-hold', '');
+				root.setAttribute('data-hold', studio ? 'studio' : '');
 				root.setAttribute('aria-busy', 'true');
 				var timer = setTimeout(function () {
 					if (!root.hasAttribute('data-ready')) show();
@@ -127,6 +144,37 @@
 			@keyframes hold-timeout {
 				to {
 					visibility: visible;
+				}
+			}
+			/* The studio takes longer to load than a page: after half a second its mark says that
+			   something is coming. No words: the language isn't known yet. */
+			html[data-hold='studio']::before {
+				content: '';
+				position: fixed;
+				inset: 0;
+				margin: auto;
+				width: 38px;
+				height: 34px;
+				background:
+					linear-gradient(#d6ff3c, #d6ff3c) 0 50% / 6px 40%,
+					linear-gradient(#d6ff3c, #d6ff3c) 33.3% 50% / 6px 72%,
+					linear-gradient(#d6ff3c, #d6ff3c) 66.6% 50% / 6px 54%,
+					linear-gradient(#d6ff3c, #d6ff3c) 100% 50% / 6px 88%;
+				background-repeat: no-repeat;
+				opacity: 0;
+				animation: hold-mark 1.6s ease-in-out 0.5s infinite alternate;
+			}
+			@keyframes hold-mark {
+				from {
+					opacity: 0.25;
+				}
+				to {
+					opacity: 1;
+				}
+			}
+			@media (prefers-reduced-motion: reduce) {
+				html[data-hold='studio']::before {
+					animation: hold-mark 0s 0.5s forwards;
 				}
 			}
 			/* Until the app has started, a button or a select does nothing: let it take no click.

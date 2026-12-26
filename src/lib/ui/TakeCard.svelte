@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { ENGINES } from '../engines';
 	import {
 		external,
@@ -66,7 +66,7 @@
 	/** The link to copy by hand, when the clipboard refused it. */
 	let manual = $state('');
 	let manualField = $state<HTMLInputElement>();
-	$effect(() => () => clearTimeout(copiedTimer));
+	onDestroy(() => clearTimeout(copiedTimer));
 
 	function share() {
 		if (!link) return;
@@ -215,11 +215,15 @@
 		<!-- MP3: encoded on the click, in a worker (strings: take.*Mp3, take.mp3*) -->
 		<button
 			type="button"
-			class="button small mp3"
-			class:busy={mp3Busy}
-			class:encoding={mp3?.state === 'encoding'}
-			class:ready={mp3?.state === 'ready'}
-			class:unsaved={mp3?.state === 'ready' && !mp3.saved}
+			class={[
+				'button small mp3',
+				{
+					busy: mp3Busy,
+					encoding: mp3?.state === 'encoding',
+					ready: mp3?.state === 'ready',
+					unsaved: mp3?.state === 'ready' && !mp3.saved
+				}
+			]}
 			aria-disabled={mp3Busy}
 			aria-busy={mp3Busy}
 			style:--progress={mp3?.state === 'encoding' ? mp3.progress : 0}
@@ -317,7 +321,13 @@
 		{#if manual}
 			<label class="manual">
 				<span>{t('take.shareManual')}</span>
-				<input class="mono" readonly value={manual} bind:this={manualField} use:selectOnMount />
+				<input
+					class="mono"
+					readonly
+					value={manual}
+					bind:this={manualField}
+					{@attach selectOnMount}
+				/>
 			</label>
 		{/if}
 		{#if mp3?.state === 'failed'}

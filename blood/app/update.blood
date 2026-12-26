@@ -168,7 +168,7 @@ priv fn State.launch(mut s: State, r: yue.Request, plan: bool, move draft: Take,
     s.now = now
     s.notice = ""
     s.engine_output.clear()
-    let line = std.json.encode(Order.Make { job: Job { model: job.model.clone(), decoder: job.decoder.clone(), request: job.request.clone(), folder: job.folder.clone(), ..job } })
+    let line = std.json.encode(Order.Make { job: Job { model: job.model.clone(), decoder: job.decoder.clone(), request: job.request.clone(), folder: job.folder.clone(), abc_ids: .None, ..job } })
     let stages: Vec<StageRun> = [StageRun { stage, phase: .Pending, done: 0, total: 0, began: 0, ended: 0 } for stage in stages_of(r, plan)]
     s.run = .Some(Run { stages, began: now, ended: now, ending: .Live, score: Area { top: LATEST }, notes: [], job: move job, draft: move draft })
     s.idle = 0
@@ -338,7 +338,7 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
             run.score.text.push(text)
         }
         .Note { text } => s.with_run() { mut run => run.notes.push(text.clone()) }
-        .Planned { score, truncated } => {
+        .Planned { score, truncated, .. } => {
             let unwanted = if s.run is .Some(run) { run.unwanted } else { false }
             if unwanted {
                 s.finish(.Stopped)
@@ -372,6 +372,8 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
             for t in s.takes { fresh.push(t.clone()) }
             s.takes = move fresh
         }
+        // answers to orders that the window does not give
+        .Wrote { .. } | .Painted { .. } => {}
         .Failed { why } => s.finish(.Failed { why: why.clone() })
         .Stopped => s.finish(.Stopped)
     }
@@ -382,7 +384,7 @@ priv fn State.poll_engine(mut s: State) needs { Children, std.sys.Env, std.sys.F
     if !s.busy() { return }
     let health = Children.read(.Engine, mut s.engine_output)
     for line in take_lines(mut s.engine_output) {
-        let r = std.json.decode<Report>(line) catch { std.json.Bad { .. } => continue }
+        let r = std.json.decode<Report>(line ?? "") catch { std.json.Bad { .. } => continue }
         s.hear(r)
     }
     if health != .Running && s.busy() { s.finish(.Failed { why: "The engine stopped unexpectedly. If this Mac is short of memory, close other apps and try again." }) }
@@ -569,8 +571,9 @@ priv fn State.poll_encoding(mut s: State) needs { Children } {
         let e = move was
         ended = Children.read(.Mp3, mut e.output)
         for line in take_lines(mut e.output) {
-            let n = std.num.parse_u64(line) catch { std.Malformed { .. } | std.Overflow { .. } => {
-                said = line.clone()
+            let text = line ?? ""
+            let n = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => {
+                said = text.clone()
                 continue
             } }
             e.percent = n

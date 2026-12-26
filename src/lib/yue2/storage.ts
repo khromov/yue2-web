@@ -21,11 +21,22 @@ export interface RandomAccessSource {
 	blob(): Promise<Blob | null>;
 }
 
+/** lost: the connection is; busy: the site answers with an error of its own. Both are tried again. */
+export type DownloadState = 'coming' | 'lost' | 'busy';
+
 export interface OpenOptions {
 	/** Expected size in bytes; used to detect a complete cache entry and to show progress. */
 	size?: number;
 	/** Download progress, in bytes. */
 	onProgress?: (loaded: number, total: number) => void;
+	/**
+	 * How a download goes that somebody watches as a step of its own (the studio's). With it, progress
+	 * comes twice a second, also of what another tab is fetching; a connection that brings nothing for
+	 * 10 s counts as lost; and only failures in a row, none of which got the file any further, end it.
+	 */
+	onState?: (state: DownloadState) => void;
+	/** Awaited when this one is about to fetch, and no other tab: what it throws ends the download. */
+	onTurn?: () => Promise<void>;
 	signal?: AbortSignal;
 	/** false = never cache, read with Range requests (default: cache unless the URL is overridden). */
 	cache?: boolean;
@@ -34,9 +45,13 @@ export interface OpenOptions {
 const DIR = 'yue2-models';
 const MARKER = '.partial';
 const LEGACY_PART = '.part';
+const ROOM_CHECK = 'room-check';
 const REPORT_EVERY = 4 << 20;
 const FLUSH_EVERY = 64 << 20;
 const MAX_RETRIES = 6;
+/** For a download that is watched (OpenOptions.onState), ms. */
+const TELL_EVERY = 500;
+const STALLED_AFTER = 10_000;
 
 function storageManager(): StorageManager {
 	if (!globalThis.navigator?.storage?.getDirectory) {
@@ -223,6 +238,55 @@ async function openSink(handle: FileSystemFileHandle): Promise<Sink> {
 	};
 }
 
+const isFull = (e: unknown) => e instanceof DOMException && e.name === 'QuotaExceededError';
+const noRoom = (cause: unknown) =>
+	new Error(
+		'The browser ran out of storage for the model files. Free some space (Storage…) and try again.',
+		{ cause }
+	);
+
+/**
+ * Throws if the browser hasn't got room for so many bytes more: it takes them and gives them back at
+ * once. Its own estimate doesn't tell, as Chrome names a round figure there whatever its limit is.
+ * Only a worker can do this; elsewhere, or if it fails in another way, nothing is known.
+ */
+export async function checkRoomFor(bytes: number): Promise<void> {
+	if (typeof window !== 'undefined') return;
+	const dir = await cacheDir();
+	try {
+		const scratch = await openSink(await dir.getFileHandle(ROOM_CHECK, { create: true }));
+		try {
+			await scratch.truncate(bytes);
+		} finally {
+			// closed, it would be written out at its full size
+			await scratch.truncate(0).catch(() => {});
+			await scratch.close();
+		}
+	} catch (e) {
+		if (isFull(e)) throw noRoom(e);
+	} finally {
+		await remove(dir, ROOM_CHECK);
+	}
+}
+
+/** Ends a request that has brought nothing for a while: a dead connection may never say so itself. */
+function stallGuard(signal: AbortSignal | undefined) {
+	const stalled = new AbortController();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return {
+		signal: signal ? AbortSignal.any([signal, stalled.signal]) : stalled.signal,
+		/** Something came, or is about to. */
+		alive() {
+			clearTimeout(timer);
+			timer = setTimeout(() => stalled.abort(), STALLED_AFTER);
+		},
+		end: () => clearTimeout(timer),
+		/** What a request failed with, by its real name. */
+		why: (e: unknown) =>
+			stalled.signal.aborted ? new TypeError('Network error: nothing came any more.') : e
+	};
+}
+
 /** Download url into OPFS (resuming what is on disk), then return the cached File. */
 async function downloadLocked(url: string, opts: OpenOptions): Promise<File> {
 	const dir = await cacheDir();
@@ -234,6 +298,7 @@ async function downloadLocked(url: string, opts: OpenOptions): Promise<File> {
 	const have = await fileSize(dir, name);
 	const partial = await exists(dir, marker);
 	if (have === total && !partial) return (await dir.getFileHandle(name)).getFile();
+	await opts.onTurn?.();
 
 	await dir.getFileHandle(marker, { create: true });
 	const handle = await dir.getFileHandle(name, { create: true });
@@ -243,14 +308,20 @@ async function downloadLocked(url: string, opts: OpenOptions): Promise<File> {
 		if (offset > total) offset = 0;
 		await sink.truncate(offset);
 		let failures = 0;
+		/** A site that ignores Range sends the file from its start each time: that brings bytes for ever. */
+		let furthest = offset;
 		let sinceFlush = 0;
+		const { onState } = opts;
+		if (onState) opts.onProgress?.(offset, total);
 		while (offset < total) {
 			opts.signal?.throwIfAborted();
 			const before = offset;
+			const guard = onState && stallGuard(opts.signal);
 			try {
+				guard?.alive();
 				const res = await fetch(url, {
 					headers: { Range: `bytes=${offset}-${total - 1}` },
-					signal: opts.signal
+					signal: guard ? guard.signal : opts.signal
 				});
 				if (res.status === 200 && offset > 0) {
 					// The server ignored Range: start over rather than append the file's head
@@ -270,9 +341,12 @@ async function downloadLocked(url: string, opts: OpenOptions): Promise<File> {
 				}
 				const reader = res.body!.getReader();
 				let sinceReport = 0;
+				let reported = 0;
 				for (;;) {
 					const { done, value } = await reader.read();
 					if (done) break;
+					guard?.alive();
+					if (offset === before) onState?.('coming');
 					if (offset + value.byteLength > total) {
 						await reader.cancel().catch(() => {});
 						throw new Error(`${url} is larger than the expected ${total} bytes.`);
@@ -285,23 +359,27 @@ async function downloadLocked(url: string, opts: OpenOptions): Promise<File> {
 						sinceFlush = 0;
 						await sink.flush();
 					}
-					if (sinceReport >= REPORT_EVERY || offset === total) {
+					const due = onState && performance.now() - reported >= TELL_EVERY;
+					if (due || sinceReport >= REPORT_EVERY || offset === total) {
 						sinceReport = 0;
+						reported = performance.now();
 						opts.onProgress?.(offset, total);
 					}
 				}
-				if (offset > before) failures = 0;
+				if (offset > (onState ? furthest : before)) failures = 0;
 				else if (++failures > MAX_RETRIES) throw new Error(`${url} stopped sending data.`);
-			} catch (e) {
+			} catch (thrown) {
 				if (opts.signal?.aborted) throw opts.signal.reason;
-				if (e instanceof DOMException && e.name === 'QuotaExceededError') {
-					throw new Error(
-						'The browser ran out of storage for the model files. Free some space (Storage…) and try again.',
-						{ cause: e }
-					);
-				}
+				const e = guard ? guard.why(thrown) : thrown;
+				if (isFull(e)) throw noRoom(thrown);
+				if (onState && offset > before) opts.onProgress?.(offset, total);
+				if (onState && offset > furthest) failures = 0;
 				if (!retryable(e) || ++failures > MAX_RETRIES) throw e;
+				onState?.(e instanceof HttpError ? 'busy' : 'lost');
 				await sleep(1000 * failures, opts.signal);
+			} finally {
+				guard?.end();
+				furthest = Math.max(furthest, offset);
 			}
 		}
 		await sink.flush();
@@ -326,6 +404,34 @@ export function setSourceOpener(fn: Opener | null) {
 	opener = fn;
 }
 
+/**
+ * Until it is this one's turn at a file, another tab is at it: reports how far that has come, and
+ * whether it still comes. Returns what ends it.
+ */
+function watchOther(url: string, { size, onState, onProgress }: OpenOptions): () => void {
+	if (!onState || size === undefined) return () => {};
+	let over = false;
+	let seen: { here: number; since: number } | null = null;
+	const look = (here: number) => {
+		if (over) return;
+		const now = performance.now();
+		if (here !== seen?.here) {
+			if (seen) onState('coming');
+			seen = { here, since: now };
+		}
+		// 0 may also be that the browser doesn't tell while the file is written
+		else if (here && now - seen.since >= STALLED_AFTER) onState('lost');
+		onProgress?.(here, size);
+	};
+	const timer = setInterval(() => {
+		void bytesHere(url, size).then(look, () => {});
+	}, TELL_EVERY);
+	return () => {
+		over = true;
+		clearInterval(timer);
+	};
+}
+
 const inflight = new Map<string, Promise<File>>();
 
 /** One download per URL at a time: per context with a map, across tabs with a Web Lock. */
@@ -336,9 +442,13 @@ function download(url: string, opts: OpenOptions): Promise<File> {
 			const locks = (globalThis.navigator as Navigator | undefined)?.locks;
 			if (!locks) return downloadLocked(url, opts);
 			const key = await cacheKey(url);
-			return locks.request(`yue2-download:${key}`, { signal: opts.signal }, () =>
-				downloadLocked(url, opts)
-			);
+			const stopWatching = watchOther(url, opts);
+			return locks
+				.request(`yue2-download:${key}`, { signal: opts.signal }, () => {
+					stopWatching();
+					return downloadLocked(url, opts);
+				})
+				.finally(stopWatching);
 		};
 		p = run().finally(() => inflight.delete(url));
 		inflight.set(url, p);
@@ -384,6 +494,15 @@ export async function isCached(url: string, size: number): Promise<boolean> {
 	const dir = await cacheDir();
 	const name = await cacheKey(url);
 	return (await fileSize(dir, name)) === size && !(await exists(dir, name + MARKER));
+}
+
+/** Bytes of a file that are here already: all of it, or what a stopped download goes on from. */
+export async function bytesHere(url: string, size: number): Promise<number> {
+	const dir = await cacheDir();
+	const name = await cacheKey(url);
+	const have = await fileSize(dir, name);
+	if (have === size) return size;
+	return have > 0 && have < size && (await exists(dir, name + MARKER)) ? have : 0;
 }
 
 export async function deleteCached(name: string): Promise<void> {

@@ -1,0 +1,142 @@
+/*
+	The studio's tokens, over those of app.css (docs/DESIGN.md, "The studio's colours"). Loaded with
+	the studio. Every kind of stem has:
+	  --stem-<kind>        its colour: waveform, lane edge, fader cap (at least 3:1 on the panels and
+	                       on its own fill)
+	  --stem-<kind>-fill   the dim ground of its clips; -fill-2 for one under the pointer or selected
+	  --stem-<kind>-text   words in its colour (at least 4.5:1 on every surface and on both fills)
+	Put data-stem="drums" on an element and everything inside reads --stem, --stem-fill,
+	--stem-fill-2 and --stem-text.
+
+	The ten are chosen by measurement (colours.spec.ts keeps them so): any two of them, and each
+	against the lime, the amber and the error red, are at least 7 apart in OKLab x 100 for the two
+	common kinds of colour blindness, the six a splitter makes at least 9. That is what the uneven
+	lightness is for: evening it out makes pairs that some people can't tell apart. Colour still
+	never stands alone: the name or the icon is always there too.
+*/
+:root {
+	--stem-vocals: #feaac7;
+	--stem-vocals-fill: #2f1a22;
+	--stem-vocals-fill-2: #422730;
+	--stem-vocals-text: #f5c0d1;
+
+	--stem-drums: #ee9800;
+	--stem-drums-fill: #311d03;
+	--stem-drums-fill-2: #442a06;
+	--stem-drums-text: #f6c894;
+
+	--stem-bass: #2f6ff0;
+	--stem-bass-fill: #142139;
+	--stem-bass-fill-2: #1f3050;
+	--stem-bass-text: #bad2fd;
+
+	--stem-guitar: #42b085;
+	--stem-guitar-fill: #0c281c;
+	--stem-guitar-fill-2: #16382a;
+	--stem-guitar-text: #a4e1c4;
+
+	--stem-piano: #c7f3fe;
+	--stem-piano-fill: #192426;
+	--stem-piano-fill-2: #253336;
+	--stem-piano-text: #bcd6dd;
+
+	--stem-keys: #24d8ef;
+	--stem-keys-fill: #01272c;
+	--stem-keys-fill-2: #00383f;
+	--stem-keys-text: #8de1ee;
+
+	--stem-strings: #a048c0;
+	--stem-strings-fill: #2b1a32;
+	--stem-strings-fill-2: #3c2645;
+	--stem-strings-text: #e7c0f7;
+
+	--stem-lead: #ea63da;
+	--stem-lead-fill: #2f182c;
+	--stem-lead-fill-2: #42243e;
+	--stem-lead-text: #f3bdea;
+
+	/* what the splitter leaves over: no hue of its own */
+	--stem-other: #6f7581;
+	--stem-other-fill: #202225;
+	--stem-other-fill-2: #2e3034;
+	--stem-other-text: #cdd1d9;
+
+	/* coral: recording and recordings, nothing else (an error is --err, with its sign and words) */
+	--stem-recording: #ff5a4d;
+	--stem-recording-fill: #361714;
+	--stem-recording-fill-2: #4b231e;
+	--stem-recording-text: #febfb6;
+	--record: var(--stem-recording);
+
+	/* a desk's measures: tighter than the page's modules */
+	--desk-radius: 12px;
+	--key-radius: 7px;
+	--control: 32px;
+	--control-s: 24px;
+	--control-l: 44px;
+	/* the well a meter, a fader or a readout sits in */
+	--well: #050506;
+	--tick: #4a4a55;
+	--shadow-float: 0 18px 50px -12px rgba(0, 0, 0, 0.9), 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+[data-stem='vocals'] {
+	--stem: var(--stem-vocals);
+	--stem-fill: var(--stem-vocals-fill);
+	--stem-fill-2: var(--stem-vocals-fill-2);
+	--stem-text: var(--stem-vocals-text);
+}
+[data-stem='drums'] {
+	--stem: var(--stem-drums);
+	--stem-fill: var(--stem-drums-fill);
+	--stem-fill-2: var(--stem-drums-fill-2);
+	--stem-text: var(--stem-drums-text);
+}
+[data-stem='bass'] {
+	--stem: var(--stem-bass);
+	--stem-fill: var(--stem-bass-fill);
+	--stem-fill-2: var(--stem-bass-fill-2);
+	--stem-text: var(--stem-bass-text);
+}
+[data-stem='guitar'] {
+	--stem: var(--stem-guitar);
+	--stem-fill: var(--stem-guitar-fill);
+	--stem-fill-2: var(--stem-guitar-fill-2);
+	--stem-text: var(--stem-guitar-text);
+}
+[data-stem='piano'] {
+	--stem: var(--stem-piano);
+	--stem-fill: var(--stem-piano-fill);
+	--stem-fill-2: var(--stem-piano-fill-2);
+	--stem-text: var(--stem-piano-text);
+}
+[data-stem='keys'] {
+	--stem: var(--stem-keys);
+	--stem-fill: var(--stem-keys-fill);
+	--stem-fill-2: var(--stem-keys-fill-2);
+	--stem-text: var(--stem-keys-text);
+}
+[data-stem='strings'] {
+	--stem: var(--stem-strings);
+	--stem-fill: var(--stem-strings-fill);
+	--stem-fill-2: var(--stem-strings-fill-2);
+	--stem-text: var(--stem-strings-text);
+}
+[data-stem='lead'] {
+	--stem: var(--stem-lead);
+	--stem-fill: var(--stem-lead-fill);
+	--stem-fill-2: var(--stem-lead-fill-2);
+	--stem-text: var(--stem-lead-text);
+}
+[data-stem='other'] {
+	--stem: var(--stem-other);
+	--stem-fill: var(--stem-other-fill);
+	--stem-fill-2: var(--stem-other-fill-2);
+	--stem-text: var(--stem-other-text);
+}
+[data-stem='recording'] {
+	--stem: var(--stem-recording);
+	--stem-fill: var(--stem-recording-fill);
+	--stem-fill-2: var(--stem-recording-fill-2);
+	--stem-text: var(--stem-recording-text);
+}

@@ -56,6 +56,9 @@ One program plays every part; the window starts itself again for the others:
 A Save panel stops the window's timer while it is open. The engine goes on: it leaves out the progress
 nobody reads.
 
+The engine takes other orders too, which the window never gives: [For the web app's
+editor](#for-the-web-apps-editor).
+
 The state and what can happen to it are apart from the drawing: `state.blood`, `update.blood` and the
 texts' own model `area.blood` need no window, and their tests give them scripted helpers.
 `window_tests.blood` sends real clicks and keys to a window that is never shown.
@@ -83,6 +86,112 @@ here too), lit by blood instead of lime.
 - **Type:** Unbounded for titles and the go button, Doto for clocks, the system's own faces for
   everything read and typed.
 - Every text colour is at least 4.5:1 on every surface; a test holds it there.
+
+## For the web app's editor
+
+The studio ([docs/STUDIO.md](../../docs/STUDIO.md)) makes songs in parts. Its server drives
+`yue2-app engine` as the window does, with three orders more. The operations themselves are
+`core/edit.blood`.
+
+Every order and report is one JSON value on a line of its own: a string when it has no fields
+(`"Cancel"`, `"Stopped"`), else an object with one key, its name. Below they are broken up to be read.
+
+**`Music`** writes the music to a score, and no sound:
+
+```json
+{
+	"Music": {
+		"job": {
+			"model": "/models/YuE2-3B-Q6_K.gguf",
+			"decoder": "/models/YuE2-Vae-F32.gguf",
+			"request": "{\"style\": \"folk\", \"cot\": \"full\", \"abc\": \"X:1...\", \"duration\": 30}",
+			"fast": true,
+			"keep": [17367, 2056, 94],
+			"guidance": [
+				{ "from": 0, "cfg_scale": 1.6, "cfg_lyrics": null },
+				{ "from": 240, "cfg_scale": 1.6, "cfg_lyrics": 2.5 }
+			],
+			"folder": "/jobs/12"
+		}
+	}
+}
+```
+
+- `request` is the text of a request file. It needs its score (`abc`), unless `cot` is `off`. Its
+  `duration` counts the kept codes; its `semantic_tokens` and `semantic_keep` are not looked at.
+- `keep` holds the codes the music begins with, or nothing. The new ones are drawn as the C++ engine draws
+  them for `semantic_keep`: in exact mode they are the same.
+- `guidance` says how hard the style and the lyrics pull from a frame on, counted from the song's start,
+  25 a second. The first begins at 0. `cfg_lyrics` may be `null`: the same as `cfg_scale`. An empty list
+  leaves the request's own in place.
+- Answer: `{"Wrote":{"kept":3,"lm_seed":7,"truncated":true}}`, after `tokens.json` is in `folder`: a
+  JSON array of all the codes, the kept ones first. `truncated` says that the length ended the music, not
+  the model.
+
+**`Emphasised`** writes music in which something of the prompt pulls harder:
+
+```json
+{
+	"Emphasised": {
+		"job": { "model": "..." },
+		"emphasis": [{ "style": "folk", "lyrics": "[Verse]\nla", "weight": 1 }]
+	}
+}
+```
+
+- `job` is a `Music` order's, and so is the answer.
+- `style` and `lyrics` are the request's without the thing that shall be heard more: without `saxophone`, for
+  a request whose style is `folk, saxophone`. `weight` says how hard it pulls; 0 does nothing, below 0 it
+  pulls less. There may be 8 streams in all: five of these beside guidance with a `cfg_lyrics` of its own.
+- It is an order of its own because a program from before it would pass over a field it doesn't know, and make
+  the music without. An order it doesn't know it answers with `Failed`.
+
+**`Render`** makes the sound of codes that are given:
+
+```json
+{
+	"Render": {
+		"job": {
+			"model": "/models/YuE2-3B-Q6_K.gguf",
+			"decoder": "/models/YuE2-Vae-F32.gguf",
+			"request": "{...}",
+			"fast": true,
+			"tokens": "/jobs/12/tokens.json",
+			"window": { "from": 240, "to": 480, "margin": 150, "known": "/jobs/13/known.f32" },
+			"folder": "/jobs/13"
+		}
+	}
+}
+```
+
+- `tokens` names a file as `Music` writes it, with the codes of the whole song, also for a part of it.
+- `window` is `null` for the whole song: the same sound as a replay's, bit for bit. Else `from` is the
+  first frame wanted and `to` one past the last. `margin` more on each side are read and painted too, as far
+  as the song has them. The noise is that of the same frames in the whole song.
+- `known` is `null`, or a file with the latents the song has now for all these frames, margins included
+  and cut at the song's ends: float32, `[frames, 64]`. The margins are held to them all the way and end as
+  they are given, so that the new sound grows out of the old. Those between `from` and `to` are not looked
+  at.
+- Answer: `{"Painted":{"audio_from":215,"audio_frames":290,"seed":1}}`, after two files are in `folder`,
+  float32 and little-endian: `latents.f32`, `[to - from, 64]`, and `audio.f32`, 48 kHz stereo, the left
+  channel and then the right. The audio is as the decoder gives it: no gain, no fade, and it may pass 1.
+- For a window the audio has up to 25 frames more on each side, for crossfades: `audio_from` is its first
+  frame. A frame has 1920 samples a channel, but where the painted frames end the last has 64 fewer: at the
+  song's end, or at `to` plus a margin of 25 or less.
+- One window of the sound tower holds about 7 minutes. More frames are refused, not cut as a replay's are.
+
+For both:
+
+- `abc_ids` may be added to the job: the ids of the request's score, when the model wrote it and they are
+  known. Without them the text is encoded, which can give other ids, and so another song. A song's order,
+  `Make`, takes them too, and the answer to a score's says them:
+  `{"Planned":{"score":"X:1...","truncated":false,"abc_ids":[55,25,16]}}`. So does the `made` of a `Song`.
+- A negative seed in the request is drawn, below 2^53, and told in the answer.
+- `Begin`, `Progress` and `Note` come on the way, as for a song. `"Cancel"` ends the job with `"Stopped"`,
+  anything that goes wrong with `{"Failed":{"why":"..."}}`. The engine stays usable, and the model open for
+  the next job with the same files.
+- One job at a time: send the next order after the answer. A line that is no order is answered with
+  `Failed` once the engine is free.
 
 ## Working on it
 

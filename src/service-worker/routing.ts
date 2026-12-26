@@ -75,10 +75,11 @@ export function fallsBack(outcome: number | 'error' | 'timeout'): boolean {
 
 /**
  * Build files cached on first use rather than at install. onnxruntime-web's .wasm binaries are
- * 18 MB (JSPI) and 29 MB (Asyncify), each emitted twice (for the engine worker and for the
- * dev/onnx page): 93 MB, against about 3.4 MB for the rest of the build (1.4 MB of it the
- * inspiration songs, precached so the search works offline too). A browser runs only one of the
- * .wasm files, and only with the ONNX engine, so each is fetched the first time it is used.
+ * 18 MB (JSPI) and 29 MB (Asyncify), each emitted twice (for the workers, and for the dev/onnx
+ * page), and 15 MB without WebGPU (the studio's note finder): 108 MB, against about 5.6 MB for the rest
+ * of the build (the studio with all its tabs, and 1.4 MB of inspiration songs, precached so the search
+ * works offline too). A browser runs one or two of the .wasm files, and only with the ONNX engine,
+ * the stem splitters or the note finder, so each is fetched the first time it is used.
  */
 export function isLoadedOnUse(path: string): boolean {
 	return path.endsWith('.wasm');
@@ -94,7 +95,10 @@ export const STATIC_NOT_PRECACHED: readonly RegExp[] = [
 	/(^|\/)\./,
 	// License texts and source archives (the LAME source, 1.5 MB): read online, not needed to
 	// make songs offline
-	/^licenses\//
+	/^licenses\//,
+	// The same of what the studio brings along (studio/swift-f0, the 135 KB note finder itself is
+	// precached: recordings become notes offline too)
+	/^studio\/.*\b(LICENSE|SOURCE)\.txt$/
 ];
 
 /** Whether a file of `static/` is precached at install. */

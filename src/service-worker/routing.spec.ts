@@ -220,6 +220,12 @@ describe('isPrecachedStatic', () => {
 		expect(isPrecachedStatic('docs/licenses/x.txt')).toBe(true);
 		expect(isPrecachedStatic('licenses.txt')).toBe(true);
 	});
+
+	it('skips the license texts beside the studio’s files, not the files', () => {
+		expect(isPrecachedStatic('studio/swift-f0/LICENSE.txt')).toBe(false);
+		expect(isPrecachedStatic('studio/swift-f0/SOURCE.txt')).toBe(false);
+		expect(isPrecachedStatic('studio/swift-f0/swift-f0-0.3.0.bin')).toBe(true);
+	});
 });
 
 describe('cachePlan', () => {
@@ -236,7 +242,7 @@ describe('cachePlan', () => {
 				'licenses/lame/lame-3.100-arseneyr-98db548.tar.gz',
 				'licenses/lame/COPYING'
 			],
-			prerendered: ['', 'dev/onnx']
+			prerendered: ['', 'quick', 'dev/onnx']
 		},
 		(path) => `/yue2-web/${path}`
 	);
@@ -246,7 +252,12 @@ describe('cachePlan', () => {
 			'/yue2-web/_app/immutable/entry/start.abc.js',
 			'/yue2-web/_app/immutable/assets/0.css'
 		]);
-		expect(plan.pages).toEqual(['/yue2-web/', '/yue2-web/dev/onnx', '/yue2-web/robots.txt']);
+		expect(plan.pages).toEqual([
+			'/yue2-web/',
+			'/yue2-web/quick',
+			'/yue2-web/dev/onnx',
+			'/yue2-web/robots.txt'
+		]);
 		expect(plan.onUse).toEqual([
 			'/yue2-web/_app/immutable/workers/assets/ort-wasm-simd-threaded.jspi-x.wasm'
 		]);

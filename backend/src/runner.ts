@@ -4,16 +4,18 @@
 // a time over IPC: Dawn crashes Bun when used from a Worker thread, and a GPU process of its own
 // lets the server outlive a driver crash (it starts a new one).
 
+import { join } from 'node:path';
 import { descriptor as gguf } from '../../src/lib/engines/webgpu-gguf/descriptor';
 import { descriptor as mock } from '../../src/lib/engines/mock/descriptor';
-import type { RemoteResult } from '../../src/lib/remote/protocol';
+import { unpackWindow } from '../../src/lib/remote/codec';
+import type { RemoteJob, RemoteResult } from '../../src/lib/remote/protocol';
 import type { BackendId } from '../../src/lib/yue2/backend';
-import { SAMPLE_RATE } from '../../src/lib/yue2/constants';
-import { Session, generate, planScore, type PipelineEvent } from '../../src/lib/yue2/pipeline';
-import { encodeWav, normalizeAudio, softStart } from '../../src/lib/yue2/wav';
+import { renderSound, writeMusic } from '../../src/lib/yue2/edit';
+import { Session, generate, planScore, type Emit } from '../../src/lib/yue2/pipeline';
 import { config } from './config';
 import { fetchModels, modelFiles, useModelsDir } from './models';
 import { redact } from './redact';
+import { AUDIO_F32, LATENTS_F32, SONG_WAV, finishSong, makeFolder } from './results';
 import type { FromRunner, ToRunner } from './runner-protocol';
 import { adapterName, installWebGpu, isSoftware } from './webgpu';
 
@@ -34,11 +36,57 @@ let current: { id: string; controller: AbortController } | null = null;
 /** Jobs run one at a time, in order (the server sends one at a time anyway). */
 let queue: Promise<void> = Promise.resolve();
 
+/** Do a job; what it makes to listen to goes into `folder` (results.ts). */
+async function make(
+	job: RemoteJob,
+	folder: string,
+	emit: Emit,
+	signal: AbortSignal
+): Promise<RemoteResult> {
+	switch (job.kind) {
+		case 'plan':
+			return {
+				kind: 'plan',
+				plan: await planScore(session, job.selection, job.request, emit, signal)
+			};
+		case 'generate': {
+			const { selection, request, abcIds } = job;
+			const r = await generate(session, selection, request, emit, signal, { abcIds });
+			signal.throwIfAborted();
+			const wav = finishSong(r.audio);
+			await makeFolder(folder);
+			await Bun.write(join(folder, SONG_WAV), wav);
+			// everything but the audio (sent as the WAV) and the latents (not needed by the page)
+			const { score, tokens, frames, lmSeed, seed, truncated, timings } = r;
+			const song = { score, abcIds: r.abcIds, tokens, frames, lmSeed, seed, truncated, timings };
+			return { kind: 'generate', result: { ...song, wavBytes: wav.size } };
+		}
+		case 'music': {
+			const { kind, ...music } = job;
+			return { kind, result: await writeMusic(session, music, emit, signal) };
+		}
+		case 'render': {
+			const { kind, window: packed, ...render } = job;
+			const window = packed && unpackWindow(packed, job.tokens.length);
+			if (window === null) throw new Error('The known latents do not fit the window.');
+			const r = await renderSound(session, { ...render, window }, emit, signal);
+			signal.throwIfAborted();
+			// as decoded: the studio's sound is never normalised nor faded
+			const { audio, latents, ...rest } = r;
+			await makeFolder(folder);
+			await Bun.write(join(folder, AUDIO_F32), audio);
+			await Bun.write(join(folder, LATENTS_F32), latents);
+			const sizes = { audioBytes: audio.byteLength, latentBytes: latents.byteLength };
+			return { kind, result: { ...rest, ...sizes } };
+		}
+	}
+}
+
 async function run(msg: Extract<ToRunner, { type: 'run' }>) {
 	const controller = new AbortController();
 	const { signal } = controller;
 	current = { id: msg.id, controller };
-	const emit = (event: PipelineEvent) => {
+	const emit: Emit = (event) => {
 		// the server's log gets the stages and the engine's own lines (its device, its speed),
 		// never the song's words
 		if (event.type === 'stage') log(`job ${msg.id}: ${event.label}`);
@@ -46,41 +94,10 @@ async function run(msg: Extract<ToRunner, { type: 'run' }>) {
 		send({ type: 'event', id: msg.id, event });
 	};
 	const t0 = performance.now();
-	log(
-		`job ${msg.id}: ${msg.kind}, ${msg.selection.engine} ${msg.selection.model} ${msg.selection.weights} ${msg.selection.decoder}`
-	);
+	const { kind, selection: s } = msg.job;
+	log(`job ${msg.id}: ${kind}, ${s.engine} ${s.model} ${s.weights} ${s.decoder}`);
 	try {
-		let result: RemoteResult;
-		if (msg.kind === 'plan') {
-			const plan = await planScore(session, msg.selection, msg.request, emit, signal);
-			result = { kind: 'plan', plan };
-		} else {
-			const r = await generate(session, msg.selection, msg.request, emit, signal, {
-				abcIds: msg.abcIds
-			});
-			signal.throwIfAborted();
-			// the page's finishing touches (app.svelte.ts makeTake): yue2.cpp's normalisation, then
-			// the 10 ms fade-in, as a 24-bit WAV
-			normalizeAudio(r.audio);
-			softStart(r.audio, 2, SAMPLE_RATE);
-			const wav = encodeWav(r.audio, 2, SAMPLE_RATE, 'wav24');
-			await Bun.write(msg.wavPath, wav);
-			// everything but the audio (sent as the WAV) and the latents (not needed by the page)
-			result = {
-				kind: 'generate',
-				result: {
-					score: r.score,
-					abcIds: r.abcIds,
-					tokens: r.tokens,
-					frames: r.frames,
-					lmSeed: r.lmSeed,
-					seed: r.seed,
-					truncated: r.truncated,
-					timings: r.timings,
-					wavBytes: wav.size
-				}
-			};
-		}
+		const result = await make(msg.job, msg.folder, emit, signal);
 		signal.throwIfAborted();
 		log(`job ${msg.id}: done in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
 		send({ type: 'result', id: msg.id, result });
@@ -104,6 +121,14 @@ async function run(msg: Extract<ToRunner, { type: 'run' }>) {
 process.on('message', (msg: ToRunner) => {
 	if (msg.type === 'cancel') {
 		if (current?.id === msg.id) current.controller.abort();
+		return;
+	}
+	if (msg.type === 'release') {
+		queue = queue
+			.then(() => session.release(['ar', 'nar', 'vae']))
+			.then(() => session.backend?.kvFree())
+			.catch((e: unknown) => console.error('[gpu] release failed:', e))
+			.then(() => void send({ type: 'released' }));
 		return;
 	}
 	queue = queue.then(() => run(msg));

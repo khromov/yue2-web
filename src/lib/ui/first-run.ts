@@ -2,6 +2,8 @@
 // nothing after (src/lib/yue2/storage.ts caches them). The dock says so while they are missing.
 
 import { ENGINES } from '../engines';
+import { SPLITTERS } from '../studio/separation/catalog';
+import { VOICE_IDS, voiceFiles } from '../studio/voice/catalog';
 import type { ModelFamily } from '../yue2/backend';
 import { TOKENIZER, hfUrl, hubUrl, isOverridden, type HFFile } from '../yue2/models';
 import type { Selection } from '../yue2/pipeline';
@@ -13,18 +15,22 @@ export function runFiles(selection: Selection): HFFile[] {
 	return [TOKENIZER, ...ENGINES[engine].files(model, weights, decoder)];
 }
 
-/**
- * The cache names of every file this version of the app can ask for, in any engine. A cached file
- * by another name was an earlier version's: nothing reads it any more.
- */
+/** Every file this version of the app can ask for, in any engine and in the studio, once each. */
+export function knownFiles(): HFFile[] {
+	const files = [TOKENIZER];
+	for (const engine of Object.values(ENGINES))
+		for (const model of Object.keys(engine.models) as ModelFamily[])
+			for (const w of engine.models[model] ?? [])
+				for (const d of engine.decoders) files.push(...engine.files(model, w.id, d.id));
+	for (const { file, fileF32 } of Object.values(SPLITTERS))
+		files.push(file, ...(fileF32 ? [fileF32] : []));
+	files.push(...VOICE_IDS.flatMap(voiceFiles));
+	return [...new Map(files.map((f) => [hubUrl(f), f])).values()];
+}
+
+/** Their cache names. A cached file by another name was an earlier version's: nothing reads it. */
 export async function currentCacheNames(): Promise<Set<string>> {
-	const urls = new Set([hubUrl(TOKENIZER)]);
-	for (const d of Object.values(ENGINES))
-		for (const model of Object.keys(d.models) as ModelFamily[])
-			for (const w of d.models[model] ?? [])
-				for (const dec of d.decoders)
-					for (const f of d.files(model, w.id, dec.id)) urls.add(hubUrl(f));
-	return new Set(await Promise.all([...urls].map(cacheKey)));
+	return new Set(await Promise.all(knownFiles().map((f) => cacheKey(hubUrl(f)))));
 }
 
 /**

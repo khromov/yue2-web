@@ -4,12 +4,21 @@ namespace app
 test "lines are taken whole, however they arrive" {
     let b = std.bytes.Bytes.new()
     b.push_str("one\ntw")
-    assert take_lines(mut b) == ["one"]
+    assert take_lines(mut b) == [.Some("one")]
     b.push_str("o\n\nthree")
-    assert take_lines(mut b) == ["two", ""]
+    assert take_lines(mut b) == [.Some("two"), .Some("")]
     assert take_lines(mut b).is_empty()
     b.push_str("\n")
-    assert take_lines(mut b) == ["three"]
+    assert take_lines(mut b) == [.Some("three")]
+}
+
+test "a line that is no text is not taken for an empty one" {
+    let b = std.bytes.Bytes.new()
+    // a letter's two bytes that arrive apart are text; one of them alone is not
+    b.push_bytes([0x61, 0xC3])
+    assert take_lines(mut b).is_empty()
+    b.push_bytes([0xA5, 0x0A, 0x7B, 0xFF, 0xFE, 0x0A, 0xC3, 0x0A, 0x0A])
+    assert take_lines(mut b) == [.Some("a\u{E5}"), .None, .None, .Some("")]
 }
 
 test "orders and reports survive the pipe" {
@@ -19,6 +28,12 @@ test "orders and reports survive the pipe" {
     assert std.json.decode<Order>(std.json.encode(Order.Cancel))? == Order.Cancel
     let r = Report.Song { made: Made { seconds: 1.5, score: "X:1\n", truncated: false, lm_seed: 9007199254740993, seed: 2, peaks: [0, 100] } }
     assert std.json.decode<Report>(std.json.encode(r))? == r
+    // what another version says besides is not looked at
+    let more = std.json.encode(o).replace("\"plan\"", "\"later\":[1],\"plan\"")
+    assert more.contains("later") && std.json.decode<Order>(more)? == o
+    // the web app's server reads these
+    assert std.json.encode(Report.Wrote { kept: 3, lm_seed: 5, truncated: false }) == r#"{"Wrote":{"kept":3,"lm_seed":5,"truncated":false}}"#
+    assert std.json.encode(Report.Painted { audio_from: 75, audio_frames: 70, seed: 6 }) == r#"{"Painted":{"audio_from":75,"audio_frames":70,"seed":6}}"#
 }
 
 test "the waveform has the loudest sample of both channels" {

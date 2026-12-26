@@ -108,10 +108,19 @@ export function isPrivate(ip: string): boolean {
 /** Headers a reverse proxy adds: a request with one of them did not come from this machine. */
 const PROXY_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip', 'cf-connecting-ip'];
 
-/** A page served from this machine (or no page at all: a script, a test). */
-function localOrigin(req: Request): boolean {
+/**
+ * A page served from this machine (or no page at all: a script, a test), asking for this machine.
+ * A page's requests to its own server carry no Origin: a site that points its own name here is
+ * told by the Host.
+ */
+function localPage(req: Request): boolean {
 	const origin = req.headers.get('origin');
-	if (!origin) return true;
+	const host = req.headers.get('host');
+	return (!origin || isLocalOrigin(origin)) && (host === null || isLocalOrigin(`http://${host}`));
+}
+
+/** An origin on this machine, on any port. */
+export function isLocalOrigin(origin: string): boolean {
 	try {
 		const host = new URL(origin).hostname;
 		return host === 'localhost' || isLoopback(host);
@@ -129,7 +138,7 @@ function localOrigin(req: Request): boolean {
  * X-Forwarded-For, from a private peer: clientIp) must be loopback.
  */
 export function isLocalClient(req: Request, ip: string, trustProxy: number): boolean {
-	if (!isLoopback(ip) || !localOrigin(req)) return false;
+	if (!isLoopback(ip) || !localPage(req)) return false;
 	if (trustProxy > 0 && req.headers.has('x-forwarded-for')) return true;
 	return !PROXY_HEADERS.some((h) => req.headers.has(h));
 }

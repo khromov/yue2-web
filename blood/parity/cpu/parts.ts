@@ -109,6 +109,13 @@ const SONGS: Accepted[] = [
 			candidate === "ERROR plan_only writes a score, and semantic_tokens replays one's music\n"
 	},
 	{
+		of: 'kept codes past a window',
+		why: 'the engine goes on in pieces: the port makes one window, and refuses in the words the engine has for a budget',
+		holds: (reference, candidate) =>
+			/^tokens 124\d\d /m.test(reference) &&
+			/^ERROR the 12400 kept frames leave nothing of the budget of 12\d\d\d\n/.test(candidate)
+	},
+	{
 		of: 'a replay longer than a window',
 		why: 'the engine solves it in pieces and joins them: the port cuts it to one window and says so, as the web app does',
 		holds: (reference, candidate) => {
@@ -471,6 +478,13 @@ export const MISTAKES: Mistake[] = [
 		file: 'pipeline.blood',
 		from: 'if tokens.len() == budget { owed = .Some(2) }',
 		to: 'if tokens.len() == budget { owed = .Some(1) }'
+	},
+	{
+		name: 'kept-out-of-the-floor',
+		part: 'pipeline',
+		file: 'pipeline.blood',
+		from: 's.min_tokens = std.num.clamp(s.min_tokens - kept.to_i32(), 1, s.max_tokens)',
+		to: 's.min_tokens = std.num.clamp(s.min_tokens, 1, s.max_tokens)'
 	},
 	{
 		name: 'signed-codes',

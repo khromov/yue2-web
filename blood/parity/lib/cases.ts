@@ -61,6 +61,7 @@ export interface SongRequest {
 	cfg_scale?: number;
 	cfg_lyrics?: number;
 	semantic_tokens?: string;
+	semantic_keep?: string;
 	plan_retries?: number;
 	abc_sampling?: Record<string, number>;
 	semantic_sampling?: Record<string, number>;
@@ -236,6 +237,8 @@ function song(
 
 /** Tokens to replay: 2 s of them. */
 const REPLAY = codecValues(77, 50).join(',');
+/** The start of a song, to go on from. */
+const KEEP = codecValues(79, 40).join(',');
 const replay = (solver: SongRequest['solver'], steps: number) =>
 	request({ cot: 'off', semantic_tokens: REPLAY, solver, steps });
 
@@ -391,6 +394,49 @@ export const CASES: Case[] = [
 		'dual guidance: three streams'
 	),
 	song(
+		'keep',
+		'3b',
+		'quick',
+		request({ abc: SCORE, semantic_keep: KEEP, duration: 4, steps: 2 }),
+		'music that goes on from 1.6 s of kept tokens'
+	),
+	song(
+		'keep-dual',
+		'3b',
+		'full',
+		request({
+			abc: SCORE,
+			semantic_keep: KEEP,
+			duration: 4,
+			steps: 2,
+			cfg_scale: 2.4,
+			cfg_lyrics: 1.6
+		}),
+		'the same in three streams'
+	),
+	song(
+		'keep-off',
+		'3b',
+		'full',
+		request({
+			cot: 'off',
+			semantic_keep: KEEP,
+			duration: 6,
+			steps: 2,
+			cfg_scale: 2.4,
+			semantic_sampling: { ...MUSIC_SAMPLING, min_tokens: 30 }
+		}),
+		'the same without a score, in two streams, past the floor: the model may end it'
+	),
+	song(
+		'keep-all',
+		'3b',
+		'full',
+		request({ abc: SCORE, semantic_keep: KEEP, duration: 1.64, steps: 1 }),
+		'kept tokens that leave room for one more',
+		{ refused: 'the 40 kept frames leave nothing of the budget of 41' }
+	),
+	song(
 		'defaults',
 		'3b',
 		'full',
@@ -446,6 +492,13 @@ export const CASES: Case[] = [
 		'full',
 		request({ duration: 4, steps: 2, cfg_scale: 2.4, cfg_lyrics: 1.6 }),
 		'dual guidance on a planned score'
+	),
+	song(
+		'keep',
+		'4.6b',
+		'full',
+		request({ semantic_keep: KEEP, duration: 4, steps: 2, cfg_scale: 1.6, cfg_lyrics: 2.5 }),
+		'music that goes on from kept tokens, to a planned score, in three streams'
 	),
 	song('off', '4.6b', 'full', request({ cot: 'off', duration: 2, steps: 2 }), 'no score'),
 	song('replay-multistep', '4.6b', 'full', replay('multistep', 4), 'multistep on supplied tokens')

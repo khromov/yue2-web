@@ -61,3 +61,37 @@ export function buildLyriclessIds(
 export function defaultGuidance(cot: Cot): number {
 	return cot === 'off' ? 1.01 : 1.0;
 }
+
+/** A request's guidance with nothing left open, and the streams it needs beside the conditional. */
+export interface Guidance {
+	/** Of the style (and of everything, when the lyrics have none of their own). */
+	scale: number;
+	lyrics: number;
+	/** The unconditional stream is needed. */
+	guided: boolean;
+	/** So is the one without the lyrics: they have a scale of their own. */
+	split: boolean;
+}
+
+export function resolveGuidance(cot: Cot, cfgScale: number, cfgLyrics: number | null): Guidance {
+	// A negative guidance means the protocol default (yue2_default_guidance: 1.01 in off mode)
+	const scale = cfgScale < 0 ? defaultGuidance(cot) : cfgScale;
+	const lyrics = cfgLyrics ?? scale;
+	const split = lyrics >= 0 && lyrics !== scale;
+	return { scale, lyrics, guided: scale !== 1 || split, split };
+}
+
+/** The prompts of a music stage's guidance streams: [conditional, unconditional?, lyricless?]. */
+export function buildStreams(
+	encode: Encode,
+	cot: Cot,
+	style: string,
+	lyrics: string,
+	abcIds: number[] | null,
+	needs: Pick<Guidance, 'guided' | 'split'>
+): number[][] {
+	const streams = [buildPromptIds(encode, cot, style, lyrics, abcIds)];
+	if (needs.guided) streams.push(buildNegativeIds(encode, cot, abcIds));
+	if (needs.split) streams.push(buildLyriclessIds(encode, cot, style, abcIds));
+	return streams;
+}

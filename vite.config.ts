@@ -38,6 +38,9 @@ export default defineConfig({
 	},
 	test: {
 		expect: { requireAssertions: true },
+		// Many tests run real signal processing: seconds here, up to four times that on CI's machine.
+		// The limit is for a test that hangs.
+		testTimeout: 60_000,
 		projects: [
 			{
 				extends: './vite.config.ts',

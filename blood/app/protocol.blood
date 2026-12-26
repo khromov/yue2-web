@@ -1,6 +1,7 @@
 /// What the window and its helper processes say to each other: one JSON value a line. The window
 /// writes [[Order]]s to the engine's stdin; the engine and the MP3 encoder write [[Report]]s to
-/// their stdout.
+/// their stdout. The web app's server drives the engine the same way, for its editor: the orders
+/// [[Order.Music]] and [[Order.Render]] are only for that (`docs/APP.md`).
 namespace app
 
 /// What a run is busy with. The names are the run panel's.
@@ -40,14 +41,99 @@ pub struct Job {
     pub fast: bool
     /// The score alone.
     pub plan: bool
+    /// As in [[MusicJob]]. The window leaves it out.
+    pub abc_ids: Option<Vec<i32>> = .None
     /// Where the song goes: `song.wav` and `song.json`.
+    pub folder: str
+}
+
+/// How hard the style and the lyrics pull from a music frame on, until the next span's. The first begins at
+/// frame 0.
+@derive(Copy, Eq, std.Json)
+pub struct Guidance {
+    pub from: u64
+    pub cfg_scale: f64
+    /// None for the same as `cfg_scale`.
+    pub cfg_lyrics: Option<f64>
+}
+
+/// Music to write, without its sound.
+@derive(Eq, std.Json)
+pub struct MusicJob {
+    pub model: str
+    pub decoder: str
+    /// With its score, unless its `cot` is off.
+    pub request: str
+    pub fast: bool
+    /// Codes the music begins with.
+    pub keep: Vec<i32>
+    /// Empty: the request's own throughout.
+    pub guidance: Vec<Guidance>
+    /// The exact ids of the request's score, when they are known. It may be left out: the text is encoded.
+    pub abc_ids: Option<Vec<i32>>
+    /// Where `tokens.json` goes: all the codes, the kept ones first.
+    pub folder: str
+}
+
+/// Something of the prompt that shall pull harder: the style and the words without it, and by how much. 0 does
+/// nothing, below 0 it pulls less.
+@derive(Eq, std.Json)
+pub struct Emphasis {
+    pub style: str
+    pub lyrics: str
+    pub weight: f64
+}
+
+/// A stretch of a song to paint, in music frames.
+@derive(Eq, std.Json)
+pub struct Stretch {
+    pub from: u64
+    pub to: u64
+    /// Frames read and painted on each side as well, as far as the song has them.
+    pub margin: u64
+    /// A file with the song's latents of all these frames, to which the margins are held. None: they are
+    /// painted freely.
+    pub known: Option<str>
+}
+
+/// The sound of given music to make.
+@derive(Eq, std.Json)
+pub struct RenderJob {
+    pub model: str
+    pub decoder: str
+    pub request: str
+    pub fast: bool
+    /// A file as [[Order.Music]] writes it, with the codes of the whole song.
+    pub tokens: str
+    /// None: all of the song.
+    pub window: Option<Stretch>
+    /// As in [[MusicJob]].
+    pub abc_ids: Option<Vec<i32>>
+    /// Where `audio.f32` and `latents.f32` go.
     pub folder: str
 }
 
 @derive(Eq, std.Json)
 pub enum Order {
     Make { job: Job }
+    Music { job: MusicJob }
+    /// Music with an emphasis or several, at most 8 streams with those of the guidance. An order of its own and
+    /// no field of [[MusicJob]]: a program from before it says that it cannot read this, where it would pass
+    /// over a field and make the music without.
+    Emphasised { job: MusicJob, emphasis: Vec<Emphasis> }
+    Render { job: RenderJob }
     Cancel
+}
+
+/// The paths of the weights and the decoder an order needs open.
+pub fn Order.files(o: Order) -> (str, str) {
+    match o {
+        .Make { job } => (job.model.clone(), job.decoder.clone())
+        .Music { job } => (job.model.clone(), job.decoder.clone())
+        .Emphasised { job, .. } => (job.model.clone(), job.decoder.clone())
+        .Render { job } => (job.model.clone(), job.decoder.clone())
+        .Cancel => ("", "")
+    }
 }
 
 /// A finished song.
@@ -55,6 +141,8 @@ pub enum Order {
 pub struct Made {
     pub seconds: f64
     pub score: str
+    /// The exact ids of `score`: those the model wrote, or those the song was made of.
+    pub abc_ids: Vec<i32> = []
     pub truncated: bool
     pub lm_seed: i64
     pub seed: i64
@@ -69,8 +157,15 @@ pub enum Report {
     /// More of the score, or its beginning when it is `fresh`.
     Score { text: str, fresh: bool }
     Note { text: str }
-    Planned { score: str, truncated: bool }
+    /// The score and the exact ids that the model wrote it in, which its text may not encode to again.
+    Planned { score: str, truncated: bool, abc_ids: Vec<i32> }
     Song { made: Made }
+    /// Answers [[Order.Music]] and [[Order.Emphasised]]: how many codes were kept, the seed the others were drawn on, and whether
+    /// the budget ended the music before the model did.
+    Wrote { kept: u64, lm_seed: i64, truncated: bool }
+    /// Answers [[Order.Render]]: the music frame the audio begins at, how many it holds, and the noise's
+    /// seed.
+    Painted { audio_from: u64, audio_frames: u64, seed: i64 }
     Failed { why: str }
     Stopped
 }
@@ -90,15 +185,28 @@ pub fn peaks_of(audio: [f32]) -> Vec<u8> {
     out
 }
 
-/// Takes the whole lines out of what has arrived; the start of the next one stays.
-pub fn take_lines(mut buffer: std.bytes.Bytes) -> Vec<str> {
-    let out: Vec<str> = []
+/// Floats as a file holds them: 4 bytes each, little-endian.
+pub fn pack_floats(values: [f32]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(4 * values.len())
+    for v in values { out.push_u32_le(v.to_bits()) }
+    out
+}
+
+pub fn unpack_floats(bytes: [u8]) -> Vec<f32> fails { std.Malformed } {
+    if bytes.len() % 4 != 0 { fail std.Malformed { at: bytes.len() } }
+    [f32.from_bits(std.bytes.load_u32_le(bytes, 4 * i)) for i in 0..bytes.len() / 4]
+}
+
+/// Takes the whole lines out of what has arrived; the start of the next one stays. None is a line that is
+/// no text (UTF-8), which is not the same as an empty one: whoever sent it may wait for an answer.
+pub fn take_lines(mut buffer: std.bytes.Bytes) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = []
     let from: u64 = 0
     {
         let b = buffer.view_of()
         for i in 0..b.len() {
             if b[i] == '\n' {
-                out.push(std.text.from_utf8_slice(b[from..i]) ?? "")
+                out.push((try std.text.from_utf8_slice(b[from..i])).ok())
                 from = i + 1
             }
         }

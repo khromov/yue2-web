@@ -10,8 +10,9 @@ namespace yue
 /// An implementation keeps its state in a `Shared<Mutex<Option<State>>>` and takes it out for the
 /// length of an operation: a closure under the lock may not pass a caller's `mut` slice on.
 ///
-/// The cache holds up to three *sets*, one token sequence for each guidance stream. It outlives the
-/// towers: the sound tower reads what the music tower wrote into set 0.
+/// The cache holds up to eight *sets*, one token sequence for each guidance stream: a song has up to three,
+/// and the studio's emphasis adds to them. It outlives the towers: the sound tower reads what the music tower
+/// wrote into set 0.
 pub service Backend {
     /// Rows the model's context holds.
     fn context() -> u64;

@@ -15,6 +15,9 @@ pub struct Request {
     pub lyrics: str
     /// The score to sing (ABC), or empty for one the model writes.
     pub abc: str
+    /// The ids of `abc`, when the model wrote it and they are known: it may have cut the text into other
+    /// tokens than the tokenizer does. Empty: the text is encoded. The JSON does not have them.
+    pub abc_ids: Vec<i32>
     pub mode: ScoreMode
     /// Seconds of music asked for. It caps the music's tokens and never raises the cap.
     pub duration: f32
@@ -30,6 +33,9 @@ pub struct Request {
     pub music_sampling: Sampling
     /// Music codes to make the sound of again, instead of writing new ones.
     pub tokens: Vec<i32>
+    /// Music codes the song begins with: the music goes on from them, and they count in its length.
+    /// `tokens` wins over them.
+    pub keep: Vec<i32>
     /// The music's guidance; negative for the default, and exactly 1 for none.
     pub cfg_scale: f32
     /// The lyrics' own guidance; negative for the same as `cfg_scale`.
@@ -71,6 +77,7 @@ pub fn Request.new() -> Request {
         style: ""
         lyrics: ""
         abc: ""
+        abc_ids: []
         mode: .Full
         duration: 480.0
         lm_seed: -1
@@ -81,6 +88,7 @@ pub fn Request.new() -> Request {
         score_sampling: SCORE_SAMPLING
         music_sampling: MUSIC_SAMPLING
         tokens: []
+        keep: []
         cfg_scale: -1.0
         cfg_lyrics: -1.0
         format: .S24
@@ -240,7 +248,8 @@ pub fn Request.parse(json: [u8]) -> Request fails { Error } {
     r.steps = f.int("steps") ?? r.steps
     r.score_sampling = f.sampling("abc_sampling", r.score_sampling)
     r.music_sampling = f.sampling("semantic_sampling", r.music_sampling)
-    r.tokens = parse_tokens(f.text("semantic_tokens") ?? "")?
+    r.tokens = parse_codes("semantic_tokens", f.text("semantic_tokens") ?? "")?
+    r.keep = parse_codes("semantic_keep", f.text("semantic_keep") ?? "")?
     r.cfg_scale = f.float("cfg_scale") ?? r.cfg_scale
     r.cfg_lyrics = f.float("cfg_lyrics") ?? r.cfg_lyrics
     if f.text("output_format") is .Some(name) {
@@ -289,7 +298,7 @@ priv fn refuse_unsupported(f: Fields) fails { Error } {
     for key in ["abc_continue", "free_tempo", "nar_ladder", "nar_pieces"] {
         if f.bool(key) ?? false { refuse(key)? }
     }
-    for key in ["semantic_keep", "source_tokens", "decode_from"] {
+    for key in ["source_tokens", "decode_from"] {
         if (f.text(key) ?? "").len() > 0 { refuse(key)? }
     }
     for key in ["sliders", "loras", "adapters"] {
@@ -323,9 +332,10 @@ pub fn Request.validate(r: Request) fails { Error } {
         fail .BadRequest { why: "plan_only needs full or melody mode and no supplied score" }
     }
     if r.plan_only && r.tokens.len() > 0 { fail .BadRequest { why: "plan_only writes a score, and semantic_tokens replays one's music" } }
-    for c in r.tokens {
-        if c < 0 || c >= CODEC_SIZE { fail .BadRequest { why: "a music token is outside [0, $CODEC_SIZE)" } }
+    if r.tokens.any({ c => c < 0 || c >= CODEC_SIZE }) || r.keep.any({ c => c < 0 || c >= CODEC_SIZE }) {
+        fail .BadRequest { why: "a music token is outside [0, $CODEC_SIZE)" }
     }
+    if r.abc_ids.any({ id => id < 0 || id >= EOD }) { fail .BadRequest { why: "a token of the score is outside [0, $EOD)" } }
 }
 
 /// Gives each seed asked to be random one of the three words, made positive.
@@ -340,10 +350,13 @@ pub fn Request.plan_seed(r: Request) -> i64 {
     if r.score_seed is .Some(s) && s >= 0 { s } else { r.lm_seed }
 }
 
-/// Reads music codes separated by commas or white space, as the reference does with C's `strtol`: a
+/// Reads the music codes of `semantic_tokens`: see [[parse_codes]].
+pub fn parse_tokens(csv: str) -> Vec<i32> fails { Error } { parse_codes("semantic_tokens", csv)? }
+
+/// Reads the music codes of field `name`, separated by commas or white space, as the reference does with C's `strtol`: a
 /// number may have a sign and more kinds of white space before it, and ends where its digits do. A
 /// NUL ends the text.
-pub fn parse_tokens(csv: str) -> Vec<i32> fails { Error } {
+priv fn parse_codes(name: str, csv: str) -> Vec<i32> fails { Error } {
     let out: Vec<i32> = []
     let s: [u8] = csv
     let at: u64 = 0
@@ -362,7 +375,7 @@ pub fn parse_tokens(csv: str) -> Vec<i32> fails { Error } {
         if at == from || value >= CODEC_SIZE || (negative && value > 0) { fail .BadRequest { why: "a music token is outside [0, $CODEC_SIZE)" } }
         out.push(value)
     }
-    if out.len() == 0 && s.len() > 0 { fail .BadRequest { why: "semantic_tokens holds no music token" } }
+    if out.len() == 0 && s.len() > 0 { fail .BadRequest { why: "$name holds no music token" } }
     out
 }
 

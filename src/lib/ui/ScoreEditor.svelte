@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { rich, t } from '../i18n/i18n.svelte';
 	import Rich from '../i18n/Rich.svelte';
 	import type { Cot } from '../yue2/prompt';
@@ -6,7 +7,6 @@
 	import { app } from './app.svelte';
 
 	const ABC_PLACEHOLDER = 'X:1\nM:4/4\nL:1/8\nQ:1/4=84\nK:Dmin\n"Dm" A2 AG F2 E2 | "C" G4- G2 z2 |';
-	let paper: HTMLDivElement | undefined = $state();
 	let renderError = $state('');
 	let view = $state<'sheet' | 'text'>('sheet');
 	let abcjs: typeof import('abcjs') | null = $state(null);
@@ -29,18 +29,19 @@
 		{ id: 'off', label: 'score.off', note: 'score.offNote' }
 	] as const satisfies readonly { id: Cot; label: string; note: string }[];
 
-	$effect(() => {
+	onMount(() => {
 		void import('abcjs').then((m) => (abcjs = m.default ?? m));
 	});
 
-	$effect(() => {
+	/** Draws the score on the sheet, shortly after its last change. */
+	function engrave(paper: HTMLDivElement) {
 		const abc = text;
 		const lib = abcjs;
-		if (!lib || !paper || view !== 'sheet') return;
+		if (!lib) return;
 		const handle = setTimeout(
 			() => {
 				try {
-					lib.renderAbc(paper!, abc || 'X:1\nT:\nK:C\n', {
+					lib.renderAbc(paper, abc || 'X:1\nT:\nK:C\n', {
 						responsive: 'resize',
 						// ink on the paper sheet
 						foregroundColor: '#1b1a17',
@@ -58,7 +59,7 @@
 			planning ? 400 : 150
 		);
 		return () => clearTimeout(handle);
-	});
+	}
 
 	function transpose(steps: number) {
 		if (!abcjs || !app.request.abc) return;
@@ -107,7 +108,7 @@
 					type="button"
 					role="radio"
 					aria-checked={app.request.cot === m.id}
-					class:on={app.request.cot === m.id}
+					class={{ on: app.request.cot === m.id }}
 					title={t(m.note)}
 					disabled={app.busy}
 					onclick={() => (app.request.cot = m.id)}
@@ -182,7 +183,7 @@
 								class="chord-input mono"
 								type="text"
 								bind:value={editValue}
-								use:focusOnMount
+								{@attach focusOnMount}
 								onblur={commitEdit}
 								onkeydown={(e) => {
 									if (e.key === 'Enter') commitEdit();
@@ -208,10 +209,10 @@
 
 		<div class="view">
 			<div class="tabs">
-				<button type="button" class:on={view === 'sheet'} onclick={() => (view = 'sheet')}>
+				<button type="button" class={{ on: view === 'sheet' }} onclick={() => (view = 'sheet')}>
 					{t('score.sheet')}
 				</button>
-				<button type="button" class:on={view === 'text'} onclick={() => (view = 'text')}>
+				<button type="button" class={{ on: view === 'text' }} onclick={() => (view = 'text')}>
 					{t('score.abcText')}
 				</button>
 			</div>
@@ -220,11 +221,11 @@
 				</span>{/if}
 		</div>
 		{#if view === 'sheet'}
-			<div class="sheet" class:empty={!text} class:planning>
+			<div class={['sheet', { empty: !text, planning }]}>
 				{#if !text}
 					<p class="blank">{t('score.none')}</p>
 				{/if}
-				<div bind:this={paper} class="paper" class:hidden={!text}></div>
+				<div {@attach engrave} class={['paper', { hidden: !text }]}></div>
 				{#if renderError}<p class="render-error">
 						{t('score.renderFailed', { error: renderError })}
 					</p>{/if}
