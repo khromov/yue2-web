@@ -62,6 +62,10 @@ export const settingsTexts = defineTexts({
 		'place.memoryText':
 			'The models stay loaded after a song, so that the next one starts sooner. Other programs may need the room.',
 		'place.free': 'Free it now',
+		'place.fallback':
+			'Its own engine doesn’t suit its graphics card: the C++ engine makes the songs, and takes longer.',
+		'place.fallbackMissing':
+			'Parts of its engine don’t suit its graphics card: plainer shaders do them, and take longer. The C++ engine that should take over isn’t installed.',
 		'place.freed': 'The graphics memory is free. The next song loads the models again.',
 
 		'blood.title': 'Use your computer’s own engine: Blood',
@@ -393,6 +397,10 @@ export const settingsTexts = defineTexts({
 		'place.memoryText':
 			'Modellerna ligger kvar efter en låt, så att nästa börjar fortare. Andra program kan behöva utrymmet.',
 		'place.free': 'Frigör det nu',
+		'place.fallback':
+			'Dess egen motor passar inte grafikkortet: C++-motorn gör låtarna, och det tar längre tid.',
+		'place.fallbackMissing':
+			'Delar av dess motor passar inte grafikkortet: enklare shaders gör dem, och det tar längre tid. C++-motorn som borde ta över är inte installerad.',
 		'place.freed': 'Grafikminnet är fritt. Nästa låt läser in modellerna igen.',
 
 		'blood.title': 'Använd datorns egen motor: Blood',
@@ -725,6 +733,10 @@ export const settingsTexts = defineTexts({
 		'place.memoryText':
 			'Після пісні моделі залишаються в памʼяті, щоб наступна почалася швидше. Місце може знадобитися іншим програмам.',
 		'place.free': 'Звільнити зараз',
+		'place.fallback':
+			'Його власний рушій не підходить до відеокарти: пісні створює рушій на C++, і це триває довше.',
+		'place.fallbackMissing':
+			'Частини його рушія не підходять до відеокарти: їх виконують простіші шейдери, і це триває довше. Рушій на C++, який мав би його замінити, не встановлено.',
 		'place.freed': 'Памʼять відеокарти вільна. Наступна пісня знову завантажить у неї моделі.',
 
 		'blood.title': 'Власний рушій компʼютера: Blood',

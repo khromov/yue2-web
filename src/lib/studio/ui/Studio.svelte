@@ -30,6 +30,7 @@
 	import Confirm from './shared/Confirm.svelte';
 	import { bring } from './shared/bring.svelte';
 	import { fileKind } from './shared/files';
+	import Fallback from './shell/Fallback.svelte';
 	import Introduce from './shell/Introduce.svelte';
 	import Keys from './shell/Keys.svelte';
 	import { tellNews, undoStep } from './shell/news.svelte';
@@ -228,6 +229,7 @@
 			<Keys />
 			<Arrivals />
 			<Confirm />
+			<Fallback />
 			<Introduce {there} />
 		{:else}
 			<Small />

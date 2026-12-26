@@ -7,7 +7,7 @@ import { RemoteClient, RemoteError, remoteSelection } from '../../remote/client'
 import type { RemoteInfo } from '../../remote/protocol';
 import { CancelledError } from '../../yue2/cancelled';
 import type { MusicJob, MusicResult, RenderJob, RenderResult } from '../../yue2/edit-types';
-import type { PlanResult, Selection } from '../../yue2/pipeline';
+import type { EngineFallback, PlanResult, Selection } from '../../yue2/pipeline';
 import type { GenerateRequest } from '../../yue2/request';
 import type { EngineHandlers, StudioEngine } from './types';
 
@@ -41,7 +41,11 @@ export class ServerEngine implements StudioEngine {
 	private current: string | null = null;
 	private known: { at: number; info: Promise<RemoteInfo> } | null = null;
 
-	constructor(private client: Remote) {}
+	/** `onFallback`: a job says that another engine makes it than the server's own. */
+	constructor(
+		private client: Remote,
+		private onFallback?: (f: EngineFallback) => void
+	) {}
 
 	/** What the server says of itself, a few seconds old at most. Rejects when it can't be reached. */
 	info(): Promise<RemoteInfo> {
@@ -118,7 +122,10 @@ export class ServerEngine implements StudioEngine {
 		const on = {
 			onQueue: (ahead: number) => h.onQueue?.(ahead),
 			onStart: () => h.onQueue?.(null),
-			onEvent: (e: Parameters<NonNullable<EngineHandlers['onEvent']>>[0]) => h.onEvent?.(e)
+			onEvent: (e: Parameters<NonNullable<EngineHandlers['onEvent']>>[0]) => {
+				if (e.type === 'fallback') this.onFallback?.(e.fallback);
+				h.onEvent?.(e);
+			}
 		};
 		const created = (id: string) => (this.current = id);
 		try {

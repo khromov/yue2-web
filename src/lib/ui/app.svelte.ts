@@ -749,6 +749,13 @@ class App {
 			case 'kernels':
 				run.kernels = e.kernels;
 				break;
+			case 'fallback':
+				run.log.push(
+					e.fallback.engine === 'cpp'
+						? `The server’s own engine does not do on its GPU, so the C++ engine makes this song: ${e.fallback.detail}.`
+						: `Some shaders of the server’s engine do not do on its GPU, so plainer ones take their place: ${e.fallback.detail}.`
+				);
+				break;
 			case 'log':
 				run.log.push(e.message);
 				break;

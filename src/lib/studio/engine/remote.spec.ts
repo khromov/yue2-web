@@ -66,6 +66,24 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 describe('ServerEngine', () => {
+	it('tells at once that another engine makes a job than the server’s own', async () => {
+		const fallback = { why: 'self-test', detail: 'the attention', engine: 'cpp' } as const;
+		const heard: unknown[] = [];
+		const music: RemoteClient['music'] = (_job, h) => {
+			h.onEvent({ type: 'fallback', fallback });
+			return Promise.resolve(made('a'));
+		};
+		const none = () => Promise.reject(new Error('not asked for here'));
+		const engine = new ServerEngine(
+			{ info: none, run: none, render: none, music, cancel: () => {}, release: none },
+			(f) => heard.push(f)
+		);
+		const events: string[] = [];
+		await engine.music(job('a'), { onEvent: (e) => events.push(e.type) });
+		expect(heard).toEqual([fallback]);
+		expect(events).toEqual(['fallback']);
+	});
+
 	it('runs jobs one at a time in the order asked, and tells each its place', async () => {
 		const { engine, runs, asked } = setup();
 		const places: Record<string, (number | null)[]> = { a: [], bb: [], ccc: [] };

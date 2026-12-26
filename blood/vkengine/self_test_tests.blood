@@ -1,0 +1,24 @@
+namespace vkengine
+
+/// The shape of both models' towers, as far as the self-test asks.
+priv const TOWER: engine.Config = engine.Config { vocab: 184704, hidden: 2048, inner: 6144, heads: 16, kv_heads: 8, head_dim: 128, layers: 28, latent_dim: 64, rope_base: 1000000.0, eps: 0.000001, timestep_shift: 1.0, tied: false }
+
+test "the self-test passes where the shaders fit, and tells of matrices that lie otherwise" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let g = test_gpu() catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
+        defer Gpu.close(move g)
+        assert test_towers(mut g, TOWER, [.Q8, .Q6]) == []
+        if g.held != 0 { return }
+        // RDNA 4's builds on a GPU that has not its layout: what a wrong shader would do
+        let other = test_gpu()?
+        defer Gpu.close(move other)
+        other.held = 1
+        let wrong = test_towers(mut other, TOWER, [.Q8])
+        assert wrong.any({ w => w.contains("the products of prompts") }) && wrong.any({ w => w.contains("the attention") })
+    }
+}

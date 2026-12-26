@@ -23,7 +23,13 @@
 
 import type { DecoderId, ModelFamily } from '../yue2/backend';
 import type { MusicJob, MusicResult, RenderJob, RenderResult } from '../yue2/edit-types';
-import type { GenerateResult, PipelineEvent, PlanResult, Selection } from '../yue2/pipeline';
+import type {
+	EngineFallback,
+	GenerateResult,
+	PipelineEvent,
+	PlanResult,
+	Selection
+} from '../yue2/pipeline';
 import type { GenerateRequest } from '../yue2/request';
 
 /** What runs the jobs: the app's own WebGPU engine on the server's GPU, or the Blood engine. */
@@ -53,6 +59,8 @@ export interface RemoteInfo {
 	engine?: ServerEngineId;
 	/** The kinds of job it takes (absent: plan and generate). */
 	kinds?: JobKind[];
+	/** Another engine works in place of its own, since the last job that found it so. */
+	fallback?: EngineFallback;
 	/** It can make one style tag or line stronger or weaker (MusicJob.emphasis): either engine does. */
 	emphasis?: boolean;
 	/** The page asking is on the server's own machine, and the server is set up for that (LOCAL). */

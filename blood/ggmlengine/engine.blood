@@ -1,0 +1,132 @@
+/// `yue.Backend` on the C++ engine's networks. The pipeline above it is the one the port's own engine has, so everything
+/// that asks for it, a song on the command line or a part of one in the web app's editor, works here too.
+namespace ggmlengine
+
+/// An open engine. [[open_library]] comes first.
+pub linear struct Engine { priv handle: u64 }
+
+/// Opens the model file, and names the decoder's, which may be left out for scores and music alone. `device` is ggml's
+/// name of a GPU, such as `Vulkan1`, or empty for its own choice.
+pub fn Engine.open(model: str, decoder: Option<str>, device: str) -> Engine needs { Library } fails { Error } {
+    let handle = provide { std.mem.Arena } {
+        let texts = try { (std.ffi.CStr.from_str(model)?, std.ffi.CStr.from_str(decoder.clone() ?? "")?, std.ffi.CStr.from_str(device)?) } catch {
+            std.Malformed { .. } => fail Error { message: "a path with a NUL byte" }
+        }
+        Library.ygg_open(texts.0, texts.1, texts.2)
+    }
+    if handle == 0 { fail Error { message: trouble() } }
+    Engine { handle }
+}
+
+pub fn Engine.close(move e: Engine) needs { Library } {
+    let Engine { handle } = e
+    Library.ygg_close(handle)
+}
+
+/// The name of what it works on.
+pub fn Engine.device(e: Engine) -> str needs { Library } {
+    let said: Vec<u8> = Vec.filled(256, 0u8)
+    Library.ygg_device(e.handle, mut said)
+    text_of(said)
+}
+
+/// What a layer holds of it: from here on [[shut]] closes it.
+priv fn taken(move e: Engine) -> u64 {
+    let Engine { handle } = e
+    handle
+}
+
+priv fn shut(handle: u64) needs { Library } { Library.ygg_close(handle) }
+
+/// A call's answer in the pipeline's terms.
+priv fn settle(ok: i32) needs { Library } fails { yue.Error } {
+    if ok == 0 { fail yue.Error.Engine { why: trouble() } }
+}
+
+priv fn small(n: u64) -> i32 { std.num.min(n, 2147483647).to_i32() }
+
+/// Audio samples a channel gets from `frames` latent frames.
+priv fn samples_of(frames: u64) -> u64 { if frames == 0 { 0 } else { frames * 1920 - 64 } }
+
+/// Milliseconds between two looks at whether a decode shall stop.
+priv const LOOK: u32 = 50
+
+/// The C++ engine's networks. It has no fast mode: what [[yue.Backend.set_fast_math]] allows stays unused.
+pub layer OnGgml(move engine: Engine): yue.Backend needs { Library, yue.Monitor } {
+    let h: u64 = taken(move engine)
+    defer shut(h)
+
+    fn context() -> u64 { 24576 }
+    fn set_fast_math(_on: bool) {}
+    fn load_ar() fails { yue.Error } { settle(Library.ygg_load(h, 0))? }
+    fn unload_ar() {}
+    fn load_nar() fails { yue.Error } { settle(Library.ygg_load(h, 1))? }
+    fn unload_nar() {}
+    fn load_vae() fails { yue.Error } { settle(Library.ygg_load(h, 2))? }
+    fn unload_vae() {}
+    fn kv_configure(sets: u64, rows: u64) fails { yue.Error } { settle(Library.ygg_kv_configure(h, small(sets), small(rows)))? }
+    fn kv_len(set: u64) -> u64 { if holds(h, set) { Library.ygg_kv_len(h, small(set)).to_u64() } else { 0 } }
+    fn kv_trim(set: u64, len: u64) { if holds(h, set) { Library.ygg_kv_trim(h, small(set), small(len)) } }
+    fn kv_copy(from: u64, to: u64) fails { yue.Error } {
+        if !holds(h, from) || !holds(h, to) { fail .Engine { why: "the cache does not hold sets $from and $to" } }
+        settle(Library.ygg_kv_copy(h, small(from), small(to)))?
+    }
+    fn kv_free() { Library.ygg_kv_free(h) }
+    fn ar_forward(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) fails { yue.Error } {
+        if !holds(h, set) { fail .Engine { why: "the cache does not hold set $set" } }
+        settle(Library.ygg_forward(h, small(set), tokens, small(tokens.len()), small(row0), small(logits.len()), mut logits))?
+    }
+    fn ar_forward_batch(tokens: [i32], sets: [u64], row0: u64, mut logits: [f32]) fails { yue.Error } {
+        if tokens.len() == 0 || sets.len() != tokens.len() { fail .Engine { why: "a step takes one token for each of its sets" } }
+        for i in 0..sets.len() {
+            if sets[i] < i || sets[i] - i != sets[0] || !holds(h, sets[i]) { fail .Engine { why: "the streams of a step must be neighbouring sets of the cache" } }
+        }
+        let places: Vec<i32> = [small(s) for s in sets]
+        settle(Library.ygg_step(h, tokens, places, small(tokens.len()), small(row0), small(logits.len() / tokens.len()), mut logits))?
+    }
+    /// One after another: the C++ engine gives the logits of the last token alone.
+    fn ar_forward_each(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) fails { yue.Error } {
+        if tokens.len() == 0 || !holds(h, set) { fail .Engine { why: "the cache does not hold set $set" } }
+        let rows = logits.len() / tokens.len()
+        let place: [i32; 1] = [small(set)]
+        for i in 0..tokens.len() {
+            settle(Library.ygg_step(h, tokens[i..i + 1], place, 1, small(row0), small(rows), mut logits[i * rows..(i + 1) * rows]))?
+        }
+    }
+    fn each_is_exact() -> bool { false }
+    fn each_is_cheap() -> bool { false }
+    fn timestep_shift() -> f32 { Library.ygg_shift(h) }
+    fn nar_velocity(x: [f32], ar_len: u64, set: u64, t: f32, mut v: [f32]) fails { yue.Error } {
+        if !holds(h, set) || x.len() == 0 || x.len() % 64 != 0 || v.len() != x.len() { fail .Engine { why: "${x.len()} latents and ${v.len()} velocities do not belong together" } }
+        settle(Library.ygg_velocity(h, x, small(x.len() / 64), small(ar_len), small(set), t, mut v))?
+    }
+    fn vae_samples(frames: u64) -> u64 { samples_of(frames) }
+    fn vae_decode(latents: [f32], mut audio: [f32]) fails { yue.Error } {
+        let frames = latents.len() / 64
+        if latents.len() == 0 || latents.len() % 64 != 0 || audio.len() != 2 * samples_of(frames) {
+            fail .Engine { why: "${latents.len()} latents and ${audio.len()} samples do not belong together" }
+        }
+        settle(Library.ygg_decode(h, latents, small(frames)))?
+        let (begun, tiles, told): (u32, u32, u32) = (0, 0, 0)
+        loop {
+            let state = Library.ygg_decode_wait(h, LOOK, mut begun, mut tiles)
+            if state == 2 { fail .Engine { why: trouble() } }
+            if state == 1 { break }
+            // a tile that has begun says that the one before it is done
+            if begun > told + 1 {
+                told = begun - 1
+                yue.Monitor.event(.Progress { stage: .Decode, done: told.to_u64(), total: tiles.to_u64() })
+            }
+            if yue.Monitor.cancelled() {
+                let nothing: [f32; 0] = []
+                let _ = Library.ygg_decode_take(h, mut nothing, 0)
+                fail .Cancelled
+            }
+        }
+        settle(Library.ygg_decode_take(h, mut audio, audio.len()))?
+        yue.Monitor.event(.Progress { stage: .Decode, done: tiles.to_u64(), total: tiles.to_u64() })
+    }
+}
+
+/// Whether the cache holds the set.
+priv fn holds(engine: u64, set: u64) -> bool needs { Library } { set < Library.ygg_kv_sets(engine).to_u64() }

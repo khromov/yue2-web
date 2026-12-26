@@ -38,6 +38,8 @@ export function systemOf(userAgent: string): System {
 export const BLOOD_ADDRESS = 'http://localhost:8787';
 export const SOURCE_LINK = SOURCE;
 export const BLOOD_HELP = `${SOURCE}/tree/main/backend#on-your-own-mac-or-pc`;
+/** On the engine that takes over where Blood's own doesn't do. */
+export const BLOOD_FALLBACK = `${SOURCE}/tree/main/blood#when-the-c-engine-takes-over`;
 export const BLOOD_SOURCE = `${SOURCE}/tree/main/blood`;
 
 /**

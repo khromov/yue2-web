@@ -59,7 +59,7 @@ pub linear struct Decoder {
     priv work: Option<Work>
     /// Seconds the GPU spent on the last decode.
     pub gpu_seconds: f64
-    // [[Decoder.try_snake]] found that it rounds otherwise than ggml's
+    // [[try_snake]] found that it rounds otherwise than ggml's
     priv differs: bool
     // the dispatches handed to the GPU, once [[Decoder.start_trace]] asked for them
     priv tracing: bool
@@ -267,7 +267,9 @@ pub fn Decoder.open(d: vulkan.Device, mut s: vulkan.Shaders, path: str) -> Decod
         .Ok(v) => v
         .Err(e) => fail e
     }
-    let tried = try v.try_snake(d, mut s)
+    let pairs: Vec<f32> = std.Vec.filled(2 * TRIAL, 0.0f32)
+    v.weights.read_f32(v.last, mut pairs)
+    let tried = try try_snake(d, mut s, pairs, v.register, v.ahead)
     match tried {
         .Ok(same) => { v.differs = !same }
         .Err(e) => {
@@ -278,7 +280,7 @@ pub fn Decoder.open(d: vulkan.Device, mut s: vulkan.Shaders, path: str) -> Decod
     v
 }
 
-/// Samples and channels of [[Decoder.try_snake]].
+/// Samples and channels of [[try_snake]].
 priv const TRIAL: u64 = 64
 
 /// The sample of the trial at time `t` of channel `c`: a zero, a very small one or one as they are in songs.
@@ -287,9 +289,32 @@ priv fn trial_sample(t: u64, c: u64) -> f32 {
     if t == 0 { 0.0 } else if t % 8 == 1 { x * 1.0e-38f32 } else if t % 8 == 2 { x * 0.001f32 } else { x }
 }
 
-/// Whether the decoder's snake gives the bits of ggml's shader. The two have the same formula, and how it
-/// rounds is up to the driver's compiler, which can treat two shaders differently.
-priv fn Decoder.try_snake(v: Decoder, d: vulkan.Device, mut s: vulkan.Shaders) -> bool needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
+/// Whether the last snake of the decoder at `path` passes [[try_snake]], without loading the rest.
+pub fn snake_exact(d: vulkan.Device, mut s: vulkan.Shaders, path: str) -> bool needs { vulkan.Sys, Math, std.sys.Fs } fails { Error } {
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => fail Error { message: "cannot read the decoder $path" } }
+    let read = try last_snake(map.view_of(), path)
+    let _ = try std.ReadMap.close(move map)
+    let pairs = read?
+    try_snake(d, mut s, pairs, register_floats(), AHEAD[0]) catch { vulkan.Error { message } => fail Error { message } }
+}
+
+/// For each channel of the last snake its factor and the inverse of its other one, as [[run_job]] makes them.
+priv fn last_snake(file: [u8], path: str) -> Vec<f32> needs { Math } fails { Error } {
+    let info = gguf.inspect(file, file.len())
+    if !info.is_ok() { fail Error { message: "$path is not a usable GGUF file (${info.status})" } }
+    let alpha = find_floats(file, info, "decoder.snake1.alpha", TRIAL)?
+    let beta = find_floats(file, info, "decoder.snake1.beta", TRIAL)?
+    let out: Vec<f32> = std.Vec.with_capacity(2 * TRIAL)
+    for i in 0..TRIAL {
+        out.push(Math.c_expf(float_at(file, alpha + i * 4)))
+        out.push(1.0f32 / Math.c_expf(float_at(file, beta + i * 4)))
+    }
+    out
+}
+
+/// Whether the decoder's snake gives the bits of ggml's shader for the factors in `pairs`. The two have the same formula,
+/// and how it rounds is up to the driver's compiler, which can treat two shaders differently.
+priv fn try_snake(d: vulkan.Device, mut s: vulkan.Shaders, pairs: [f32], register: u64, ahead: u64) -> bool needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
     let n = TRIAL * TRIAL
     let area = n * 4
     let b = d.buffer(8 * area)?
@@ -309,14 +334,12 @@ priv fn Decoder.try_snake(v: Decoder, d: vulkan.Device, mut s: vulkan.Shaders) -
     b.write_f32(0, ones)
     b.write_f32(area, mine)
     b.write_f32(2 * area, theirs)
-    let pairs: Vec<f32> = std.Vec.filled(2 * TRIAL, 0.0f32)
-    v.weights.read_f32(v.last, mut pairs)
     let a: Vec<f32> = [pairs[2 * i] for i in 0..TRIAL]
     let inverse: Vec<f32> = [pairs[2 * i + 1] for i in 0..TRIAL]
     b.write_f32(3 * area, a)
     b.write_f32(3 * area + 1024, inverse)
     b.write_f32(3 * area + 2048, pairs)
-    let pen = Pen { weights: b.region(0), register: v.register, ahead: v.ahead, p: vulkan.Program.new(), work: 0, timed: false }
+    let pen = Pen { weights: b.region(0), register, ahead, p: vulkan.Program.new(), work: 0, timed: false }
     // no bias: the zeros at the end of the area
     let c = Conv { w: 0, bias: .Some(3 * area + 4096), from: TRIAL, to: TRIAL, kernel: 1, dilation: 1 }
     convolve(mut pen, d, mut s, c, TRIAL, b.region(area), b.region(4 * area), Finish { residual: .Some(b.region(7 * area)), snake: .Some(3 * area + 2048), raw: .Some(b.region(6 * area)) })?

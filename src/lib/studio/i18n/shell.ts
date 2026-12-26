@@ -225,6 +225,19 @@ export const shellTexts = defineTexts({
 		'keys.fields': 'While you type in a field, the keys belong to the field.',
 
 		// a narrow window
+		// the server's own engine doesn't do
+		'fallback.title': 'Another engine makes the music',
+		'fallback.selfTest':
+			'Before it began, the server’s engine tested itself on this graphics card, and the numbers weren’t what they should be.',
+		'fallback.gpu': 'The server’s engine needs something that this graphics card doesn’t have.',
+		'fallback.cpp':
+			'So the C++ engine it was ported from does the work. The songs are as good, but take longer.',
+		'fallback.missing':
+			'The C++ engine should do the work then, but it isn’t installed. Plainer shaders do the parts that failed: the songs should be as good, but take longer.',
+		'fallback.found': 'What was found:',
+		'fallback.more': '<help>More about this in the instructions</help>',
+		'fallback.ok': 'All right',
+
 		'small.text':
 			'The editor needs a window at least 1024 pixels wide: a computer, or a tablet held sideways. Here you can listen.',
 		'small.quick': 'To make a song on this screen, use Quick song.',
@@ -453,6 +466,19 @@ export const shellTexts = defineTexts({
 		'keys.playIt': 'Spela den',
 		'keys.delete': 'Ta bort den',
 		'keys.fields': 'Medan du skriver i ett fält hör tangenterna till fältet.',
+
+		// the server's own engine doesn't do
+		'fallback.title': 'En annan motor gör musiken',
+		'fallback.selfTest':
+			'Innan den började testade serverns motor sig själv på det här grafikkortet, och siffrorna var inte som de skulle.',
+		'fallback.gpu': 'Serverns motor behöver något som det här grafikkortet saknar.',
+		'fallback.cpp':
+			'Därför gör C++-motorn som den bygger på arbetet. Låtarna blir lika bra, men tar längre tid.',
+		'fallback.missing':
+			'Då borde C++-motorn göra arbetet, men den är inte installerad. Enklare shaders gör delarna som inte stämde: låtarna borde bli lika bra, men tar längre tid.',
+		'fallback.found': 'Det här hittades:',
+		'fallback.more': '<help>Mer om detta i anvisningarna</help>',
+		'fallback.ok': 'Okej',
 
 		'small.text':
 			'Editorn behöver ett fönster som är minst 1024 pixlar brett: en dator, eller en surfplatta på tvären. Här kan du lyssna.',
@@ -724,6 +750,19 @@ export const shellTexts = defineTexts({
 		'keys.playIt': 'Грати її',
 		'keys.delete': 'Видалити її',
 		'keys.fields': 'Коли ви пишете в полі, клавіші належать полю.',
+
+		// the server's own engine doesn't do
+		'fallback.title': 'Музику створює інший рушій',
+		'fallback.selfTest':
+			'Перед початком рушій сервера перевірив себе на цій відеокарті, і числа вийшли не такими, як мають бути.',
+		'fallback.gpu': 'Рушію сервера потрібне те, чого ця відеокарта не має.',
+		'fallback.cpp':
+			'Тому роботу виконує рушій на C++, з якого його перенесено. Пісні будуть такими ж хорошими, але триватиме це довше.',
+		'fallback.missing':
+			'Тоді роботу мав би виконувати рушій на C++, але його не встановлено. Частини, які не збіглися, виконують простіші шейдери: пісні мають бути такими ж хорошими, але триватиме це довше.',
+		'fallback.found': 'Що виявлено:',
+		'fallback.more': '<help>Докладніше про це в інструкції</help>',
+		'fallback.ok': 'Гаразд',
 
 		'small.text':
 			'Редактору потрібне вікно щонайменше 1024 пікселі завширшки: компʼютер або планшет, повернутий набік. Тут можна слухати.',

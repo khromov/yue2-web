@@ -5,7 +5,7 @@
 
 import type { Subprocess } from 'bun';
 import type { RemoteResult } from '../../src/lib/remote/protocol';
-import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
+import type { EngineFallback, PipelineEvent } from '../../src/lib/yue2/pipeline';
 import { redact } from './redact';
 import type { JobSpec } from './request';
 
@@ -25,6 +25,8 @@ export interface EngineHost {
 	/** The GPU the engine runs on, and why there is none. */
 	readonly gpu: string | null;
 	readonly gpuError: string | null;
+	/** Another engine works in place of its own, as far as is known. */
+	readonly fallback: EngineFallback | null;
 	/** The device is a driver running on the CPU (no GPU visible to the process). */
 	readonly cpu: boolean;
 	/** A process is there to take a job. */
@@ -71,6 +73,7 @@ export interface Running<M> {
 export abstract class ProcessHost<M> implements EngineHost {
 	gpu: string | null = null;
 	gpuError: string | null = null;
+	fallback: EngineFallback | null = null;
 	cpu = false;
 	protected proc: Subprocess | null = null;
 	protected job: Running<M> | null = null;

@@ -1,0 +1,55 @@
+/// The calls into the library `yue2-ggml`: those of csrc/load.c, which opens it and passes them on.
+namespace ggmlengine
+
+pub shareable extern service Library {
+    /// Opens the library at `path`: 1 if this program can use it.
+    fn ygg_library(path: std.ffi.CStr) -> i32 = "yue_ygg_library";
+    fn ygg_trouble(mut out: [u8]) = "yue_ygg_trouble";
+    /// An engine, or 0.
+    fn ygg_open(model: std.ffi.CStr, decoder: std.ffi.CStr, device: std.ffi.CStr) -> u64 = "yue_ygg_open";
+    fn ygg_close(engine: u64) = "yue_ygg_close";
+    fn ygg_device(engine: u64, mut out: [u8]) = "yue_ygg_device";
+    fn ygg_load(engine: u64, which: i32) -> i32 = "yue_ygg_load";
+    fn ygg_kv_configure(engine: u64, sets: i32, rows: i32) -> i32 = "yue_ygg_kv_configure";
+    fn ygg_kv_sets(engine: u64) -> i32 = "yue_ygg_kv_sets";
+    fn ygg_kv_len(engine: u64, set: i32) -> i32 = "yue_ygg_kv_len";
+    fn ygg_kv_trim(engine: u64, set: i32, len: i32) = "yue_ygg_kv_trim";
+    fn ygg_kv_copy(engine: u64, from: i32, to: i32) -> i32 = "yue_ygg_kv_copy";
+    fn ygg_kv_free(engine: u64) = "yue_ygg_kv_free";
+    fn ygg_forward(engine: u64, set: i32, @ptr tokens: [i32], n: i32, row0: i32, rows: i32, @ptr mut logits: [f32]) -> i32 = "yue_ygg_forward";
+    fn ygg_step(engine: u64, @ptr tokens: [i32], @ptr sets: [i32], n: i32, row0: i32, rows: i32, @ptr mut logits: [f32]) -> i32 = "yue_ygg_step";
+    fn ygg_shift(engine: u64) -> f32 = "yue_ygg_shift";
+    fn ygg_velocity(engine: u64, @ptr x: [f32], frames: i32, ar_len: i32, set: i32, t: f32, @ptr mut v: [f32]) -> i32 = "yue_ygg_velocity";
+    fn ygg_decode(engine: u64, @ptr latents: [f32], frames: i32) -> i32 = "yue_ygg_decode";
+    fn ygg_decode_wait(engine: u64, ms: u32, mut begun: u32, mut tiles: u32) -> i32 = "yue_ygg_decode_wait";
+    fn ygg_decode_take(engine: u64, @ptr mut audio: [f32], n: u64) -> i32 = "yue_ygg_decode_take";
+}
+
+/// What went wrong, in words for people.
+pub struct Error { pub message: str }
+
+/// What the last call that failed had to say.
+priv fn trouble() -> str needs { Library } {
+    let said: Vec<u8> = Vec.filled(512, 0u8)
+    Library.ygg_trouble(mut said)
+    text_of(said)
+}
+
+/// The text before the first zero byte.
+priv fn text_of(raw: [u8]) -> str {
+    let n: u64 = 0
+    while n < raw.len() && raw[n] != 0 { n += 1 }
+    std.text.from_utf8_lossy(raw[0..n])
+}
+
+/// The file's name on this system.
+pub fn library_name() -> str { if std.os.target() is .Windows { "yue2-ggml.dll" } else { "yue2-ggml.so" } }
+
+/// Opens the library at `path`, if it was not opened before.
+pub fn open_library(path: str) needs { Library } fails { Error } {
+    let ok = provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Error { message: "a path with a NUL byte" } }
+        Library.ygg_library(c)
+    }
+    if ok == 0 { fail Error { message: "$path: ${trouble()}" } }
+}

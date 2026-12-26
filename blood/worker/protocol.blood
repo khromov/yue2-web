@@ -150,6 +150,15 @@ pub struct Made {
     pub peaks: Vec<u8>
 }
 
+/// Why another engine than the port's own does the work.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Unfit {
+    /// Its shaders do not give ggml's bits on this GPU.
+    SelfTest
+    /// The GPU lacks what they need.
+    Gpu
+}
+
 @derive(Eq, std.Json)
 pub enum Report {
     Begin { stage: Stage }
@@ -157,6 +166,10 @@ pub enum Report {
     /// More of the score, or its beginning when it is `fresh`.
     Score { text: str, fresh: bool }
     Note { text: str }
+    /// The port's own engine does not do on this GPU, for `why`, and what exactly is in `detail`. The C++ engine works in its
+    /// place, or with `missing`, which says where that is not, ggml's shaders do inside the port what its own cannot.
+    /// It is said when a model is opened, and not with every job.
+    Fallback { why: Unfit, detail: str, missing: Option<str> }
     /// The score and the exact ids that the model wrote it in, which its text may not encode to again.
     Planned { score: str, truncated: bool, abc_ids: Vec<i32> }
     Song { made: Made }

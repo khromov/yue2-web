@@ -1,60 +1,61 @@
-/// `yue2 generate` and `yue2 plan` on the Vulkan engine: `cli2`'s, but for the engine they open. On a GPU it does not run on
-/// the C++ engine does them ([[generate_cpp]]).
+/// `yue2 generate` and `yue2 plan` on the Vulkan engine: `cli2`'s, but for the engine they open. Where ours does not do, the
+/// C++ engine does them ([[open_engine]]).
 namespace vkcli
 
-/// The model of `--model` with its tokenizer.
-priv fn open_model(f: cli2.Flags, decoder: Option<str>) -> (vkengine.State, yue.Tokenizer) needs { vulkan.Sys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { cli2.Error } {
-    let model = f.text("--model")?
-    let index = gpu_index()?
-    let state = vkengine.State.open(kernels_dir(), model, decoder, index) catch { vkengine.Error { message } => fail cli2.Error { message } }
-    warn(state.warning())
-    let t = state.tokenizer() catch {
-        vkengine.Error { message } => {
-            vkengine.State.close(move state)
-            fail cli2.Error { message }
-        }
-    }
-    (state, t)
+/// Opens the engine for the files that `f` names, and says on stderr if it is not ours.
+priv fn engine_for(f: cli2.Flags, decoder: Option<str>) -> (Engine, yue.Tokenizer)
+    needs { vulkan.Sys, vkengine.Math, ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { cli2.Error }
+{
+    let (engine, t, fallback) = open_engine(f.text("--model")?, decoder)?
+    if fallback is .Some(why) { warn(.Some(why.told())) }
+    warn(engine.warning.clone())
+    if engine.ggml.is_some() && f.has("--fast-math") { std.sys.Stdio.eprintln("Note: the C++ engine has no --fast-math") }
+    (engine, t)
 }
 
 /// Makes the song a request asks for.
-pub fn generate(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
+pub fn generate(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
     let o = cli2.read_order(f)?
     let decoder = f.text("--vae")?
-    let asked = asked_engine()?
-    if asked == .Cpp { return generate_cpp(f, o.request, "YUE2_ENGINE asks for ggml")? }
-    let (state, t) = open_model(f, .Some(decoder)) catch {
-        cli2.Error { message } => {
-            if unfit(asked) is .Some(why) { return generate_cpp(f, o.request, why)? }
-            fail cli2.Error { message }
-        }
-    }
+    let (engine, t) = engine_for(f, .Some(decoder))?
+    let Engine { own, ggml, .. } = engine
     let readings: Shared<Mutex<cli2.Readings>> = Shared.new_mutex(cli2.Readings.new())
-    let made = provide { cli2.Terminal(readings) } {
-        provide { vkengine.OnGpu(move state), vkengine.SystemLibm } {
-            provide { cli2.Metered(readings) } { try yue.generate(o.request, t, yue.RunOptions { fast_math: f.has("--fast-math") }) }
+    let made: Option<Result<yue.Song, yue.Error>> = .None
+    provide { cli2.Terminal(readings), vkengine.SystemLibm } {
+        if move own is .Some(state) {
+            provide { vkengine.OnGpu(move state) } { made = .Some(sing(o.request, t, readings, f.has("--fast-math"))) }
+        }
+        if move ggml is .Some(other) {
+            provide { ggmlengine.OnGgml(move other) } { made = .Some(sing(o.request, t, readings, false)) }
         }
     }
     let measured = Shared.with_mutex(readings) { mut m => std.mem.replace(mut m, cli2.Readings.new()) }
     Shared.release_mutex(move readings)
-    cli2.deliver(f, o, made, measured)?
+    let .Some(song) = move made else { fail cli2.Error { message: "no engine was opened" } }
+    cli2.deliver(f, o, song, measured)?
+}
+
+/// The song, with the readings that `--timings` tells of.
+priv fn sing(r: yue.Request, t: yue.Tokenizer, readings: Shared<Mutex<cli2.Readings>>, fast_math: bool) -> Result<yue.Song, yue.Error> needs { yue.Backend, yue.Libm, yue.Monitor } {
+    provide { cli2.Metered(readings) } { try yue.generate(r, t, yue.RunOptions { fast_math }) }
 }
 
 /// Writes the score of a request alone.
-pub fn plan(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
+pub fn plan(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
     let r = cli2.read_plan(f)?
-    let asked = asked_engine()?
-    if asked == .Cpp { return plan_cpp(f, r, "YUE2_ENGINE asks for ggml")? }
-    let (state, t) = open_model(f, .None) catch {
-        cli2.Error { message } => {
-            if unfit(asked) is .Some(why) { return plan_cpp(f, r, why)? }
-            fail cli2.Error { message }
+    let (engine, t) = engine_for(f, .None)?
+    let Engine { own, ggml, .. } = engine
+    let readings: Shared<Mutex<cli2.Readings>> = Shared.new_mutex(cli2.Readings.new())
+    let made: Option<Result<yue.Plan, yue.Error>> = .None
+    provide { cli2.Terminal(readings), vkengine.SystemLibm } {
+        if move own is .Some(state) {
+            provide { vkengine.OnGpu(move state) } { made = .Some(try yue.plan(r, t, yue.RunOptions { fast_math: f.has("--fast-math") })) }
+        }
+        if move ggml is .Some(other) {
+            provide { ggmlengine.OnGgml(move other) } { made = .Some(try yue.plan(r, t, yue.RunOptions {})) }
         }
     }
-    let readings: Shared<Mutex<cli2.Readings>> = Shared.new_mutex(cli2.Readings.new())
-    let made = provide { cli2.Terminal(readings) } {
-        provide { vkengine.OnGpu(move state), vkengine.SystemLibm } { try yue.plan(r, t, yue.RunOptions { fast_math: f.has("--fast-math") }) }
-    }
     Shared.release_mutex(move readings)
-    cli2.deliver_plan(f, made)?
+    let .Some(score) = move made else { fail cli2.Error { message: "no engine was opened" } }
+    cli2.deliver_plan(f, score)?
 }

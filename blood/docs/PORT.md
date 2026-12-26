@@ -2,7 +2,8 @@
 
 `blood/` is YuE2 song generation in Blood, on Apple GPUs and, with an engine of its own, on Linux and Windows
 ([VULKAN.md](VULKAN.md)). This page is about the first, and its rules hold for both. It is a port of the engine in
-`vendor/Ruach_Studio/build` (C++ on ggml), with no ggml library. Blood owns everything on the CPU and
+`vendor/Ruach_Studio/build` (C++ on ggml), with no ggml library, but for the one that `yue2` can load where its Vulkan
+shaders do not do ([README](../README.md#when-the-c-engine-takes-over)). Blood owns everything on the CPU and
 drives Metal itself. The goal is the shortest possible time from request to song.
 
 ## Two modes
@@ -76,19 +77,20 @@ renders it in joined pieces. For the same reason kept tokens that fill the windo
 
 ## Packages
 
-| Folder      | Namespace  | Holds                                                                                                                             | May use FFI |
-| ----------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| `core/`     | `yue`      | everything that is not a forward pass: tokenizer, prompts, sampling, noise, solvers, request JSON, score guard, WAV, the pipeline | no          |
-| `metal/`    | `metal`    | Metal: device, buffers, shader libraries, pipelines, encoders, timing                                                             | yes         |
-| `engine/`   | `engine`   | GGUF weights, KV cache, the AR and NAR towers, the decoder: implements `yue.Backend`                                              | yes         |
-| `cli/`      | `cli2`     | the `yue2` command: `generate`, `plan`, and the `probe` commands the parity suite drives                                          | no          |
-| `vulkan/`   | `vulkan`   | Vulkan: device, buffers, shaders, recorded programs, over a thin C file                                                           | yes         |
-| `vkengine/` | `vkengine` | the engine on Vulkan: implements `yue.Backend`, see VULKAN.md                                                                     | yes         |
-| `vkcli/`    | `vkcli`    | the `yue2` command on Linux and Windows, with `cli/`'s command line                                                               | no          |
-| `worker/`   | `worker`   | the engine's process: orders on stdin, reports on stdout. The Mac app and `yue2 engine` put their engine behind it                | yes         |
-| `lame/`     | `lame`     | MP3 encoding: LAME's source and its wrapper                                                                                       | yes         |
-| `app/`      | `app`      | the Mac app, see APP.md                                                                                                           | yes         |
-| `parity/`   |            | the parity and benchmark suite (Bun), which builds and runs the C++ reference                                                     |             |
+| Folder        | Namespace    | Holds                                                                                                                             | May use FFI |
+| ------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `core/`       | `yue`        | everything that is not a forward pass: tokenizer, prompts, sampling, noise, solvers, request JSON, score guard, WAV, the pipeline | no          |
+| `metal/`      | `metal`      | Metal: device, buffers, shader libraries, pipelines, encoders, timing                                                             | yes         |
+| `engine/`     | `engine`     | GGUF weights, KV cache, the AR and NAR towers, the decoder: implements `yue.Backend`                                              | yes         |
+| `cli/`        | `cli2`       | the `yue2` command: `generate`, `plan`, and the `probe` commands the parity suite drives                                          | no          |
+| `vulkan/`     | `vulkan`     | Vulkan: device, buffers, shaders, recorded programs, over a thin C file                                                           | yes         |
+| `vkengine/`   | `vkengine`   | the engine on Vulkan: implements `yue.Backend`, see VULKAN.md                                                                     | yes         |
+| `ggmlengine/` | `ggmlengine` | the C++ engine as another `yue.Backend`, for GPUs where `vkengine` does not do: a library that is loaded when it is needed        | yes         |
+| `vkcli/`      | `vkcli`      | the `yue2` command on Linux and Windows, with `cli/`'s command line                                                               | no          |
+| `worker/`     | `worker`     | the engine's process: orders on stdin, reports on stdout. The Mac app and `yue2 engine` put their engine behind it                | yes         |
+| `lame/`       | `lame`       | MP3 encoding: LAME's source and its wrapper                                                                                       | yes         |
+| `app/`        | `app`        | the Mac app, see APP.md                                                                                                           | yes         |
+| `parity/`     |              | the parity and benchmark suite (Bun), which builds and runs the C++ reference                                                     |             |
 
 ## The reference, and how to see what it does
 

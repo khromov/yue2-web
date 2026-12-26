@@ -16,7 +16,7 @@ import { randomSeed } from '../../src/lib/yue2/rng';
 import { openSource } from '../../src/lib/yue2/storage';
 import type { Stage } from '../../src/lib/yue2/pipeline';
 import { Tokenizer } from '../../src/lib/yue2/tokenizer';
-import { BloodProgress, STAGES } from './blood-progress';
+import { BloodProgress, STAGES, fallbackOf } from './blood-progress';
 import {
 	emphasisOf,
 	guidanceSpans,
@@ -111,6 +111,13 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 		switch (r.type) {
 			case 'Begin':
 				this.begun = true;
+				progress.take(r);
+				return;
+			case 'Fallback':
+				this.fallback = fallbackOf(r.body);
+				console.warn(
+					`[blood] ${r.body.detail}: ${r.body.missing === null ? 'the C++ engine does the work' : `the C++ engine is not there (${r.body.missing})`}`
+				);
 				progress.take(r);
 				return;
 			case 'Progress':

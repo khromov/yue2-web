@@ -230,6 +230,30 @@ describe('BloodHost', () => {
 		expect(wav.getUint32(44 + 3, true) & 0xffffff).toBe(0);
 	});
 
+	test('says that another engine does the work, to the job and to who asks later', async () => {
+		const h = start();
+		const events: PipelineEvent[] = [];
+		const plan = (style: string): JobSpec => ({
+			kind: 'plan',
+			selection,
+			request: request({ style })
+		});
+		expect(h.fallback).toBeNull();
+		await h.run('a', plan('unfit'), join(dir, 'a'), (e) => events.push(e));
+		const fallback = {
+			why: 'self-test',
+			detail: 'the attention: ours round differently',
+			engine: 'cpp'
+		} as const;
+		expect(events.filter((e) => e.type === 'fallback')).toEqual([{ type: 'fallback', fallback }]);
+		expect(h.fallback).toEqual(fallback);
+		// where it isn't stays on this machine
+		events.length = 0;
+		await h.run('b', plan('unfit alone'), join(dir, 'b'), (e) => events.push(e));
+		expect(h.fallback).toEqual({ ...fallback, engine: 'own' });
+		expect(JSON.stringify(events)).not.toContain('secret');
+	});
+
 	test('a refusal reaches the page without the server’s paths, and the next job runs', async () => {
 		const h = start();
 		const bad: JobSpec = { kind: 'plan', selection, request: request({ style: 'refuse' }) };

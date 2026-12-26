@@ -1,8 +1,14 @@
 // The Blood engine's reports as the pipeline's events, with the stages, labels and timings a run on
 // the WebGPU engine has.
 
-import type { PipelineEvent, Stage, StageTiming } from '../../src/lib/yue2/pipeline';
-import type { BloodReport, BloodStage } from './blood-protocol';
+import type {
+	EngineFallback,
+	PipelineEvent,
+	Stage,
+	StageTiming
+} from '../../src/lib/yue2/pipeline';
+import type { BloodReport, BloodReports, BloodStage } from './blood-protocol';
+import { redact } from './redact';
 
 export const STAGES: Record<BloodStage, { stage: Stage; label: string }> = {
 	Open: { stage: 'engine', label: 'Starting the engine' },
@@ -16,6 +22,13 @@ export const STAGES: Record<BloodStage, { stage: Stage; label: string }> = {
 };
 /** The stages a result has timings of (yue2/pipeline.ts). */
 const TIMED = new Set<Stage>(['score', 'music', 'sound', 'decode']);
+
+/** A fallback as the page has it: without the place on this machine where the C++ engine isn't. */
+export const fallbackOf = (r: BloodReports['Fallback']): EngineFallback => ({
+	why: r.why === 'SelfTest' ? 'self-test' : 'gpu',
+	detail: redact(r.detail),
+	engine: r.missing === null ? 'cpp' : 'own'
+});
 
 export class BloodProgress {
 	readonly timings: Partial<Record<Stage, StageTiming>> = {};
@@ -56,7 +69,8 @@ export class BloodProgress {
 			}
 			this.score += r.body.text;
 			this.emit({ type: 'score', text: this.score });
-		} else if (r.type === 'Note') this.emit({ type: 'log', message: r.body.text });
+		} else if (r.type === 'Fallback') this.emit({ type: 'fallback', fallback: fallbackOf(r.body) });
+		else if (r.type === 'Note') this.emit({ type: 'log', message: r.body.text });
 	}
 
 	/** The stage under way is over. */

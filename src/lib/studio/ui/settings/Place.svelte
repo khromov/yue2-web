@@ -134,7 +134,9 @@
 	{#if server}
 		<dl>
 			<dt>{t('place.engine')}</dt>
-			<dd class="mono">{blood ? 'Blood' : 'WebGPU'}</dd>
+			<dd class="mono">
+				{!blood ? 'WebGPU' : setup.fallback?.engine === 'cpp' ? 'Blood · C++ (ggml)' : 'Blood'}
+			</dd>
 			{#if server.gpu}
 				<dt>{t('place.card')}</dt>
 				<dd class="mono">{server.gpu}</dd>
@@ -153,6 +155,12 @@
 	{/if}
 	{#if trouble}
 		<span class="warn"><Icon name="warning" size={16} />{trouble}</span>
+	{/if}
+	{#if setup.fallback}
+		<span class="warn">
+			<Icon name="warning" size={16} />
+			{t(setup.fallback.engine === 'cpp' ? 'place.fallback' : 'place.fallbackMissing')}
+		</span>
 	{/if}
 {/snippet}
 
