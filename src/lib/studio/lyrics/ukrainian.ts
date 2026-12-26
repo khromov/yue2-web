@@ -2,7 +2,7 @@
 // none (в, з, й, ж, б) is sung with its neighbour and is no syllable of its own.
 
 /** Read letter by letter although they have a vowel: се-ше-а. */
-const SPELLED = new Map([
+export const SPELLED: ReadonlyMap<string, number> = new Map([
 	['сша', 3],
 	['зсу', 3],
 	['унр', 3],
@@ -11,7 +11,7 @@ const SPELLED = new Map([
 ]);
 
 /** Hummed and hissed: a beat, though no vowel is written. */
-const HUMMED = /^(?:[хг]?м+|м+[гх]м+|ш+|т+с+|ц+с*|б?р+)$/;
+export const HUMMED = /^(?:[хг]?м+|м+[гх]м+|ш+|т+с+|ц+с*|б?р+)$/;
 
 /**
  * Syllables of one Cyrillic word, lower case, stress marks off. `capitals`: it was written in them.

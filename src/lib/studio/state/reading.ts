@@ -45,8 +45,10 @@ export interface ReadingNews {
 	loading: boolean;
 	/** Of its download; null: there is none. */
 	progress: DownloadProgress | null;
-	/** What went wrong with the voice itself. */
+	/** What went wrong with a voice itself. */
 	problem: StudioError | null;
+	/** Voices that can't be had for now. */
+	lost: readonly VoiceId[];
 }
 
 export interface ReadingParts {
@@ -70,6 +72,9 @@ export class Reading {
 	private stopDownload: AbortController | null = null;
 	/** Voices whose files are here. */
 	private readonly brought = new Set<VoiceId>();
+	/** One that is on its way; the lines of those that are here don't wait for it. */
+	private fetching: Promise<void> | null = null;
+	private wake = () => {};
 	/** What a stopped download goes on counting from. */
 	private readonly awaited = new Set<string>();
 	/** Voices that can't be had: their lines wait for another try, and those of others go on. */
@@ -94,6 +99,8 @@ export class Reading {
 	private told = 0;
 	private looked = 0;
 	private lingering: ReturnType<typeof setTimeout> | undefined;
+	/** Lines are made that the player hasn't been told of. */
+	private untold = false;
 
 	constructor(private readonly parts: ReadingParts) {}
 
@@ -114,7 +121,7 @@ export class Reading {
 	retry() {
 		this.lost.clear();
 		this.failed.clear();
-		this.parts.tell({ problem: null });
+		this.parts.tell({ problem: null, lost: [] });
 		void this.work();
 	}
 
@@ -170,7 +177,10 @@ export class Reading {
 		this.wanted = lines;
 		this.wantedKeys = new Set(lines.map((l) => l.key));
 		// not now: the player is being told of the project, and is told again of what is made
-		queueMicrotask(() => void this.work());
+		queueMicrotask(() => {
+			this.wake();
+			void this.work();
+		});
 	}
 
 	private made(l: Wanted) {
@@ -273,13 +283,14 @@ export class Reading {
 
 	private follow() {
 		this.told = performance.now();
+		this.untold = false;
 		this.parts.follow();
 	}
 
 	// -------------------------------------------------------------------------------- making
 
-	/** The next line to make; null: all that is wanted and has room is there. */
-	private next(): Wanted | null {
+	/** The next line to make; null: all that is wanted and has room is there. `here`: without a download. */
+	private next(here = false): Wanted | null {
 		const { shelf } = this.parts;
 		const { beat, loop } = this.parts.playhead();
 		const seen = new Set<string>();
@@ -293,7 +304,8 @@ export class Reading {
 			}));
 		const near = withinBounds(order, shelf.most);
 		this.near = new Set(near.map(({ l }) => l.key));
-		return near.find(({ l }) => !shelf.get(l.key) && !this.failed.has(l.key))?.l ?? null;
+		const missing = near.filter(({ l }) => !shelf.get(l.key) && !this.failed.has(l.key));
+		return missing.find(({ l }) => !here || this.brought.has(l.voice))?.l ?? null;
 	}
 
 	/** Makes what is wanted, one line after the other, until there is nothing more to make. */
@@ -309,11 +321,17 @@ export class Reading {
 				}
 				const line = this.next();
 				if (!line) break;
-				await this.makeOne(line);
+				if (!this.brought.has(line.voice)) this.fetching ??= this.fetch(line.voice);
+				const ready = this.next(true);
+				if (ready) await this.makeOne(ready);
+				// an edit may bring a line that needn't wait for it
+				else await Promise.race([this.fetching, new Promise<void>((go) => (this.wake = go))]);
 			}
 		} finally {
 			this.busy = false;
 			this.load(false);
+			// the line that was to go with them may have failed, or its voice
+			if (this.on && this.untold) this.follow();
 		}
 	}
 
@@ -328,17 +346,22 @@ export class Reading {
 		// null: it was switched off meanwhile
 		if (!problem) return;
 		this.lost.add(voice);
-		this.parts.tell({ problem });
+		this.parts.tell({ problem, lost: [...this.lost] });
+	}
+
+	/** Gets the voice, or knows that it can't be had. */
+	private async fetch(voice: VoiceId): Promise<void> {
+		try {
+			await this.bring(voice);
+		} catch (e) {
+			this.lose(voice, e);
+		} finally {
+			this.fetching = null;
+		}
 	}
 
 	private async makeOne(line: Wanted): Promise<void> {
 		const { parts } = this;
-		try {
-			await this.bring(line.voice);
-		} catch (e) {
-			return this.lose(line.voice, e);
-		}
-		if (!this.on) return;
 		const maker = (this.maker ??= (parts.maker ?? createVoiceMaker)());
 		try {
 			const sound = await maker.make(parts.mock() ? null : line.voice, line.line);
@@ -352,12 +375,11 @@ export class Reading {
 			if (e instanceof VoiceLostError) this.lose(line.voice, e);
 			else this.failed.add(line.key);
 		}
-		this.load(false);
+		if (!this.fetching) this.load(false);
 	}
 
 	/** Downloads the voice, if it isn't here. */
 	private async bring(voice: VoiceId): Promise<void> {
-		if (this.brought.has(voice)) return;
 		this.load(true);
 		if (!this.parts.mock()) {
 			this.stopDownload = new AbortController();
@@ -394,6 +416,7 @@ export class Reading {
 		const { beat } = this.parts.playhead();
 		const soon = this.wanted.some((l) => l.key === key && l.from < beat + SOON && l.to > beat);
 		if (soon || performance.now() - this.told > TOGETHER || !this.next()) this.follow();
+		else this.untold = true;
 	}
 }
 

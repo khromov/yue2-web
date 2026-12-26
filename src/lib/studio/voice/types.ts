@@ -7,6 +7,19 @@
 /** The two every voice has; which one speaks follows the style line (theory/tune.ts, voiceOf). */
 export type Sex = 'woman' | 'man';
 
+/** A sound that a line's letters stand for, on its way to a network. */
+export interface ReadSound {
+	/** As the network calls it; a mark (, . ? ! ; : — …), or SPACE between two words. */
+	sign: string;
+	stress: 0 | 1 | 2;
+	vowel: boolean;
+	/** Where its word is written in the text; -1 for a mark and a space. */
+	at: number;
+}
+
+/** Between two words that no mark parts. */
+export const SPACE = ' ';
+
 /** One sound (or one letter, where a network tells no better) of a line as it was read out. */
 export interface SpokenSound {
 	/** Seconds from the start of what was spoken. The first begins at 0, each where the last ended. */

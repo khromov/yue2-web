@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { readDictionary, readEnglish, sayNumber, SPACE } from './english';
+import { readDictionary, readEnglish, sayNumber } from './english';
+import { SPACE } from './types';
 
 /** As the file has them: a word, a tab, its sounds. */
 const dictionary = readDictionary(

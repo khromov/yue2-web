@@ -10,6 +10,8 @@ export interface VoiceRequest {
 	/** null: the stand-in of ?mock. */
 	voice: VoiceId | null;
 	line: VoiceLine;
+	/** Where the pitch finder's network is, for a voice that needs it. */
+	finder: string;
 }
 
 export type VoiceResponse =
@@ -22,13 +24,15 @@ const scope = self as unknown as DedicatedWorkerGlobalScope;
 const post = (msg: VoiceResponse, transfer: Transferable[] = []) =>
 	scope.postMessage(msg, transfer);
 
+let finderAt = '';
 const reader = new Reader(async (voice) =>
 	voice === null
 		? (await import('./stand-in')).standIn
-		: (await import('./speakers')).loadSpeaker(voice)
+		: (await import('./speakers')).loadSpeaker(voice, finderAt)
 );
 
-scope.onmessage = async ({ data: { voice, line } }: MessageEvent<VoiceRequest>) => {
+scope.onmessage = async ({ data: { voice, line, finder } }: MessageEvent<VoiceRequest>) => {
+	finderAt = finder;
 	try {
 		await reader.load(voice);
 	} catch (e) {

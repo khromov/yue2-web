@@ -6,7 +6,7 @@ import type { Lang } from '../lyrics/language';
 import type { PinnedFile } from '../pinned-file';
 import type { Sex } from './types';
 
-export const VOICE_IDS = ['tiny-voca'] as const;
+export const VOICE_IDS = ['tiny-voca', 'liltts'] as const;
 export type VoiceId = (typeof VOICE_IDS)[number];
 
 export interface VoiceModel {
@@ -20,11 +20,17 @@ export interface VoiceModel {
 	/** In its authors' words. */
 	license: string;
 	homepage: string;
+	/** What else it is made of, and whose that is: the text in i18n/voice.ts. */
+	credits: 'cmudict' | 'stresses';
 }
 
 const TINY_VOCA = {
 	repo: 'n4ze3m/tiny-voca',
 	revision: '5fe06641d0afecb3c04bc9faca2cf64d9b2b1600'
+};
+const LILTTS = {
+	repo: 'skypro1111/liltts',
+	revision: 'b90c3b40bf8aa8c42d68a0ba4537e8d06c985d84'
 };
 
 export const VOICES: Readonly<Record<VoiceId, VoiceModel>> = {
@@ -56,7 +62,38 @@ export const VOICES: Readonly<Record<VoiceId, VoiceModel>> = {
 			}
 		},
 		license: 'Apache-2.0',
-		homepage: 'https://huggingface.co/n4ze3m/tiny-voca'
+		homepage: 'https://huggingface.co/n4ze3m/tiny-voca',
+		credits: 'cmudict'
+	},
+	liltts: {
+		id: 'liltts',
+		label: 'liltts',
+		langs: ['uk'],
+		middle: { woman: 58, man: 48 },
+		files: {
+			network: {
+				...LILTTS,
+				path: 'web/model.onnx',
+				size: 73892291,
+				sha256: '8f78004735d0f3f1d068b3f2dfcdc881b2191f4e38458f06c66c176fee5ea05d'
+			},
+			config: {
+				...LILTTS,
+				path: 'web/config.json',
+				size: 2007,
+				sha256: 'd8e462cefd39566ed92d1805d5f7b6e365f4f9d7c73ca25bdc2c71ead62c65a3'
+			},
+			// which vowel of a word is stressed, for 2.9 million forms
+			stresses: {
+				...LILTTS,
+				path: 'web/stress.bin.gz',
+				size: 5360957,
+				sha256: '49c4f452e063183c12859caf546d447ddd9268a83146a974c0f2205858cd3e39'
+			}
+		},
+		license: 'MIT',
+		homepage: 'https://huggingface.co/skypro1111/liltts',
+		credits: 'stresses'
 	}
 };
 

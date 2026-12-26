@@ -48,6 +48,24 @@
 			licence: 'BSD'
 		},
 		{
+			name: 'liltts',
+			does: 'about.liltts',
+			page: 'https://huggingface.co/skypro1111/liltts',
+			licence: 'MIT'
+		},
+		{
+			name: 'Ukrainian Emotional Dataset (skypro1111)',
+			does: 'about.dataset',
+			page: 'https://huggingface.co/datasets/skypro1111/ukrainian_emotional_dataset',
+			licence: 'CC BY 4.0'
+		},
+		{
+			name: 'ukrainian-word-stress',
+			does: 'about.wordstress',
+			page: 'https://github.com/lang-uk/ukrainian-word-stress',
+			licence: 'MIT'
+		},
+		{
 			name: 'ONNX Runtime Web',
 			does: 'about.onnx',
 			page: 'https://github.com/microsoft/onnxruntime',

@@ -27,6 +27,10 @@ export const voiceTexts = defineTexts({
 		'silent.en': 'There is no English voice yet: lines in English stay silent.',
 		'silent.sv': 'There is no Swedish voice yet: lines in Swedish stay silent.',
 		'silent.uk': 'There is no Ukrainian voice yet: lines in Ukrainian stay silent.',
+		// below what went wrong with one voice, while another goes on
+		'without.en': 'Until then, lines in English stay silent.',
+		'without.sv': 'Until then, lines in Swedish stay silent.',
+		'without.uk': 'Until then, lines in Ukrainian stay silent.',
 		volume: 'Volume',
 		'keys.toggle': 'Read the words aloud, or not',
 		'said.off': 'Words read aloud: off',
@@ -40,8 +44,10 @@ export const voiceTexts = defineTexts({
 		'settings.en': 'English',
 		'settings.sv': 'Swedish',
 		'settings.uk': 'Ukrainian',
-		'settings.dictionary':
-			'How words are pronounced comes from the CMU Pronouncing Dictionary, BSD licence.'
+		'settings.cmudict':
+			'How words are pronounced comes from the CMU Pronouncing Dictionary, BSD licence.',
+		'settings.stresses':
+			'It learned from the Ukrainian Emotional Dataset, CC BY 4.0. Where words are stressed comes from ukrainian-word-stress, MIT.'
 	},
 	sv: {
 		off: 'Läs upp orden',
@@ -65,6 +71,9 @@ export const voiceTexts = defineTexts({
 		'silent.en': 'Det finns ingen engelsk röst än: rader på engelska är tysta.',
 		'silent.sv': 'Det finns ingen svensk röst än: rader på svenska är tysta.',
 		'silent.uk': 'Det finns ingen ukrainsk röst än: rader på ukrainska är tysta.',
+		'without.en': 'Till dess är rader på engelska tysta.',
+		'without.sv': 'Till dess är rader på svenska tysta.',
+		'without.uk': 'Till dess är rader på ukrainska tysta.',
 		volume: 'Volym',
 		'keys.toggle': 'Läs upp orden, eller låt bli',
 		'said.off': 'Uppläsning av orden: av',
@@ -77,7 +86,9 @@ export const voiceTexts = defineTexts({
 		'settings.en': 'Engelska',
 		'settings.sv': 'Svenska',
 		'settings.uk': 'Ukrainska',
-		'settings.dictionary': 'Hur orden uttalas kommer från CMU Pronouncing Dictionary, BSD-licens.'
+		'settings.cmudict': 'Hur orden uttalas kommer från CMU Pronouncing Dictionary, BSD-licens.',
+		'settings.stresses':
+			'Den har lärt sig av Ukrainian Emotional Dataset, CC BY 4.0. Var orden betonas kommer från ukrainian-word-stress, MIT.'
 	},
 	uk: {
 		off: 'Читати слова вголос',
@@ -100,6 +111,9 @@ export const voiceTexts = defineTexts({
 		'silent.en': 'Англійського голосу ще немає: рядки англійською мовчать.',
 		'silent.sv': 'Шведського голосу ще немає: рядки шведською мовчать.',
 		'silent.uk': 'Українського голосу ще немає: рядки українською мовчать.',
+		'without.en': 'Доти рядки англійською мовчатимуть.',
+		'without.sv': 'Доти рядки шведською мовчатимуть.',
+		'without.uk': 'Доти рядки українською мовчатимуть.',
 		volume: 'Гучність',
 		'keys.toggle': 'Читати слова вголос чи ні',
 		'said.off': 'Читання слів уголос: вимкнено',
@@ -112,6 +126,8 @@ export const voiceTexts = defineTexts({
 		'settings.en': 'Англійська',
 		'settings.sv': 'Шведська',
 		'settings.uk': 'Українська',
-		'settings.dictionary': 'Вимову слів узято зі словника CMU Pronouncing Dictionary, ліцензія BSD.'
+		'settings.cmudict': 'Вимову слів узято зі словника CMU Pronouncing Dictionary, ліцензія BSD.',
+		'settings.stresses':
+			'Голос навчено на Ukrainian Emotional Dataset, CC BY 4.0. Наголоси взято з ukrainian-word-stress, MIT.'
 	}
 });

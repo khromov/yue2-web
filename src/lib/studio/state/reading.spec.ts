@@ -5,10 +5,12 @@ import { planProject } from '../audio/plan';
 import { frozen } from '../make/test-tools';
 import type { Note, Project, StemKind, Track } from '../model';
 import { guideTunes } from '../theory/tune';
+import { voiceFiles, type VoiceId } from '../voice/catalog';
 import { VoiceLostError, type VoiceMaker } from '../voice/client';
 import { linesOf } from '../voice/lines';
 import { SoundShelf } from '../voice/order';
 import type { LineSound, VoiceLine, Way } from '../voice/types';
+import type { HFFile } from '../../yue2/models';
 import { unsungSections, withGuide } from './guide';
 import { Reading, VOICE_TRACK, type ReadingNews } from './reading';
 import { defaultStudioSettings } from './settings';
@@ -32,12 +34,12 @@ const soundOf = (line: VoiceLine): LineSound => ({
 function rig(
 	o: {
 		maker?: Partial<VoiceMaker>;
-		bring?: (signal: AbortSignal) => Promise<void>;
+		bring?: (signal: AbortSignal, files: readonly HFFile[]) => Promise<void>;
 		most?: number;
 	} = {}
 ) {
 	const asked: string[] = [];
-	const news: ReadingNews = { loading: false, progress: null, problem: null };
+	const news: ReadingNews = { loading: false, progress: null, problem: null, lost: [] };
 	const at = { beat: 0, playing: false, loop: null as { from: number; to: number } | null };
 	const now = {
 		p: song,
@@ -57,7 +59,7 @@ function rig(
 		follow,
 		tell: (n) => Object.assign(news, n),
 		settle: 20,
-		bring: async (_files, _awaited, { signal }) => o.bring?.(signal),
+		bring: async (files, _awaited, { signal }) => o.bring?.(signal, files),
 		maker: () => ({
 			make: async (_, line) => {
 				asked.push(line.text);
@@ -253,7 +255,7 @@ describe('Reading', () => {
 		r.on();
 		await settled();
 		expect(r.voice()!.clips).toHaveLength(15);
-		expect(r.news).toEqual({ loading: false, progress: null, problem: null });
+		expect(r.news).toEqual({ loading: false, progress: null, problem: null, lost: [] });
 		make.mockClear();
 		r.reading.turn(true);
 		await settled();
@@ -282,6 +284,123 @@ describe('Reading', () => {
 		expect(crashed.news.problem).not.toBeNull();
 	});
 
+	/** A verse in Ukrainian and a chorus in English. */
+	const mixed: Project = {
+		...song,
+		sections: song.sections.map((s) =>
+			s.id === verse.id ? { ...s, lyrics: 'Вечір тихо йде до моря\nВ місті гаснуть ліхтарі' } : s
+		)
+	};
+	/** A maker that writes down who was asked for which section. */
+	const twoVoices = (lost?: VoiceId) => {
+		const spoke: [VoiceId | null, string][] = [];
+		const brought: string[] = [];
+		const r = rig({
+			bring: async (_, files) => {
+				brought.push(files[0].repo);
+				if (lost && files[0] === voiceFiles(lost)[0]) throw new Error('Failed to fetch');
+			},
+			maker: {
+				make: async (voice, line) => {
+					spoke.push([voice, line.lang]);
+					return soundOf(line);
+				}
+			}
+		});
+		r.now.p = mixed;
+		r.now.notes = guideTunes(mixed, 1);
+		const sections = () => [...new Set(r.voice()?.clips.map((c) => c.sectionId))];
+		return { ...r, spoke, brought, sections };
+	};
+
+	it('has each line of a mixed song read by the voice of its language', async () => {
+		const r = twoVoices();
+		r.on();
+		await settled();
+		const by = new Set(r.spoke.map((s) => s.join(' ')));
+		expect(by).toEqual(new Set(['liltts uk', 'tiny-voca en']));
+		expect(r.brought).toHaveLength(2);
+		expect(r.sections()).toContain(verse.id);
+		expect(r.sections()).toContain(chorus.id);
+
+		// and fetches nothing for a language nobody sings in
+		const english = twoVoices();
+		english.now.p = song;
+		english.on();
+		await settled();
+		expect(english.brought).toEqual([voiceFiles('tiny-voca')[0].repo]);
+	});
+
+	it.each([
+		['liltts', 'verse', 'tiny-voca'],
+		['tiny-voca', 'chorus', 'liltts']
+	] as const)('goes on with the others without %s, and says so', async (lost, silent, other) => {
+		const r = twoVoices(lost);
+		r.on();
+		await settled();
+		expect(new Set(r.spoke.map(([voice]) => voice))).toEqual(new Set([other]));
+		const [quiet, read] = silent === 'verse' ? [verse, chorus] : [chorus, verse];
+		expect(r.sections()).toContain(read.id);
+		expect(r.sections()).not.toContain(quiet.id);
+		expect(r.news).toMatchObject({ loading: false, problem: { code: 'download' }, lost: [lost] });
+		// asked for once, not with every line
+		expect(r.brought).toHaveLength(2);
+		r.reading.retry();
+		expect(r.news).toMatchObject({ problem: null, lost: [] });
+	});
+
+	it('doesn’t keep the lines of a voice that is here waiting for the download of another', async () => {
+		let arrive = () => {};
+		const r = rig({
+			bring: (_, files) =>
+				files[0] === voiceFiles('liltts')[0]
+					? new Promise<void>((done) => (arrive = done))
+					: Promise.resolve()
+		});
+		// an English song, and then one of its verses is written in Ukrainian
+		r.on();
+		await settled();
+		r.reading.leave();
+		r.asked.length = 0;
+		r.shelf.clear();
+		r.now.p = mixed;
+		r.now.notes = guideTunes(mixed, 1);
+		r.follow();
+		await settled();
+		expect(r.asked.length).toBeGreaterThan(4);
+		expect(r.asked.join()).not.toMatch(/[а-я]/);
+		expect(r.voice()?.clips.some((c) => c.sectionId === chorus.id)).toBe(true);
+		expect(r.news.loading).toBe(true);
+		// nor one that is written meanwhile
+		const edit = (s: (typeof mixed.sections)[number]) =>
+			s.id === chorus.id ? { ...s, lyrics: 'A line that is new' } : s;
+		r.now.p = { ...mixed, sections: mixed.sections.map(edit) };
+		r.follow();
+		await settled();
+		expect(r.asked.at(-1)).toBe('A line that is new');
+		arrive();
+		await settled();
+		expect(r.asked.slice(-2).join()).toMatch(/^Вечір тихо.*ліхтарі$/s);
+		expect(r.news.loading).toBe(false);
+	});
+
+	it('goes on with the others when a voice breaks down in the worker', async () => {
+		const r = rig({
+			maker: {
+				make: async (voice, line) => {
+					if (voice === 'liltts') throw new VoiceLostError('out of memory');
+					return soundOf(line);
+				}
+			}
+		});
+		r.now.p = mixed;
+		r.now.notes = guideTunes(mixed, 1);
+		r.on();
+		await settled();
+		expect(r.news.lost).toEqual(['liltts']);
+		expect(r.voice()?.clips.some((c) => c.sectionId === chorus.id)).toBe(true);
+	});
+
 	it('ends a download when it is switched off, without a word', async () => {
 		const bring = (signal: AbortSignal) =>
 			new Promise<void>((_, fail) =>
@@ -293,7 +412,7 @@ describe('Reading', () => {
 		expect(r.news.loading).toBe(true);
 		r.reading.turn(false);
 		await settled();
-		expect(r.news).toEqual({ loading: false, progress: null, problem: null });
+		expect(r.news).toEqual({ loading: false, progress: null, problem: null, lost: [] });
 		expect(r.asked).toEqual([]);
 	});
 

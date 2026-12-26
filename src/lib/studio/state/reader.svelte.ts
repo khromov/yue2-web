@@ -5,7 +5,7 @@
 
 import type { Lang } from '../lyrics/language';
 import type { Note, Project } from '../model';
-import { voiceFiles, voiceFor } from '../voice/catalog';
+import { voiceFiles, voiceFor, type VoiceId } from '../voice/catalog';
 import { linesOf, type PlacedLine } from '../voice/lines';
 import type { SoundShelf } from '../voice/order';
 import type { Way } from '../voice/types';
@@ -43,6 +43,8 @@ export class ReadAloud {
 	loading = $state(false);
 	/** What went wrong with the voice itself; gone with the next try. */
 	problem = $state.raw<StudioError | null>(null);
+	/** The voices it went wrong with. */
+	lost = $state.raw<readonly VoiceId[]>([]);
 	/** Bytes that switching it on would download; null: nobody has looked. */
 	toCome = $state<number | null>(null);
 
@@ -144,6 +146,13 @@ export class ReadAloud {
 			.map((l) => l.lang)
 			.filter((lang, i, all) => !voiceFor(lang) && all.indexOf(lang) === i)
 	);
+	/** Languages whose voice can't be had for now, while that of another goes on; none if all are. */
+	readonly withoutLangs: readonly Lang[] = $derived.by(() => {
+		const langs = this.left.map((l) => l.lang).filter((lang, i, all) => all.indexOf(lang) === i);
+		const lost = (lang: Lang) => this.lost.some((id) => id === voiceFor(lang));
+		const spoken = langs.some((lang) => voiceFor(lang) && !lost(lang));
+		return spoken ? langs.filter(lost) : [];
+	});
 	/** null: there is something to read. */
 	readonly silence: Silence | null = $derived.by(() => {
 		if (this.left.some((l) => voiceFor(l.lang))) return null;

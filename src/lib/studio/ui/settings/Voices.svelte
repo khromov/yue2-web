@@ -27,7 +27,7 @@
 	{#snippet more()}
 		<ul>
 			{#each VOICE_IDS as id (id)}
-				{@const { label, license, homepage } = VOICES[id]}
+				{@const { label, license, homepage, credits } = VOICES[id]}
 				{@const here = shelf.of(voiceFiles(id))}
 				<li>
 					<div class="head">
@@ -38,7 +38,7 @@
 							<FileState name={label} {here} {shelf} />
 						</span>
 					</div>
-					<Licence of={label} text={license} page={homepage} note={t('settings.dictionary')} />
+					<Licence of={label} text={license} page={homepage} note={t(`settings.${credits}`)} />
 				</li>
 			{/each}
 		</ul>

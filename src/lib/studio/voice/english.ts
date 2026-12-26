@@ -4,21 +4,10 @@
 // was taught them. All of it is this project's own.
 
 import { countWord } from '../lyrics/syllables';
+import { SPACE, type ReadSound } from './types';
 
 /** Words to their sounds: "nearly" to "n ˈɪɹ l i". The mark before a vowel is its stress. */
 export type Dictionary = ReadonlyMap<string, string>;
-
-export interface EnglishSound {
-	/** A sound, a mark (, . ? ! ; : — …), or SPACE between two words. */
-	sign: string;
-	stress: 0 | 1 | 2;
-	vowel: boolean;
-	/** Where its word is written in the text; -1 for a mark and a space. */
-	at: number;
-}
-
-/** Between two words that no mark parts. */
-export const SPACE = ' ';
 
 /** A word and its sounds in each row of the file, with a tab between them. */
 export function readDictionary(file: string): Dictionary {
@@ -343,10 +332,10 @@ function piecesOf(text: string): Piece[] {
 }
 
 /** A line's sounds, with the spaces and the marks between its words; none if there is no word in it. */
-export function readEnglish(text: string, dictionary: Dictionary): EnglishSound[] {
+export function readEnglish(text: string, dictionary: Dictionary): ReadSound[] {
 	const pieces = piecesOf(text);
 	const all = pieces.flatMap((p) => p.words ?? ['']);
-	const out: EnglishSound[] = [];
+	const out: ReadSound[] = [];
 	let n = 0;
 	for (const p of pieces) {
 		if (p.mark) {

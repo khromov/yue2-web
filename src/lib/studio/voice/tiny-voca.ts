@@ -2,10 +2,10 @@
 // on one core. How long each of its sounds is and how high can be told to it, which is what makes it
 // follow a tune without losing a word. Everything around the network is ours (english.ts, graph.ts).
 
-import { readDictionary, readEnglish, SPACE } from './english';
+import { readDictionary, readEnglish } from './english';
 import { renamed, withMore } from './graph';
 import type { Ort, VoiceBytes } from './speakers';
-import type { Sex, Speaker, Spoken, SpokenSound } from './types';
+import { SPACE, type Sex, type Speaker, type Spoken, type SpokenSound } from './types';
 
 /** Inside the network: the lengths in hops, whether a pause is one, and the pitch, before each is used. */
 const LENGTHS = '/Round_output_0';

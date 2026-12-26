@@ -1,5 +1,6 @@
 // The voice for the page: lines made in a worker, one at a time.
 
+import { asset } from '$app/paths';
 import { CancelledError } from '../../yue2/cancelled';
 import type { VoiceId } from './catalog';
 import type { LineSound, VoiceLine } from './types';
@@ -25,7 +26,8 @@ export interface VoiceWorker {
 
 export function createVoiceMaker(
 	spawn: () => VoiceWorker = () =>
-		new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
+		new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }),
+	finder = () => new URL(asset('studio/swift-f0/swift-f0-0.3.0.bin'), document.baseURI).href
 ): VoiceMaker {
 	let worker: VoiceWorker | null = null;
 	let refuse: (e: Error) => void = () => {};
@@ -49,7 +51,7 @@ export function createVoiceMaker(
 					reject(new VoiceLostError(e.message || 'The voice crashed.'));
 					close();
 				};
-				now.postMessage({ voice, line });
+				now.postMessage({ voice, line, finder: finder() });
 			})
 	};
 }

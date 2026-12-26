@@ -83,7 +83,11 @@
 				<button type="button" class="small" onclick={() => reader.retry()}>
 					{commonTexts.t('tryAgain')}
 				</button>
-			{:else if reader.silence === 'no-words' || reader.silence === 'all-sung'}
+				{#each reader.withoutLangs as lang (lang)}
+					<p class="told">{t(`without.${lang}`)}</p>
+				{/each}
+			{/if}
+			{#if reader.silence === 'no-words' || reader.silence === 'all-sung'}
 				<p class="told">{t(`nothing.${reader.silence}`)}</p>
 			{:else}
 				{#if reader.on && reader.progress}

@@ -291,6 +291,21 @@ project file does either. A section is read as long as no vocals and no recordin
   it in memory (`voice/graph.ts`), which holds for this one file only: its sum is checked each time. Letters
   to sounds are our own (`voice/english.ts`), with CMUdict for the words it has. No code of the model's
   packages, and none under the GPL, is used.
+- **Ukrainian** is liltts (79 MB, MIT; Siren for a woman, Boyd for a man), on the same runtime. It tells how
+  long each sound is and is never told: what it said is stretched and moved (`moveIt()` in `voice/line.ts`).
+  How high it spoke is found in its sound by SwiftF0 (`voice/own-pitch.ts`), once a line, and kept with it. It
+  speaks 6 to 9 dB more softly than the English voice and is brought to its level (`LOUDER` in
+  `voice/liltts.ts`). The way from letters to sounds is our own again: `voice/ukrainian-sounds.ts` has how
+  neighbours change each other (просьба, пісня, сміється), `voice/ukrainian-numbers.ts` the figures, with
+  gender, ordinals and years. Unstressed е and и have no signs of their own in the network; it knows them by
+  the stress. The stresses are looked up in the 2.9 million forms that come with the voice, 23 MB unpacked,
+  which are read where they lie (`voice/stress-book.ts`, some µs a word). A stress that is written in the
+  lyrics wins (за́мок); of words that are written the same the one a song mostly means is taken, by what stands
+  before it (зо́рі, до зорі́); what isn't in the dictionary is stressed like a word it ends in or begins like,
+  else by its ending, which is right half the time.
+- **A song in two languages** has each line said by the voice of its language, and fetches only those. While
+  one is downloaded the lines of the other are made; if one can't be had the panel says so, and which lines
+  stay silent until then.
 - **Making** (`state/reading.ts`, one worker): what plays next first, also while nothing plays or a song is
   made. An edit is waited out for 250 ms. A line that comes too late begins at its next word. Lines are in
   memory only, 48 MB of them at the most (8 minutes without a pause); of a longer song the far end is made
@@ -305,7 +320,15 @@ the same lines rendered outside the browser, all through the 50 s compared. Whis
 96 words right in both ways, and in 80 lines of other lyrics (680 words, woman and man) 12 wrong when
 read and 21 when sung, figures it wrote as digits among them. The voice is about 3 dB louder than the
 app's own chords and beat (LUFS); over a made band it is turned up by 6 dB, which nobody has measured
-against one. Not tried: Windows, phones, slow computers, Safari itself.
+against one.
+
+Ukrainian, on the same computer: the first line 1.8 s after it was asked for, with the files there, then 0.32 s
+a line. With every answer of the worker held back to four times that, the first came after 8 s and one every
+1.9 s, against 4.6 s that a line of the starter lasts, so nothing after the first was missed. In 40 lines of
+other lyrics (522 words, woman and man) Whisper heard 6 words wrong as spoken, 21 when read and 32 when
+sung. Stressed vowels began 15 to 17 ms from their note (nine in ten within 66 ms, by the rise in loudness, a
+measure that is itself some 10 ms off), and were 8 cents from it when sung. Not tried with either voice:
+Windows, phones, really slow computers, Safari itself; and no Ukrainian speaker has listened yet.
 
 ### Limits
 

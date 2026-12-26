@@ -48,6 +48,14 @@ people who use it.
   Carnegie Mellon University, with its notice in
   [static/licenses/cmudict/LICENSE.txt](static/licenses/cmudict/LICENSE.txt). How words that aren't in it
   are read is the app's own.
+- **The voice that reads Ukrainian words aloud**, [liltts](https://huggingface.co/skypro1111/liltts)
+  (© 2026 the liltts authors): its weights are MIT. Not part of the site either: the browser fetches them
+  when a song with Ukrainian lines is first read aloud. They were trained on the
+  [Ukrainian Emotional Dataset](https://huggingface.co/datasets/skypro1111/ukrainian_emotional_dataset)
+  (skypro1111), CC BY 4.0. The dictionary of stresses that comes with them is that of
+  [ukrainian-word-stress](https://github.com/lang-uk/ukrainian-word-stress): MIT, © 2022 lang-uk. How
+  letters become sounds and numbers words is the app's own
+  ([src/lib/studio/voice/ukrainian.ts](src/lib/studio/voice/ukrainian.ts)); no code of liltts is used.
 - **Chord statistics** counted from the McGill Billboard annotations (CC0), cited in
   [src/lib/studio/theory/billboard.ts](src/lib/studio/theory/billboard.ts).
 - **Stem splitters** are not part of the site: the browser fetches them from Hugging Face when a song
