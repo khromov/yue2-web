@@ -1,10 +1,11 @@
-<!-- Play, loop and click: the keys in the middle of the bar, around the display. -->
+<!-- Play, loop, click and voice: the keys in the middle of the bar, around the display. -->
 <script lang="ts">
 	import { commonTexts } from '../../i18n/common';
 	import { shellTexts } from '../../i18n/shell';
 	import { studio } from '../../state/studio.svelte';
 	import IconButton from '../kit/IconButton.svelte';
 	import { isRecording, nextLoop, playOrStop, toStart } from './frame.svelte';
+	import ReadAloud from './ReadAloud.svelte';
 	import Readout from './Readout.svelte';
 
 	const { t } = shellTexts;
@@ -46,6 +47,7 @@
 		pressed={transport.metronome.on}
 		onclick={() => transport.setMetronome(!transport.metronome.on)}
 	/>
+	<ReadAloud />
 </div>
 
 <style>
@@ -68,7 +70,7 @@
 		background: var(--record);
 		color: #1f0503;
 	}
-	/* one of three: on for the section and the song, and the strip shows which */
+	/* one of three: on for the section and the song, and the strip shows which; read, or sung */
 	.transport :global(.key.lit),
 	.transport :global(.key.lit:hover:not(:disabled)) {
 		border-color: var(--signal-line);

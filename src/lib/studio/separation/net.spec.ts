@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SPLITTERS, type SplitterFile, type SplitterModel } from './catalog';
+import type { PinnedFile } from '../pinned-file';
+import { SPLITTERS, type SplitterModel } from './catalog';
 import { openNet, type SplitProgress } from './net';
 
 /** onnxruntime, the GPU and the browser's storage, as far as net.ts sees them. */
@@ -57,7 +58,7 @@ vi.mock('../../engines/onnx/ort', () => ({
 	})
 }));
 
-function file(path: string, content: string): SplitterFile {
+function file(path: string, content: string): PinnedFile {
 	const bytes = new TextEncoder().encode(content);
 	rig.files[path] = bytes;
 	const sha256 = createHash('sha256').update(bytes).digest('hex');

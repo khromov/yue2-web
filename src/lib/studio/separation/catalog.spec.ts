@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { SPLITTERS, SPLITTER_IDS, type SplitterFile } from './catalog';
+import type { PinnedFile } from '../pinned-file';
+import { SPLITTERS, SPLITTER_IDS } from './catalog';
 
 /** What an export says of itself: the metadata and the inputs inside the .onnx file. */
 interface Says {
@@ -49,7 +50,7 @@ const FILES: Record<string, Says> = {
 
 const files = SPLITTER_IDS.flatMap((id) => {
 	const { file, fileF32 } = SPLITTERS[id];
-	return [file, fileF32].filter((f) => f !== null).map((f): [string, SplitterFile] => [id, f]);
+	return [file, fileF32].filter((f) => f !== null).map((f): [string, PinnedFile] => [id, f]);
 });
 
 describe('SPLITTERS', () => {

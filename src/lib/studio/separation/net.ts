@@ -2,8 +2,8 @@
 // uses. Runs in the splitter's worker.
 
 import { loadOrt, type OrtSession } from '../../engines/onnx/ort';
+import { readPinnedFile } from '../pinned-file';
 import { splitterFile, type SplitterModel } from './catalog';
-import { readSplitterFile } from './file';
 import type { NetInput, NetOutput, StemNet } from './separate';
 
 export interface OpenNet extends StemNet {
@@ -30,7 +30,7 @@ export async function openNet(
 	if (!adapter) throw new Error('Splitting into stems needs WebGPU, which is not available here.');
 	const f16 = adapter.features.has('shader-f16');
 	// here already, but where the browser keeps no files or somebody has deleted it since
-	const bytes = await readSplitterFile(splitterFile(model, f16), {
+	const bytes = await readPinnedFile(splitterFile(model, f16), {
 		onProgress: (done, total) => onProgress({ stage: 'download', done, total })
 	});
 

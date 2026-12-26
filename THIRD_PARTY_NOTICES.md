@@ -40,6 +40,14 @@ people who use it.
   Audio).
 - **SwiftF0**, the note finder: MIT, © 2025-2026 Lars Nieradzik, shipped with the site in
   [static/studio/swift-f0/](static/studio/swift-f0/) with its license and source.
+- **The voice that reads English words aloud**, [tiny-voca](https://huggingface.co/n4ze3m/tiny-voca)
+  (n4ze3m): Apache-2.0. It is not part of the site: the browser fetches it from Hugging Face when the
+  voice is first switched on, and the page changes it in memory only, to tell it how long each sound is
+  and how high ([src/lib/studio/voice/graph.ts](src/lib/studio/voice/graph.ts)).
+- **CMU Pronouncing Dictionary**, which comes with that voice in its own signs: BSD, © 1993-2015
+  Carnegie Mellon University, with its notice in
+  [static/licenses/cmudict/LICENSE.txt](static/licenses/cmudict/LICENSE.txt). How words that aren't in it
+  are read is the app's own.
 - **Chord statistics** counted from the McGill Billboard annotations (CC0), cited in
   [src/lib/studio/theory/billboard.ts](src/lib/studio/theory/billboard.ts).
 - **Stem splitters** are not part of the site: the browser fetches them from Hugging Face when a song

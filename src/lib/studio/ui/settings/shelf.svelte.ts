@@ -6,6 +6,7 @@ import { knownFiles } from '../../../ui/first-run';
 import { hubUrl, type HFFile } from '../../../yue2/models';
 import { cacheKey, deleteCached, listCached, type CachedEntry } from '../../../yue2/storage';
 import { studio } from '../../state/studio.svelte';
+import { VOICE_IDS, voiceFiles } from '../../voice/catalog';
 import { bestPresence, shelfFiles, type Presence, type ShelfFile } from './shelf';
 
 export class Shelf {
@@ -17,12 +18,20 @@ export class Shelf {
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- made anew, never changed
 	private readonly known = $derived(this.names && new Set(this.names.values()));
 
+	/** Cache names of the voices' files. */
+	private readonly voices = $derived(
+		// eslint-disable-next-line svelte/prefer-svelte-reactivity -- made anew, never changed
+		new Set(VOICE_IDS.flatMap(voiceFiles).map((f) => this.names?.get(hubUrl(f))))
+	);
+
 	readonly files: readonly ShelfFile[] | null = $derived(
 		this.entries && shelfFiles(this.entries, this.known)
 	);
 	readonly bytes = $derived(this.files?.reduce((sum, f) => sum + f.size, 0) ?? 0);
 	/** Nothing may go while something is read from it. */
-	readonly locked = $derived(this.deleting || studio.queue.busy || studio.gpu !== null);
+	readonly locked = $derived(
+		this.deleting || studio.queue.busy || studio.gpu !== null || studio.reader.loading
+	);
 
 	async look(): Promise<void> {
 		// eslint-disable-next-line svelte/prefer-svelte-reactivity -- never changed
@@ -50,6 +59,7 @@ export class Shelf {
 		try {
 			// a loaded model still reads its second half from the file
 			await Promise.allSettled([studio.freeGpu(), presentClient()?.release()]);
+			if (names.some((name) => this.voices.has(name))) studio.reader.forget();
 			const done = await Promise.allSettled(names.map((name) => deleteCached(name)));
 			await this.look();
 			void studio.setup.lookForDownloads();

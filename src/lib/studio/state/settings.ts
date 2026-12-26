@@ -17,6 +17,7 @@ import type { Strength } from '../model';
 import type { Seeds } from '../make/jobs';
 import type { BaseRequest } from '../make/request';
 import { SPLITTER_IDS, type SplitterId } from '../separation/catalog';
+import type { Way } from '../voice/types';
 
 export const SETTINGS_KEY = 'yue2.studio.settings';
 /** The project that was open last. */
@@ -25,6 +26,20 @@ export const LAST_PROJECT_KEY = 'yue2.studio.project';
 /** Chords, bass and drums of the app: where no band plays yet, everywhere, or nowhere. */
 export const GUIDE_MODES = ['auto', 'on', 'off'] as const;
 export type GuideMode = (typeof GUIDE_MODES)[number];
+
+/** How the words are read aloud: on the beat and near the chord, or on the tune (voice/types.ts). */
+export const WAYS = ['read', 'sing'] as const satisfies readonly Way[];
+/** Until the person has chosen. */
+export const USUAL_WAY: Way = 'read';
+/** dB, against how loud it is meant to be. */
+export const VOICE_LEVELS = [-24, 9] as const;
+
+/** Words read aloud where nobody sings them yet (reader.svelte.ts). */
+export interface VoiceSettings {
+	on: boolean;
+	way: Way;
+	level: number;
+}
 
 /** What chords can be played on: the instruments that hold several notes. */
 export const CHORD_SOUNDS = [
@@ -66,6 +81,7 @@ export interface StudioSettings {
 	/** What chords are played on, wherever they are heard, and how. */
 	chords: { sound: ChordSound; pattern: Pattern };
 	metronome: { on: boolean; level: number };
+	voice: VoiceSettings;
 	/** Bars clicked before a recording, and bars of the song heard before it. */
 	countIn: number;
 	preRoll: number;
@@ -119,6 +135,7 @@ export function defaultStudioSettings(): StudioSettings {
 		guide: 'auto',
 		chords: { sound: 'electric-piano', pattern: 'block' },
 		metronome: { on: false, level: 0.7 },
+		voice: { on: false, way: USUAL_WAY, level: 0 },
 		countIn: 1,
 		preRoll: 0,
 		input: { deviceId: '', monitor: false },
@@ -177,6 +194,11 @@ export function checkedSettings(s: StudioSettings, d = defaultStudioSettings()):
 		metronome: {
 			on: typeof s.metronome.on === 'boolean' ? s.metronome.on : d.metronome.on,
 			level: within(s.metronome.level, [0, 1]) ? s.metronome.level : d.metronome.level
+		},
+		voice: {
+			on: typeof s.voice.on === 'boolean' ? s.voice.on : d.voice.on,
+			way: oneOf(s.voice.way, WAYS) ? s.voice.way : d.voice.way,
+			level: within(s.voice.level, VOICE_LEVELS) ? s.voice.level : d.voice.level
 		},
 		countIn: whole(s.countIn, [0, 4]) ? s.countIn : d.countIn,
 		preRoll: whole(s.preRoll, [0, 8]) ? s.preRoll : d.preRoll,

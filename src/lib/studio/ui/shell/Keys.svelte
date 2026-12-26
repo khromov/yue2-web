@@ -5,6 +5,7 @@
 <script lang="ts">
 	import { introTexts } from '../../i18n/intro';
 	import { shellTexts } from '../../i18n/shell';
+	import { voiceTexts } from '../../i18n/voice';
 	import Dialog from '../kit/Dialog.svelte';
 	import Shortcut from '../kit/Shortcut.svelte';
 	import { frame, openIntro } from './frame.svelte';
@@ -19,6 +20,7 @@
 		{ keys: ['shift+arrowleft', 'shift+arrowright'], text: () => t('keys.section') },
 		{ keys: 'l', text: () => t('keys.loop') },
 		{ keys: 'k', text: () => t('keys.metronome') },
+		{ keys: 'v', text: () => voiceTexts.t('keys.toggle') },
 		{ keys: ['1', '2', '3', '4', '5'], text: () => t('keys.tabs') },
 		{ keys: 'mod+z', text: () => t('keys.undo') },
 		{ keys: 'mod+shift+z', text: () => t('keys.redo') },

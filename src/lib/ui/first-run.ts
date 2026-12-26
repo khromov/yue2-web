@@ -3,6 +3,7 @@
 
 import { ENGINES } from '../engines';
 import { SPLITTERS } from '../studio/separation/catalog';
+import { VOICE_IDS, voiceFiles } from '../studio/voice/catalog';
 import type { ModelFamily } from '../yue2/backend';
 import { TOKENIZER, hfUrl, hubUrl, isOverridden, type HFFile } from '../yue2/models';
 import type { Selection } from '../yue2/pipeline';
@@ -23,6 +24,7 @@ export function knownFiles(): HFFile[] {
 				for (const d of engine.decoders) files.push(...engine.files(model, w.id, d.id));
 	for (const { file, fileF32 } of Object.values(SPLITTERS))
 		files.push(file, ...(fileF32 ? [fileF32] : []));
+	files.push(...VOICE_IDS.flatMap(voiceFiles));
 	return [...new Map(files.map((f) => [hubUrl(f), f])).values()];
 }
 

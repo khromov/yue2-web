@@ -1,14 +1,18 @@
-// A splitter's file: fetched once, kept in the browser, and checked every time it is read.
+// A small model's file: fetched once, kept in the browser, and checked every time it is read.
 
-import { hfUrl, isOverridden } from '../../yue2/models';
-import { cacheKey, deleteCached, openSource, type OpenOptions } from '../../yue2/storage';
-import type { SplitterFile } from './catalog';
+import { hfUrl, isOverridden, type HFFile } from '../yue2/models';
+import { cacheKey, deleteCached, openSource, type OpenOptions } from '../yue2/storage';
+
+export interface PinnedFile extends HFFile {
+	/** Of the whole file, in hex; checked every time it is loaded. */
+	sha256: string;
+}
 
 /** Bytes read at once: what comes from a mirror is not cached, and shows its progress by these. */
 const READ_STEP = 32 << 20;
 
-export async function readSplitterFile(
-	file: SplitterFile,
+export async function readPinnedFile(
+	file: PinnedFile,
 	{ onProgress, ...o }: Pick<OpenOptions, 'onProgress' | 'onState' | 'onTurn' | 'signal'> = {}
 ): Promise<Uint8Array<ArrayBuffer>> {
 	const url = hfUrl(file);

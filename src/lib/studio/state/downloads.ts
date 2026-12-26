@@ -67,6 +67,15 @@ async function lookFor(files: readonly WantedFile[], here: Here): Promise<Kept[]
 
 const toCome = (kept: readonly Kept[]) => kept.reduce((sum, k) => sum + k.file.size - k.here, 0);
 
+/** Bytes of these that aren't here yet; null: the browser can't tell. */
+export async function missingBytes(
+	files: readonly WantedFile[],
+	here: Here = bytesHere
+): Promise<number | null> {
+	const kept = await lookFor(files, here);
+	return kept && toCome(kept);
+}
+
 export async function missingFiles(
 	place: PlaceId,
 	selection: Selection,

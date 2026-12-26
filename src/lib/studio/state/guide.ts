@@ -36,10 +36,15 @@ const leadsTheBand = (t: Track) => t.kind !== 'vocals' && t.kind !== 'recording'
 /** Ids of the sections in which the guide plays. */
 export function guidedSections(p: Project, mode: GuideMode): Set<string> {
 	if (mode === 'off') return new Set();
+	if (mode === 'on') return new Set(p.sections.map((s) => s.id));
+	return sectionsWithout(p, leadsTheBand);
+}
+
+/** Ids of the sections in which nothing plays on these tracks. */
+function sectionsWithout(p: Project, these: (t: Track) => boolean): Set<string> {
 	const all = new Set(p.sections.map((s) => s.id));
-	if (mode === 'on') return all;
 	const starts = sectionStarts(p);
-	for (const clip of p.tracks.filter(leadsTheBand).flatMap((t) => t.clips)) {
+	for (const clip of p.tracks.filter(these).flatMap((t) => t.clips)) {
 		if (!activeTake(clip)) continue;
 		if (clip.sectionId !== null) all.delete(clip.sectionId);
 		else
@@ -50,6 +55,14 @@ export function guidedSections(p: Project, mode: GuideMode): Set<string> {
 	}
 	return all;
 }
+
+/** What is sung: a voice, or a recording that nobody has called an instrument's. */
+const isSinging = (t: Track) =>
+	t.kind === 'vocals' || (t.kind === 'recording' && t.on !== 'instrument');
+
+/** Ids of the sections where no singing plays: there the words are read aloud (reader.svelte.ts). */
+export const unsungSections = (p: Project): Set<string> =>
+	sectionsWithout(p, (t) => isSinging(t) && !t.mute);
 
 /** What of the settings it goes by. */
 export type GuideHow = Pick<StudioSettings, 'guide' | 'chords'>;

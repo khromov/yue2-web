@@ -5,6 +5,8 @@ import type { Project } from '../model';
 import type { StudioDocument } from './document.svelte';
 import { GUIDE, inHeadphones, isHeard, withNotes, type Hearing, type OwnLevel } from './headphones';
 import type { Intake } from './intake.svelte';
+import type { ReadAloud } from './reader.svelte';
+import { VOICE_TRACK } from './reading';
 import type { Transport } from './transport.svelte';
 import type { Tunes } from './tunes.svelte';
 
@@ -16,6 +18,7 @@ export interface HeadphonesParts {
 	transport: Transport;
 	intake: Intake;
 	tunes: Tunes;
+	reader: ReadAloud;
 }
 
 export class Headphones {
@@ -48,7 +51,7 @@ export class Headphones {
 	}
 
 	private heard(p: Project): Project {
-		const { transport, intake, tunes } = this.parts;
+		const { transport, intake } = this.parts;
 		const { audition } = transport;
 		if (audition) {
 			const own = audition.type === 'take' && audition.takeId === this.notesOf;
@@ -59,9 +62,17 @@ export class Headphones {
 		return inHeadphones(p, {
 			own: this.own,
 			silent: live ? intake.onto : null,
-			tune: this.tuneOn ? tunes.all.map((tune) => tune.notes) : null,
+			tune: this.tuneOn ? this.tune() : null,
 			tuneLevel: this.tuneLevel
 		});
+	}
+
+	/** Asked for, it plays; before that it gives way to the voice that sings it. */
+	private tune() {
+		const { doc, tunes, reader } = this.parts;
+		return tunes.all.map(({ notes }, i) =>
+			this.wantsTune ? notes : reader.withoutSung(doc.project.sections[i].id, notes)
+		);
 	}
 
 	// -------------------------------------------------------------------------------- the mixer
@@ -77,7 +88,9 @@ export class Headphones {
 
 	/** dB; of the guide: more or less than usual. */
 	levelOf(id: string): number {
-		return this.own[id]?.level ?? this.track(id)?.level ?? 0;
+		const own = this.own[id]?.level;
+		if (id === VOICE_TRACK) return own ?? this.parts.reader.level;
+		return own ?? this.track(id)?.level ?? 0;
 	}
 
 	set(id: string, change: OwnLevel) {

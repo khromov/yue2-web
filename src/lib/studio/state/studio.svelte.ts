@@ -8,6 +8,7 @@
 //   studio.setup              where it is made and with what; the settings
 //   studio.intake             the microphone, sound files and MIDI files
 //   studio.headphones         what is heard while recording
+//   studio.reader             the words read aloud where nobody sings them yet
 //   studio.tunes              what is sung in each section
 //   studio.library            the projects there are
 //   studio.waves              outlines of sounds to draw
@@ -40,6 +41,8 @@ import { openProject } from '../store/projects';
 import { askToPersist } from '../store/storage-info';
 import { comeIn, sweep, type SweepOptions } from '../store/sweep';
 import { checkSections, type Problem } from '../theory/check';
+import type { VoiceMaker } from '../voice/client';
+import { SoundShelf } from '../voice/order';
 import { FIRST_TAB, type Address } from './address';
 import type { AddressBook } from './address.svelte';
 import { StudioDocument } from './document.svelte';
@@ -52,6 +55,7 @@ import { Intake } from './intake.svelte';
 import { Library } from './library.svelte';
 import { Queue, type SongOptions, type StudioJob } from './queue.svelte';
 import { pageFacts, type PageFacts } from './page';
+import { ReadAloud } from './reader.svelte';
 import { Setup } from './setup.svelte';
 import { stateTexts } from './texts';
 import { Transport } from './transport.svelte';
@@ -74,6 +78,7 @@ export interface StudioParts {
 	host?: AudioHost;
 	destination?: (ctx: AudioContext) => AudioNode;
 	setup?: Setup;
+	voice?: () => VoiceMaker;
 }
 
 /** Storage is looked through for what nothing uses this long after a project was opened, ms. */
@@ -92,6 +97,7 @@ export class Studio {
 	readonly queue: Queue;
 	readonly intake: Intake;
 	readonly headphones: Headphones;
+	readonly reader: ReadAloud;
 	readonly tunes: Tunes;
 	readonly library: Library;
 	readonly waves: Waves;
@@ -121,9 +127,22 @@ export class Studio {
 		this.view = new View(doc);
 		this.edits = new Editing(doc, sounds);
 		this.tunes = new Tunes(doc);
-		this.transport = new Transport(doc, this.setup, this.view, this.tunes, this.source, sounds, {
+		// the lines read aloud are no sounds of the project: only the player can read them
+		const shelf = new SoundShelf();
+		const heard = shelf.beside(this.source);
+		this.transport = new Transport(doc, this.setup, this.view, this.tunes, heard, sounds, {
 			host: parts.host,
 			destination: parts.destination
+		});
+		this.tunes.onAnother = () => this.transport.follow();
+		// before the headphones, which have a level of their own for it
+		this.reader = new ReadAloud({
+			doc,
+			setup: this.setup,
+			tunes: this.tunes,
+			transport: this.transport,
+			shelf,
+			maker: parts.voice
 		});
 		this.waves = new Waves(this.source, () => doc.project);
 		this.queue = new Queue({
@@ -148,7 +167,8 @@ export class Studio {
 			doc,
 			transport: this.transport,
 			intake: this.intake,
-			tunes: this.tunes
+			tunes: this.tunes,
+			reader: this.reader
 		});
 		this.library = new Library({
 			doc,
@@ -159,6 +179,7 @@ export class Studio {
 				if (this.transport.playing) this.transport.stop();
 				this.intake.leave();
 				this.headphones.clear();
+				this.reader.leave();
 			},
 			onOpen: (p) => this.opened(p),
 			onDelete: (id) => this.queue.forget(id),
@@ -230,6 +251,7 @@ export class Studio {
 		this.status = 'opening';
 		this.setup.start(facts);
 		this.transport.begin();
+		this.reader.begin();
 		void comeIn();
 		return then();
 	}

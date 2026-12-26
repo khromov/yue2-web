@@ -22,6 +22,9 @@ export class Tunes {
 	/** Of the guides: another number, another tune. */
 	private seed = $state(1);
 
+	/** Another guide was asked for: nothing of the project has changed, but what is heard has. */
+	onAnother: () => void = () => {};
+
 	constructor(private readonly doc: StudioDocument) {}
 
 	// each only from what it depends on: a tune is read out of a song's score and a guide is
@@ -59,6 +62,7 @@ export class Tunes {
 		const now = text();
 		// a short line has not so many tunes, and two numbers may give the same one
 		for (let i = 0; i < 20 && text() === now; i++) this.seed++;
+		this.onAnother();
 	}
 
 	/** For each section, in order. */

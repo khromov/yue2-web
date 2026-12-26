@@ -36,6 +36,18 @@
 			licence: 'MIT'
 		},
 		{
+			name: 'tiny-voca',
+			does: 'about.tinyvoca',
+			page: 'https://huggingface.co/n4ze3m/tiny-voca',
+			licence: 'Apache-2.0'
+		},
+		{
+			name: 'CMU Pronouncing Dictionary',
+			does: 'about.cmudict',
+			page: asset('licenses/cmudict/LICENSE.txt'),
+			licence: 'BSD'
+		},
+		{
 			name: 'ONNX Runtime Web',
 			does: 'about.onnx',
 			page: 'https://github.com/microsoft/onnxruntime',

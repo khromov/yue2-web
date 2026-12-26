@@ -5,18 +5,13 @@
 // weights): the network alone, with the transforms before and after it left to us (separate.ts).
 // They are fetched from there and never mirrored.
 
-import type { HFFile } from '../../yue2/models';
 import type { StemKind } from '../model';
+import type { PinnedFile } from '../pinned-file';
 import type { StftSpec } from './stft';
 
 /** The studio's default first. */
 export const SPLITTER_IDS = ['bs-roformer-sw', 'htdemucs'] as const;
 export type SplitterId = (typeof SPLITTER_IDS)[number];
-
-export interface SplitterFile extends HFFile {
-	/** Of the whole file, in hex; checked every time it is loaded. */
-	sha256: string;
-}
 
 /** What goes into a network and comes out of it. */
 export interface NetSpec {
@@ -41,9 +36,9 @@ export interface SplitterModel {
 	/** The weights' licence in their authors' words, restrictions included, or 'none stated'. */
 	license: string;
 	homepage: string;
-	file: SplitterFile;
+	file: PinnedFile;
 	/** For a GPU without 16-bit floats (WebGPU's shader-f16), where `file` can't run on it. */
-	fileF32: SplitterFile | null;
+	fileF32: PinnedFile | null;
 	net: NetSpec;
 }
 
@@ -127,6 +122,6 @@ export const SPLITTERS: Record<SplitterId, SplitterModel> = {
 };
 
 /** The file a GPU gets: `halfFloats` is whether it computes in 16 bits (WebGPU's shader-f16). */
-export function splitterFile(m: SplitterModel, halfFloats: boolean): SplitterFile {
+export function splitterFile(m: SplitterModel, halfFloats: boolean): PinnedFile {
 	return halfFloats ? m.file : (m.fileF32 ?? m.file);
 }

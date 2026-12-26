@@ -51,6 +51,8 @@ export class Transport {
 	private readonly view: View;
 	private readonly tunes: Tunes;
 	private readonly sounds: SoundReader;
+	/** The beat that is heard, in every frame while it plays. */
+	onBeat: (beat: number) => void = () => {};
 	/** What else is done to what the player gets (hearThrough()). */
 	private through: readonly ((p: Project) => Project)[] = [];
 
@@ -120,6 +122,7 @@ export class Transport {
 	private read() {
 		this.at = this.player.beat;
 		this.countdown = this.player.countdown;
+		this.onBeat(this.at);
 		if (this.until !== null && this.player.state === 'playing' && this.at >= this.until)
 			this.stop();
 	}

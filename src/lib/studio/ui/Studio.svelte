@@ -24,6 +24,7 @@
 		toStart
 	} from './shell/frame.svelte';
 	import { shellTexts } from '../i18n/shell';
+	import { voiceTexts } from '../i18n/voice';
 	import { beatsPerBar } from '../model';
 	import Arrivals from './shared/Arrivals.svelte';
 	import Confirm from './shared/Confirm.svelte';
@@ -121,6 +122,8 @@
 				transport.setMetronome(on);
 				return say(t(on ? 'metronome.on' : 'metronome.off'));
 			}
+			case 'voice':
+				return say(voiceTexts.t(studio.reader.toggle() ? 'said.on' : 'said.off'));
 			case 'bar-back':
 				return barBy(-1);
 			case 'bar-on':

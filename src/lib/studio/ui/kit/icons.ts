@@ -26,6 +26,10 @@ const drawings = {
 	loop: {
 		line: 'M4 9V8a3 3 0 0 1 3-3h9M13.5 2.5 16 5l-2.5 2.5M16 11v1a3 3 0 0 1-3 3H4M6.5 17.5 4 15l2.5-2.5'
 	},
+	/* lines of text, said aloud */
+	'read-aloud': {
+		line: 'M3 5.5h7M3 10h5M3 14.5h7M12.3 7.4a4.2 4.2 0 0 1 0 5.2M15 4.8a8 8 0 0 1 0 10.4'
+	},
 	metronome: { line: 'M7.4 3h5.2L16 17H4ZM4.9 13h10.2M10 13l5.5-8' },
 	'count-in': { line: 'M4 6.5v7M8 6.5v7M12 6.5v7M16 3.5v13' },
 

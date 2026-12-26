@@ -9,6 +9,7 @@ export const COMMANDS = {
 	start: ['home'],
 	loop: ['l'],
 	metronome: ['k'],
+	voice: ['v'],
 	'bar-back': ['arrowleft'],
 	'bar-on': ['arrowright'],
 	'section-back': ['shift+arrowleft'],

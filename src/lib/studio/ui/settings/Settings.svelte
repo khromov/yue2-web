@@ -150,7 +150,7 @@
 			<Stems {shelf} />
 			<Making />
 			<Fine />
-			<Playing />
+			<Playing {shelf} />
 			<Storage {shelf} />
 			<Language />
 			<About />

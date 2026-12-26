@@ -8,7 +8,9 @@
 	import { GUIDE_TRACKS } from '../../state/guide';
 	import { studio } from '../../state/studio.svelte';
 	import type { TuneFrom } from '../../state/tunes.svelte';
+	import { VOICE_TRACK } from '../../state/reading';
 	import { recordTexts } from '../../i18n/record';
+	import { voiceTexts } from '../../i18n/voice';
 	import { stemIcon } from '../kit/stems';
 	import MixRow from './MixRow.svelte';
 	import { desk } from './desk.svelte';
@@ -24,7 +26,7 @@
 	} = $props();
 
 	const { t } = recordTexts;
-	const { transport, intake, setup, headphones } = studio;
+	const { transport, intake, setup, headphones, reader } = studio;
 	const running = $derived(transport.playing);
 	/** Those with something to hear. */
 	const some = $derived(
@@ -87,6 +89,18 @@
 				{running}
 				onlevel={(db: number) => (headphones.tuneDb = db)}
 				onswitch={(on: boolean) => (headphones.tuneOn = on)}
+			/>
+		{/if}
+		{#if reader.on && !reader.silence}
+			<MixRow
+				name={voiceTexts.t('row')}
+				icon="read-aloud"
+				db={headphones.levelOf(VOICE_TRACK)}
+				on={headphones.isOn(VOICE_TRACK)}
+				read={() => transport.level(VOICE_TRACK)}
+				{running}
+				onlevel={(level: number) => headphones.set(VOICE_TRACK, { level })}
+				onswitch={(on: boolean) => headphones.set(VOICE_TRACK, { on })}
 			/>
 		{/if}
 		<MixRow

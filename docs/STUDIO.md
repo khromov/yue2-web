@@ -73,6 +73,7 @@ classes (tested too) and the components.
 | `studio/make/`       | recipes: from a project to jobs (the band, a section again, a stem alone) and from results to clips, their levels and how they came out |
 | `studio/separation/` | a mix into stems, in a worker (onnxruntime-web on WebGPU)                                                                               |
 | `studio/analysis/`   | where the beats are (`Fit`), tempo and key of a file, a sung or played line to notes, notes to the grid                                 |
+| `studio/voice/`      | the words read aloud: what is said where, by which voice, and how it is laid on the notes, in a worker                                  |
 | `studio/audio/`      | transport, mixer, metronome, built-in instruments, recording, mixdown, WAV, MP3, MIDI and ZIP                                           |
 | `studio/store/`      | projects in IndexedDB, sounds and latents in OPFS, project files, undo                                                                  |
 | `studio/i18n/`       | the studio's texts, one file per tab with all three languages, loaded with the studio                                                   |
@@ -257,6 +258,55 @@ The live player and the mixdown play one plan (`audio/plan.ts`), in the same pie
 - `Take.notes` counts from the start of the fitted sound: when a file or a recording is fitted again, the
   notes found in it move with what was heard.
 
+### The words read aloud
+
+Where nobody sings yet, a voice can say or sing the lyrics while the song plays: the key beside the
+metronome, or `v`. It is off until it is asked for, and nothing of it is loaded before. Like the chords it
+is a guide: a track the player gets (`guide-voice`) and the project never has, so no take, export or
+project file does either. A section is read as long as no vocals and no recording of a voice play there
+(`unsungSections()` in `state/guide.ts`); a muted track doesn't play.
+
+- **From the song to lines** (`voice/lines.ts`): each line has its words, the notes it is sung on (the
+  section's own tune, that of the song that is made, or the guide's), the chords under it and the room until
+  the next line. That is all its sound depends on, and it is what the sound is kept under: a chorus that
+  comes again is made once, and an edit makes only the lines it touches again. How a line was spoken is kept
+  too, so another note, chord or tempo only lays it anew. What is in brackets isn't read, unless all of the
+  section is.
+- **Two ways** (`voice/plan.ts`). _Read_: the stressed vowel of each word is on its note, the rest of the
+  word is said as it is spoken, and every syllable goes to the nearest tone of the chord, by a semitone
+  mostly. _Sing_: every vowel is on its note and held for as long as it lasts; the instrument that has the
+  tune is quiet in the lines that are sung. Which is the usual one is `USUAL_WAY` in `state/settings.ts`.
+  A section with words and no notes is read at its own pace, each line from its beat on. Where there are
+  more words than time they are hurried, down to 0.6 of their length, then late, and cut off where the next
+  line begins.
+- **A voice** says a line and tells where its sounds are (`Speaker` in `voice/types.ts`). One that can be
+  told how long and how high each sound is to be is asked for the line again, so (`shape()`); the sound of
+  any other is stretched and moved. Either way `voice/stretch.ts` holds the vowels, period by period. The
+  plan, the stretcher and the player know no voice. A new one is a file with its `Speaker`, an entry in
+  `voice/catalog.ts` (languages, files with their sums, licence, the middle of its range) and a line in
+  `voice/speakers.ts`; the key, Settings and the list of files go by the catalog. A language without one
+  stays silent, and the panel says so.
+- **English** is tiny-voca (21 MB, Apache-2.0) on onnxruntime-web's WebAssembly build, one thread. Its file
+  is used as it is downloaded. Lengths, pauses and pitch become inputs by a few bytes that are put after
+  it in memory (`voice/graph.ts`), which holds for this one file only: its sum is checked each time. Letters
+  to sounds are our own (`voice/english.ts`), with CMUdict for the words it has. No code of the model's
+  packages, and none under the GPL, is used.
+- **Making** (`state/reading.ts`, one worker): what plays next first, also while nothing plays or a song is
+  made. An edit is waited out for 250 ms. A line that comes too late begins at its next word. Lines are in
+  memory only, 48 MB of them at the most (8 minutes without a pause); of a longer song the far end is made
+  as it comes nearer. Switched off, all of it is let go after a minute.
+- `?mock` has a voice too: a tone for each word (`voice/stand-in.ts`), which goes all the way through the
+  stretcher.
+
+Measured on an M5 Pro with the starter song. In headless Chromium, from pressing the key with the files
+there: the first line after 0.5 to 0.6 s (the voice is made ready in that), then 0.12 s a line, all 12
+after 2 s; the first time ever, 25 MB of download before that. What the speakers got lay within 6 ms of
+the same lines rendered outside the browser, all through the 50 s compared. Whisper (large-v3) heard all
+96 words right in both ways, and in 80 lines of other lyrics (680 words, woman and man) 12 wrong when
+read and 21 when sung, figures it wrote as digits among them. The voice is about 3 dB louder than the
+app's own chords and beat (LUFS); over a made band it is turned up by 6 dB, which nobody has measured
+against one. Not tried: Windows, phones, slow computers, Safari itself.
+
 ### Limits
 
 An hour is the most that is mixed or exported at once (`audio/sound.ts`), 20 minutes the longest sound file
@@ -302,6 +352,9 @@ go past it with `pastIntro()` (`e2e/studio.ts`).
 What several tabs use is once, in `ui/shared/`: names of sections and tracks, what a job is called and how
 far it is, the piano roll, bringing files in (dropped on any tab), the findings, the question before a song
 is deleted.
+
+The voice that reads the words is switched on in the bar at the top, on every tab; Settings has its files and
+its licence, and the Record tab a level of its own for it in the headphones.
 
 Keys work everywhere but in a field, `?` lists them (`ui/shell/keys.ts`); a tab lists its own with
 `showKeys()` and keeps one by `preventDefault()`.

@@ -5,11 +5,10 @@
 
 import { hubUrl, type HFFile } from '../../yue2/models';
 import { bytesHere, checkRoomFor, openSource, type DownloadState } from '../../yue2/storage';
-import type { SplitterFile } from '../separation/catalog';
-import { readSplitterFile } from '../separation/file';
+import { readPinnedFile, type PinnedFile } from '../pinned-file';
 
 /** With the sum of its bytes it is checked as soon as it is here, and not when it is first used. */
-export type WantedFile = HFFile | SplitterFile;
+export type WantedFile = HFFile | PinnedFile;
 
 export type DownloadRequest = { type: 'download'; files: WantedFile[] } | { type: 'stop' };
 
@@ -44,7 +43,7 @@ async function download(files: readonly WantedFile[]) {
 				await checkRoomFor(await toCome(files.slice(i)));
 			}
 		};
-		if ('sha256' in file) await readSplitterFile(file, how);
+		if ('sha256' in file) await readPinnedFile(file, how);
 		else await openSource(hubUrl(file), { ...how, size: file.size });
 		// another tab may have fetched it, which says nothing of it here
 		post({ type: 'progress', file: i, done: file.size });

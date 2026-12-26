@@ -15,12 +15,16 @@
 	import { toasts } from '../kit/toast-list.svelte';
 	import Group from './Group.svelte';
 	import Row from './Row.svelte';
+	import type { Shelf } from './shelf.svelte';
 	import Toggle from './Toggle.svelte';
+	import Voices from './Voices.svelte';
 
 	const { t } = settingsTexts;
 	const { setup, intake } = studio;
 
-	const { countIn, preRoll, metronome, guide } = defaultStudioSettings();
+	let { shelf }: { shelf: Shelf } = $props();
+
+	const { countIn, preRoll, metronome, guide, voice } = defaultStudioSettings();
 	const now = $derived(setup.values);
 	const changed = $derived(
 		now.countIn !== countIn ||
@@ -28,10 +32,14 @@
 			now.metronome.on !== metronome.on ||
 			now.metronome.level !== metronome.level ||
 			now.guide !== guide ||
+			now.voice.on !== voice.on ||
+			now.voice.way !== voice.way ||
+			now.voice.level !== voice.level ||
 			now.input.monitor
 	);
 	function reset() {
 		intake.setMonitor(false);
+		studio.reader.set(voice);
 		setup.set({ countIn, preRoll, metronome, guide });
 	}
 
@@ -226,6 +234,7 @@
 			bind:value={() => now.guide, (mode) => studio.transport.setGuide(mode)}
 		/>
 	</Row>
+	<Voices {shelf} />
 </Group>
 
 <style>
