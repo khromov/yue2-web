@@ -552,7 +552,9 @@ test('the reference runs on the GPU the candidate was sent to, without the switc
 		assert.equal(env.VK_DRIVER_FILES, '/x/radeon_icd.json');
 		for (const name of Object.keys(set).slice(2)) assert.equal(env[name], undefined, name);
 		assert.equal(env.GGML_VK_VISIBLE_DEVICES, '0');
-		assert.equal(env.PATH, process.env.PATH);
+		// Windows calls it Path
+		const path = Object.keys(before).find((name) => name.toUpperCase() === 'PATH')!;
+		assert.equal(env[path], before[path]);
 	} finally {
 		for (const name of Object.keys(set)) {
 			if (name in before) process.env[name] = before[name];

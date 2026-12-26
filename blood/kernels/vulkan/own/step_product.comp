@@ -1,0 +1,191 @@
+//! step_product_q6_k Q6
+//! step_product_q8_0 Q8
+//! step_product_q8_0_q8_1 Q8 ROUNDED
+#version 450
+// The product of a decode step: ggml's (mul_mat_vec_q6_k.comp, mul_mat_vec.comp, and with ROUNDED activations
+// mul_mat_vecq.comp), number for number, for 1 to 8 columns of activations. ggml's reads the columns again for every
+// row of weights, which from two columns on takes longer than the weights do. Here a subgroup reads them once for all
+// its rows, and asks for all it needs of a stretch at once. What follows the product is done with it: the sum with a
+// residual, or the gate.
+//
+// What decides the last bit is as in ggml's: which of a subgroup's 64 threads takes which weights, the order in
+// which each adds up its own, and that the threads' sums are then added by subgroupAdd.
+//
+// Based on ggml's shaders, MIT License, Copyright (c) 2023-2026 The ggml authors.
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 64) in; // one subgroup
+layout(constant_id = 0) const uint ROWS = 4;    // of weights in a workgroup
+layout(constant_id = 1) const uint COLUMNS = 1; // of activations
+// What becomes of the product: 0 it is stored, 1 the residual is added, 2 the first half of the rows gates the second
+layout(constant_id = 2) const uint THEN = 0;
+// Floats a workgroup shares, needed or not. AMD's own compiler orders a shader's instructions for as many subgroups
+// side by side as this leaves room for. With little memory shared it saves registers for 16 of them, and each then
+// waits for its own sums; 8 KB make it 4, and 16 KB 2.
+layout(constant_id = 3) const uint SHARED = 256;
+// For Q8_0: the order in which AMD's own compiler adds up ggml's dot(a, v) + dot(b, u) is written out. It does not
+// always choose the same one here. Any other compiler is given what ggml gives it.
+layout(constant_id = 4) const bool SPELT = false;
+
+layout(push_constant) uniform Args {
+	uint width;  // of a row of weights, a multiple of 1024
+	uint height; // rows of weights
+} p;
+
+#ifdef Q6
+struct Block { uint16_t low[64]; uint16_t high[32]; int8_t scale[16]; float16_t factor; };
+#else
+struct Block { float16_t factor; int16_t both[16]; };
+#endif
+layout(binding = 0) readonly buffer W { Block w[]; };
+#ifdef ROUNDED
+// activations in 8 bits, and what each 32 of them are multiplied by
+struct Rounded { f16vec2 factor[4]; int four[32]; };
+layout(binding = 1) readonly buffer X { Rounded x[]; };
+#else
+layout(binding = 1) readonly buffer X { vec4 x[]; };
+#endif
+layout(binding = 2) writeonly buffer Out { float o[]; };
+layout(binding = 3) readonly buffer Residual { float residual[]; };
+
+shared float among[SHARED];
+
+const uint EACH = THEN == 2 ? ROWS / 2 : ROWS; // results in a workgroup, for each column
+
+// The matrix's row for row r of the workgroup. Past the last one it is that again, and nothing is stored.
+uint row(uint first, uint r) {
+	if (THEN == 2) return min(first + r % EACH, p.height / 2 - 1) + r / EACH * (p.height / 2);
+	return min(first + r, p.height - 1);
+}
+
+#ifdef Q6
+uint word(uint16_t a, uint16_t b) { return uint(a) | uint(b) << 16; }
+#endif
+
+void main() {
+	const uint first = EACH * (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.z);
+	const uint tid = gl_LocalInvocationID.x;
+	float sums[ROWS][COLUMNS];
+	[[unroll]] for (uint r = 0; r < ROWS; r++) [[unroll]] for (uint c = 0; c < COLUMNS; c++) sums[r][c] = 0;
+
+#ifdef Q6
+	// 16 threads to a block of 256 weights, each with 4 times 4 of them
+	const uint t = tid % 16, upper = t / 8, four = t % 8;
+	const uint low_at = 32 * upper + 2 * four, high_at = 16 * upper + 2 * four;
+	const uint scale_at = 8 * upper + four / 4;
+	const uint blocks = p.width / 256;
+	[[dont_unroll]] for (uint i = tid / 16; i < blocks; i += 4) {
+		uint q[ROWS][4];
+		float factor[ROWS];
+		[[unroll]] for (uint r = 0; r < ROWS; r++) {
+			const uint b = row(first, r) * blocks + i;
+			const uint l0 = word(w[b].low[low_at], w[b].low[low_at + 1]);
+			const uint l1 = word(w[b].low[low_at + 16], w[b].low[low_at + 17]);
+			const uint h = word(w[b].high[high_at], w[b].high[high_at + 1]);
+			q[r][0] = (l0 & 0x0F0F0F0F) | (h & 0x03030303) << 4;
+			q[r][1] = (l1 & 0x0F0F0F0F) | (h & 0x0C0C0C0C) << 2;
+			q[r][2] = (l0 >> 4 & 0x0F0F0F0F) | (h & 0x30303030);
+			q[r][3] = (l1 >> 4 & 0x0F0F0F0F) | (h & 0xC0C0C0C0) >> 2;
+			among[r * 64 + tid] = float(w[b].scale[t]);
+			factor[r] = float(w[b].factor);
+		}
+		barrier();
+		float part[ROWS][COLUMNS];
+		[[unroll]] for (int k = 3; k >= 0; k--) {
+			vec4 a[COLUMNS];
+			[[unroll]] for (uint c = 0; c < COLUMNS; c++) a[c] = x[(c * p.width + i * 256 + 128 * upper + 4 * four) / 4 + 8 * k];
+			[[unroll]] for (uint r = 0; r < ROWS; r++) {
+				const vec4 v = vec4(unpack8(q[r][k])) - 32;
+				const float scale = among[r * 64 + tid / 16 * 16 + scale_at + 2 * k];
+				// a sum has to wait for the one before it: the other columns' take that time
+				float s[COLUMNS];
+				[[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] = 0;
+				[[unroll]] for (uint l = 0; l < 4; l++) [[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] = fma(a[c][l], v[l], s[c]);
+				[[unroll]] for (uint c = 0; c < COLUMNS; c++) {
+					if (k == 3) part[r][c] = s[c] * scale;
+					else part[r][c] = fma(s[c], scale, part[r][c]);
+				}
+			}
+		}
+		[[unroll]] for (uint r = 0; r < ROWS; r++) [[unroll]] for (uint c = 0; c < COLUMNS; c++) sums[r][c] = fma(part[r][c], factor[r], sums[r][c]);
+	}
+#else
+	// 4 threads to a block of 32 weights, each with 8 of them
+	const uint at = tid % 4 * 4;
+	const uint blocks = p.width / 32;
+	// never so: it keeps the compiler from leaving the shared memory out
+	if (SHARED > 256 && p.width == 0) {
+		among[tid * (SHARED / 64)] = float(p.height);
+		barrier();
+		sums[0][0] = among[(63 - tid) * (SHARED / 64)];
+	}
+	[[dont_unroll]] for (uint i = tid / 4; i < blocks; i += 16) {
+#ifdef ROUNDED
+		ivec2 a[COLUMNS];
+		float by[COLUMNS];
+		[[unroll]] for (uint c = 0; c < COLUMNS; c++) {
+			const uint n = c * blocks + i;
+			a[c] = ivec2(x[n / 4].four[n % 4 * 8 + at / 2], x[n / 4].four[n % 4 * 8 + at / 2 + 1]);
+			by[c] = float(x[n / 4].factor[n % 4].x);
+		}
+		[[unroll]] for (uint r = 0; r < ROWS; r++) {
+			const uint n = row(first, r) * blocks + i;
+			const int v = pack32(i16vec2(w[n].both[at], w[n].both[at + 1])), u = pack32(i16vec2(w[n].both[at + 2], w[n].both[at + 3]));
+			const float factor = float(w[n].factor);
+			[[unroll]] for (uint c = 0; c < COLUMNS; c++) {
+				const float s = float(dotPacked4x8EXT(v, a[c].x) + dotPacked4x8EXT(u, a[c].y)) * factor;
+				sums[r][c] = fma(s, by[c], sums[r][c]);
+			}
+		}
+#else
+		vec4 a[COLUMNS], b[COLUMNS];
+		[[unroll]] for (uint c = 0; c < COLUMNS; c++) {
+			a[c] = x[(c * p.width + i * 32) / 4 + at / 2];
+			b[c] = x[(c * p.width + i * 32) / 4 + at / 2 + 1];
+		}
+		[[unroll]] for (uint r = 0; r < ROWS; r++) {
+			const uint n = row(first, r) * blocks + i;
+			const i8vec2 v0 = unpack8(w[n].both[at]), v1 = unpack8(w[n].both[at + 1]), v2 = unpack8(w[n].both[at + 2]), v3 = unpack8(w[n].both[at + 3]);
+			const vec4 v = vec4(v0.x, v0.y, v1.x, v1.y), u = vec4(v2.x, v2.y, v3.x, v3.y);
+			const float factor = float(w[n].factor);
+			float s[COLUMNS];
+			if (SPELT) {
+				[[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] = b[c].y * u.y;
+				[[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] = fma(b[c].x, u.x, s[c]);
+				[[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] = fma(b[c].z, u.z, s[c]);
+				[[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] = fma(b[c].w, u.w, s[c]);
+				[[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] = fma(a[c].y, v.y, s[c]);
+				[[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] = fma(a[c].x, v.x, s[c]);
+				[[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] = fma(a[c].z, v.z, s[c]);
+				[[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] = fma(a[c].w, v.w, s[c]);
+				[[unroll]] for (uint c = 0; c < COLUMNS; c++) sums[r][c] = fma(s[c], factor, sums[r][c]);
+				continue;
+			}
+			[[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] = dot(a[c], v);
+			[[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] += dot(b[c], u);
+			[[unroll]] for (uint c = 0; c < COLUMNS; c++) s[c] *= factor;
+			[[unroll]] for (uint c = 0; c < COLUMNS; c++) sums[r][c] += s[c];
+		}
+#endif
+	}
+#endif
+
+	[[unroll]] for (uint r = 0; r < ROWS; r++) [[unroll]] for (uint c = 0; c < COLUMNS; c++) sums[r][c] = subgroupAdd(sums[r][c]);
+	if (tid != 0) return;
+	const uint height = THEN == 2 ? p.height / 2 : p.height;
+	[[unroll]] for (uint r = 0; r < EACH; r++) {
+		if (first + r < height) [[unroll]] for (uint c = 0; c < COLUMNS; c++) {
+			const uint n = c * height + first + r;
+			float y = sums[r][c];
+			if (THEN == 1) y += residual[n];
+			if (THEN == 2) y = y / (1.0f + exp(-y)) * sums[r + EACH][c];
+			o[n] = y;
+		}
+	}
+}

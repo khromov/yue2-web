@@ -159,6 +159,7 @@ priv layer Backend.Puppet(move scores: Vec<Vec<i32>>, music: u64): Backend, Pupp
         lower_into(state, move p)
     }
     fn each_is_exact() -> bool { false }
+    fn each_is_cheap() -> bool { false }
     fn ar_forward_each(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) {
         let p = lift(state)
         assert p.tower == "ar" && tokens.len() >= 1 && tokens.len() <= EACH_MOST

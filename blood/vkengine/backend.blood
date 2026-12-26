@@ -22,8 +22,9 @@ pub linear struct State {
     priv nar: Option<Nar>
     priv decoder: Option<Decoder>
     priv fast: bool
-    // whether what there was to say of the products, and of the attention, has been said
-    priv told: [bool; 2]
+    // whether what there was to say of the products, of the attention, of the products and the norms of a decode step,
+    // and of the queries and keys of many rows has been said
+    priv told: [bool; 5]
 }
 
 /// Opens the GPU and the model file, and checks that it has all of both towers and that the decoder's
@@ -38,7 +39,7 @@ pub fn State.open(kernels: str, model: str, decoder: Option<str>, index: u64, un
     let config = read_config(weights)?
     check_model(weights, config)?
     let cache = Cache.open(gpu, config)?
-    State { gpu, weights, config, decoder_path: decoder.clone(), cache, ar: .None, nar: .None, decoder: .None, fast: false, told: [false; 2] }
+    State { gpu, weights, config, decoder_path: decoder.clone(), cache, ar: .None, nar: .None, decoder: .None, fast: false, told: [false; 5] }
 }
 
 /// See [[Gpu.warning]].
@@ -100,7 +101,10 @@ priv fn State.load_decoder(mut s: State) needs { vulkan.Sys, Math, std.sys.Fs, s
     if s.decoder.is_some() { return }
     s.drop_towers()
     let .Some(path) = s.decoder_path.clone() else { fail Error { message: "no decoder was named" } }
+    // found out after the first evaluation of the sound, if there was one
+    choose_ahead(mut s.gpu)
     let v = Decoder.open(s.gpu.device, mut s.gpu.shaders, path)?
+    v.look_ahead(s.gpu)
     if v.note() is .Some(text) { yue.Monitor.event(.Note { text }) }
     s.keep_decoder(move v)
 }
@@ -114,7 +118,7 @@ priv fn State.forward(mut s: State, set: u64, tokens: [i32], row0: u64, mut logi
     if done is .Err(e) { fail Error { message: e.message.clone() } }
 }
 
-priv fn State.step(mut s: State, tokens: [i32], sets: [u64], row0: u64, mut logits: [f32]) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+priv fn State.step(mut s: State, tokens: [i32], sets: [u64], row0: u64, mut logits: [f32]) needs { vulkan.Sys, std.sys.Fs, yue.Monitor } fails { Error } {
     if tokens.len() == 0 || sets.len() != tokens.len() { fail Error { message: "a step takes one token for each of its sets" } }
     for i in 0..sets.len() {
         if sets[i] < i || sets[i] - i != sets[0] { fail Error { message: "the streams of a step must be neighbouring sets" } }
@@ -123,23 +127,25 @@ priv fn State.step(mut s: State, tokens: [i32], sets: [u64], row0: u64, mut logi
     let rows = logits.len() / tokens.len()
     let done = try a.decode(mut s.gpu, mut s.cache, sets[0], tokens, row0, rows, mut logits)
     s.keep_ar(move a)
+    s.tell()
     if done is .Err(e) { fail Error { message: e.message.clone() } }
 }
 
 /// Several tokens of one set, with the logits of each.
-priv fn State.each(mut s: State, set: u64, tokens: [i32], row0: u64, mut logits: [f32]) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+priv fn State.each(mut s: State, set: u64, tokens: [i32], row0: u64, mut logits: [f32]) needs { vulkan.Sys, std.sys.Fs, yue.Monitor } fails { Error } {
     if tokens.len() == 0 || logits.len() % tokens.len() != 0 { fail Error { message: "${logits.len()} logits are not as many for each of ${tokens.len()} tokens" } }
     let .Some(a) = std.mem.replace(mut s.ar, .None) else { fail Error { message: "the music tower is not loaded" } }
     let rows = logits.len() / tokens.len()
     let done = try a.extend(mut s.gpu, mut s.cache, set, tokens, row0, rows, mut logits)
     s.keep_ar(move a)
+    s.tell()
     if done is .Err(e) { fail Error { message: e.message.clone() } }
 }
 
-/// Says what there is to say of the products and of the attention, once each. They are tried when they are first
-/// needed.
+/// Says what there is to say of the products, of the attention and what it reads, and of a decode step's shaders, once
+/// each. They are tried when they are first needed.
 priv fn State.tell(mut s: State) needs { yue.Monitor } {
-    for (i, note) in [(0u64, s.gpu.products_note()), (1u64, s.gpu.attention_note())] {
+    for (i, note) in [(0u64, s.gpu.products_note()), (1u64, s.gpu.attention_note()), (2u64, s.gpu.few_note()), (3u64, s.gpu.parts_note()), (4u64, s.gpu.heads_note())] {
         if !s.told[i] && note is .Some(text) {
             s.told[i] = true
             yue.Monitor.event(.Note { text: text.clone() })
@@ -302,6 +308,12 @@ pub layer OnGpu(move state: State): yue.Backend needs { vulkan.Sys, Math, std.sy
         let exact = if s.ar is .Some(a) { a.each_exact() } else { false }
         lower_into(cell, move s)
         exact
+    }
+    fn each_is_cheap() -> bool {
+        let s = lift(cell)
+        let cheap = if s.ar is .Some(a) { a.each_cheap(mut s.gpu) } else { false }
+        lower_into(cell, move s)
+        cheap
     }
     fn timestep_shift() -> f32 {
         let s = lift(cell)

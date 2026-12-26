@@ -54,6 +54,8 @@ pub linear struct Decoder {
     pub halo: u64
     /// Floats in the processor's widest register, as [[register_floats]] finds it.
     pub register: u64
+    // steps ahead that wide convolutions ask for their weights: see [[choose_ahead]]
+    priv ahead: u64
     priv work: Option<Work>
     /// Seconds the GPU spent on the last decode.
     pub gpu_seconds: f64
@@ -68,7 +70,9 @@ pub linear struct Decoder {
 
 /// The memory of a tile, and the programs recorded over it.
 priv linear struct Work {
+    // inputs and outputs, and what only the GPU sees in between
     buffer: vulkan.Buffer
+    areas: vulkan.Buffer
     layout: Layout
     recorded: Vec<Recording>
     // tiles launched so far
@@ -312,7 +316,7 @@ priv fn Decoder.try_snake(v: Decoder, d: vulkan.Device, mut s: vulkan.Shaders) -
     b.write_f32(3 * area, a)
     b.write_f32(3 * area + 1024, inverse)
     b.write_f32(3 * area + 2048, pairs)
-    let pen = Pen { weights: b.region(0), register: v.register, p: vulkan.Program.new(), work: 0, timed: false }
+    let pen = Pen { weights: b.region(0), register: v.register, ahead: v.ahead, p: vulkan.Program.new(), work: 0, timed: false }
     // no bias: the zeros at the end of the area
     let c = Conv { w: 0, bias: .Some(3 * area + 4096), from: TRIAL, to: TRIAL, kernel: 1, dilation: 1 }
     convolve(mut pen, d, mut s, c, TRIAL, b.region(area), b.region(4 * area), Finish { residual: .Some(b.region(7 * area)), snake: .Some(3 * area + 2048), raw: .Some(b.region(6 * area)) })?
@@ -375,8 +379,9 @@ priv fn draw_up(file: [u8], path: str) -> Blueprint fails { Error } {
 }
 
 /// Floats the processor's widest registers hold, which decides how the reference adds up: 16 with AVX-512,
-/// 8 with AVX2.
-priv fn register_floats() -> u64 needs { std.sys.Fs } {
+/// 8 with AVX2. Windows has no /proc/cpuinfo and is asked itself.
+priv fn register_floats() -> u64 needs { Math, std.sys.Fs } {
+    if std.os.target() is .Windows { return if Math.c_has_avx512() != 0 { 16 } else { 8 } }
     let about = std.sys.Fs.read_text("/proc/cpuinfo") catch {
         std.sys.IoError { .. } => return 16
         std.Malformed { .. } => return 16
@@ -384,9 +389,12 @@ priv fn register_floats() -> u64 needs { std.sys.Fs } {
     if about.contains("avx512f") { 16 } else { 8 }
 }
 
+/// Whether the GPU has the subgroups the decoder's shaders are written for.
+priv fn fits_decoder(d: vulkan.Device) -> bool { d.least_subgroup <= 64 && d.most_subgroup >= 64 }
+
 priv fn load(d: vulkan.Device, file: [u8], path: str) -> Decoder needs { vulkan.Sys, Math, std.sys.Fs, std.tasks.Tasks } fails { Error } {
     let Blueprint { m, head, stages, last, tail, halo } = draw_up(file, path)?
-    if d.least_subgroup > 64 || d.most_subgroup < 64 { fail Error { message: "the decoder needs a GPU with subgroups of 64" } }
+    if !fits_decoder(d) { fail Error { message: "the decoder needs a GPU with subgroups of 64" } }
     let weights = d.buffer(m.bytes) catch { vulkan.Error { message } => fail Error { message } }
     let turned: Vec<Job> = []
     for j in m.jobs { if j.kind == .StepUp && j.column == 0 { turned.push(j) } }
@@ -397,7 +405,7 @@ priv fn load(d: vulkan.Device, file: [u8], path: str) -> Decoder needs { vulkan.
         run_job(file, weights, j, scales)
         true
     }
-    Decoder { weights, head, stages, last, tail, halo, register: register_floats(), work: .None, gpu_seconds: 0.0, differs: false, tracing: false, trace: "", timed: false, times: Map.new() }
+    Decoder { weights, head, stages, last, tail, halo, register: register_floats(), ahead: AHEAD[0], work: .None, gpu_seconds: 0.0, differs: false, tracing: false, trace: "", timed: false, times: Map.new() }
 }
 
 pub fn Decoder.close(move v: Decoder, d: vulkan.Device) needs { vulkan.Sys } {
@@ -407,9 +415,10 @@ pub fn Decoder.close(move v: Decoder, d: vulkan.Device) needs { vulkan.Sys } {
 }
 
 priv fn Work.free(move w: Work, d: vulkan.Device) needs { vulkan.Sys } {
-    let Work { buffer, recorded, .. } = w
+    let Work { buffer, areas, recorded, .. } = w
     std.Vec.drain_with(move recorded) { move r => r.free() }
     d.free(move buffer)
+    d.free(move areas)
 }
 
 priv fn Recording.free(move r: Recording) needs { vulkan.Sys } {
@@ -419,9 +428,9 @@ priv fn Recording.free(move r: Recording) needs { vulkan.Sys } {
 
 // ---------------------------------------------------------------- a tile's memory
 
-/// Where a tile's data goes in the work buffer. Inputs and outputs come in pairs, so that the CPU can
+/// Where a tile's data goes in the work buffers. Inputs and outputs come in pairs, so that the CPU can
 /// fill or empty one side while the GPU works on the other.
-priv struct Layout { frames: u64, areas: [u64; 3], inputs: [u64; 2], outputs: [u64; 2], bytes: u64 }
+priv struct Layout { frames: u64, areas: [u64; 3], area_bytes: u64, inputs: [u64; 2], outputs: [u64; 2], bytes: u64 }
 
 /// Samples a channel has room for: they lie eight together.
 priv fn lines(rows: u64) -> u64 { (rows + 7) / 8 * 8 }
@@ -433,14 +442,10 @@ priv fn Decoder.layout(v: Decoder, frames: u64) -> Layout {
         if s.up is .Some(u) { rows = rows_after(u, rows) }
         area = std.num.max(area, lines(rows) * s.channels * 4)
     }
-    let at: u64 = 0
-    let place = [0u64; 7]
-    let sizes = [area, area, area, lines(frames) * LATENTS * 4, lines(frames) * LATENTS * 4, lines(rows) * 8, lines(rows) * 8]
-    for i in 0..7 {
-        place[i] = at
-        at += (sizes[i] + 255) / 256 * 256
-    }
-    Layout { frames, areas: [place[0], place[1], place[2]], inputs: [place[3], place[4]], outputs: [place[5], place[6]], bytes: at }
+    area = (area + 255) / 256 * 256
+    let input = (lines(frames) * LATENTS * 4 + 255) / 256 * 256
+    let output = (lines(rows) * 8 + 255) / 256 * 256
+    Layout { frames, areas: [0, area, 2 * area], area_bytes: 3 * area, inputs: [0, input], outputs: [2 * input, 2 * input + output], bytes: 2 * (input + output) }
 }
 
 // ---------------------------------------------------------------- recording
@@ -456,7 +461,7 @@ priv const NEAR_BYTES: u64 = 1048576
 priv const CUT_WORK: u64 = 100000000000
 
 /// What every step needs to record itself.
-priv struct Pen { weights: vulkan.Region, register: u64, p: vulkan.Program, work: u64, timed: bool }
+priv struct Pen { weights: vulkan.Region, register: u64, ahead: u64, p: vulkan.Program, work: u64, timed: bool }
 
 /// Sums the processor keeps for one value of a product with `rows` rows and `columns` columns: a register's
 /// worth in llamafile's product, four registers in ggml_vec_dot_f32.
@@ -488,6 +493,48 @@ priv struct Dispatch {
 @inline
 priv fn ceil_div(a: u64, b: u64) -> u64 { (a + b - 1) / b }
 
+/// How many steps of the shader's loop the weights are asked for before they are needed, as found fastest. The
+/// convolutions of one sample and the steps up do well without it until their weights, those of 1024 channels, come
+/// from beyond the nearest caches. With 64 sums a value there are registers for one step only, and for the others it
+/// is `ahead`, one of [[AHEAD]].
+priv fn steps_ahead(t: Dispatch, ahead: u64) -> u64 { if t.kernel == 1 { if t.from >= 1024 { 2 } else { 0 } } else if t.lanes == 64 { 1 } else { ahead } }
+
+/// The values to choose from, the one to use where neither is clearly faster first. Which is depends on the registers a
+/// compiler makes do with: with AMD's of driver 26.9.2 it was 2. That of 26.12.1 needs 129 for it, one more than leaves room
+/// for four subgroups on a Radeon 760M, and 90 for 1: the convolutions then take a sixth less.
+priv const AHEAD: [u64; 2] = [2, 1]
+
+/// Channels and samples of the convolution that [[choose_ahead]] times.
+priv const LOAD_CHANNELS: u64 = 256
+priv const LOAD_SAMPLES: u64 = 2048
+
+/// Finds out how far ahead the decoder's convolutions should ask for their weights on this GPU, once: see
+/// [[Gpu.choose]]. Before that, or without memory for it, it is the first of [[AHEAD]].
+pub fn choose_ahead(mut g: Gpu) needs { vulkan.Sys, Math, std.sys.Fs } {
+    if g.ahead is .Some(_) { return }
+    g.ahead = .Some(AHEAD[0])
+    if !fits_decoder(g.device) { return }
+    let order = try time_ahead(mut g)
+    if order is .Ok(best) { g.ahead = .Some(AHEAD[best[0]]) }
+}
+
+priv fn time_ahead(mut g: Gpu) -> Vec<u64> needs { vulkan.Sys, Math, std.sys.Fs } fails { Error } {
+    let (n, rows) = (LOAD_CHANNELS, LOAD_SAMPLES)
+    let area = rows * n * 4
+    // what follows the weights stands for the bias and the snake
+    let after = ceil_div(n, MOST_COLUMNS) * MOST_COLUMNS * 7 * n * 4
+    let b = g.own_buffer(2 * area + after + n * 8)?
+    defer g.device.free(move b)
+    let loads: Vec<Form> = []
+    for ahead in AHEAD {
+        let pen = Pen { weights: b.region(2 * area), register: register_floats(), ahead, p: vulkan.Program.new(), work: 0, timed: false }
+        let c = Conv { w: 0, bias: .Some(after), from: n, to: n, kernel: 7, dilation: 3 }
+        convolve(mut pen, g.device, mut g.shaders, c, rows, b.region(0), b.region(area), Finish { residual: .None, snake: .Some(after), raw: .None }) catch { vulkan.Error { message } => fail Error { message } }
+        loads.push(Form { name: if ahead == 1 { "1 step" } else { "$ahead steps" }, load: pen.p })
+    }
+    g.choose("how far ahead the decoder reads its weights", loads)?
+}
+
 priv fn Pen.put(
     mut pen: Pen,
     d: vulkan.Device,
@@ -512,6 +559,7 @@ priv fn Pen.put(
             if t.to == 2 { 1 } else { 0 }
             if pen.timed { t.from.to_u32() } else { 0 }
             g.down.to_u32()
+            steps_ahead(t, pen.ahead).to_u32()
         ]
         subgroup: 64
         full: true
@@ -546,10 +594,21 @@ priv fn Pen.put(
 }
 
 /// How the workgroups of a convolution with `lanes` sums a value are laid out. A window's rows overlap with
-/// its neighbours', so a workgroup makes 32 rows or more at a time. The smallest and fastest found here.
-priv fn conv_shape(c: Conv, lanes: u64) -> Workgroup {
+/// its neighbours', so a workgroup makes 32 rows or more at a time. The smallest and fastest found here, with
+/// fewer channels at a time where a workgroup cannot share `shared` bytes for more: the sums are the same.
+priv fn conv_shape(c: Conv, lanes: u64, shared: u64) -> Workgroup {
     if c.kernel == 1 || lanes <= 16 { return Workgroup { threads: 256, down: 1, chunk: 64 } }
-    Workgroup { threads: 512, down: lanes / 16, chunk: std.num.min(c.from, 128) }
+    let down = lanes / 16
+    let most = std.num.min(c.from, 128)
+    Workgroup { threads: 512, down, chunk: if most * window_bytes(c, 64 / lanes * 8 * down) > shared { 64 } else { most } }
+}
+
+/// Bytes a workgroup of decoder.comp shares for each channel it reads, to make `rows` rows: HIGH in the shader,
+/// in fours of floats.
+priv fn window_bytes(c: Conv, rows: u64) -> u64 {
+    let before = (c.kernel - 1) / 2 * c.dilation
+    let skew = (4 - before % 4) % 4
+    (skew + rows + 2 * before + 3) / 4 * 16
 }
 
 priv fn convolve(
@@ -576,7 +635,7 @@ priv fn convolve(
         rows
         out_rows: rows
         stride: 1
-        shape: conv_shape(c, lanes)
+        shape: conv_shape(c, lanes, d.max_shared)
     }, x, y, end)?
 }
 
@@ -614,14 +673,15 @@ priv fn Decoder.record(
     d: vulkan.Device,
     mut s: vulkan.Shaders,
     buffer: vulkan.Buffer,
+    areas: vulkan.Buffer,
     at: Layout,
     frames: u64,
     side: u64,
 ) -> Recording needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
-    let pen = Pen { weights: v.weights.region(0), register: v.register, p: vulkan.Program.new(), work: 0, timed: v.timed }
-    let x = buffer.region(at.areas[0])
-    let bent = buffer.region(at.areas[1])
-    let spare = buffer.region(at.areas[2])
+    let pen = Pen { weights: v.weights.region(0), register: v.register, ahead: v.ahead, p: vulkan.Program.new(), work: 0, timed: v.timed }
+    let x = areas.region(at.areas[0])
+    let bent = areas.region(at.areas[1])
+    let spare = areas.region(at.areas[2])
     let rows = frames
     // every convolution's output goes through the snake of what reads it
     let nothing = Finish { residual: .None, snake: .None, raw: .None }
@@ -683,7 +743,7 @@ priv fn Decoder.prepare(v: Decoder, d: vulkan.Device, mut s: vulkan.Shaders, mut
         }
         if r.used < w.recorded.view_linear()[oldest].used { oldest = i }
     }
-    let made = v.record(d, mut s, w.buffer, w.layout, frames, side)?
+    let made = v.record(d, mut s, w.buffer, w.areas, w.layout, frames, side)?
     made.used = w.clock
     if w.recorded.len_linear() < SHAPES {
         w.recorded.push_linear(move made)
@@ -748,6 +808,9 @@ priv fn is_sound(samples: [f32]) -> bool {
 pub fn Decoder.note(v: Decoder) -> Option<str> {
     if v.differs { .Some("the driver's compiler rounds the decoder's snakes otherwise than ggml's: the sound is as good, but may differ from the C++ engine's in the last bits") } else { .None }
 }
+
+/// Has the convolutions ask for their weights as [[choose_ahead]] found best. Call it before the first decode.
+pub fn Decoder.look_ahead(mut v: Decoder, g: Gpu) { v.ahead = g.ahead ?? AHEAD[0] }
 
 /// From here on, writes down the dispatches of every tile, as the reference's traces do.
 pub fn Decoder.start_trace(mut v: Decoder) { v.tracing = true }
@@ -835,7 +898,9 @@ priv fn Decoder.room(mut v: Decoder, d: vulkan.Device, frames: u64) -> Work need
         w.free(d)
     }
     let layout = v.layout(frames)
-    Work { buffer: d.buffer(layout.bytes)?, layout, recorded: std.Vec.new_linear(), clock: 0 }
+    let areas = d.own_buffer(layout.area_bytes)?
+    errdefer d.free(move areas)
+    Work { buffer: d.buffer(layout.bytes)?, areas, layout, recorded: std.Vec.new_linear(), clock: 0 }
 }
 
 /// Decodes the tiles, each handed over while the GPU still works on the one before.

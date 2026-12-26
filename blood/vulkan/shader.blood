@@ -70,6 +70,16 @@ priv fn trace_name_of(shader: str, hash: u64, b: Build) -> str {
 /// What a pipeline was built from: `NAME spec=1,2 subgroup=64 full`.
 pub fn Shaders.name(s: Shaders, p: Pipeline) -> str { s.names.lookup(p.handle) ?? "unknown" }
 
+/// The registers the driver's compiler gave the pipeline that [[Shaders.name]] calls `name`, and the memory it keeps
+/// in place of more, in the driver's words. It starts with SPILLS if that memory is any: a shader is slow then.
+/// Nothing unless the device was opened to tell.
+pub fn Shaders.vitals(s: Shaders, d: Device, name: str) -> str needs { Sys } {
+    let .Some(p) = s.made.lookup(name) else { return "" }
+    let said: Vec<u8> = Vec.filled(512, 0u8)
+    Sys.vk_vitals(d.ctx, p.handle, mut said)
+    text_of(said)
+}
+
 /// The same for a trace: `NAME spv=0123456789abcdef spec=1,2 subgroup=64 full` (parity/README.md).
 pub fn Shaders.trace_name(s: Shaders, p: Pipeline) -> str { s.traced.lookup(p.handle) ?? "unknown" }
 

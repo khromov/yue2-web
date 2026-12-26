@@ -4,6 +4,7 @@
 UI toolkit (`ui`) on Metal. Build it and start it from `blood/`:
 
 ```sh
+blood pkg fetch
 blood build app.main -o out/yue2-app
 out/yue2-app
 ```

@@ -1,6 +1,6 @@
 # The port: design and rules
 
-`blood/` is YuE2 song generation in Blood, on Apple GPUs and, with an engine of its own, on Linux
+`blood/` is YuE2 song generation in Blood, on Apple GPUs and, with an engine of its own, on Linux and Windows
 ([VULKAN.md](VULKAN.md)). This page is about the first, and its rules hold for both. It is a port of the engine in
 `vendor/Ruach_Studio/build` (C++ on ggml), with no ggml library. Blood owns everything on the CPU and
 drives Metal itself. The goal is the shortest possible time from request to song.
@@ -65,7 +65,7 @@ renders it in joined pieces.
 | `cli/`      | `cli2`     | the `yue2` command: `generate`, `plan`, and the `probe` commands the parity suite drives                                          | no          |
 | `vulkan/`   | `vulkan`   | Vulkan: device, buffers, shaders, recorded programs, over a thin C file                                                           | yes         |
 | `vkengine/` | `vkengine` | the engine on Vulkan: implements `yue.Backend`, see VULKAN.md                                                                     | yes         |
-| `vkcli/`    | `vkcli`    | the `yue2` command on Linux, with `cli/`'s command line                                                                           | no          |
+| `vkcli/`    | `vkcli`    | the `yue2` command on Linux and Windows, with `cli/`'s command line                                                               | no          |
 | `lame/`     | `lame`     | MP3 encoding: LAME's source and its wrapper                                                                                       | yes         |
 | `app/`      | `app`      | the Mac app, see APP.md                                                                                                           | yes         |
 | `parity/`   |            | the parity and benchmark suite (Bun), which builds and runs the C++ reference                                                     |             |

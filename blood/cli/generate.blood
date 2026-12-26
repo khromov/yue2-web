@@ -41,26 +41,35 @@ priv fn read_request(f: Flags) -> yue.Request needs { std.sys.Fs, std.sys.Random
 }
 
 /// `song.wav` -> `song.json`, `.song` -> `.song.json`
-priv fn beside(path: str) -> str {
-    let slash: u8 = '/'
+priv fn beside(path: str) -> str { beside_in(std.path.host_flavor(), path) }
+
+priv fn beside_in(flavor: std.path.PathFlavor, path: str) -> str {
     let dot: u8 = '.'
     let i = path.len()
-    while i > 1 && path.byte(i - 1) != slash {
+    while i > 1 && !std.path.is_sep_in(flavor, path.byte(i - 1)) {
         i -= 1
-        if path.byte(i) == dot && path.byte(i - 1) != slash { return "${path[0..i]}.json" }
+        if path.byte(i) == dot && !std.path.is_sep_in(flavor, path.byte(i - 1)) { return "${path[0..i]}.json" }
     }
     "$path.json"
+}
+
+/// One name for all ways to write a path that are the same file by their letters alone: Windows has two
+/// separators, and takes capitals for small letters.
+priv fn plain_name(flavor: std.path.PathFlavor, path: str) -> str {
+    let plain = std.path.normalize_in(flavor, path)
+    if flavor == .Windows { std.text.ascii_lower_str(plain) } else { plain }
 }
 
 /// Fails if a file could not be written, or would replace the request or another of them: better now
 /// than after the song is made.
 priv fn check_outputs(request: str, outputs: [str]) needs { std.sys.Fs } fails { Error } {
-    let taken: Vec<str> = [std.path.normalize(request)]
+    let flavor = std.path.host_flavor()
+    let taken: Vec<str> = [plain_name(flavor, request)]
     for path in outputs {
-        let folder = std.path.parent(path) ?? "."
+        let folder = std.path.parent_in(flavor, path) ?? "."
         if !(std.sys.Fs.exists(if folder.is_empty() { "." } else { folder }) ?? false) { fail Error { message: "there is no folder $folder to write $path in" } }
         if path.is_empty() || (try std.sys.Fs.list(path)).is_ok() { fail Error { message: "\"$path\" is not a name for a file" } }
-        let plain = std.path.normalize(path)
+        let plain = plain_name(flavor, path)
         if taken.contains(plain) { fail Error { message: "$path would replace the request or another output" } }
         taken.push(plain)
     }

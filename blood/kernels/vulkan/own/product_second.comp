@@ -1,0 +1,180 @@
+//! product_second
+//! product_second_held HELD_ID=5
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#ifdef HELD_ID
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
+#extension GL_KHR_shader_subgroup_clustered : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : enable
+// product.comp with the same sums and the same bits, but the weights are the second factor: activations times
+// weights. It is written for AMD's own compiler (LLPC on Windows), of whose code for product.comp a third to a half
+// of the clocks went into scaling the sums, by its instructions. Whether it is faster with Mesa's too, nobody has measured.
+//
+// A sum is a multiply-add for the matrix units, but then each of its 256 values goes through four steps of 32
+// threads: to float, times two factors, and onto the total. For Q6_K, with a sum for each 16 columns, that took as
+// long as the matrix units. What is done about it:
+//
+// - The sums start at the bits of 1.5 * 2^23 as an integer. A float of that size counts in ones, so the sum's bits
+//   read as a float are 1.5 * 2^23 more than the sum, exactly: no conversion. fma() takes that much, times the
+//   factor, off again in the multiplication, and rounds once, as sum * factor would. Both are exact: a sum has at
+//   most 20 bits, a factor of Q6_K 19, one of Q8_0 11.
+// - The activations' factors are there as floats, and a thread has one of the weights' for 16 rows and 8 of the
+//   activations'. The two steps that are left go in pairs then: RDNA 3 does two of them at once if their registers
+//   suit, and with the factors the other way round the compiler found few such pairs.
+// - Fewer reads: a thread takes the factors of its row in all four matrices of weights in one.
+//
+// Weights: panels of 64 rows as in product.comp, but the factors are [4 matrices, 16 rows] for each set of them.
+// Activations: likewise, their factors floats, of the even rows of a matrix first.
+
+/// Subgroups of 32 that run together: each makes a panel by a group, by itself.
+layout(constant_id = 0) const uint THREADS = 64;
+layout(constant_id = 1) const uint WIDE = 2;
+/// Factors a row of weights has for 32 columns: 1 for Q8_0, 2 for Q6_K.
+layout(constant_id = 2) const uint FACTORS = 1;
+/// What happens to the product, as in product.comp.
+layout(constant_id = 3) const uint END = 0;
+/// Panels that take turns over the same activations, so that these stay in the GPU's cache.
+layout(constant_id = 4) const uint TURNS = 8;
+#include "held.glsl"
+layout(local_size_x_id = 0) in;
+
+layout(push_constant) uniform Args {
+	uint m, n, k;
+	uint never; // no block has this number
+} p;
+layout(binding = 0) readonly buffer W { uvec2 w[]; };
+layout(binding = 0) readonly buffer WF { vec4 wf[]; };
+layout(binding = 1) readonly buffer X { uvec2 x[]; };
+layout(binding = 1) readonly buffer XF { vec4 xf[]; };
+layout(binding = 2) writeonly buffer Y { float y[]; };
+layout(binding = 2) writeonly buffer Y1 { int8_t y1[]; };
+layout(binding = 3) readonly buffer R { float residual[]; };
+
+#define MA coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MB coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define SUM coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+const uint HIGH = 4;
+// words of a panel's and of a group's part for 32 columns
+const uint PANEL = 512 + 64 * FACTORS;
+const uint GROUP = WIDE * 144;
+/// How many matrices of weights are multiplied before their sums are scaled, as far as the compiler listens.
+const uint TOGETHER = FACTORS == 1 ? 1 : HIGH;
+const uint SOME = TOGETHER * WIDE * 8;
+/// 1.5 * 2^23, and its bits
+const float START = 12582912.0;
+const int START_BITS = 0x4B400000;
+
+float gated(float a, float b) { return a / (1.0f + exp(-a)) * b; }
+
+void main() {
+	const uint panels = p.m / 64, groups = (p.n + WIDE * 16 - 1) / (WIDE * 16);
+	const uint turn = gl_WorkGroupID.x * gl_NumSubgroups + gl_SubgroupID;
+	if (turn >= panels * groups) return;
+	const uint first = turn / (TURNS * groups) * TURNS, together = min(panels - first, TURNS), at = turn - first * groups;
+	const uint panel = first + at % together, group = at / together;
+	// of a sum, a thread holds one column (a row of weights) and every other row (of activations), or eight in a row
+	const uint column = gl_SubgroupInvocationID % 16, odd = gl_SubgroupInvocationID / 16;
+
+	float sums[HIGH * WIDE * 8];
+	[[unroll]] for (uint i = 0; i < HIGH * WIDE * 8; i++) sums[i] = 0.0;
+	uint wa = panel * (p.k / 32) * PANEL, xa = group * (p.k / 32) * GROUP;
+	[[dont_unroll]] for (uint kb = 0; kb < p.k / 32; kb++) {
+		MA a[WIDE * 2];
+		MB b[HIGH * 2];
+		[[unroll]] for (uint i = 0; i < WIDE * 2; i++) coopMatLoad(a[i], x, xa / 2 + i * 32, 2, gl_CooperativeMatrixLayoutRowMajor);
+		[[unroll]] for (uint i = 0; i < HIGH * 2; i++) coopMatLoad(b[i], w, wa / 2 + i * 32, 2, gl_CooperativeMatrixLayoutColumnMajor);
+		float scale_a[WIDE * 8];
+		[[unroll]] for (uint i = 0; i < WIDE * 2; i++) {
+			const vec4 v = xf[(xa + WIDE * 128) / 4 + i / 2 * 4 + odd * 2 + i % 2];
+			scale_a[i * 4] = v.x;
+			scale_a[i * 4 + 1] = v.y;
+			scale_a[i * 4 + 2] = v.z;
+			scale_a[i * 4 + 3] = v.w;
+		}
+#ifdef HELD_ID
+		// the even rows' lie first, then the odd ones'
+		if (EIGHTS) [[unroll]] for (uint i = 0; i < WIDE * 2; i++) {
+			const vec4 v = xf[(xa + WIDE * 128) / 4 + i / 2 * 4 + odd + i % 2 * 2];
+			[[unroll]] for (uint e = 0; e < 4; e++) scale_a[i / 2 * 8 + e * 2 + i % 2] = v[e];
+		}
+#endif
+		vec4 scale_b[FACTORS];
+		[[unroll]] for (uint f = 0; f < FACTORS; f++) scale_b[f] = wf[(wa + 512) / 4 + f * 16 + column];
+		// AMD's compiler moves reads down to where their values are used, and the threads then wait for each. It does
+		// not move them past a branch. With two factors it leaves them here by itself, and a branch costs more.
+		if (FACTORS == 1 && kb == p.never) break;
+
+		[[unroll]] for (uint f = 0; f < FACTORS; f++) {
+			precise const vec4 less = scale_b[f] * -START;
+			[[unroll]] for (uint r = 0; r < HIGH; r += TOGETHER) {
+				// one step for all values after the other, so that the compiler finds pairs
+				float v[SOME];
+				[[unroll]] for (uint i = 0; i < TOGETHER * WIDE; i++) {
+					const uint c = i % WIDE, s = r + i / WIDE;
+					SUM acc = SUM(START_BITS);
+					if (FACTORS == 1) {
+						acc = coopMatMulAdd(a[c * 2], b[s * 2], acc);
+						acc = coopMatMulAdd(a[c * 2 + 1], b[s * 2 + 1], acc);
+					} else {
+						acc = coopMatMulAdd(a[c * 2 + f], b[s * 2 + f], acc);
+					}
+					MOVE(int, int, acc, odd)
+					[[unroll]] for (uint e = 0; e < 8; e++) v[i * 8 + e] = intBitsToFloat(acc[e]);
+				}
+				[[unroll]] for (uint i = 0; i < SOME; i++) v[i] = fma(v[i], scale_b[f][r + i / (WIDE * 8)], less[r + i / (WIDE * 8)]);
+				[[unroll]] for (uint i = 0; i < SOME; i++) {
+					precise const float t = v[i] * scale_a[i % (WIDE * 8)];
+					v[i] = t;
+				}
+				[[unroll]] for (uint i = 0; i < SOME; i++) {
+					precise const float t = sums[r * WIDE * 8 + i] + v[i];
+					sums[r * WIDE * 8 + i] = t;
+				}
+			}
+		}
+		wa += PANEL;
+		xa += GROUP;
+	}
+
+	if (END < 2) {
+		[[unroll]] for (uint c = 0; c < WIDE; c++) [[unroll]] for (uint e = 0; e < 8; e++) {
+#ifndef HELD_ID
+			const uint row = (group * WIDE + c) * 16 + 2 * e + odd;
+#else
+			const uint row = (group * WIDE + c) * 16 + (EIGHTS ? odd * 8 + e : 2 * e + odd);
+#endif
+			if (row >= p.n) continue;
+			[[unroll]] for (uint r = 0; r < HIGH; r++) {
+				const uint i = row * p.m + panel * 64 + r * 16 + column;
+				const float s = sums[(r * WIDE + c) * 8 + e];
+				y[i] = END == 1 ? residual[i] + s : s;
+			}
+		}
+		return;
+	}
+	const uint out_at = (group * (p.m / 64) + panel) * GROUP;
+	[[unroll]] for (uint c = 0; c < WIDE; c++) [[unroll]] for (uint e = 0; e < 8; e++) {
+#ifndef HELD_ID
+		const uint row = 2 * e + odd;
+#else
+		const uint row = EIGHTS ? odd * 8 + e : 2 * e + odd, place = row % 2 * 8 + row / 2;
+#endif
+		float v[2];
+		[[unroll]] for (uint r = 0; r < 2; r++) v[r] = (group * WIDE + c) * 16 + row < p.n ? gated(sums[(r * WIDE + c) * 8 + e], sums[((r + 2) * WIDE + c) * 8 + e]) : 0.0;
+		// the row's other columns are with the 15 threads beside this one
+		const float most = subgroupClusteredMax(max(abs(v[0]), abs(v[1])), 16);
+		const float d = most / 127.0;
+		const float d_inv = d != 0.0 ? 127.0 / most : 0.0; // as the optimizer leaves ggml's 1 / (most / 127)
+		[[unroll]] for (uint r = 0; r < 2; r++) y1[out_at * 4 + (c * 2 + r) * 256 + row * 16 + column] = int8_t(round(v[r] * d_inv));
+#ifndef HELD_ID
+		if (column == 0) y[out_at + WIDE * 128 + c * 16 + odd * 8 + e] = float(float16_t(d));
+#else
+		if (column == 0) y[out_at + WIDE * 128 + c * 16 + place] = float(float16_t(d));
+#endif
+	}
+}
