@@ -101,17 +101,17 @@ test "convolutions add up in the processor's order" {
         defer d.free(move b)
         let n: u64 = 64
         let bias = noise(n, 2)
-        // 77 and 75 rows take the other order than 76
-        for (register, kernel, dilation, rows) in [(16u64, 7u64, 1u64, 76u64), (16, 7, 9, 76), (16, 7, 3, 77), (16, 1, 1, 76), (16, 1, 1, 75), (8, 7, 3, 76), (8, 7, 9, 77), (8, 1, 1, 77), (16, 7, 9, 1)] {
-            let w = noise(kernel * n * n, 1)
-            let x = noise(rows * n, 3)
+        // 77 and 75 rows take the other order than 76, and 1024 channels another loop than 64
+        for (register, kernel, dilation, rows, m) in [(16u64, 7u64, 1u64, 76u64, 64u64), (16, 7, 9, 76, 64), (16, 7, 3, 77, 64), (16, 1, 1, 76, 64), (16, 1, 1, 75, 64), (8, 7, 3, 76, 64), (8, 7, 9, 77, 64), (8, 1, 1, 76, 64), (8, 1, 1, 77, 64), (16, 7, 9, 1, 64), (16, 7, 3, 76, 256), (16, 7, 3, 77, 256), (16, 1, 1, 76, 1024), (16, 1, 1, 75, 1024), (8, 1, 1, 76, 1024), (8, 1, 1, 77, 1024)] {
+            let w = noise(kernel * m * n, 1)
+            let x = noise(rows * m, 3)
             let packed: Vec<f32> = std.Vec.filled(w.len(), 0.0f32)
-            for c in 0..n { for i in 0..kernel * n { packed[c / 8 * 8 * kernel * n + weight_at(i, c % 8)] = w[c * kernel * n + i] } }
+            for c in 0..n { for i in 0..kernel * m { packed[c / 8 * 8 * kernel * m + weight_at(i, c % 8)] = w[c * kernel * m + i] } }
             b.write_f32(0, packed)
             b.write_f32(524288, bias)
-            b.write_f32(INPUT, in_eights(x, rows, n))
+            b.write_f32(INPUT, in_eights(x, rows, m))
             let pen = Pen { weights: b.region(0), register, p: vulkan.Program.new(), work: 0, timed: false }
-            let c = Conv { w: 0, bias: .Some(524288), from: n, to: n, kernel, dilation }
+            let c = Conv { w: 0, bias: .Some(524288), from: m, to: n, kernel, dilation }
             convolve(mut pen, d, mut s, c, rows, b.region(INPUT), b.region(OUTPUT), Finish { residual: .None, snake: .None, raw: .None })?
             let _ = d.run(pen.p)?
             let out: Vec<f32> = std.Vec.filled(lines(rows) * n, 0.0f32)
@@ -120,13 +120,13 @@ test "convolutions add up in the processor's order" {
             for t in 0..rows {
                 for to in [0u64, 9, 63] {
                     let row: Vec<f32> = []
-                    for from in 0..n {
+                    for from in 0..m {
                         for k in 0..kernel {
                             let at = (t + k * dilation).to_i64() - ((kernel - 1) / 2 * dilation).to_i64()
-                            row.push(if at < 0 || at >= rows.to_i64() { 0.0f32 } else { x[at.to_u64() * n + from] })
+                            row.push(if at < 0 || at >= rows.to_i64() { 0.0f32 } else { x[at.to_u64() * m + from] })
                         }
                     }
-                    let want = processor_sum(row, w[to * kernel * n..(to + 1) * kernel * n].to_vec(), lanes) + bias[to]
+                    let want = processor_sum(row, w[to * kernel * m..(to + 1) * kernel * m].to_vec(), lanes) + bias[to]
                     assert out[t / 8 * 8 * n + to * 8 + t % 8].to_bits() == want.to_bits()
                 }
             }
@@ -152,33 +152,33 @@ test "steps up add up in the processor's order" {
         defer s.close(d)
         let b = d.buffer(4194304)?
         defer d.free(move b)
-        let n: u64 = 64
-        let bias = noise(n, 2)
-        for (stride, rows) in [(6u64, 33u64), (5, 40), (4, 31), (2, 34), (5, 1)] {
+        let bias = noise(64, 2)
+        // one row takes the other order, and 1024 channels another loop than 64
+        for (register, stride, rows, m, n) in [(16u64, 6u64, 33u64, 64u64, 64u64), (16, 5, 40, 64, 64), (16, 4, 31, 64, 64), (16, 2, 34, 64, 64), (16, 5, 1, 64, 64), (8, 6, 33, 64, 64), (8, 5, 1, 64, 64), (16, 2, 39, 1024, 16), (8, 2, 40, 1024, 16)] {
             // as in the file: input channel, output channel, place
             let each = 2 * stride * n
-            let w = noise(each * n, 1)
-            let x = noise(rows * n, 3)
+            let w = noise(each * m, 1)
+            let x = noise(rows * m, 3)
             let packed: Vec<f32> = std.Vec.filled(w.len(), 0.0f32)
-            for c in 0..each { for i in 0..n { packed[c / 8 * 8 * n + weight_at(i, c % 8)] = w[i * each + up_value(c, stride)] } }
+            for c in 0..each { for i in 0..m { packed[c / 8 * 8 * m + weight_at(i, c % 8)] = w[i * each + up_value(c, stride)] } }
             b.write_f32(0, packed)
             b.write_f32(524288, bias)
-            b.write_f32(INPUT, in_eights(x, rows, n))
-            let pen = Pen { weights: b.region(0), register: 16, p: vulkan.Program.new(), work: 0, timed: false }
-            let u = Upsample { snake: 0, w: 0, bias: 524288, from: n, to: n, stride }
+            b.write_f32(INPUT, in_eights(x, rows, m))
+            let pen = Pen { weights: b.region(0), register, p: vulkan.Program.new(), work: 0, timed: false }
+            let u = Upsample { snake: 0, w: 0, bias: 524288, from: m, to: n, stride }
             step_up(mut pen, d, mut s, u, rows, b.region(INPUT), b.region(OUTPUT), Finish { residual: .None, snake: .None, raw: .None })?
             let _ = d.run(pen.p)?
             let longer = rows_after(u, rows)
             let out: Vec<f32> = std.Vec.filled(lines(longer) * n, 0.0f32)
             b.read_f32(OUTPUT, mut out)
             for t in 0..longer {
-                for to in [0u64, 13, 63] {
+                for to in [0u64, 13, n - 1] {
                     let place = t + (stride + 1) / 2
                     let sum: f32 = 0.0
                     for i in 0..rows {
                         if place < i * stride || place - i * stride >= 2 * stride { continue }
                         let k = to * 2 * stride + place - i * stride
-                        sum = sum + processor_sum(x[i * n..(i + 1) * n].to_vec(), [w[from * each + k] for from in 0..n], sums(16, each, rows))
+                        sum = sum + processor_sum(x[i * m..(i + 1) * m].to_vec(), [w[from * each + k] for from in 0..m], sums(register, each, rows))
                     }
                     assert out[t / 8 * 8 * n + to * 8 + t % 8].to_bits() == (sum + bias[to]).to_bits()
                 }

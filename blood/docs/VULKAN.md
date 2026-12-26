@@ -83,8 +83,8 @@ Here a forward of up to 8 tokens gives the bits of one after another:
 
 ## Working on it
 
-- `YUE2_GPU_TIMES=1` with `yue2 probe script` times every shader; `YUE2_TRACE_FILE` writes the dispatches;
-  `YUE2_GGML_STEP=1` has ggml's shaders do the decode steps.
+- `YUE2_GPU_TIMES=1` with `yue2 probe script` or `yue2 probe vae` times every shader; `YUE2_TRACE_FILE` writes the
+  dispatches; `YUE2_GGML_STEP=1` has ggml's shaders do the decode steps.
 - `bun blood/parity/trace.ts diff` pairs the dispatches of such a file with the traced reference's by the hash
   of each shader's file: ggml calls the same file by other names.
 - No part handed to the GPU may take long: the kernel stops a compute job after 2 s by default.
@@ -95,6 +95,10 @@ Here a forward of up to 8 tokens gives the bits of one after another:
   attention 4% faster alone, and 13% slower between the products.
 - A shader marked `unchecked` that touches memory outside its bindings hangs the GPU for the length of that
   timeout.
+- With AMD's own compiler (Windows) an array that is indexed by what differs between invocations lies in memory, and
+  every change to it is written there: it made the decoder three times slower. Index by constants and choose with
+  `?:`. Loops that are unrolled whole, and workgroups of more than 512, run it out of registers, with the same effect.
+  `VK_KHR_pipeline_executable_properties` tells: `scratchMemUsageInBytes` should be 0.
 - glslc may rewrite `1 / (a / b)`, and Mesa drops a conversion to half precision and back. Match ggml's
   source form, then compare bytes.
 

@@ -68,7 +68,9 @@ pub linear struct Decoder {
 
 /// The memory of a tile, and the programs recorded over it.
 priv linear struct Work {
+    // inputs and outputs, and what only the GPU sees in between
     buffer: vulkan.Buffer
+    areas: vulkan.Buffer
     layout: Layout
     recorded: Vec<Recording>
     // tiles launched so far
@@ -411,9 +413,10 @@ pub fn Decoder.close(move v: Decoder, d: vulkan.Device) needs { vulkan.Sys } {
 }
 
 priv fn Work.free(move w: Work, d: vulkan.Device) needs { vulkan.Sys } {
-    let Work { buffer, recorded, .. } = w
+    let Work { buffer, areas, recorded, .. } = w
     std.Vec.drain_with(move recorded) { move r => r.free() }
     d.free(move buffer)
+    d.free(move areas)
 }
 
 priv fn Recording.free(move r: Recording) needs { vulkan.Sys } {
@@ -423,9 +426,9 @@ priv fn Recording.free(move r: Recording) needs { vulkan.Sys } {
 
 // ---------------------------------------------------------------- a tile's memory
 
-/// Where a tile's data goes in the work buffer. Inputs and outputs come in pairs, so that the CPU can
+/// Where a tile's data goes in the work buffers. Inputs and outputs come in pairs, so that the CPU can
 /// fill or empty one side while the GPU works on the other.
-priv struct Layout { frames: u64, areas: [u64; 3], inputs: [u64; 2], outputs: [u64; 2], bytes: u64 }
+priv struct Layout { frames: u64, areas: [u64; 3], area_bytes: u64, inputs: [u64; 2], outputs: [u64; 2], bytes: u64 }
 
 /// Samples a channel has room for: they lie eight together.
 priv fn lines(rows: u64) -> u64 { (rows + 7) / 8 * 8 }
@@ -437,14 +440,10 @@ priv fn Decoder.layout(v: Decoder, frames: u64) -> Layout {
         if s.up is .Some(u) { rows = rows_after(u, rows) }
         area = std.num.max(area, lines(rows) * s.channels * 4)
     }
-    let at: u64 = 0
-    let place = [0u64; 7]
-    let sizes = [area, area, area, lines(frames) * LATENTS * 4, lines(frames) * LATENTS * 4, lines(rows) * 8, lines(rows) * 8]
-    for i in 0..7 {
-        place[i] = at
-        at += (sizes[i] + 255) / 256 * 256
-    }
-    Layout { frames, areas: [place[0], place[1], place[2]], inputs: [place[3], place[4]], outputs: [place[5], place[6]], bytes: at }
+    area = (area + 255) / 256 * 256
+    let input = (lines(frames) * LATENTS * 4 + 255) / 256 * 256
+    let output = (lines(rows) * 8 + 255) / 256 * 256
+    Layout { frames, areas: [0, area, 2 * area], area_bytes: 3 * area, inputs: [0, input], outputs: [2 * input, 2 * input + output], bytes: 2 * (input + output) }
 }
 
 // ---------------------------------------------------------------- recording
@@ -492,6 +491,11 @@ priv struct Dispatch {
 @inline
 priv fn ceil_div(a: u64, b: u64) -> u64 { (a + b - 1) / b }
 
+/// How many steps of the shader's loop the weights are asked for before they are needed, as found fastest. The
+/// convolutions of one sample and the steps up do well without it until their weights, those of 1024 channels, come
+/// from beyond the nearest caches. With 64 sums a value there are registers for one step only.
+priv fn steps_ahead(t: Dispatch) -> u64 { if t.kernel == 1 { if t.from >= 1024 { 2 } else { 0 } } else if t.lanes == 64 { 1 } else { 2 } }
+
 priv fn Pen.put(
     mut pen: Pen,
     d: vulkan.Device,
@@ -516,6 +520,7 @@ priv fn Pen.put(
             if t.to == 2 { 1 } else { 0 }
             if pen.timed { t.from.to_u32() } else { 0 }
             g.down.to_u32()
+            steps_ahead(t).to_u32()
         ]
         subgroup: 64
         full: true
@@ -629,14 +634,15 @@ priv fn Decoder.record(
     d: vulkan.Device,
     mut s: vulkan.Shaders,
     buffer: vulkan.Buffer,
+    areas: vulkan.Buffer,
     at: Layout,
     frames: u64,
     side: u64,
 ) -> Recording needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
     let pen = Pen { weights: v.weights.region(0), register: v.register, p: vulkan.Program.new(), work: 0, timed: v.timed }
-    let x = buffer.region(at.areas[0])
-    let bent = buffer.region(at.areas[1])
-    let spare = buffer.region(at.areas[2])
+    let x = areas.region(at.areas[0])
+    let bent = areas.region(at.areas[1])
+    let spare = areas.region(at.areas[2])
     let rows = frames
     // every convolution's output goes through the snake of what reads it
     let nothing = Finish { residual: .None, snake: .None, raw: .None }
@@ -698,7 +704,7 @@ priv fn Decoder.prepare(v: Decoder, d: vulkan.Device, mut s: vulkan.Shaders, mut
         }
         if r.used < w.recorded.view_linear()[oldest].used { oldest = i }
     }
-    let made = v.record(d, mut s, w.buffer, w.layout, frames, side)?
+    let made = v.record(d, mut s, w.buffer, w.areas, w.layout, frames, side)?
     made.used = w.clock
     if w.recorded.len_linear() < SHAPES {
         w.recorded.push_linear(move made)
@@ -850,7 +856,9 @@ priv fn Decoder.room(mut v: Decoder, d: vulkan.Device, frames: u64) -> Work need
         w.free(d)
     }
     let layout = v.layout(frames)
-    Work { buffer: d.buffer(layout.bytes)?, layout, recorded: std.Vec.new_linear(), clock: 0 }
+    let areas = d.own_buffer(layout.area_bytes)?
+    errdefer d.free(move areas)
+    Work { buffer: d.buffer(layout.bytes)?, areas, layout, recorded: std.Vec.new_linear(), clock: 0 }
 }
 
 /// Decodes the tiles, each handed over while the GPU still works on the one before.

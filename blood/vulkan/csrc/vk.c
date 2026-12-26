@@ -234,8 +234,9 @@ void yue_vk_name(uint64_t ctx, uint8_t *out, uint64_t n) { snprintf((char *) out
 
 uint64_t yue_vk_fact(uint64_t ctx, uint32_t which) { return which < FACTS ? ((Ctx *) (uintptr_t) ctx)->facts[which] : 0; }
 
-/* Memory both sides reach. The GPU reads its own fastest; with `reads` the processor reads it at full speed
-   too, from its cache. `out` gets the buffer, its memory, and where the processor and the GPU see it. */
+/* Memory both sides reach. The GPU reads its own fastest; with `reads` 1 the processor reads it at full speed
+   too, from its cache. With `reads` 2 it is the GPU's alone if there is such memory, and the processor sees nothing.
+   `out` gets the buffer, its memory, and where the processor and the GPU see it. */
 uint64_t yue_vk_buffer(uint64_t ctx, uint64_t len, uint32_t reads, uint64_t *out) {
 	Ctx *c = (Ctx *) (uintptr_t) ctx;
 	VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, len, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
@@ -246,12 +247,17 @@ uint64_t yue_vk_buffer(uint64_t ctx, uint64_t len, uint32_t reads, uint64_t *out
 	vkGetBufferMemoryRequirements(c->device, b, &need);
 	const VkMemoryPropertyFlags see = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 	const VkMemoryPropertyFlags own = see | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cached = see | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-	const VkMemoryPropertyFlags order[3] = { reads ? cached : own, reads ? own : cached, see };
+	const VkMemoryPropertyFlags order[3] = { reads == 2 ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : reads ? cached : own, reads ? own : cached, see };
 	VkDeviceMemory m = VK_NULL_HANDLE;
+	int seen = 0;
 	r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
 	for (int k = 0; k < 3 && !m; k++) {
 		for (uint32_t i = 0; i < c->memory.memoryTypeCount && !m; i++) {
-			if (!(need.memoryTypeBits >> i & 1) || (c->memory.memoryTypes[i].propertyFlags & order[k]) != order[k]) continue;
+			const VkMemoryPropertyFlags has = c->memory.memoryTypes[i].propertyFlags;
+			if (!(need.memoryTypeBits >> i & 1) || (has & order[k]) != order[k]) continue;
+			/* AMD's kinds that no cache keeps want a feature of their own */
+			if (has & (VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD)) continue;
+			seen = (has & see) == see;
 			VkMemoryAllocateFlagsInfo fi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
 			VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fi, need.size, i };
 			r = vkAllocateMemory(c->device, &ai, NULL, &m);
@@ -260,7 +266,7 @@ uint64_t yue_vk_buffer(uint64_t ctx, uint64_t len, uint32_t reads, uint64_t *out
 	}
 	void *at = NULL;
 	if (m) r = vkBindBufferMemory(c->device, b, m, 0);
-	if (m && !r) r = vkMapMemory(c->device, m, 0, VK_WHOLE_SIZE, 0, &at);
+	if (m && !r && seen) r = vkMapMemory(c->device, m, 0, VK_WHOLE_SIZE, 0, &at);
 	if (r) {
 		vkDestroyBuffer(c->device, b, NULL);
 		if (m) vkFreeMemory(c->device, m, NULL);

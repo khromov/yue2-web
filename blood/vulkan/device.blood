@@ -109,15 +109,24 @@ pub fn Device.close(move d: Device) needs { Sys } {
 
 /// `len` bytes of shared memory. Their contents are not defined until written.
 pub fn Device.buffer(d: Device, len: u64) -> Buffer needs { Sys } fails { Error } {
+    // where all memory is one, the GPU reads what the processor caches just as fast
+    d.memory(len, if d.apart { 0 } else { 1 })?
+}
+
+/// `len` bytes for what shaders write and read again, which some drivers let them do faster where the processor
+/// cannot reach: it must not touch the buffer. Where there is no such memory it is shared memory.
+pub fn Device.own_buffer(d: Device, len: u64) -> Buffer needs { Sys } fails { Error } { d.memory(len, 2)? }
+
+priv fn Device.memory(d: Device, len: u64, kind: u32) -> Buffer needs { Sys } fails { Error } {
     // shaders read 16 bytes at a time
     let whole = (std.num.max(len, 16) + 255) / 256 * 256
     if whole > d.max_buffer { fail Error { message: "$NO_MEMORY: ${len / 1048576} MB in one piece are more than the GPU allows" } }
     let out: [u64; 4] = [0; 4]
-    // where all memory is one, the GPU reads what the processor caches just as fast
-    if Sys.vk_buffer(d.ctx, whole, if d.apart { 0 } else { 1 }, mut out) == 0 {
+    if Sys.vk_buffer(d.ctx, whole, kind, mut out) == 0 {
         fail Error { message: "${trouble()}: ${len / 1048576} MB more were needed" }
     }
-    Buffer { handle: out[0], memory: out[1], base: out[2], gpu: out[3], len }
+    // regions are told apart by where the processor sees them: what it does not see gets a place no process has
+    Buffer { handle: out[0], memory: out[1], base: if out[2] != 0 { out[2] } else { out[3] | 9223372036854775808 }, gpu: out[3], len }
 }
 
 /// Frees the buffer. No submitted work may still use it.
