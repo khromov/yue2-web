@@ -14,6 +14,7 @@ Needs an Apple silicon Mac with macOS 15 or later, Blood 0.0.23 and Clang.
 
 ```sh
 cd blood
+blood pkg fetch
 blood build cli2.main -o out/yue2
 out/yue2 generate --model YuE2-3B-Q6_K.gguf --vae YuE2-Vae-F32.gguf --request song.json --out song.wav
 out/yue2 plan     --model YuE2-3B-Q6_K.gguf --request song.json        # the score alone
@@ -29,11 +30,12 @@ out/yue2 plan     --model YuE2-3B-Q6_K.gguf --request song.json        # the sco
 ## On Linux
 
 Needs a GPU like AMD's RDNA 3 with Mesa's driver, Blood 0.0.23, Clang, Bun, and the Vulkan headers, loader and
-shader compiler (Debian and Ubuntu: `apt install libvulkan-dev glslc`).
+shader compiler (Debian and Ubuntu: `apt install libvulkan-dev glslc`; the `glslc` of Ubuntu 24.04 is too old, that of 26.04 will do).
 
 ```sh
 cd blood
 bun kernels/vulkan/build.ts
+blood pkg fetch
 blood build vkcli.main -o out/yue2
 ```
 
@@ -58,6 +60,7 @@ missing if it is not one. Integrated Intel GPUs without matrix units do not do. 
 ```powershell
 cd blood
 bun kernels/vulkan/build.ts
+blood pkg fetch
 blood build vkcli.main -o out/yue2.exe
 ```
 
@@ -68,13 +71,14 @@ rest is as on Linux. No song has been made on Windows yet: see [docs/VULKAN.md](
 
 ```sh
 cd blood
+blood pkg fetch
 blood build app.main -o out/yue2-app
 out/yue2-app
 ```
 
 A window with the web app's features: write a song, watch it being made, and keep, play and export the
-takes. It downloads the models it needs. [docs/APP.md](docs/APP.md) has the rest. The first build fetches
-Blood's UI packages from GitHub.
+takes. It downloads the models it needs. [docs/APP.md](docs/APP.md) has the rest. `blood pkg fetch`
+gets Blood's packages from GitHub, and is needed once.
 
 ## Two modes
 

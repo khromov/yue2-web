@@ -43,6 +43,7 @@ It needs an Apple silicon Mac with macOS 15 or later, Blood 0.0.23 and Clang, an
 
 ```sh
 cd blood
+blood pkg fetch
 blood build app.main -o out/yue2-app
 out/yue2-app
 ```
