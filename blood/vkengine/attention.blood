@@ -48,12 +48,7 @@ priv fn Manner.pipeline(manner: Manner, mut g: Gpu, whole: bool) -> vulkan.Pipel
         .Whole => whole
         .Always => true
     }
-    g.pipeline("attention", vulkan.Build {
-        constants: [if yes { 1 } else { 0 } for yes in [fused, manner.rounded, manner.close]]
-        subgroup: 32
-        full: true
-        unchecked: true
-    })?
+    matrix_pipeline(mut g, "attention", [if yes { 1 } else { 0 } for yes in [fused, manner.rounded, manner.close]])?
 }
 
 /// Has the shaders of the trial built on the side, up to the first two manners: with a driver that had not seen them

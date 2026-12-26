@@ -25,11 +25,37 @@ GPUs, and the port follows its choices only for GPUs like this one: elsewhere it
 song than the C++ engine does. It needs 16 x 16 x 16 cooperative matrices of 8-bit integers and of halves,
 8-bit dot products, and subgroups of 32 and 64.
 
-**RDNA 4 is not validated.** Its matrix units lay out their results in another way. ggml's product shader is
-told so, and those of our own that assume RDNA 3's layout should fail their trial and leave the work to ggml's.
-Nobody has run it on such a card: the program refuses unless `YUE2_UNTESTED_GPU=1` is set, and then says on
-stderr that support is not fully validated. To validate it, run `blood/parity/parity.ts` there with that variable
-set.
+### RDNA 4 is not validated
+
+Nobody has run any of this on such a card. The program refuses unless `YUE2_UNTESTED_GPU=1` is set, and then says on
+stderr that support is not fully validated. What there is for it was written from documents:
+
+- **The layout of matrices.** A thread there holds other rows of a sum than on RDNA 3, and half as much of a factor.
+  `kernels/vulkan/own/held.glsl` has both, and the sources: ggml, Mesa, and AMD's compiler LLPC. ggml's product shader is
+  told so, as ggml does. Of our own, the ones that take matrices apart by element, `product`, `product_second` and
+  `attention`, have a build for it, `NAME_held`. RDNA 3 keeps its own files, to the byte.
+- **Tested on RDNA 3 only, with the layout imitated.** The unit tests move elements between threads as they would lie on RDNA
+  4: with that, its forms give ggml's bytes, and RDNA 3's do not. This shows that they fit what the sources say. It does
+  not show that a card does that, and says nothing of speed.
+- **The others assume nothing.** `step_attention` loads and stores whole matrices, as ggml's attention does. The rest of
+  ours does without the matrix units.
+- **The trials stand guard there too.** Where a shader of ours gives other bits, ggml's does the work, and the program
+  says so.
+
+To validate it on such a card, with `YUE2_UNTESTED_GPU=1` set:
+
+1. `blood test vkengine` and `blood test vulkan` in `blood/`, after `bun kernels/vulkan/build.ts`. The tests try every
+   shader of ours against ggml's; the two that imitate the layout are left out there.
+2. Make a song: a `Note:` names whatever fell back on ggml's shaders.
+3. `bun blood/parity/parity.ts` on Linux compares everything with the C++ engine. ggml picks some shaders by the
+   generation, and the port follows its choices for RDNA 3 and knows of one difference, the layout: only this suite shows
+   whether there are more.
+
+If the products or the attention fall back, find out first whether the layout is what `held.glsl` says: load a matrix whose
+elements are their own places and have each thread write down what it holds, for both factors and for a sum. If it is,
+the rounding differs: for the attention that may take another `Manner` (`vkengine/attention.blood`), and for steps of
+several tokens, what hidden values do to a sum (see below) was found on RDNA 3 and may be otherwise. All sizes (`WIDE`,
+`CACHED`, `TOGETHER`, those in `step_product.blood`) were tuned on RDNA 3.
 
 ## Windows
 

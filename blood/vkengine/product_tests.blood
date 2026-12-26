@@ -2,7 +2,7 @@ namespace vkengine
 
 test "products in panels give ggml's bytes" {
     provide { std.sys.Host, vulkan.Sys } {
-        let g = Gpu.open("kernels/vulkan/spirv", false, false, 0, false) catch {
+        let g = test_gpu() catch {
             Error { message } => {
                 std.test.skip(message)
                 return
@@ -14,9 +14,39 @@ test "products in panels give ggml's bytes" {
     }
 }
 
+/// Moves elements between threads as they would lie on RDNA 4, and has the shaders told so. See `own/held.glsl`.
+priv const AS_RDNA4: u32 = 3
+
+/// The same without telling them, and telling them where nothing is moved.
+priv const MISTAKEN: [u32; 2] = [2, 1]
+
+test "with a matrix laid out as RDNA 4 has it, its form of the products gives ggml's bytes, and only that" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let g = test_gpu() catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
+        defer Gpu.close(move g)
+        if rdna4(g.device) {
+            std.test.skip("it has that layout by itself")
+            return
+        }
+        for second in [false, true] {
+            g.held = AS_RDNA4
+            assert prove_products(mut g, second) == .None
+            for held in MISTAKEN {
+                g.held = held
+                for ty in [engine.Type.Q8, engine.Type.Q6] { assert !try_products(mut g, ty, 32, TRIAL_WIDTH, second)? }
+            }
+        }
+    }
+}
+
 test "so do those as wide as the models" {
     provide { std.sys.Host, vulkan.Sys } {
-        let g = Gpu.open("kernels/vulkan/spirv", false, false, 0, false) catch {
+        let g = test_gpu() catch {
             Error { message } => {
                 std.test.skip(message)
                 return

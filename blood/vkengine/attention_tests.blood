@@ -2,7 +2,7 @@ namespace vkengine
 
 test "our attention gives ggml's bytes, where there is a GPU for it" {
     provide { std.sys.Host, vulkan.Sys } {
-        let g = Gpu.open("kernels/vulkan/spirv", false, false, 0, false) catch {
+        let g = test_gpu() catch {
             Error { message } => {
                 std.test.skip(message)
                 return
@@ -16,6 +16,30 @@ test "our attention gives ggml's bytes, where there is a GPU for it" {
         defer g.device.free(move made)
         for manner in MANNERS { if compare_attentions(mut g, made, manner)? { fit += 1 } }
         assert fit == 1
+    }
+}
+
+test "with a matrix laid out as RDNA 4 has it, its form of our attention gives ggml's bytes, and only that" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let g = test_gpu() catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
+        defer Gpu.close(move g)
+        if rdna4(g.device) {
+            std.test.skip("it has that layout by itself")
+            return
+        }
+        let made = trial_values(g)?
+        defer g.device.free(move made)
+        g.held = AS_RDNA4
+        let .Some(manner) = find_manner(mut g)? else { fail Error { message: "no manner fits" } }
+        for held in MISTAKEN {
+            g.held = held
+            assert !compare_attentions(mut g, made, manner)?
+        }
     }
 }
 

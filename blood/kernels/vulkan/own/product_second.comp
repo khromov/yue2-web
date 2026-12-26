@@ -1,9 +1,13 @@
 //! product_second
+//! product_second_held HELD_ID=5
 #version 450
 #extension GL_EXT_control_flow_attributes : enable
 #extension GL_EXT_shader_explicit_arithmetic_types : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#ifdef HELD_ID
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
 #extension GL_KHR_shader_subgroup_clustered : require
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : enable
@@ -36,6 +40,7 @@ layout(constant_id = 2) const uint FACTORS = 1;
 layout(constant_id = 3) const uint END = 0;
 /// Panels that take turns over the same activations, so that these stay in the GPU's cache.
 layout(constant_id = 4) const uint TURNS = 8;
+#include "held.glsl"
 layout(local_size_x_id = 0) in;
 
 layout(push_constant) uniform Args {
@@ -72,7 +77,7 @@ void main() {
 	if (turn >= panels * groups) return;
 	const uint first = turn / (TURNS * groups) * TURNS, together = min(panels - first, TURNS), at = turn - first * groups;
 	const uint panel = first + at % together, group = at / together;
-	// of a sum, a thread holds one column (a row of weights) and every other row (of activations)
+	// of a sum, a thread holds one column (a row of weights) and every other row (of activations), or eight in a row
 	const uint column = gl_SubgroupInvocationID % 16, odd = gl_SubgroupInvocationID / 16;
 
 	float sums[HIGH * WIDE * 8];
@@ -91,6 +96,13 @@ void main() {
 			scale_a[i * 4 + 2] = v.z;
 			scale_a[i * 4 + 3] = v.w;
 		}
+#ifdef HELD_ID
+		// the even rows' lie first, then the odd ones'
+		if (EIGHTS) [[unroll]] for (uint i = 0; i < WIDE * 2; i++) {
+			const vec4 v = xf[(xa + WIDE * 128) / 4 + i / 2 * 4 + odd + i % 2 * 2];
+			[[unroll]] for (uint e = 0; e < 4; e++) scale_a[i / 2 * 8 + e * 2 + i % 2] = v[e];
+		}
+#endif
 		vec4 scale_b[FACTORS];
 		[[unroll]] for (uint f = 0; f < FACTORS; f++) scale_b[f] = wf[(wa + 512) / 4 + f * 16 + column];
 		// AMD's compiler moves reads down to where their values are used, and the threads then wait for each. It does
@@ -111,6 +123,7 @@ void main() {
 					} else {
 						acc = coopMatMulAdd(a[c * 2 + f], b[s * 2 + f], acc);
 					}
+					MOVE(int, int, acc, odd)
 					[[unroll]] for (uint e = 0; e < 8; e++) v[i * 8 + e] = intBitsToFloat(acc[e]);
 				}
 				[[unroll]] for (uint i = 0; i < SOME; i++) v[i] = fma(v[i], scale_b[f][r + i / (WIDE * 8)], less[r + i / (WIDE * 8)]);
@@ -130,7 +143,11 @@ void main() {
 
 	if (END < 2) {
 		[[unroll]] for (uint c = 0; c < WIDE; c++) [[unroll]] for (uint e = 0; e < 8; e++) {
+#ifndef HELD_ID
 			const uint row = (group * WIDE + c) * 16 + 2 * e + odd;
+#else
+			const uint row = (group * WIDE + c) * 16 + (EIGHTS ? odd * 8 + e : 2 * e + odd);
+#endif
 			if (row >= p.n) continue;
 			[[unroll]] for (uint r = 0; r < HIGH; r++) {
 				const uint i = row * p.m + panel * 64 + r * 16 + column;
@@ -142,7 +159,11 @@ void main() {
 	}
 	const uint out_at = (group * (p.m / 64) + panel) * GROUP;
 	[[unroll]] for (uint c = 0; c < WIDE; c++) [[unroll]] for (uint e = 0; e < 8; e++) {
+#ifndef HELD_ID
 		const uint row = 2 * e + odd;
+#else
+		const uint row = EIGHTS ? odd * 8 + e : 2 * e + odd, place = row % 2 * 8 + row / 2;
+#endif
 		float v[2];
 		[[unroll]] for (uint r = 0; r < 2; r++) v[r] = (group * WIDE + c) * 16 + row < p.n ? gated(sums[(r * WIDE + c) * 8 + e], sums[((r + 2) * WIDE + c) * 8 + e]) : 0.0;
 		// the row's other columns are with the 15 threads beside this one
@@ -150,6 +171,10 @@ void main() {
 		const float d = most / 127.0;
 		const float d_inv = d != 0.0 ? 127.0 / most : 0.0; // as the optimizer leaves ggml's 1 / (most / 127)
 		[[unroll]] for (uint r = 0; r < 2; r++) y1[out_at * 4 + (c * 2 + r) * 256 + row * 16 + column] = int8_t(round(v[r] * d_inv));
+#ifndef HELD_ID
 		if (column == 0) y[out_at + WIDE * 128 + c * 16 + odd * 8 + e] = float(float16_t(d));
+#else
+		if (column == 0) y[out_at + WIDE * 128 + c * 16 + place] = float(float16_t(d));
+#endif
 	}
 }

@@ -1,4 +1,5 @@
 //! attention
+//! attention_held HELD_ID=3
 #version 450
 #extension GL_EXT_control_flow_attributes : enable
 #extension GL_EXT_shader_16bit_storage : require
@@ -17,7 +18,8 @@
 // little beside the products. For that it has to know which elements each invocation holds. Mesa's and AMD's own
 // driver, on RDNA 3: of a factor, a whole row (use A) or column (use B), that of the invocation's number modulo
 // 16; of a sum, the element at (2 e + side, number modulo 16), where side is 0 for the first 16 invocations.
-// Another layout gives other values, and the trial in vkengine/attention.blood turns the shader down.
+// RDNA 4's is in held.glsl. Another layout gives other values, and the trial in vkengine/attention.blood turns the
+// shader down.
 //
 // Where the language leaves a choice, the drivers' compilers build ggml's shader differently, and the last bits of
 // a row's sum of weights tell. The constants say what theirs does; the trial finds which fit.
@@ -38,6 +40,7 @@ layout(constant_id = 1) const uint ROUNDED = 0;
 // The factor by which a sum is scaled down is worked out more closely than by the GPU's instruction alone, as AMD's
 // own driver does.
 layout(constant_id = 2) const uint CLOSE = 0;
+#include "held.glsl"
 const uint TILES = 2;
 layout(push_constant) uniform Args {
 	uint queries;
@@ -59,6 +62,15 @@ layout(binding = 3) writeonly buffer X { vec4 x[]; };  // [128, heads, queries]
 #define MH coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
 #define LEAST uintBitsToFloat(0xFEFFFFFF)
 #define PUT(X, B, AT) { const uvec4 a_ = B[AT], b_ = B[(AT) + 1]; [[unroll]] for (int i = 0; i < 4; i++) { const f16vec2 x_ = unpackFloat2x16(a_[i]), y_ = unpackFloat2x16(b_[i]); X[2*i] = x_.x; X[2*i+1] = x_.y; X[8+2*i] = y_.x; X[9+2*i] = y_.y; } }
+#ifdef HELD_ID
+// a factor takes half as many numbers from an invocation: eight, from its half's place on
+#undef PUT
+#define FILL(X, FROM, H) [[unroll]] for (int i = 0; i < 4; i++) { const f16vec2 x_ = unpackFloat2x16(H[i]); X[(FROM)+2*i] = x_.x; X[(FROM)+2*i+1] = x_.y; }
+#define SPREAD(X, H) if (MOVED) { \
+	const uvec4 there_ = subgroupShuffleXor(H, 16), low_ = side == 0 ? H : there_, high_ = side == 0 ? there_ : H; \
+	FILL(X, 0, low_) FILL(X, 8, high_) } else FILL(X, 0, H)
+#define PUT(X, B, AT) { const uvec4 half_ = B[(AT) + (EIGHTS ? side : 0)]; SPREAD(X, half_) }
+#endif
 shared vec4 sums[TILES * 256];
 uint lane, side, col, kbase, vbase;
 uint rows_at[TILES], seen[TILES], tile_sees[TILES];
@@ -88,6 +100,18 @@ float close_exp(float x) {
 #define SCORE_16(b, d) { MA km; PUT(km, k, kat + b * 256 + d * 2) s##b##0 = coopMatMulAdd(km, qt0, s##b##0); s##b##1 = coopMatMulAdd(km, qt1, s##b##1); }
 #define SCORE(d) { MB qt0, qt1; PUT(qt0, q, rows_at[0] + d * 32 + col * 2) PUT(qt1, q, rows_at[1] + d * 32 + col * 2) SCORE_16(0, d) SCORE_16(1, d) SCORE_16(2, d) SCORE_16(3, d) }
 
+// the weights of sixteen keys, of which either half has eight in `own`, as a factor of the next product
+#ifndef HELD_ID
+#define SHARE(X, own) \
+	const uvec4 far = subgroupShuffleXor(own, 16), low = side == 0 ? own : far, high = side == 0 ? far : own; \
+	[[unroll]] for (uint e = 0; e < 4; e++) { \
+		const f16vec2 y = unpackFloat2x16(low[e]), z = unpackFloat2x16(high[e]); \
+		X[2*e] = y.x; X[2*e+1] = y.y; X[8+2*e] = z.x; X[9+2*e] = z.y; \
+	}
+#else
+#define SHARE(X, own) const uvec4 far = subgroupShuffleXor(own, 16), first = EIGHTS || side == 0 ? own : far; SPREAD(X, first)
+#endif
+
 // the greatest score of each of a tile's rows, and the weights pm<sixteen of the keys><tile>
 #define SEES(b, t) (!ragged || key + b * 16 + e < seen[t])
 #define TOP(b, t) [[unroll]] for (uint e = 0; e < 8; e++) if (SEES(b, t)) top = max(top, s##b##t[e]);
@@ -103,11 +127,7 @@ float close_exp(float x) {
 	} \
 	keep(t, b, l); \
 	uvec4 own; [[unroll]] for (uint e = 0; e < 4; e++) own[e] = packFloat2x16(f16vec2(mine[2*e], mine[2*e+1])); \
-	const uvec4 far = subgroupShuffleXor(own, 16), low = side == 0 ? own : far, high = side == 0 ? far : own; \
-	[[unroll]] for (uint e = 0; e < 4; e++) { \
-		const f16vec2 y = unpackFloat2x16(low[e]), z = unpackFloat2x16(high[e]); \
-		pm##b##t[2*e] = y.x; pm##b##t[2*e+1] = y.y; pm##b##t[8+2*e] = z.x; pm##b##t[9+2*e] = z.y; \
-	} }
+	SHARE(pm##b##t, own) }
 #define WEIGH(t) { \
 	float top = LEAST; \
 	TOP(0, t) TOP(1, t) TOP(2, t) TOP(3, t) \
@@ -124,6 +144,7 @@ float close_exp(float x) {
 #define VALUE(a) { \
 	MH r0 = MH(float16_t(0)), r1 = r0; \
 	VALUE_16(0, a) VALUE_16(1, a) VALUE_16(2, a) VALUE_16(3, a) \
+	MOVE(float, float16_t, r0, side) MOVE(float, float16_t, r1, side) \
 	[[unroll]] for (uint e = 0; e < 8; e++) { \
 		precise const f16vec2 down = em * of[a][e]; \
 		const f16vec2 up = down + f16vec2(r0[e], r1[e]); \
@@ -134,8 +155,14 @@ float close_exp(float x) {
 void block(uint j, const bool ragged) {
 	MF s00 = MF(0), s10 = s00, s20 = s00, s30 = s00, s01 = s00, s11 = s00, s21 = s00, s31 = s00;
 	// the keys' order in a tile is such that `side` of a sum's elements has its first or its second eight
+#ifndef HELD_ID
 	const uint kat = kbase + (j * 64 + (col >> 1) + (col & 1) * 8) * 16;
+#else
+	const uint kat = kbase + (j * 64 + (EIGHTS ? col : (col >> 1) + (col & 1) * 8)) * 16;
+#endif
 	EACH_A(SCORE)
+	MOVE(float, float, s00, side) MOVE(float, float, s10, side) MOVE(float, float, s20, side) MOVE(float, float, s30, side)
+	MOVE(float, float, s01, side) MOVE(float, float, s11, side) MOVE(float, float, s21, side) MOVE(float, float, s31, side)
 	const uint key = j * 64 + side * 8;
 	MB pm00, pm10, pm20, pm30, pm01, pm11, pm21, pm31;
 	f16vec2 em;
@@ -178,6 +205,13 @@ void main() {
 			// this side has the even values of the first half, or the odd ones of the second
 			const uvec2 even = side == 0 ? own.xy : far.zw, odd = side == 0 ? far.xy : own.zw;
 			if (r < p.queries) [[unroll]] for (uint i = 0; i < 2; i++) {
+#ifdef HELD_ID
+				// eight values in a row
+				if (EIGHTS) {
+					x[to + a * 4 + i] = p.tell != 0 ? vec4(sum, mf[t], sum, mf[t]) : vec4(unpackFloat2x16(own[2 * i]), unpackFloat2x16(own[2 * i + 1]));
+					continue;
+				}
+#endif
 				const f16vec2 y = unpackFloat2x16(even[i]), z = unpackFloat2x16(odd[i]);
 				x[to + a * 4 + i] = p.tell != 0 ? vec4(sum, mf[t], sum, mf[t]) : vec4(y.x, z.x, y.y, z.y);
 			}

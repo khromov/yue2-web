@@ -118,12 +118,8 @@ priv fn product(mut g: Gpu, mut p: vulkan.Program, w: Panels, x: vulkan.Region, 
         .Add { sum } => (1, writes(sum), reads(sum))
         .Gate { to } => (2, .write(to, tile_bytes(w.rows / 2, n)), .read(x, 4))
     }
-    let pipe = g.pipeline(if w.second { "product_second" } else { "product" }, vulkan.Build {
-        constants: [(32 * together).to_u32(), WIDE.to_u32(), w.factors.to_u32(), end, turns(w.columns).to_u32()]
-        subgroup: 32
-        full: true
-        unchecked: true
-    })?
+    let constants: Vec<u32> = [(32 * together).to_u32(), WIDE.to_u32(), w.factors.to_u32(), end, turns(w.columns).to_u32()]
+    let pipe = matrix_pipeline(mut g, if w.second { "product_second" } else { "product" }, constants)?
     p.dispatch(pipe, a, [
         vulkan.Arg.read(w.at, w.rows * (w.columns / 32) * (32 + 4 * w.factors))
         vulkan.Arg.read(x, tile_bytes(w.columns, n))

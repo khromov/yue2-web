@@ -18,6 +18,8 @@ pub linear struct Gpu {
     // nanoseconds and runs of each pipeline, when every dispatch is timed
     priv timing: bool
     priv times: Map<str, (u64, u64)>
+    // what a thread holds of a matrix: 0 what it does on RDNA 3, or else the constant of `own/held.glsl`
+    priv held: u32
     /// Whether products may run in panels (product.blood).
     pub panels: PanelProof
     /// Whether many queries may go through the attention of our own (attention.blood).
@@ -79,6 +81,7 @@ pub fn Gpu.open(dir: str, trace: bool, timing: bool, index: u64, untested: bool)
         trace: std.bytes.Bytes.new()
         timing
         times: Map.new()
+        held: if rdna4(device) { 1 } else { 0 }
         panels: .Unknown
         wide: .Unknown
         heads: .Unknown
@@ -180,6 +183,14 @@ pub fn Gpu.take_times(mut g: Gpu) -> str {
 
 pub fn Gpu.pipeline(mut g: Gpu, shader: str, b: vulkan.Build) -> vulkan.Pipeline needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     g.shaders.get(g.device, shader, b) catch { vulkan.Error { message } => fail Error { message } }
+}
+
+/// A shader of our own that takes matrices apart by element, for the layout this GPU has.
+priv fn matrix_pipeline(mut g: Gpu, shader: str, constants: Vec<u32>) -> vulkan.Pipeline needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    if g.held == 0 { return g.pipeline(shader, vulkan.Build { constants: constants.clone(), subgroup: 32, full: true, unchecked: true })? }
+    let all = constants.clone()
+    all.push(g.held)
+    g.pipeline("${shader}_held", vulkan.Build { constants: all, subgroup: 32, full: true, unchecked: true })?
 }
 
 @inline priv fn up(n: u64, by: u64) -> u64 { (n + by - 1) / by }
