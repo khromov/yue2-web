@@ -1,4 +1,4 @@
-/// The `yue2` command on Linux: `yue2 generate ...` makes a song, `yue2 plan ...` its score alone, and
+/// The `yue2` command on Linux and Windows: `yue2 generate ...` makes a song, `yue2 plan ...` its score alone, and
 /// `yue2 probe lm|nar|vae|script ...` runs one stage of the engine for the parity suite. The command line is
 /// `cli2`'s.
 namespace vkcli

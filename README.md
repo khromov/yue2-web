@@ -39,7 +39,7 @@ setting, the live run, and takes to play and save as WAV or MP3. It downloads th
 songs are made on the Mac's own GPU. The app is in English, and has no sheet music view, share links or
 remote server.
 
-It needs an Apple silicon Mac with macOS 15 or later, Blood 0.0.19 and Clang, and is built from source:
+It needs an Apple silicon Mac with macOS 15 or later, Blood 0.0.23 and Clang, and is built from source:
 
 ```sh
 cd blood

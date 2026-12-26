@@ -6,13 +6,19 @@
 // (vulkan-shaders-gen.cpp): the same compiler then gives the same bytes as in the C++ engine.
 // --check compares them with the .spv files of a build of the reference. own/ holds the port's own; each
 // file there starts with a line "//! NAME DEFINES..." for every shader to make of it.
+//
+// On Windows it also copies the headers and the import library that the engine is built with from the Vulkan SDK
+// (VULKAN_SDK, which its installer sets) to blood/vulkan/sdk/, where vulkan/package.blood looks for them.
 
-import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 
 const HERE = import.meta.dirname;
 const OUT = join(HERE, 'spirv');
+const WINDOWS = process.platform === 'win32';
+const SDK = WINDOWS ? process.env.VULKAN_SDK : undefined;
+const GLSLC = Bun.which('glslc') ?? (SDK && Bun.which(join(SDK, 'Bin', 'glslc.exe')));
 
 /** Name, source, whether the optimizer runs, defines. */
 type Shader = [name: string, source: string, optimize: boolean, defines: string];
@@ -58,7 +64,7 @@ function own(): Shader[] {
 }
 
 async function compile(folder: string, [name, source, optimize, defines]: Shader) {
-	const command = ['glslc', '-fshader-stage=compute', '--target-env=vulkan1.2'];
+	const command = [GLSLC!, '-fshader-stage=compute', '--target-env=vulkan1.2'];
 	command.push(join(HERE, folder, source), '-o', join(OUT, `${name}.spv`));
 	if (optimize) command.push('-O');
 	command.push(
@@ -73,9 +79,25 @@ async function compile(folder: string, [name, source, optimize, defines]: Shader
 }
 
 const names = process.argv.slice(2);
-if (!Bun.which('glslc')) {
-	console.error('glslc is missing: install it (Debian and Ubuntu: apt install glslc)');
+if (!GLSLC) {
+	console.error(
+		`glslc is missing: install it (${WINDOWS ? 'the Vulkan SDK from vulkan.lunarg.com has it' : 'Debian and Ubuntu: apt install glslc'})`
+	);
 	process.exit(2);
+}
+if (WINDOWS) {
+	const library = SDK && join(SDK, 'Lib', 'vulkan-1.lib');
+	if (!library || !existsSync(library)) {
+		console.error(
+			'VULKAN_SDK does not name the folder of a Vulkan SDK: install one from vulkan.lunarg.com'
+		);
+		process.exit(2);
+	}
+	const to = join(HERE, '..', '..', 'vulkan', 'sdk');
+	rmSync(to, { recursive: true, force: true });
+	for (const part of ['vulkan', 'vk_video'])
+		cpSync(join(SDK, 'Include', part), join(to, 'include', part), { recursive: true });
+	cpSync(library, join(to, 'lib', 'vulkan-1.lib'));
 }
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });

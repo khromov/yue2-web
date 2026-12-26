@@ -1,6 +1,6 @@
 # YuE2 in Blood
 
-Lyrics to song on Apple GPUs, in a window or from the command line, and on Linux with Vulkan from the command line. A port of Ruach Studio's song engine from C++
+Lyrics to song on Apple GPUs, in a window or from the command line, and on Linux and Windows with Vulkan from the command line. A port of Ruach Studio's song engine from C++
 to Blood, which drives Metal and Vulkan directly.
 
 > Based on Ruach Studio by Viktor Zhuromskyy · https://github.com/igrbible/Ruach_Studio · GNU AGPL
@@ -10,7 +10,7 @@ This is a modified version and not Ruach Studio itself: see [NOTICE.md](NOTICE.m
 
 ## Use
 
-Needs an Apple silicon Mac with macOS 15 or later, Blood 0.0.19 and Clang.
+Needs an Apple silicon Mac with macOS 15 or later, Blood 0.0.23 and Clang.
 
 ```sh
 cd blood
@@ -28,7 +28,7 @@ out/yue2 plan     --model YuE2-3B-Q6_K.gguf --request song.json        # the sco
 
 ## On Linux
 
-Needs a GPU like AMD's RDNA 3 with Mesa's driver, Blood 0.0.19, Clang, Bun, and the Vulkan headers, loader and
+Needs a GPU like AMD's RDNA 3 with Mesa's driver, Blood 0.0.23, Clang, Bun, and the Vulkan headers, loader and
 shader compiler (Debian and Ubuntu: `apt install libvulkan-dev glslc`).
 
 ```sh
@@ -44,6 +44,25 @@ Of several GPUs the engine opens the first that Vulkan lists, software renderers
 the second, and so on: `vulkaninfo --summary` shows the order. Mesa's `MESA_VK_DEVICE_SELECT=vendor:device`
 changes which one is first.
 [docs/VULKAN.md](docs/VULKAN.md) says what "exact" means there and how the engine works.
+
+## On Windows
+
+Needs 64-bit Windows 10 or 11, and a GPU with what the [Linux engine](#on-linux) needs: `yue2` names what is
+missing if it is not one. Integrated Intel GPUs without matrix units do not do. To build:
+
+- [Blood](https://github.com/anomalyco/blood/blob/HEAD/docs/windows-bootstrap.md) 0.0.23, and LLVM (`clang.exe` and
+  `lld-link.exe` on `PATH`)
+- Visual Studio's Build Tools with the C++ workload and a Windows SDK
+- the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home), with `VULKAN_SDK` naming its folder, and Bun
+
+```powershell
+cd blood
+bun kernels/vulkan/build.ts
+blood build vkcli.main -o out/yue2.exe
+```
+
+`build.ts` also copies the SDK's headers and import library to `vulkan/sdk`, where the build looks for them. The
+rest is as on Linux. No song has been made on Windows yet: see [docs/VULKAN.md](docs/VULKAN.md#windows).
 
 ## The app
 

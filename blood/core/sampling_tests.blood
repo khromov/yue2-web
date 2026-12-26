@@ -102,7 +102,7 @@ test "draws the reference's tokens, equal scores included" {
         (1108, 179151, 96, 0x87dfaecb65e74a0a)
         (1317, 180803, 128, 0x49c561656c4bf573)
     ]
-    let goldens = if std.os.target() is .Linux { linux } else { mac }
+    let goldens = if on_pc() { linux } else { mac }
     provide { Libm.Pure } {
         for (c, token, n, hash) in goldens {
             let got = random_case(c)?
@@ -231,7 +231,7 @@ test "a product and a sum are rounded as the reference's compiler rounds them" {
     // (1 + e)(1 - e) is 1 - e^2, which is 1 once it is rounded
     let e: f32 = 1.0 / 16384.0
     let once: f32 = - e * e
-    let want: f32 = if std.os.target() is .Linux { 0.0 } else { once }
+    let want: f32 = if on_pc() { 0.0 } else { once }
     assert mul_add(1.0 + e, 1.0 - e, -1.0) == want
     let four = mul_add_x4(std.simd.f32x4.splat(1.0 + e), std.simd.f32x4.splat(1.0 - e), std.simd.f32x4.splat(-1.0))
     assert four.lane(0) == want && four.lane(3) == want

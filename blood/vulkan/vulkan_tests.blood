@@ -71,3 +71,37 @@ test "a shader runs, keeps small numbers on request, and is timed" {
         }
     }
 }
+
+test "a file is read at any place, whatever its name, up to its end" {
+    provide { std.sys.Host, Sys } {
+        let path = "out/vulkan-test-pläts.bin"
+        std.sys.Fs.make_dir_all("out")?
+        // line ends and the old end-of-file mark must come through as they are
+        let bytes: Vec<u8> = [if i % 5 == 0 { 26u8 } else if i % 5 == 1 { 13u8 } else if i % 5 == 2 { 10u8 } else { (i % 251).to_u8() } for i in 0..5000]
+        std.sys.Fs.write(path, bytes)?
+        let fd = open_file(path)?
+        let got: Vec<u8> = Vec.filled(3000, 0u8)
+        let whole = read_file(fd, 2000, mut got)
+        let more: Vec<u8> = Vec.filled(3000, 0u8)
+        let beyond = read_file(fd, 2001, mut more)
+        close_file(fd)
+        std.sys.Fs.remove(path)?
+        assert whole && got.view_of() == bytes[2000..5000]
+        assert !beyond
+        assert (try open_file("out/there is no such file")).is_err()
+    }
+}
+
+test "a fill writes words of 4 bytes and nothing past them" {
+    provide { std.sys.Host, Sys } {
+        let d = Device.open(0) catch { Error { .. } => return }
+        defer d.close()
+        let b = d.buffer(256)?
+        defer d.free(move b)
+        b.zero(0, 256)
+        b.fill(8, 0x01020304, 12)
+        let out: [i32; 8] = [0; 8]
+        b.read_i32(0, mut out)
+        assert out == [0, 0, 0x01020304, 0x01020304, 0x01020304, 0, 0, 0]
+    }
+}

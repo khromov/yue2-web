@@ -151,7 +151,7 @@ pub fn Buffer.zero(b: Buffer, offset: u64, n: u64) needs { Sys } {
 
 /// Fills `n` bytes from `offset`, a multiple of 4 as both are, with the 4 bytes of `word`.
 pub fn Buffer.fill(b: Buffer, offset: u64, word: u32, n: u64) needs { Sys } requires n % 4 == 0 && offset % 4 == 0 {
-    if n > 0 { let _ = Sys.fill_wide(b.ptr(offset, n), word.cast_signed(), n / 4) }
+    if n > 0 { Sys.fill_words(b.ptr(offset, n), word, n / 4) }
 }
 
 /// Copies floats into the buffer at byte `offset`.
@@ -200,7 +200,7 @@ pub fn Buffer.load(b: Buffer, offset: u64, fd: i32, from: u64, n: u64) -> bool n
 pub fn open_file(path: str) -> i32 needs { Sys } fails { Error } {
     let fd = provide { std.mem.Arena } {
         let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Error { message: "a path with a NUL byte" } }
-        Sys.c_open(c, 524288)
+        Sys.c_open(c)
     }
     if fd < 0 { fail Error { message: "cannot open $path" } }
     fd

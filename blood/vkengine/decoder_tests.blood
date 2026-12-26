@@ -70,6 +70,8 @@ test "convolutions add up in the processor's order" {
     provide { std.sys.Host, vulkan.Sys } {
         let d = vulkan.Device.open(0) catch { vulkan.Error { .. } => return }
         defer d.close()
+        // no GPU that runs the decoder is no failure
+        if !fits_decoder(d) { return }
         let s = vulkan.Shaders.open("kernels/vulkan/spirv")
         defer s.close(d)
         let b = d.buffer(4194304)?
@@ -113,6 +115,8 @@ test "steps up add up in the processor's order" {
     provide { std.sys.Host, vulkan.Sys } {
         let d = vulkan.Device.open(0) catch { vulkan.Error { .. } => return }
         defer d.close()
+        // no GPU that runs the decoder is no failure
+        if !fits_decoder(d) { return }
         let s = vulkan.Shaders.open("kernels/vulkan/spirv")
         defer s.close(d)
         let b = d.buffer(4194304)?

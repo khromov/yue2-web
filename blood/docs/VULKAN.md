@@ -1,6 +1,6 @@
 # The port on Vulkan
 
-The engine on Linux: `vulkan/` (device, shaders, recorded programs), `vkengine/` (weights, cache, towers,
+The engine on Linux and Windows: `vulkan/` (device, shaders, recorded programs), `vkengine/` (weights, cache, towers,
 decoder) and `vkcli/` (the `yue2` command, with `cli/`'s command line). `core/` is shared with the Metal
 port, as are the model's config, the GGUF header and most of the command line. The rules of
 [PORT.md](PORT.md) hold.
@@ -28,6 +28,19 @@ told so, and those of our own that assume RDNA 3's layout should fail their tria
 Nobody has run it on such a card: the program refuses unless `YUE2_UNTESTED_GPU=1` is set, and then says on
 stderr that support is not fully validated. To validate it, run `blood/parity/parity.ts` there with that variable
 set.
+
+## Windows
+
+The engine builds and opens the GPU there, with the same shaders and choices. What the system does otherwise is in
+`vulkan/csrc/host.c` (files, sleep, fills), `vulkan/csrc/vk.c` (the clock) and `vkengine/csrc/math.c` (AVX-512, sine
+and cosine).
+
+- **Not validated:** it was built and its unit tests run on an Intel N100, whose GPU has no matrix units and no subgroups of 64. The engine
+  refuses it, so the towers and the decoder have not run on Windows.
+- **Exact is not promised.** `core/platform.blood` gives Windows the arithmetic and the sort order of Linux. The C
+  library's functions and the driver's compiler are others, so a song may differ from the one Linux makes. The parity
+  suite does not run there.
+- Windows, too, resets a GPU that works for 2 s on one piece.
 
 ## The shaders
 

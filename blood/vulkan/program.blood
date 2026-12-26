@@ -215,7 +215,7 @@ pub fn Device.submit(d: Device, r: Recorded) -> Pending needs { Sys } fails { Er
 /// time for up to `ask` more, which hears of the end sooner, and then sleeps until told.
 pub fn Device.wait(d: Device, w: Pending, sleep: u64, ask: u64) needs { Sys } fails { Error } {
     if w.value == 0 { return }
-    if sleep > 0 { let _ = Sys.c_usleep(std.num.min(sleep, 1000000).to_u32()) }
+    if sleep > 0 { Sys.sleep_us(std.num.min(sleep, 1000000).to_u32()) }
     if Sys.vk_wait(d.ctx, w.value, ask) == 0 { fail Error { message: trouble() } }
 }
 

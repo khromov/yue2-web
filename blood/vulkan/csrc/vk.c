@@ -2,7 +2,11 @@
    port needs into calls with plain numbers. It decides nothing: which device, shader, barrier or
    submission is Blood's business (device.blood, program.blood). Elsewhere there is no GPU to
    open: the calls are there so that the packages link, and their tests find nothing to test. */
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +40,20 @@ typedef struct {
 enum { F_VENDOR, F_TYPE, F_MAX_BUFFER, F_SHARED, F_INT8_MATRIX, F_F16_MATRIX, F_DOT8, F_SUBGROUP, F_SUB_MIN, F_SUB_MAX, F_RTE16, F_DENORM16, F_DENORM32, F_ALIGN, F_ROBUST, F_DRIVER, F_CORES, F_GROUPS, F_FLOAT8 };
 
 static __thread char trouble[512];
+
+/* A clock that only goes forward, in microseconds. */
+static uint64_t now_us(void) {
+#ifdef _WIN32
+	LARGE_INTEGER ticks, rate;
+	QueryPerformanceCounter(&ticks);
+	QueryPerformanceFrequency(&rate);
+	return (uint64_t) ((double) ticks.QuadPart * 1e6 / (double) rate.QuadPart);
+#else
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t) t.tv_sec * 1000000 + (uint64_t) t.tv_nsec / 1000;
+#endif
+}
 
 static uint64_t failed(const char *what, VkResult r) {
 	snprintf(trouble, sizeof trouble, "%s%s (Vulkan error %d)", r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY ? "out of GPU memory: " : "", what, (int) r);
@@ -376,15 +394,13 @@ uint64_t yue_vk_wait(uint64_t ctx, uint64_t value, uint64_t spin) {
 	Ctx *c = (Ctx *) (uintptr_t) ctx;
 	VkResult r;
 	if (spin) {
-		struct timespec a, b;
-		clock_gettime(CLOCK_MONOTONIC, &a);
+		uint64_t from = now_us();
 		for (;;) {
 			uint64_t now = 0;
 			r = vkGetSemaphoreCounterValue(c->device, c->timeline, &now);
 			if (r) return failed("the GPU stopped", r);
 			if (now >= value) return 1;
-			clock_gettime(CLOCK_MONOTONIC, &b);
-			if ((uint64_t) (b.tv_sec - a.tv_sec) * 1000000 + (b.tv_nsec - a.tv_nsec) / 1000 > spin) break;
+			if (now_us() - from > spin) break;
 		}
 	}
 	VkSemaphoreWaitInfo wi = { VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, NULL, 0, 1, &c->timeline, &value };
@@ -408,7 +424,7 @@ uint64_t yue_vk_stamps(uint64_t ctx, uint64_t commands, uint64_t *out, uint64_t 
 #else
 #include <stdint.h>
 #include <string.h>
-void yue_vk_trouble(uint8_t *out, uint64_t n) { strncpy((char *) out, "the Vulkan engine is for Linux", n); }
+void yue_vk_trouble(uint8_t *out, uint64_t n) { strncpy((char *) out, "the Vulkan engine is for Linux and Windows", n); }
 uint64_t yue_vk_open(uint32_t index) { (void) index; return 0; }
 #define NOTHING(name, ...) uint64_t name(__VA_ARGS__) { return 0; }
 NOTHING(yue_vk_close, uint64_t a)

@@ -2,3 +2,4 @@
 out/
 parity/.cache/
 kernels/vulkan/spirv/
+vulkan/sdk/

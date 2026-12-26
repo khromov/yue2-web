@@ -9,6 +9,7 @@ pub shareable extern service Math {
     fn c_powf(x: f32, y: f32) -> f32 = "powf";
     fn c_exp(x: f64) -> f64 = "exp";
     fn c_sincosf(x: f32, mut s: f32, mut c: f32) = "yue_sincosf";
+    fn c_has_avx512() -> i32 = "yue_has_avx512";
 }
 
 /// Sine and cosine of one angle: the C++ compiler turns such a pair of calls into this one.

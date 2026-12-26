@@ -1,4 +1,5 @@
-/// The C calls this package makes: those of csrc/vk.c, which wrap Vulkan's, and a few of the C library.
+/// The C calls this package makes: those of csrc/vk.c, which wrap Vulkan's, those of
+/// csrc/host.c, for what systems differ in, and a few of the C library.
 /// Handles are plain numbers, and 0 is none: [[trouble]] says why.
 namespace vulkan;
 
@@ -30,12 +31,12 @@ pub shareable extern service Sys {
     fn copy_out_i32(@ptr mut dst: [i32], src: u64, n: u64) -> u64 = "memcpy";
     fn copy_raw(dst: u64, src: u64, n: u64) -> u64 = "memmove";
     fn fill(dst: u64, byte: i32, n: u64) -> u64 = "memset";
-    fn fill_wide(dst: u64, word: i32, n: u64) -> u64 = "wmemset";
-    fn c_open(path: std.ffi.CStr, flags: i32) -> i32 = "open";
-    fn c_close(fd: i32) -> i32 = "close";
-    fn c_pread(fd: i32, dst: u64, n: u64, offset: i64) -> i64 = "pread";
-    fn c_pread_into(fd: i32, @ptr mut dst: [u8], n: u64, offset: i64) -> i64 = "pread";
-    fn c_usleep(us: u32) -> i32 = "usleep";
+    fn fill_words(dst: u64, word: u32, n: u64) = "yue_fill_words";
+    fn c_open(path: std.ffi.CStr) -> i32 = "yue_open";
+    fn c_close(fd: i32) -> i32 = "yue_close";
+    fn c_pread(fd: i32, dst: u64, n: u64, offset: i64) -> i64 = "yue_pread";
+    fn c_pread_into(fd: i32, @ptr mut dst: [u8], n: u64, offset: i64) -> i64 = "yue_pread";
+    fn sleep_us(us: u32) = "yue_sleep_us";
 }
 
 /// What the last call that failed on this thread had to say.

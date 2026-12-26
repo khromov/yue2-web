@@ -375,8 +375,9 @@ priv fn draw_up(file: [u8], path: str) -> Blueprint fails { Error } {
 }
 
 /// Floats the processor's widest registers hold, which decides how the reference adds up: 16 with AVX-512,
-/// 8 with AVX2.
-priv fn register_floats() -> u64 needs { std.sys.Fs } {
+/// 8 with AVX2. Windows has no /proc/cpuinfo and is asked itself.
+priv fn register_floats() -> u64 needs { Math, std.sys.Fs } {
+    if std.os.target() is .Windows { return if Math.c_has_avx512() != 0 { 16 } else { 8 } }
     let about = std.sys.Fs.read_text("/proc/cpuinfo") catch {
         std.sys.IoError { .. } => return 16
         std.Malformed { .. } => return 16
@@ -384,9 +385,12 @@ priv fn register_floats() -> u64 needs { std.sys.Fs } {
     if about.contains("avx512f") { 16 } else { 8 }
 }
 
+/// Whether the GPU has the subgroups the decoder's shaders are written for.
+priv fn fits_decoder(d: vulkan.Device) -> bool { d.least_subgroup <= 64 && d.most_subgroup >= 64 }
+
 priv fn load(d: vulkan.Device, file: [u8], path: str) -> Decoder needs { vulkan.Sys, Math, std.sys.Fs, std.tasks.Tasks } fails { Error } {
     let Blueprint { m, head, stages, last, tail, halo } = draw_up(file, path)?
-    if d.least_subgroup > 64 || d.most_subgroup < 64 { fail Error { message: "the decoder needs a GPU with subgroups of 64" } }
+    if !fits_decoder(d) { fail Error { message: "the decoder needs a GPU with subgroups of 64" } }
     let weights = d.buffer(m.bytes) catch { vulkan.Error { message } => fail Error { message } }
     let turned: Vec<Job> = []
     for j in m.jobs { if j.kind == .StepUp && j.column == 0 { turned.push(j) } }
