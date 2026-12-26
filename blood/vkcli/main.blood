@@ -7,7 +7,7 @@ namespace vkcli
 /// executable's folder, else under the current folder.
 pub fn kernels_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if std.sys.Env.var("YUE2_KERNELS") is .Some(dir) && dir.len() > 0 { return dir }
-    let program = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    let program = std.path.parent_in(std.path.host_flavor(), std.sys.Process.self_path() ?? "") ?? "."
     for place in [std.path.join(program, "kernels/vulkan/spirv"), std.path.join(program, "../kernels/vulkan/spirv")] {
         if std.sys.Fs.exists(place) ?? false { return place.clone() }
     }
