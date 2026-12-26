@@ -27,8 +27,9 @@ song than the C++ engine does. It needs 16 x 16 x 16 cooperative matrices of 8-b
 
 ### RDNA 4 is not validated
 
-Nobody has run any of this on such a card. The program refuses unless `YUE2_UNTESTED_GPU=1` is set, and then says on
-stderr that support is not fully validated. What there is for it was written from documents:
+Nobody has run any of this on such a card. The program leaves the song to the C++ engine if that is there
+([README](../README.md#on-other-gpus)), and else refuses, unless `YUE2_UNTESTED_GPU=1` is set. Then it says on stderr that
+support is not fully validated. What there is for it was written from documents:
 
 - **The layout of matrices.** A thread there holds other rows of a sum than on RDNA 3, and half as much of a factor.
   `kernels/vulkan/own/held.glsl` has both, and the sources: ggml, Mesa, and AMD's compiler LLPC. ggml's product shader is
@@ -84,7 +85,9 @@ and cosine).
   thread of its own, and those of all decode steps and of the attention's trial are begun before the weights are read.
 - **Exact is not promised.** `core/platform.blood` gives Windows the arithmetic and the sort order of Linux. The C
   library's functions and the driver's compiler are others, so a song may differ from the one Linux makes. The parity
-  suite does not run there.
+  suite does not run there. The C++ engine, built with Visual Studio 2022, was compared by hand with one song of 10 s for each
+  model (driver 26.12.1): score, tokens and latents have the same bytes. The WAVs do not: of the 3B's, 0.03% of the values
+  are 1 of 32768 apart. The C++ engine decodes partly on the processor.
 - Windows, too, resets a GPU that works for 2 s on one piece.
 
 ## The shaders

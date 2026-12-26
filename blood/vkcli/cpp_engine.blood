@@ -1,0 +1,112 @@
+/// The C++ engine, on ggml, for GPUs that the port has no shaders for: NVIDIA's, Intel's, AMD's older ones, and RDNA 4 as
+/// long as the port was not validated there. It takes the same models and requests. It is a program of its own,
+/// `yue-synth` (and `yue-plan` for a score alone), which this one starts in its place: no ggml is built in here.
+namespace vkcli
+
+/// Which engine does the work: `$YUE2_ENGINE`.
+@derive(Copy, Eq, Show)
+priv enum Choice {
+    /// The port, or the C++ engine on a GPU the port does not run on.
+    Auto
+    Own
+    Cpp
+}
+
+priv fn choice_of(text: str) -> Choice fails { cli2.Error } {
+    match text {
+        "" => .Auto
+        "auto" => .Auto
+        "own" => .Own
+        "ggml" => .Cpp
+        other => fail cli2.Error { message: "YUE2_ENGINE is \"$other\", not auto, own or ggml" }
+    }
+}
+
+priv fn asked_engine() -> Choice needs { std.sys.Env } fails { cli2.Error } { choice_of(std.sys.Env.var("YUE2_ENGINE") ?? "")? }
+
+/// Where a program of the C++ engine may be: in the folder `named`, or else beside this program or in `ggml` there.
+priv fn places(name: str, named: str, beside: str) -> Vec<str> {
+    let file = if std.os.target() is .Windows { "$name.exe" } else { name.clone() }
+    if named.len() > 0 { return [std.path.join(named, file)] }
+    [std.path.join(beside, file), std.path.join(std.path.join(beside, "ggml"), file)]
+}
+
+/// Starts the program `name` of the C++ engine with `args` and waits for its end. What it says goes where this program's
+/// words go. `why` is what speaks against the port.
+priv fn hand_over(name: str, args: Vec<str>, why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { cli2.Error } {
+    let named = std.sys.Env.var("YUE2_GGML") ?? ""
+    let beside = std.path.parent_in(std.path.host_flavor(), std.sys.Process.self_path() ?? "") ?? "."
+    let found: Option<str> = .None
+    for place in places(name, named, beside) {
+        if found.is_none() && (std.sys.Fs.exists(place) ?? false) { found = .Some(place.clone()) }
+    }
+    let .Some(program) = found else {
+        fail cli2.Error { message: "$why. The C++ engine may do it, but $name is not ${if named.len() > 0 { "in $named, which YUE2_GGML names" } else { "beside this program or in a folder ggml there" }}: blood/README.md says how to build it" }
+    }
+    std.sys.Stdio.eprintln("Note: $why. The C++ engine does it instead: $program")
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    let _ = std.sys.Process.run(c) catch {
+        std.sys.Nonzero { .. } => fail cli2.Error { message: "the C++ engine could not do it either: see what it said above" }
+        std.sys.IoError { .. } => fail cli2.Error { message: "cannot start $program" }
+    }
+}
+
+/// The flags of `f` among `names`, as they were given.
+priv fn passed_on(f: cli2.Flags, names: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in names {
+        if f.find(name) is .Some(value) {
+            out.push(name.clone())
+            out.push(value)
+        }
+    }
+    out
+}
+
+/// `yue-synth`'s command line for a song. The seeds are those this program settled on, and told of, where the request leaves
+/// them open.
+priv fn synth_args(f: cli2.Flags, r: yue.Request) -> Vec<str> {
+    let args = passed_on(f, ["--model", "--vae", "--request", "--tokens", "--latent", "--score", "--duration", "--steps"])
+    for (name, value) in [("--out", f.find("--out") ?? "song.wav"), ("--lm-seed", "${r.lm_seed}"), ("--seed", "${r.seed}")] {
+        args.push(name.clone())
+        args.push(value.clone())
+    }
+    args
+}
+
+/// Makes a song with the C++ engine.
+priv fn generate_cpp(f: cli2.Flags, r: yue.Request, why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { cli2.Error } {
+    if f.find("--timings").is_some() { std.sys.Stdio.eprintln("Note: the C++ engine gives no times, so --timings writes nothing") }
+    if f.has("--fast-math") { std.sys.Stdio.eprintln("Note: the C++ engine knows no --fast-math") }
+    hand_over("yue-synth", synth_args(f, r), why)?
+}
+
+/// Writes a score with the C++ engine. Without `--out` that would write a file `score.abc` where this program writes to
+/// stdout: it gets a passing file to write, which goes to stdout then.
+priv fn plan_cpp(f: cli2.Flags, r: yue.Request, why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { cli2.Error } {
+    if f.has("--fast-math") { std.sys.Stdio.eprintln("Note: the C++ engine knows no --fast-math") }
+    let args = passed_on(f, ["--model", "--request", "--out"])
+    args.push("--lm-seed")
+    args.push("${r.lm_seed}")
+    if f.find("--out").is_some() { return hand_over("yue-plan", args, why)? }
+    let folder = std.sys.Env.var(if std.os.target() is .Windows { "TEMP" } else { "TMPDIR" }) ?? if std.os.target() is .Windows { "." } else { "/tmp" }
+    let passing = std.path.join(folder, "yue2-score-${std.sys.Process.pid()}.abc")
+    args.push("--out")
+    args.push(passing.clone())
+    defer drop_file(passing)
+    hand_over("yue-plan", args, why)?
+    let score = std.sys.Fs.read(passing) catch { std.sys.IoError { .. } => fail cli2.Error { message: "the C++ engine wrote no score" } }
+    std.sys.Stdio.write_out(score) catch { std.sys.IoError { .. } => fail cli2.Error { message: "cannot write to stdout" } }
+}
+
+priv fn drop_file(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+
+/// Why the C++ engine should do what the port failed to begin, if it should: the GPU is not one the port runs on. Any other
+/// failure, such as a model that is not there, stays what it is.
+priv fn unfit(asked: Choice) -> Option<str> needs { vulkan.Sys, std.sys.Env } {
+    if asked != .Auto { return .None }
+    vkengine.unfit(gpu_index() catch { cli2.Error { .. } => return .None }, untested_gpus())
+}

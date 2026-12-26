@@ -67,6 +67,27 @@ blood build vkcli.main -o out/yue2.exe
 `build.ts` also copies the SDK's headers and import library to `vulkan/sdk`, where the build looks for them. The
 rest is as on Linux. [docs/VULKAN.md](docs/VULKAN.md#windows) says what was tested there.
 
+## On other GPUs
+
+The Linux and Windows engine has shaders for GPUs like AMD's RDNA 3. On any other, `yue2` hands the song to the C++ engine
+it was ported from, if that is there, and says so: NVIDIA's, Intel's and AMD's older ones run where ggml runs, and RDNA 4
+does as long as nobody has validated the port on it. The C++ engine is a program of its own, with the same models and
+requests. To build it, with CMake, Ninja and what the port needs:
+
+```sh
+git submodule update --init vendor/Ruach_Studio
+cmake -S vendor/Ruach_Studio/build -B ../yue2-ggml -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON
+cmake --build ../yue2-ggml --target yue-synth yue-plan
+```
+
+On Windows run these in Visual Studio's x64 Native Tools prompt. `-DGGML_CUDA=ON` in place of Vulkan is for NVIDIA's
+CUDA. Then copy `yue-synth`, `yue-plan` and the `ggml` libraries beside them to a folder `ggml` beside `yue2`, or have
+`YUE2_GGML` name their folder.
+
+- `YUE2_ENGINE=ggml` has the C++ engine do everything, `own` never asks it, and `auto` is the default.
+- It picks the GPU itself: `YUE2_GPU` does not reach it, but ggml's own variables do, such as `GGML_VK_VISIBLE_DEVICES`.
+- It writes no `--timings`, and knows no `--fast-math`.
+
 ## The app
 
 ```sh

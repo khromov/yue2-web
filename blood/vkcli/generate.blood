@@ -1,4 +1,5 @@
-/// `yue2 generate` and `yue2 plan` on the Vulkan engine: `cli2`'s, but for the engine they open.
+/// `yue2 generate` and `yue2 plan` on the Vulkan engine: `cli2`'s, but for the engine they open. On a GPU it does not run on
+/// the C++ engine does them ([[generate_cpp]]).
 namespace vkcli
 
 /// The model of `--model` with its tokenizer.
@@ -20,7 +21,14 @@ priv fn open_model(f: cli2.Flags, decoder: Option<str>) -> (vkengine.State, yue.
 pub fn generate(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
     let o = cli2.read_order(f)?
     let decoder = f.text("--vae")?
-    let (state, t) = open_model(f, .Some(decoder))?
+    let asked = asked_engine()?
+    if asked == .Cpp { return generate_cpp(f, o.request, "YUE2_ENGINE asks for ggml")? }
+    let (state, t) = open_model(f, .Some(decoder)) catch {
+        cli2.Error { message } => {
+            if unfit(asked) is .Some(why) { return generate_cpp(f, o.request, why)? }
+            fail cli2.Error { message }
+        }
+    }
     let readings: Shared<Mutex<cli2.Readings>> = Shared.new_mutex(cli2.Readings.new())
     let made = provide { cli2.Terminal(readings) } {
         provide { vkengine.OnGpu(move state), vkengine.SystemLibm } {
@@ -35,7 +43,14 @@ pub fn generate(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, st
 /// Writes the score of a request alone.
 pub fn plan(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
     let r = cli2.read_plan(f)?
-    let (state, t) = open_model(f, .None)?
+    let asked = asked_engine()?
+    if asked == .Cpp { return plan_cpp(f, r, "YUE2_ENGINE asks for ggml")? }
+    let (state, t) = open_model(f, .None) catch {
+        cli2.Error { message } => {
+            if unfit(asked) is .Some(why) { return plan_cpp(f, r, why)? }
+            fail cli2.Error { message }
+        }
+    }
     let readings: Shared<Mutex<cli2.Readings>> = Shared.new_mutex(cli2.Readings.new())
     let made = provide { cli2.Terminal(readings) } {
         provide { vkengine.OnGpu(move state), vkengine.SystemLibm } { try yue.plan(r, t, yue.RunOptions { fast_math: f.has("--fast-math") }) }
