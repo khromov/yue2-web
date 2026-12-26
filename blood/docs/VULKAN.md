@@ -46,6 +46,14 @@ and cosine).
 - **Smaller limits than Mesa's.** A workgroup shares 32 KB: products of Q8_0 weights take ggml's 64 x 64 tile, as ggml
   does there, and the decoder reads 64 channels at a time. Neither changes a bit. A buffer holds 2 GB, so a tower's
   weights may lie in several.
+- **The GPU's own memory.** AMD's driver keeps it from the processor, and shaders read it faster than what both reach
+  (a plain read: 68 to 70 GB/s against 64 to 67 here). The towers' weights and panels, work memory and the cache lie there; the
+  processor's part is done with copies on the GPU (`vulkan/moves.blood`). Whether there is such memory is read from
+  the driver's list of heaps (`own_memory` in `vk.c`). Where the processor reaches the GPU's largest heap, as with Mesa
+  on this GPU, everything stays in memory both see.
+- **The first run after an install is slower.** The driver compiles each shader once for every path of the executable:
+  up to a second for most, 3 to 8 s for the products of 7 and 8 tokens. Pipelines are built side by side, each on a
+  thread of its own, and those of all decode steps are begun before the weights are read.
 - **Exact is not promised.** `core/platform.blood` gives Windows the arithmetic and the sort order of Linux. The C
   library's functions and the driver's compiler are others, so a song may differ from the one Linux makes. The parity
   suite does not run there.
@@ -64,6 +72,7 @@ has no shader for what it does there. Its trial covers the snake activation, and
 | `attention`, `attention_inputs`     | the sound stage's and prompts' attention                  | 32 queries a subgroup, everything in registers; no mask in memory         |
 | `product`, `product_pack`, `_tiles` | products of many rows, with norm, sum and gating          | weights repacked as the matrix units load them; what comes after is fused |
 | `step_attention`                    | attention of a decode step                                | up to 8 tokens share one read of the keys                                 |
+| `keep_rows`                         | copies of cache rows before a step of several tokens      | part of the step's own commands                                           |
 | `decoder_conv`, `_point`, `_up`     | the CPU's products, and unfolding and folding around them | runs on the GPU, reads its input where it is                              |
 
 ## Scores are guessed ahead in exact mode too

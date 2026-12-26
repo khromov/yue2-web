@@ -21,6 +21,7 @@ pub shareable extern service Sys {
     fn vk_forget(ctx: u64, commands: u64) = "yue_vk_forget";
     fn vk_submit(ctx: u64, commands: u64) -> u64 = "yue_vk_submit";
     fn vk_wait(ctx: u64, value: u64, spin: u64) -> u64 = "yue_vk_wait";
+    fn vk_move(ctx: u64, @ptr list: [u64], count: u64, host: u32) -> u64 = "yue_vk_move";
     fn vk_stamps(ctx: u64, commands: u64, mut out: [u64]) -> u64 = "yue_vk_stamps";
 
     fn copy_in(dst: u64, @ptr src: [u8], n: u64) -> u64 = "memcpy";

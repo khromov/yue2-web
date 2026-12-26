@@ -283,17 +283,20 @@ priv const STEPS: u64 = 16
 /// A step recorded for one shape.
 priv linear struct Step { shape: Shape, recorded: vulkan.Recorded, words: str, used: u64 }
 
-/// Where a forward's inputs, work memory and logits lie in its buffer.
+/// Where a forward's inputs and logits lie in its buffer, and what only the GPU works with in another.
 @derive(Copy)
 priv struct Slots {
     ids: u64
     positions: u64
     rows: u64
     mask: u64
-    block: u64
     logits: u64
-    panels: u64
     bytes: u64
+    /// In the GPU's: the layers' memory, that of the product with the vocabulary, and the panels.
+    block: u64
+    last: u64
+    panels: u64
+    work: u64
 }
 
 pub linear struct Ar {
@@ -308,12 +311,14 @@ pub linear struct Ar {
     // the same window have their masks in the same place
     priv steps: Vec<Step>
     priv step_memory: vulkan.Buffer
+    priv step_work: vulkan.Buffer
     // steps run so far
     priv clock: u64
     // the window the mask in the memory is laid out for, and the keys each of its rows shows now
     priv mask_window: u64
     priv shown: [u64; 8]
     priv prefill_memory: vulkan.Buffer
+    priv prefill_work: vulkan.Buffer
     // microseconds the processor may sleep before it listens for a step's end
     priv nap: u64
     // whether decode steps use the shaders of our own
@@ -331,11 +336,18 @@ pub fn Ar.load(mut g: Gpu, w: Weights) -> Ar needs { vulkan.Sys, Math, std.sys.F
     let norm = p.vector(vector(w, "model.norm.weight", c.hidden)?)
     let plans: Vec<LayerPlan> = []
     for i in 0..c.layers { plans.push(plan_layer(mut p, w, c, i, false)?) }
+    // a driver that has not seen a shader before may take half a second for it: those of steps of every length are
+    // built on the side from here on, and not one by one in the middle of the score
+    for n in 1..=STEP_MOST { let _ = few_pipeline(mut g, plans[0].qkv.ty, n, true)? }
     let weights = p.load(g, w)?
     errdefer weights.free(g)
     let step_memory = g.buffer(16)?
     errdefer g.device.free(move step_memory)
+    let step_work = g.own_buffer(16)?
+    errdefer g.device.free(move step_work)
     let prefill_memory = g.buffer(16)?
+    errdefer g.device.free(move prefill_memory)
+    let prefill_work = g.own_buffer(16)?
     let missing = (try prove_step(mut g)).err().map { move e => e.message }
     Ar {
         config: c
@@ -347,10 +359,12 @@ pub fn Ar.load(mut g: Gpu, w: Weights) -> Ar needs { vulkan.Sys, Math, std.sys.F
         weights
         steps: Vec.new_linear()
         step_memory
+        step_work
         clock: 0
         mask_window: 0
         shown: [0; 8]
         prefill_memory
+        prefill_work
         nap: 0
         own: missing.is_none()
         missing
@@ -358,11 +372,13 @@ pub fn Ar.load(mut g: Gpu, w: Weights) -> Ar needs { vulkan.Sys, Math, std.sys.F
 }
 
 pub fn Ar.free(move a: Ar, g: Gpu) needs { vulkan.Sys } {
-    let Ar { weights, steps, step_memory, prefill_memory, .. } = a
+    let Ar { weights, steps, step_memory, step_work, prefill_memory, prefill_work, .. } = a
     steps.drain_with { move s => s.forget() }
     weights.free(g)
     g.device.free(move step_memory)
+    g.device.free(move step_work)
     g.device.free(move prefill_memory)
+    g.device.free(move prefill_work)
 }
 
 priv fn Step.forget(move s: Step) needs { vulkan.Sys } {
@@ -396,11 +412,11 @@ priv fn slots_of(g: Gpu, c: engine.Config, kv: Cache, s: Shape) -> Slots {
     let positions = pad_to(4 * most, 256)
     let rows = positions + pad_to(4 * most, 256)
     let mask = rows + pad_to(8 * most, 256)
-    let block = mask + if s.wide.is_some() { 0 } else { pad_to(2 * s.window * most, 256) }
-    let logits = block + block_bytes(c, g.bounds(), n, attention)
-    let panels = pad_to(logits + 4 * s.rows * s.answers + product_scratch(g.bounds(), .Q8, s.rows, s.answers, c.hidden) + 256, 256)
+    let logits = mask + if s.wide.is_some() { 0 } else { pad_to(2 * s.window * most, 256) }
+    let last = block_bytes(c, g.bounds(), n, attention)
+    let panels = pad_to(last + product_scratch(g.bounds(), .Q8, s.rows, s.answers, c.hidden), 256)
     let weights = c.hidden * (3 * c.inner + 2 * (c.heads + c.kv_heads) * c.head_dim)
-    Slots { ids: 0, positions, rows, mask, block, logits, panels, bytes: panels + if s.paneled { weights / 32 * PANEL_MOST + 1024 } else { 0 } }
+    Slots { ids: 0, positions, rows, mask, logits, bytes: logits + 4 * s.rows * s.answers, block: 0, last, panels, work: panels + if s.paneled { weights / 32 * PANEL_MOST + 1024 } else { 0 } }
 }
 
 /// The fewest tokens for which laying the weights out pays, and the most bytes 32 of these take then.
@@ -410,12 +426,12 @@ priv const PANEL_MOST: u64 = 40
 /// Tokens times layers of a prefill that are handed to the GPU together: a tenth of a second or so.
 priv const PIECE: u64 = 4096
 
-/// The forward of shape `s`.
-priv fn Ar.program(a: Ar, mut g: Gpu, kv: Cache, s: Shape, memory: vulkan.Buffer) -> vulkan.Program needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+/// The forward of shape `s`, with inputs and logits in `memory` and all else in `work`.
+priv fn Ar.program(a: Ar, mut g: Gpu, kv: Cache, s: Shape, memory: vulkan.Buffer, work: vulkan.Buffer) -> vulkan.Program needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let c = a.config
     let at = slots_of(g, c, kv, s)
     let n = s.tokens * s.streams
-    let b = new_block(c, memory.region(at.block), n)
+    let b = new_block(c, work.region(at.block), n)
     let positions = memory.region(at.positions)
     let rows = memory.region(at.rows)
     let mask = memory.region(at.mask)
@@ -425,7 +441,8 @@ priv fn Ar.program(a: Ar, mut g: Gpu, kv: Cache, s: Shape, memory: vulkan.Buffer
     let since: u64 = 0
     for l in 0..c.layers {
         let ly: view Layer = a.layers[l]
-        let panels: Option<PanelLayer> = if s.paneled { .Some(pack_layer(mut g, mut p, ly, memory.region(at.panels))?) } else { .None }
+        let panels: Option<PanelLayer> = if s.paneled { .Some(pack_layer(mut g, mut p, ly, work.region(at.panels))?) } else { .None }
+        if s.own && s.tokens > 1 { keep_values(mut g, mut p, kv, l, s.first, s.tokens, positions)? }
         let x = project(mut g, mut p, c, a.turn, ly, b, n, positions, s.alike, panels)?
         store_rows(mut g, mut p, x, rows, s.tokens, s.streams, kv.keys(l, s.first, s.streams, kv.rows), kv.values(l, s.first, s.streams, kv.rows))?
         let asked = attention_of(c, kv, s, l, x.q, mask)
@@ -445,7 +462,7 @@ priv fn Ar.program(a: Ar, mut g: Gpu, kv: Cache, s: Shape, memory: vulkan.Buffer
     let logits = View.floats(memory.region(at.logits), s.rows, s.answers)
     // the head reads the rows of the tokens it is wanted for where they lie
     let last = hidden.rows(n - s.answers, s.answers)
-    let scratch = memory.region(pad_to(at.logits + 4 * s.rows * s.answers, 256))
+    let scratch = work.region(at.last)
     if s.alike { mul_mat_few(mut g, mut p, head, last, logits, .None, scratch, true)? } else { mul_mat(mut g, mut p, head, last, logits, scratch)? }
     p
 }
@@ -456,6 +473,13 @@ priv fn grow(g: Gpu, mut memory: vulkan.Buffer, len: u64) needs { vulkan.Sys } f
     // the old one goes first
     g.device.free(move std.mem.replace(mut memory, g.buffer(16)?))
     g.device.free(move std.mem.replace(mut memory, g.buffer(len)?))
+}
+
+/// The same for memory only the GPU works with.
+priv fn grow_own(g: Gpu, mut memory: vulkan.Buffer, len: u64) needs { vulkan.Sys } fails { Error } {
+    if len <= memory.len { return }
+    g.device.free(move std.mem.replace(mut memory, g.own_buffer(16)?))
+    g.device.free(move std.mem.replace(mut memory, g.own_buffer(len)?))
 }
 
 /// Two halves of minus infinity.
@@ -491,8 +515,21 @@ pub fn Ar.forward(mut a: Ar, mut g: Gpu, mut kv: Cache, set: u64, tokens: [i32],
     a.check(kv, set, 1, tokens, row0, rows, out.len())?
     let n = tokens.len()
     let window = make_room(g, mut kv, kv.length(set) + n)?
-    let wide: Option<u64> = if suits_wide(g.device.cores, a.config, n) && wide_proven(mut g) { .Some(kv.length(set) + 1) } else { .None }
-    let s = Shape { tokens: n, streams: 1, first: set, window, row0, rows, answers: 1, version: kv.version, paneled: n >= PANELED && (a.layers.all { ly => suits_panels(g.bounds(), a.config, ly, n) }) && proven(mut g), wide }
+    let wide: Option<u64> = if suits_wide(g.device.cores, a.config, n) { .Some(kv.length(set) + 1) } else { .None }
+    let paneled = n >= PANELED && (a.layers.all { ly => suits_panels(g.bounds(), a.config, ly, n) })
+    let s = Shape { tokens: n, streams: 1, first: set, window, row0, rows, answers: 1, version: kv.version, paneled, wide }
+    if (g.panels is .Unknown && paneled) || (g.wide is .Unknown && wide.is_some()) {
+        // the shaders it will need are built on the side while the trials wait for theirs. Nothing runs this program:
+        // it is a short one, with the attention that needs no trial
+        let few = std.num.min(n, PANELED)
+        let short = Shape { tokens: few, window: kv.window(few), wide: .None, ..s }
+        let at = slots_of(g, a.config, kv, short)
+        grow(g, mut a.prefill_memory, at.bytes)?
+        grow_own(g, mut a.prefill_work, at.work)?
+        let _ = try a.program(mut g, kv, short, a.prefill_memory, a.prefill_work)
+    }
+    if wide.is_some() && !wide_proven(mut g) { s.wide = .None }
+    if paneled && !proven(mut g) { s.paneled = false }
     let spent = a.run_prefill(mut g, kv, s, tokens, mut out) catch {
         Error { message } => {
             kv.spoiled(set)
@@ -508,6 +545,7 @@ priv fn Ar.run_prefill(mut a: Ar, mut g: Gpu, kv: Cache, s: Shape, tokens: [i32]
     let from = kv.length(s.first)
     let at = slots_of(g, a.config, kv, s)
     grow(g, mut a.prefill_memory, at.bytes)?
+    grow_own(g, mut a.prefill_work, at.work)?
     let memory: view vulkan.Buffer = a.prefill_memory
     memory.write_i32(at.ids, tokens)
     write_positions(memory, at, from, s.tokens)
@@ -516,7 +554,7 @@ priv fn Ar.run_prefill(mut a: Ar, mut g: Gpu, kv: Cache, s: Shape, tokens: [i32]
         memory.fill(at.mask, HIDDEN, 2 * s.window * s.tokens)
         for i in 0..s.tokens { memory.zero(at.mask + 2 * s.window * i, 2 * (from + i + 1)) }
     }
-    let program = a.program(mut g, kv, s, a.prefill_memory)?
+    let program = a.program(mut g, kv, s, a.prefill_memory, a.prefill_work)?
     g.note(g.words(program))
     kv.clear_tail(s.first, from + s.tokens, s.window)
     let recorded = g.record(program)?
@@ -578,9 +616,10 @@ pub fn Ar.extend(mut a: Ar, mut g: Gpu, mut kv: Cache, set: u64, tokens: [i32], 
         // rows nothing has written yet are zeros to a token read by itself
         kv.clear_tail(set, kv.length(set), window)
         kv.cleared(set, window)
-        kv.remember(set, n)
         // a token read by itself would see a shorter window, and add up the keys in other parts
-        if kv.window(kv.length(set) + 1) != window { return a.extend_singly(mut g, mut kv, set, tokens, row0, rows, mut out)? }
+        let singly = kv.window(kv.length(set) + 1) != window
+        if a.own && !singly { kv.step_keeps(set, n) } else { kv.remember(set, n) }
+        if singly { return a.extend_singly(mut g, mut kv, set, tokens, row0, rows, mut out)? }
     }
     let spent = a.run_step(mut g, kv, s, tokens, mut out) catch {
         Error { message } => {
@@ -617,12 +656,13 @@ pub fn Ar.each_exact(a: Ar) -> bool { a.own }
 /// Makes the steps' memory large enough for the shape `s` with any window of the cache. What was recorded for
 /// a smaller one is forgotten.
 priv fn Ar.hold(mut a: Ar, g: Gpu, kv: Cache, s: Shape) needs { vulkan.Sys } fails { Error } {
-    let need = slots_of(g, a.config, kv, Shape { window: kv.rows, ..s }).bytes
-    if need <= a.step_memory.len { return }
+    let need = slots_of(g, a.config, kv, Shape { window: kv.rows, ..s })
+    if need.bytes <= a.step_memory.len && need.work <= a.step_work.len { return }
     let old = std.mem.replace(mut a.steps, Vec.new_linear())
     old.drain_with { move x => x.forget() }
     a.mask_window = 0
-    grow(g, mut a.step_memory, need)?
+    grow(g, mut a.step_memory, need.bytes)?
+    grow_own(g, mut a.step_work, need.work)?
 }
 
 /// The step of shape `s` among those recorded, which it joins if it is not there.
@@ -637,7 +677,7 @@ priv fn Ar.step_of(mut a: Ar, mut g: Gpu, kv: Cache, s: Shape) -> u64 needs { vu
         }
         if steps[i].used < steps[oldest].used { oldest = i }
     }
-    let program = a.program(mut g, kv, s, a.step_memory)?
+    let program = a.program(mut g, kv, s, a.step_memory, a.step_work)?
     let made = Step { shape: s, recorded: g.record(program)?, words: g.words(program), used: a.clock }
     if a.steps.len() < STEPS {
         a.steps.push_linear(move made)

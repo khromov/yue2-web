@@ -105,6 +105,21 @@ pub fn Gpu.buffer(g: Gpu, len: u64) -> vulkan.Buffer needs { vulkan.Sys } fails 
     g.device.buffer(len) catch { vulkan.Error { message } => fail Error { message } }
 }
 
+/// Memory for what only the GPU works with: see [[vulkan.Device.own_buffer]].
+pub fn Gpu.own_buffer(g: Gpu, len: u64) -> vulkan.Buffer needs { vulkan.Sys } fails { Error } {
+    g.device.own_buffer(len) catch { vulkan.Error { message } => fail Error { message } }
+}
+
+/// See [[vulkan.Moves.run]].
+pub fn Gpu.move_all(g: Gpu, m: vulkan.Moves) -> vulkan.Pending needs { vulkan.Sys } fails { Error } {
+    m.run() catch { vulkan.Error { message } => fail Error { message } }
+}
+
+/// Waits for work handed over.
+pub fn Gpu.wait(g: Gpu, w: vulkan.Pending) needs { vulkan.Sys } fails { Error } {
+    g.device.wait(w, 0, 0) catch { vulkan.Error { message } => fail Error { message } }
+}
+
 /// A program's dispatches in words, for [[Gpu.note]]: nothing when tracing is off.
 pub fn Gpu.words(g: Gpu, p: vulkan.Program) -> str { if g.tracing { p.describe(g.shaders) } else { "" } }
 
@@ -382,6 +397,24 @@ pub fn mul_mat_add(
     add(mut g, mut p, residual, product, out)?
 }
 
+/// Whether [[mul_mat_few]] rounds its input to 8 bits, and how many rows of weights a workgroup of it does.
+priv fn rounds_input(ty: engine.Type, n: u64, alike: bool) -> bool { ty == .Q8 && n > 1 && !alike }
+
+priv fn rows_together(ty: engine.Type, n: u64, alike: bool) -> u64 {
+    // the sums are the same however many rows of weights a workgroup does. More of them load `x` once
+    if ty != .Q8 { 2 } else if alike || n > 4 { 4 } else { 1 }
+}
+
+/// The shader of [[mul_mat_few]] for `n` rows. It is built on the side, so that asking ahead costs nothing.
+pub fn few_pipeline(mut g: Gpu, ty: engine.Type, n: u64, alike: bool) -> vulkan.Pipeline needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    g.pipeline("mul_mat_vec_${shader_name(ty)}_${if rounds_input(ty, n, alike) { "q8_1" } else { "f32" }}_f32_subgroup_no_shmem", vulkan.Build {
+        constants: [64, rows_together(ty, n, alike).to_u32(), n.to_u32()]
+        subgroup: 64
+        full: true
+        unchecked: ty != .Bf16
+    })?
+}
+
 /// Up to [[FEW]] rows of `x`: every weight is read once. ggml's choice for several rows of `x` and 8-bit
 /// weights is to round `x` to 8 bits too, unless `alike`: then each row is rounded as if it were alone.
 pub fn mul_mat_few(
@@ -395,20 +428,9 @@ pub fn mul_mat_few(
     alike: bool,
 ) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let (k, m, n) = (w.ne[0], w.ne[1], x.ne[1])
-    let narrow = w.ty == .Q8 && n > 1 && !alike
-    let rows: u64 = match w.ty {
-        // the sums are the same however many rows of weights a workgroup does. More of them load `x` once
-        .Q8 => if alike || n > 4 { 4 } else { 1 }
-        _ => 2
-    }
-    let input = if narrow { quantize(mut g, mut p, x, scratch)? } else { reads(x) }
-    let name = "mul_mat_vec_${shader_name(w.ty)}_${if narrow { "q8_1" } else { "f32" }}_f32_subgroup_no_shmem"
-    let pipe = g.pipeline(name, vulkan.Build {
-        constants: [64, rows.to_u32(), n.to_u32()]
-        subgroup: 64
-        full: true
-        unchecked: w.ty != .Bf16
-    })?
+    let input = if rounds_input(w.ty, n, alike) { quantize(mut g, mut p, x, scratch)? } else { reads(x) }
+    let rows = rows_together(w.ty, n, alike)
+    let pipe = few_pipeline(mut g, w.ty, n, alike)?
     let a = vulkan.Args.new()
     for v in [k, k, k, m, if n > 1 { 0 } else { k * m }, k, m, if residual.is_some() { 1 } else { 0 }, 0, 1, 1, 1, 1] { a.u32(v) }
     let first = if residual is .Some(r) { reads(r) } else { reads(out) }

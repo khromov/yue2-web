@@ -6,6 +6,8 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <pthread.h>
 #endif
 #include <stdint.h>
 #include <stdio.h>
@@ -17,6 +19,7 @@
 #define SLOTS 12
 #define PUSH_BYTES 256
 #define FACTS 20
+#define MOVERS 4
 
 typedef struct {
 	VkInstance instance;
@@ -35,9 +38,16 @@ typedef struct {
 	uint64_t facts[FACTS];
 	PFN_vkCmdPushDescriptorSetKHR push;
 	char said[512];
+	/* the kind of memory that is the GPU's own and out of the processor's reach, if that is where its memory is */
+	uint32_t own_type;
+	/* copies and fills: their commands, and the count of the timeline that ends each; the last one's, and
+	   whether one could not be handed over */
+	VkCommandBuffer movers[MOVERS];
+	uint64_t moves[MOVERS], moved;
+	int unmoved;
 } Ctx;
 
-enum { F_VENDOR, F_TYPE, F_MAX_BUFFER, F_SHARED, F_INT8_MATRIX, F_F16_MATRIX, F_DOT8, F_SUBGROUP, F_SUB_MIN, F_SUB_MAX, F_RTE16, F_DENORM16, F_DENORM32, F_ALIGN, F_ROBUST, F_DRIVER, F_CORES, F_GROUPS, F_FLOAT8 };
+enum { F_VENDOR, F_TYPE, F_MAX_BUFFER, F_SHARED, F_INT8_MATRIX, F_F16_MATRIX, F_DOT8, F_SUBGROUP, F_SUB_MIN, F_SUB_MAX, F_RTE16, F_DENORM16, F_DENORM32, F_ALIGN, F_ROBUST, F_DRIVER, F_CORES, F_GROUPS, F_FLOAT8, F_OWN };
 
 static __thread char trouble[512];
 
@@ -70,6 +80,25 @@ static int has(const VkExtensionProperties *list, uint32_t n, const char *name) 
 
 void yue_vk_close(uint64_t ctx);
 
+/* The type of the GPU's own memory, if the driver keeps the bulk of that from the processor; else none. Where the
+   processor reaches the largest heap the GPU calls its own, as with Mesa on a GPU without memory of its own,
+   nothing is faster than that. AMD's driver on Windows shows such a GPU three heaps: its own, the system's, and
+   256 MB of its own that both reach. The GPU reads the first 5 to 10% faster than the second. */
+static uint32_t own_memory(const VkPhysicalDeviceMemoryProperties *m) {
+	uint32_t best = UINT32_MAX;
+	for (uint32_t i = 0; i < m->memoryTypeCount; i++) {
+		/* that and nothing else: other kinds are protected, or not cached by the GPU */
+		if (m->memoryTypes[i].propertyFlags != VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) continue;
+		if (best == UINT32_MAX || m->memoryHeaps[m->memoryTypes[i].heapIndex].size > m->memoryHeaps[m->memoryTypes[best].heapIndex].size) best = i;
+	}
+	if (best == UINT32_MAX) return best;
+	const VkDeviceSize size = m->memoryHeaps[m->memoryTypes[best].heapIndex].size;
+	const VkMemoryPropertyFlags both = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+	for (uint32_t i = 0; i < m->memoryTypeCount; i++)
+		if ((m->memoryTypes[i].propertyFlags & both) == both && m->memoryHeaps[m->memoryTypes[i].heapIndex].size >= size / 2) return UINT32_MAX;
+	return best;
+}
+
 /* Opens GPU number `index` of those that are not a processor. */
 uint64_t yue_vk_open(uint32_t index) {
 	Ctx *c = calloc(1, sizeof *c);
@@ -90,6 +119,7 @@ uint64_t yue_vk_open(uint32_t index) {
 	if (!c->physical) { vkDestroyInstance(c->instance, NULL); free(c); return failed("this machine has no such Vulkan GPU", 0); }
 	if (c->properties.apiVersion < VK_API_VERSION_1_3) { vkDestroyInstance(c->instance, NULL); free(c); return failed("the GPU's driver is older than Vulkan 1.3", 0); }
 	vkGetPhysicalDeviceMemoryProperties(c->physical, &c->memory);
+	c->own_type = own_memory(&c->memory);
 
 	uint32_t ne = 0;
 	vkEnumerateDeviceExtensionProperties(c->physical, NULL, &ne, NULL);
@@ -130,6 +160,7 @@ uint64_t yue_vk_open(uint32_t index) {
 	c->facts[F_CORES] = pamd.activeComputeUnitCount;
 	c->facts[F_FLOAT8] = float8;
 	c->facts[F_GROUPS] = c->properties.limits.maxComputeWorkGroupCount[0];
+	c->facts[F_OWN] = c->own_type != UINT32_MAX;
 
 	/* features: what the device has of what the shaders use */
 #ifdef VK_KHR_shader_bfloat16
@@ -209,6 +240,8 @@ uint64_t yue_vk_open(uint32_t index) {
 	VkSemaphoreTypeCreateInfo tci = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, NULL, VK_SEMAPHORE_TYPE_TIMELINE, 0 };
 	VkSemaphoreCreateInfo seci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tci, 0 };
 	if (!r) r = vkCreateSemaphore(c->device, &seci, NULL, &c->timeline);
+	VkCommandBufferAllocateInfo mai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, c->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, MOVERS };
+	if (!r) r = vkAllocateCommandBuffers(c->device, &mai, c->movers);
 	if (r) {
 		/* destroying what was never made does nothing */
 		yue_vk_close((uint64_t) (uintptr_t) c);
@@ -235,8 +268,8 @@ void yue_vk_name(uint64_t ctx, uint8_t *out, uint64_t n) { snprintf((char *) out
 uint64_t yue_vk_fact(uint64_t ctx, uint32_t which) { return which < FACTS ? ((Ctx *) (uintptr_t) ctx)->facts[which] : 0; }
 
 /* Memory both sides reach. The GPU reads its own fastest; with `reads` 1 the processor reads it at full speed
-   too, from its cache. With `reads` 2 it is the GPU's alone if there is such memory, and the processor sees nothing.
-   `out` gets the buffer, its memory, and where the processor and the GPU see it. */
+   too, from its cache. With `reads` 2 the processor need not reach it: the GPU's own, if the driver keeps that apart
+   and has room. `out` gets the buffer, its memory, and where the processor (0 for nowhere) and the GPU see it. */
 uint64_t yue_vk_buffer(uint64_t ctx, uint64_t len, uint32_t reads, uint64_t *out) {
 	Ctx *c = (Ctx *) (uintptr_t) ctx;
 	VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, len, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
@@ -247,17 +280,17 @@ uint64_t yue_vk_buffer(uint64_t ctx, uint64_t len, uint32_t reads, uint64_t *out
 	vkGetBufferMemoryRequirements(c->device, b, &need);
 	const VkMemoryPropertyFlags see = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 	const VkMemoryPropertyFlags own = see | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cached = see | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-	const VkMemoryPropertyFlags order[3] = { reads == 2 ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : reads ? cached : own, reads ? own : cached, see };
+	const VkMemoryPropertyFlags order[3] = { reads ? cached : own, reads ? own : cached, see };
+	const int apart = reads == 2 && c->own_type != UINT32_MAX;
+	uint32_t type = 0;
 	VkDeviceMemory m = VK_NULL_HANDLE;
-	int seen = 0;
 	r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-	for (int k = 0; k < 3 && !m; k++) {
+	for (int k = apart ? -1 : 0; k < 3 && !m; k++) {
 		for (uint32_t i = 0; i < c->memory.memoryTypeCount && !m; i++) {
-			const VkMemoryPropertyFlags has = c->memory.memoryTypes[i].propertyFlags;
-			if (!(need.memoryTypeBits >> i & 1) || (has & order[k]) != order[k]) continue;
+			if (!(need.memoryTypeBits >> i & 1) || (k < 0 ? i != c->own_type : (c->memory.memoryTypes[i].propertyFlags & order[k]) != order[k])) continue;
 			/* AMD's kinds that no cache keeps want a feature of their own */
-			if (has & (VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD)) continue;
-			seen = (has & see) == see;
+			if (c->memory.memoryTypes[i].propertyFlags & (VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD)) continue;
+			type = i;
 			VkMemoryAllocateFlagsInfo fi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
 			VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &fi, need.size, i };
 			r = vkAllocateMemory(c->device, &ai, NULL, &m);
@@ -266,7 +299,7 @@ uint64_t yue_vk_buffer(uint64_t ctx, uint64_t len, uint32_t reads, uint64_t *out
 	}
 	void *at = NULL;
 	if (m) r = vkBindBufferMemory(c->device, b, m, 0);
-	if (m && !r && seen) r = vkMapMemory(c->device, m, 0, VK_WHOLE_SIZE, 0, &at);
+	if (m && !r && (c->memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) r = vkMapMemory(c->device, m, 0, VK_WHOLE_SIZE, 0, &at);
 	if (r) {
 		vkDestroyBuffer(c->device, b, NULL);
 		if (m) vkFreeMemory(c->device, m, NULL);
@@ -280,47 +313,118 @@ uint64_t yue_vk_buffer(uint64_t ctx, uint64_t len, uint32_t reads, uint64_t *out
 	return 1;
 }
 
+uint64_t yue_vk_wait(uint64_t ctx, uint64_t value, uint64_t spin);
+
 void yue_vk_free(uint64_t ctx, uint64_t buffer, uint64_t memory) {
 	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	/* nobody waits for copies and fills: one may still use it */
+	if (c->moved) yue_vk_wait(ctx, c->moved, 0);
+	c->moved = 0;
 	vkDestroyBuffer(c->device, (VkBuffer) buffer, NULL);
 	vkFreeMemory(c->device, (VkDeviceMemory) memory, NULL);
 }
 
-/* A shader's words, its specialization constants (numbered from 0), the subgroup size it must have or 0,
-   and flags: 1 full subgroups, 2 no bounds checks. */
-uint64_t yue_vk_pipeline(uint64_t ctx, const uint8_t *code, uint64_t bytes, const uint32_t *spec, uint64_t nspec, uint32_t subgroup, uint32_t flags) {
-	Ctx *c = (Ctx *) (uintptr_t) ctx;
-	if (nspec > 64) return failed("a shader has too many constants", 0);
-	uint32_t *words = malloc(bytes);
-	if (!words) return failed("a shader was refused", VK_ERROR_OUT_OF_HOST_MEMORY);
-	memcpy(words, code, bytes);
-	VkShaderModuleCreateInfo mci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, bytes, words };
+/* A pipeline, which a thread of its own builds: a driver that has not seen the shader before can take most of a
+   second for one, and AMD's took 7 s for those of a first prompt one after another. Whoever records it waits. */
+typedef struct {
+	Ctx *c;
+	uint32_t *words;
+	uint64_t bytes;
+	uint32_t spec[64], nspec, subgroup, flags;
+	VkPipeline made;
+	VkResult result;
+	int busy;
+#ifdef _WIN32
+	HANDLE thread;
+#else
+	pthread_t thread;
+#endif
+} Pipeline;
+
+static void build(Pipeline *b) {
+	Ctx *c = b->c;
+	VkShaderModuleCreateInfo mci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, b->bytes, b->words };
 	VkShaderModule module;
-	VkResult r = vkCreateShaderModule(c->device, &mci, NULL, &module);
-	free(words);
-	if (r) return failed("a shader was refused", r);
+	b->result = vkCreateShaderModule(c->device, &mci, NULL, &module);
+	if (b->result) return;
 	VkSpecializationMapEntry e[64];
-	for (uint32_t i = 0; i < nspec; i++) e[i] = (VkSpecializationMapEntry) { i, i * 4, 4 };
-	VkSpecializationInfo si = { (uint32_t) nspec, e, nspec * 4, spec };
-	VkPipelineShaderStageRequiredSubgroupSizeCreateInfo sub = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, NULL, subgroup };
+	for (uint32_t i = 0; i < b->nspec; i++) e[i] = (VkSpecializationMapEntry) { i, i * 4, 4 };
+	VkSpecializationInfo si = { b->nspec, e, b->nspec * 4, b->spec };
+	VkPipelineShaderStageRequiredSubgroupSizeCreateInfo sub = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, NULL, b->subgroup };
 	VkPipelineRobustnessCreateInfoEXT rob = { VK_STRUCTURE_TYPE_PIPELINE_ROBUSTNESS_CREATE_INFO_EXT, NULL, VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT, VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT, VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DEVICE_DEFAULT_EXT, VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DEVICE_DEFAULT_EXT };
-	VkComputePipelineCreateInfo pci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, (flags & 2) && c->facts[F_ROBUST] ? &rob : NULL, 0,
-		{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, subgroup ? &sub : NULL, flags & 1 ? VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT : 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", &si },
+	VkComputePipelineCreateInfo pci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, (b->flags & 2) && c->facts[F_ROBUST] ? &rob : NULL, 0,
+		{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, b->subgroup ? &sub : NULL, b->flags & 1 ? VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT : 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", &si },
 		c->layout, VK_NULL_HANDLE, 0 };
-	VkPipeline p;
-	r = vkCreateComputePipelines(c->device, c->cache, 1, &pci, NULL, &p);
+	b->result = vkCreateComputePipelines(c->device, c->cache, 1, &pci, NULL, &b->made);
 	vkDestroyShaderModule(c->device, module, NULL);
-	if (r) return failed("a shader did not build", r);
-	return (uint64_t) p;
 }
 
-void yue_vk_pipeline_free(uint64_t ctx, uint64_t p) { vkDestroyPipeline(((Ctx *) (uintptr_t) ctx)->device, (VkPipeline) p, NULL); }
+#ifdef _WIN32
+static DWORD WINAPI build_there(void *b) { build(b); return 0; }
+#else
+static void *build_there(void *b) { build(b); return NULL; }
+#endif
+
+/* Waits until it is built. Its result says whether it was. */
+static Pipeline *ready(uint64_t p) {
+	Pipeline *b = (Pipeline *) (uintptr_t) p;
+	if (b->busy) {
+#ifdef _WIN32
+		WaitForSingleObject(b->thread, INFINITE);
+		CloseHandle(b->thread);
+#else
+		pthread_join(b->thread, NULL);
+#endif
+		b->busy = 0;
+		free(b->words);
+		b->words = NULL;
+	}
+	return b;
+}
+
+/* A shader's words, its specialization constants (numbered from 0), the subgroup size it must have or 0,
+   and flags: 1 full subgroups, 2 no bounds checks. That it does not build is told when commands with it end. */
+uint64_t yue_vk_pipeline(uint64_t ctx, const uint8_t *code, uint64_t bytes, const uint32_t *spec, uint64_t nspec, uint32_t subgroup, uint32_t flags) {
+	if (nspec > 64) return failed("a shader has too many constants", 0);
+	Pipeline *b = calloc(1, sizeof *b);
+	uint32_t *words = malloc(bytes);
+	if (!b || !words) { free(b); free(words); return failed("a shader was refused", VK_ERROR_OUT_OF_HOST_MEMORY); }
+	memcpy(words, code, bytes);
+	b->c = (Ctx *) (uintptr_t) ctx;
+	b->words = words;
+	b->bytes = bytes;
+	if (nspec) memcpy(b->spec, spec, nspec * 4);
+	b->nspec = (uint32_t) nspec;
+	b->subgroup = subgroup;
+	b->flags = flags;
+	/* compilers go deep: as much stack as Linux gives a thread */
+#ifdef _WIN32
+	b->thread = CreateThread(NULL, 8 << 20, build_there, b, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+	b->busy = b->thread != NULL;
+#else
+	b->busy = !pthread_create(&b->thread, NULL, build_there, b);
+#endif
+	if (!b->busy) {
+		build(b);
+		free(b->words);
+		b->words = NULL;
+	}
+	return (uint64_t) (uintptr_t) b;
+}
+
+void yue_vk_pipeline_free(uint64_t ctx, uint64_t p) {
+	Pipeline *b = ready(p);
+	vkDestroyPipeline(((Ctx *) (uintptr_t) ctx)->device, b->made, NULL);
+	free(b);
+}
 
 /* Commands recorded once, to run as often as wanted. */
 typedef struct {
 	VkCommandBuffer cb;
 	VkQueryPool stamps;
 	uint32_t count;
+	/* why a shader of theirs did not build */
+	VkResult unbuilt;
 } Commands;
 
 uint64_t yue_vk_begin(uint64_t ctx, uint32_t stamps) {
@@ -362,14 +466,18 @@ void yue_vk_dispatch(uint64_t ctx, uint64_t commands, uint64_t pipeline, const u
 		info[i] = (VkDescriptorBufferInfo) { (VkBuffer) binds[3 * i], binds[3 * i + 1], binds[3 * i + 2] };
 		w[i] = (VkWriteDescriptorSet) { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, i, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &info[i], NULL };
 	}
-	vkCmdBindPipeline(k->cb, VK_PIPELINE_BIND_POINT_COMPUTE, (VkPipeline) pipeline);
+	const Pipeline *b = ready(pipeline);
+	if (b->result) { k->unbuilt = b->result; return; }
+	vkCmdBindPipeline(k->cb, VK_PIPELINE_BIND_POINT_COMPUTE, b->made);
 	if (n) c->push(k->cb, VK_PIPELINE_BIND_POINT_COMPUTE, c->layout, 0, n, w);
 	if (push_bytes) vkCmdPushConstants(k->cb, c->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t) push_bytes, push);
 	vkCmdDispatch(k->cb, x, y, z);
 }
 
 uint64_t yue_vk_end(uint64_t commands) {
-	VkResult r = vkEndCommandBuffer(((Commands *) (uintptr_t) commands)->cb);
+	Commands *k = (Commands *) (uintptr_t) commands;
+	VkResult r = vkEndCommandBuffer(k->cb);
+	if (k->unbuilt) return failed("a shader did not build", k->unbuilt);
 	return r ? failed("the commands could not be recorded", r) : 1;
 }
 
@@ -381,18 +489,64 @@ void yue_vk_forget(uint64_t ctx, uint64_t commands) {
 	free(k);
 }
 
-/* Hands commands over. They start in order, and wait for what was handed over before at their first barrier. Gives the count the timeline has when
-   they are done, or 0. */
-uint64_t yue_vk_submit(uint64_t ctx, uint64_t commands) {
-	Ctx *c = (Ctx *) (uintptr_t) ctx;
-	Commands *k = (Commands *) (uintptr_t) commands;
+static uint64_t submit(Ctx *c, VkCommandBuffer cb) {
 	uint64_t after = c->submitted + 1;
 	VkTimelineSemaphoreSubmitInfo ti = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, NULL, 0, NULL, 1, &after };
-	VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, &ti, 0, NULL, NULL, 1, &k->cb, 1, &c->timeline };
+	VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, &ti, 0, NULL, NULL, 1, &cb, 1, &c->timeline };
 	VkResult r = vkQueueSubmit(c->queue, 1, &si, VK_NULL_HANDLE);
 	if (r) return failed("the GPU took no work", r);
 	c->submitted = after;
 	return after;
+}
+
+/* Hands commands over. They start in order, and wait for what was handed over before at their first barrier. Gives the count the timeline has when
+   they are done, or 0. */
+uint64_t yue_vk_submit(uint64_t ctx, uint64_t commands) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	/* what a copy or a fill that never ran left behind is not to be worked with */
+	if (c->unmoved) return failed("the GPU could not move memory", 0);
+	return submit(c, ((Commands *) (uintptr_t) commands)->cb);
+}
+
+/* Copies and fills on the GPU, in order with the commands handed over: after all before them, and before all that
+   follow. `list` holds buffer and offset to read from, buffer and offset to write to, and bytes for each; without a
+   buffer to read from the offset is the word to fill with. None may touch what another writes. With `host` the
+   processor sees the result once it has waited. Gives the count the timeline has when they are done, or 0; then
+   no later commands are taken. */
+uint64_t yue_vk_move(uint64_t ctx, const uint64_t *list, uint64_t n, uint32_t host) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	if (c->unmoved) return failed("the GPU could not move memory", 0);
+	c->unmoved = 1;
+	uint32_t k = 0;
+	for (uint32_t i = 1; i < MOVERS; i++) if (c->moves[i] < c->moves[k]) k = i;
+	if (c->moves[k] && !yue_vk_wait(ctx, c->moves[k], 0)) return 0;
+	VkCommandBuffer cb = c->movers[k];
+	VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL };
+	VkResult r = vkBeginCommandBuffer(cb, &bi);
+	if (r) return failed("the GPU could not move memory", r);
+	const VkPipelineStageFlags work = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+	const VkAccessFlags moves = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+	VkMemoryBarrier before = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, moves };
+	vkCmdPipelineBarrier(cb, work, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before, 0, NULL, 0, NULL);
+	for (uint64_t i = 0; i < n; ) {
+		const uint64_t *m = list + 5 * i++;
+		if (!m[0]) { vkCmdFillBuffer(cb, (VkBuffer) m[2], m[3], m[4], (uint32_t) m[1]); continue; }
+		/* those between the same two buffers go together */
+		VkBufferCopy part[64];
+		uint32_t parts = 0;
+		part[parts++] = (VkBufferCopy) { m[1], m[3], m[4] };
+		for (; i < n && parts < 64 && list[5 * i] == m[0] && list[5 * i + 2] == m[2]; i++) part[parts++] = (VkBufferCopy) { list[5 * i + 1], list[5 * i + 3], list[5 * i + 4] };
+		vkCmdCopyBuffer(cb, (VkBuffer) m[0], (VkBuffer) m[2], parts, part);
+	}
+	VkMemoryBarrier after = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, moves | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | (host ? VK_ACCESS_HOST_READ_BIT : 0) };
+	vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, work | (host ? VK_PIPELINE_STAGE_HOST_BIT : 0), 0, 1, &after, 0, NULL, 0, NULL);
+	r = vkEndCommandBuffer(cb);
+	if (r) return failed("the GPU could not move memory", r);
+	uint64_t value = submit(c, cb);
+	if (!value) return 0;
+	c->unmoved = 0;
+	c->moves[k] = c->moved = value;
+	return value;
 }
 
 /* Waits for a count of the timeline: asks all the time for `spin` microseconds, then sleeps. */
@@ -448,5 +602,6 @@ NOTHING(yue_vk_end, uint64_t a)
 NOTHING(yue_vk_forget, uint64_t a, uint64_t b)
 NOTHING(yue_vk_submit, uint64_t a, uint64_t b)
 NOTHING(yue_vk_wait, uint64_t a, uint64_t b, uint64_t c)
+NOTHING(yue_vk_move, uint64_t a, const uint64_t *b, uint64_t c, uint32_t d)
 NOTHING(yue_vk_stamps, uint64_t a, uint64_t b, uint64_t *c, uint64_t d)
 #endif
