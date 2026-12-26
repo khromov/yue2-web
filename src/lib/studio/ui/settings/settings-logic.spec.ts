@@ -132,7 +132,8 @@ describe('licences', () => {
 });
 
 describe('the Blood engine', () => {
-	const read = (path: string) => readFileSync(path, 'utf8');
+	// a checkout on Windows may have its line endings
+	const read = (path: string) => readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
 
 	it('keeps the attribution its licence asks for, word for word', () => {
 		const terms = read('blood/LICENSE-ADDITIONAL-TERMS.md');
