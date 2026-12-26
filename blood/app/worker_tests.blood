@@ -108,6 +108,42 @@ test "music is written behind the codes that are kept" {
     }
 }
 
+/// Two streams, of which the second reads `fewer` tokens than the first.
+priv layer Pair(fewer: u64): yue.Backend needs { yue.Backend } {
+    let first: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+    fn kv_configure(sets: u64, rows: u64) fails { yue.Error } {
+        assert sets == 2
+        yue.Backend.kv_configure(sets, rows)?
+    }
+    fn ar_forward(set: u64, tokens: [i32], row0: u64, mut logits: [f32]) fails { yue.Error } {
+        let n = tokens.len()
+        if set == 0 { Shared.with_mutex(first) { mut x => x = n } } else { assert n + fewer == Shared.with_mutex(first) { mut x => x } }
+        yue.Backend.ar_forward(set, tokens, row0, mut logits)?
+    }
+    ..
+}
+
+test "an emphasis comes in an order of its own" {
+    let t = byte_tokenizer("")?
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Stdio.Capture, yue.Libm.Pure, yue.Monitor.Silent, Toy, Wire } {
+        // as a server writes it
+        let job = std.json.encode(music_job([14], SONG.replace("folk", "folk, sax")))
+        let cell: Shared<Mutex<Inbox>> = Shared.new_mutex(new_inbox())
+        defer Shared.release_mutex(move cell)
+        std.sys.Stdio.Capture.feed_text("{\"Emphasised\":{\"job\":$job,\"emphasis\":[{\"style\":\"folk\",\"lyrics\":\"\",\"weight\":2}]}}\n")
+        let .Some(order) = wait(cell) else {
+            assert false
+            return
+        }
+        assert order.files() == ("/m", "/d")
+        // the stream for it lacks ", sax"
+        provide { Pair(5) } { assert answer_to(order, t)? == Report.Wrote { kept: 1, lm_seed: 6, truncated: false } }
+        assert std.sys.Fs.read_text("/out/a/tokens.json")? == "[14,15,16,17,18,19]"
+        let many = [Emphasis { style: "", lyrics: "", weight: 1.0 } for _ in 0..8]
+        assert answer_to(Order.Emphasised { job: music_job([], SONG), emphasis: many }, t)? is .Failed { why } && why.contains("9 guidance streams")
+    }
+}
+
 /// A song whose score is written, or given, whatever the guard would say of it.
 priv const SUNG: str = r#"{"style": "folk", "cot": "full", "abc": "", "steps": 2, "solver": "euler", "seed": 5, "lm_seed": 6, "cfg_scale": 1, "score_guard": false, "abc_sampling": {"min_tokens": 0}, "semantic_sampling": {"min_tokens": 0, "repetition_penalty": 1}}"#
 

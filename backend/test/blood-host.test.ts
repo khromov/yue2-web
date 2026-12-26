@@ -117,6 +117,33 @@ describe('BloodHost', () => {
 		]);
 	});
 
+	test('has an emphasis in an order of its own, and an older engine’s refusal in plain words', async () => {
+		const h = start();
+		const tag = { kind: 'tag' as const, text: 'cello', weight: 2 };
+		const music = (style: string, emphasis: (typeof tag)[]): JobSpec => ({
+			kind: 'music',
+			selection,
+			request: request({ style }),
+			keep: [5],
+			emphasis
+		});
+		const run = (id: string, spec: JobSpec) => h.run(id, spec, join(dir, id), noop);
+		const r = await run('a', music('folk, cello', [tag]));
+		expect(r.kind === 'music' && r.result.tokens).toEqual([5, 101, 102, 103]);
+		const [order] = await orders();
+		expect(order).toMatchObject({
+			Emphasised: { job: { keep: [5] }, emphasis: [{ style: 'folk', weight: 2 }] }
+		});
+
+		const why = (e: unknown) => (e as RunError).message;
+		expect(await run('b', music('old, cello', [tag])).catch(why)).toMatch(/older than the server/);
+		// without one it does what it could do before
+		expect((await run('c', music('old, cello', [{ ...tag, weight: 0 }]))).kind).toBe('music');
+		// what went wrong once it had begun is told as it is
+		const fails = await run('d', music('refuse', [{ ...tag, text: 'refuse' }])).catch(why);
+		expect(fails).toBe('cannot read [a server path]');
+	});
+
 	test('paints a window: its sound as made, in whole frames, held to the known latents', async () => {
 		const known = new Float32Array(40 * 64);
 		known.fill(0.25, 0, 64).fill(-0.5, 39 * 64);

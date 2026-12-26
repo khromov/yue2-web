@@ -3,7 +3,7 @@
 //   hang     never ends, but stops when cancelled        deaf    drops the order, says nothing
 //   stuck    never ends, not even when cancelled         crash   the process dies in the middle
 //   refuse   fails with a message that names a path     slow    takes 300 ms
-//   old      an engine from before it told a score's ids
+//   old      an engine from before it told a score's ids, and from before an emphasis
 // STUB_LOG: a file that gets every order it reads, a line each.
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -51,6 +51,8 @@ function run(kind: string, job: StubJob) {
 	const req = JSON.parse(job.request) as { style: string; seed: number; lm_seed: number };
 	const how = req.style;
 	if (how === 'deaf') return;
+	if (kind === 'Emphasised' && how.startsWith('old'))
+		return say({ Failed: { why: 'The engine cannot read this order.' } });
 	begin('Open');
 	if (how === 'crash') process.exit(3);
 	if (how === 'refuse') return say({ Failed: { why: `cannot read ${job.model}` } });
@@ -93,7 +95,7 @@ function run(kind: string, job: StubJob) {
 			}
 		});
 	}
-	if (kind === 'Music') {
+	if (kind === 'Music' || kind === 'Emphasised') {
 		const keep = job.keep ?? [];
 		begin('LoadMusic', 'Music');
 		say({ Progress: { stage: 'Music', done: 3, total: 50 } });

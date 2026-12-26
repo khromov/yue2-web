@@ -163,13 +163,10 @@ describe('parseJob, the studio’s jobs', () => {
 		expect(music({ emphasis: [{ kind: 'tag', text: 'kazoo', weight: 1 }] })).toMatchObject(bad);
 	});
 
-	test('an emphasis is the WebGPU engine’s alone', () => {
+	test('takes an emphasis for either engine', () => {
 		const emphasis = [{ kind: 'tag', text: 'cello', weight: 1 }];
-		expect(music({ emphasis }, 'webgpu')).not.toHaveProperty('code');
-		const refusal = music({ emphasis }, 'blood');
-		expect(refusal).toMatchObject({ code: 'not-offered' });
-		expect((refusal as { error: string }).error).toContain('Blood');
-		expect(music({ emphasis: [] }, 'blood')).not.toHaveProperty('code');
+		for (const engine of ['webgpu', 'blood'] as const)
+			expect(music({ emphasis }, engine)).toMatchObject({ emphasis });
 	});
 
 	test('Blood runs no mock, whatever the server allows', () => {

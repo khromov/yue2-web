@@ -18,6 +18,7 @@ import type { Stage } from '../../src/lib/yue2/pipeline';
 import { Tokenizer } from '../../src/lib/yue2/tokenizer';
 import { BloodProgress, STAGES } from './blood-progress';
 import {
+	emphasisOf,
 	guidanceSpans,
 	parseReport,
 	requestFile,
@@ -41,6 +42,8 @@ const IDLE_MS = 180_000;
 
 export class BloodHost extends ProcessHost<BloodOrder> {
 	private progress: BloodProgress | null = null;
+	/** It has begun with the order it was given last, so it could read it. */
+	private begun = false;
 	private silence: Timer | null = null;
 	private idle: Timer | null = null;
 	/** The process has had a job, so it may hold a model. */
@@ -105,6 +108,9 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 		if (r.type === 'Begin') console.log(`[blood] job ${job.id}: ${r.body.stage}`);
 		switch (r.type) {
 			case 'Begin':
+				this.begun = true;
+				progress.take(r);
+				return;
 			case 'Progress':
 			case 'Score':
 			case 'Note':
@@ -115,7 +121,7 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 				return;
 			case 'Failed':
 				console.error(`[blood] job ${job.id} failed: ${r.body.why}`);
-				this.settle(job, () => job.reject(new RunError(redact(r.body.why), false)));
+				this.settle(job, () => job.reject(new RunError(this.whyNot(job, r.body.why), false)));
 				return;
 			default:
 				// done on the GPU: the rest is reading its files
@@ -126,6 +132,13 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 					(e: unknown) => this.fail(job, e)
 				);
 		}
+	}
+
+	/** Its own words, but for an order it refused before it began: those are about lines of JSON. */
+	private whyNot({ spec }: Running<BloodOrder>, why: string): string {
+		return !this.begun && spec.kind === 'music' && emphasisOf(spec).length
+			? 'The Blood program of this server is older than the server and can’t make a style tag stronger. Build it again, or take the strength off the tags.'
+			: redact(why);
 	}
 
 	protected override over() {
@@ -195,10 +208,13 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 			case 'plan':
 			case 'generate':
 				return { Make: { job: { ...base, plan: spec.kind === 'plan' } } };
-			case 'music':
-				return {
-					Music: { job: { ...base, keep: spec.keep ?? [], guidance: guidanceSpans(spec) } }
-				};
+			case 'music': {
+				const music = { ...base, keep: spec.keep ?? [], guidance: guidanceSpans(spec) };
+				const emphasis = emphasisOf(spec);
+				return emphasis.length
+					? { Emphasised: { job: music, emphasis } }
+					: { Music: { job: music } };
+			}
 			case 'render': {
 				const tokens = join(folder, 'given-tokens.json');
 				await Bun.write(tokens, JSON.stringify(spec.tokens));
@@ -229,6 +245,7 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 		const reads = spec.kind === 'render' || !!spec.request.semanticTokens?.length;
 		this.progress = new BloodProgress(onEvent, reads);
 		this.used = true;
+		this.begun = false;
 		this.write(proc, order);
 		this.silence = setTimeout(() => {
 			const job = this.job;

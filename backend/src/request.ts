@@ -264,12 +264,6 @@ export function parseJob(body: unknown, cfg: Config): JobSpec | ApiError {
 		if (req.abcSampling.maxTokens > CONTEXT || req.semanticSampling.maxTokens > CONTEXT)
 			return bad(`A token budget is larger than the context (${CONTEXT}).`);
 		if (kind === 'plan' && req.cot === 'off') return bad('No score is written in “off” mode.');
-		if (spec.kind === 'music' && spec.emphasis?.length && cfg.engine === 'blood')
-			return {
-				error:
-					'This server’s engine (Blood) can’t make one line or tag stronger or weaker: only the WebGPU engine does.',
-				code: 'not-offered'
-			};
 		spec.notes = limit(req, cfg);
 		const long = tooLong(spec, cfg);
 		return long ? bad(long) : spec;

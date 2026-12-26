@@ -75,6 +75,15 @@ pub struct MusicJob {
     pub folder: str
 }
 
+/// Something of the prompt that shall pull harder: the style and the words without it, and by how much. 0 does
+/// nothing, below 0 it pulls less.
+@derive(Eq, std.Json)
+pub struct Emphasis {
+    pub style: str
+    pub lyrics: str
+    pub weight: f64
+}
+
 /// A stretch of a song to paint, in music frames.
 @derive(Eq, std.Json)
 pub struct Stretch {
@@ -108,6 +117,10 @@ pub struct RenderJob {
 pub enum Order {
     Make { job: Job }
     Music { job: MusicJob }
+    /// Music with an emphasis or several, at most 8 streams with those of the guidance. An order of its own and
+    /// no field of [[MusicJob]]: a program from before it says that it cannot read this, where it would pass
+    /// over a field and make the music without.
+    Emphasised { job: MusicJob, emphasis: Vec<Emphasis> }
     Render { job: RenderJob }
     Cancel
 }
@@ -117,6 +130,7 @@ pub fn Order.files(o: Order) -> (str, str) {
     match o {
         .Make { job } => (job.model.clone(), job.decoder.clone())
         .Music { job } => (job.model.clone(), job.decoder.clone())
+        .Emphasised { job, .. } => (job.model.clone(), job.decoder.clone())
         .Render { job } => (job.model.clone(), job.decoder.clone())
         .Cancel => ("", "")
     }
@@ -146,7 +160,7 @@ pub enum Report {
     /// The score and the exact ids that the model wrote it in, which its text may not encode to again.
     Planned { score: str, truncated: bool, abc_ids: Vec<i32> }
     Song { made: Made }
-    /// Answers [[Order.Music]]: how many codes were kept, the seed the others were drawn on, and whether
+    /// Answers [[Order.Music]] and [[Order.Emphasised]]: how many codes were kept, the seed the others were drawn on, and whether
     /// the budget ended the music before the model did.
     Wrote { kept: u64, lm_seed: i64, truncated: bool }
     /// Answers [[Order.Render]]: the music frame the audio begins at, how many it holds, and the noise's

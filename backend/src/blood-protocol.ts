@@ -3,6 +3,7 @@
 // name ("Cancel"), one with fields an object with that one key ({"Make":{"job":{…}}}).
 
 import { FRAME_RATE } from '../../src/lib/yue2/constants';
+import { withoutEmphasis } from '../../src/lib/yue2/edit-request';
 import type { MusicJob } from '../../src/lib/yue2/edit-types';
 import { defaultGuidance } from '../../src/lib/yue2/prompt';
 import type { GenerateRequest } from '../../src/lib/yue2/request';
@@ -19,16 +20,24 @@ interface JobBase {
 	abc_ids: number[] | null;
 }
 
+interface MusicFields extends JobBase {
+	keep: number[];
+	guidance: { from: number; cfg_scale: number; cfg_lyrics: number }[];
+}
+
 export type BloodOrder =
 	/** A whole song into `song.wav` and `song.json`, or its score alone. */
 	| { Make: { job: JobBase & { plan: boolean } } }
 	/** Music tokens, after the kept ones, into `tokens.json`. */
+	| { Music: { job: MusicFields } }
+	/**
+	 * The same with tags or lines made stronger: for each the style and the lyrics without it. An
+	 * engine from before it answers that it can't read the order (a field more it would pass over).
+	 */
 	| {
-			Music: {
-				job: JobBase & {
-					keep: number[];
-					guidance: { from: number; cfg_scale: number; cfg_lyrics: number }[];
-				};
+			Emphasised: {
+				job: MusicFields;
+				emphasis: { style: string; lyrics: string; weight: number }[];
 			};
 	  }
 	/** The sound of the tokens in the file `tokens`, into `audio.f32` and `latents.f32`. */
@@ -167,4 +176,14 @@ export function requestFile(req: GenerateRequest): string {
 /** The guidance spans of a music job; none: the request's own throughout. */
 export function guidanceSpans(job: Pick<MusicJob, 'request' | 'guidance'>) {
 	return (job.guidance ?? []).map((s) => ({ from: s.from, ...scales(job.request, s) }));
+}
+
+/** What of a job's prompt pulls harder, as the engine has it: by the prompt without it. */
+export function emphasisOf(job: Pick<MusicJob, 'request' | 'emphasis'>) {
+	return (job.emphasis ?? []).flatMap((e) => {
+		const without = e.weight === 0 ? null : withoutEmphasis(job.request, e);
+		if (!without) return [];
+		const { style, lyrics } = without;
+		return [{ style: style.toWellFormed(), lyrics: lyrics.toWellFormed(), weight: e.weight }];
+	});
 }

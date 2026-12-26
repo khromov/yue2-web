@@ -153,7 +153,7 @@ priv fn make_song(r: Request, t: Tokenizer, options: RunOptions) -> Song needs {
         codes = replayed(r.tokens, sound_room(prompt.len())?)
         truncated = truncated || codes.len() < r.tokens.len()
     } else {
-        let music = write_codes(r, t, mode, p, prompt, [], .OfTheScore, mut w, mut times, options)?
+        let music = write_codes(r, t, mode, p, prompt, [], [], .OfTheScore, mut w, mut times, options)?
         truncated = truncated || music.truncated
         codes = move music.tokens
     }
@@ -349,7 +349,8 @@ priv fn music_budget(r: Request, score: [u8], mode: ScoreMode, window: i32, floo
 }
 
 /// Writes the music that follows the prompt and the request's kept codes, which come first in what it
-/// gives. The spans say how hard the guidance pulls; without any, the request does.
+/// gives. The spans say how hard the guidance pulls; without any, the request does. The emphasis comes on
+/// top.
 priv fn write_codes(
     r: Request,
     t: Tokenizer,
@@ -357,6 +358,7 @@ priv fn write_codes(
     p: Plan,
     prompt: Vec<i32>,
     spans: [GuidanceSpan],
+    emphasis: [Emphasis],
     floor: Floor,
     mut w: Writer,
     mut times: Vec<StageTime>,
@@ -375,7 +377,10 @@ priv fn write_codes(
         s.max_tokens -= kept.to_i32()
         s.min_tokens = std.num.clamp(s.min_tokens - kept.to_i32(), 1, s.max_tokens)
     }
-    let streams = Streams.new(r, t, mode, p.ids, prompt, pulls_of(r, spans, kept, s.max_tokens.to_u64()))
+    let streams = Streams.new(r, t, mode, p.ids, prompt, pulls_of(r, spans, kept, s.max_tokens.to_u64()), emphasis)
+    let n = streams.prompts.len()
+    if n > MOST_STREAMS { fail .BadRequest { why: "this emphasis needs $n guidance streams, and there is room for $MOST_STREAMS" } }
+    if options.fast_math { streams.drop_idle() }
     let from = begin(.Music)
     let music = w.write(streams, s, r.lm_seed, .Music, options) { _ => () }?
     times.push(StageTime { stage: .Music, ns: std.perf.now_ns() - from, units: music.tokens.len() })
@@ -411,27 +416,47 @@ priv fn pulls_of(r: Request, spans: [GuidanceSpan], kept: u64, budget: u64) -> V
     out
 }
 
+/// The most streams a step decodes side by side: what the engines' caches and kernels hold.
+priv const MOST_STREAMS: u64 = 8
+
 /// The prompts of the guidance streams, decoded side by side: the conditional one, then the
-/// unconditional one, then the one without lyrics. There are as many as the most any pull mixes.
+/// unconditional one, then the one without lyrics. There are as many as the most any pull mixes. After
+/// these `guides` comes one for each emphasis.
 priv struct Streams {
     prompts: Vec<Vec<i32>>
+    guides: u64
+    /// Of each emphasis.
+    weights: Vec<f32>
     /// By the step they begin at, the first at 0.
     pulls: Vec<Pull>
 }
 
-priv fn Streams.single(move prompt: Vec<i32>) -> Streams { Streams { prompts: [prompt], pulls: [Pull { from: 0, cfg: 1.0, lyrics: 1.0 }] } }
+priv fn Streams.single(move prompt: Vec<i32>) -> Streams { Streams { prompts: [prompt], guides: 1, weights: [], pulls: [Pull { from: 0, cfg: 1.0, lyrics: 1.0 }] } }
 
 /// Each prompt is followed by the codes the request keeps.
-priv fn Streams.new(r: Request, t: Tokenizer, mode: ScoreMode, score: [i32], prompt: Vec<i32>, move pulls: Vec<Pull>) -> Streams {
+priv fn Streams.new(r: Request, t: Tokenizer, mode: ScoreMode, score: [i32], prompt: Vec<i32>, move pulls: Vec<Pull>, emphasis: [Emphasis]) -> Streams {
     let most: u64 = 1
     for p in pulls { most = std.num.max(most, p.streams()) }
-    let s = Streams { prompts: [prompt.clone()], pulls }
+    let s = Streams { prompts: [prompt.clone()], guides: most, weights: [], pulls }
     if most > 1 { s.prompts.push(negative_prompt(t, mode, score)) }
     if most > 2 { s.prompts.push(music_prompt(t, mode, r.style, "", score)) }
+    for e in emphasis {
+        if e.weight == 0.0 { continue }
+        s.prompts.push(music_prompt(t, mode, e.style, e.lyrics, score))
+        s.weights.push(e.weight)
+    }
     for p in mut s.prompts {
         for code in r.keep { p.push(code + CODEC_OFFSET) }
     }
     s
+}
+
+/// With no lyrics the third stream equals the first, and its pull is nothing. For fast mode alone: exact
+/// mode runs it all the same, because the kernels round by the size of the batch.
+priv fn Streams.drop_idle(mut s: Streams) {
+    if s.guides < 3 || s.prompts[2] != s.prompts[0] { return }
+    let _ = s.prompts.remove(2) catch { std.NotFound { .. } => return }
+    s.guides = 2
 }
 
 /// The pull at a step.
@@ -483,9 +508,6 @@ priv fn Writer.write(
     let window = phase.window()
     let rows = window.rows
     let n = streams.prompts.len()
-    // With no lyrics the third stream equals the first, and its pull is nothing: exact mode still
-    // runs it, because the kernels round by the size of the batch
-    if options.fast_math && n == 3 && streams.prompts[2] == streams.prompts[0] { n = 2 }
     // Scores repeat themselves, music codes do not
     let guessing = options.fast_math && phase == .Score && n == 1
     Backend.kv_configure(n, longest + budget + 1)?
@@ -532,8 +554,9 @@ priv fn Writer.write_singly(
     let budget: u64 = s.max_tokens.to_u64()
     let window = phase.window()
     let rows = window.rows
-    let sets: [u64; 3] = [0, 1, 2]
-    let batch: [i32; 3] = [0; 3]
+    // As many as MOST_STREAMS
+    let sets: [u64; 8] = [0, 1, 2, 3, 4, 5, 6, 7]
+    let batch: [i32; 8] = [0; 8]
     let truncated = true
     // Forwards still owed once nothing more is drawn: one for the end token, two when the budget cut
     // the stage off at a token of its content
@@ -668,13 +691,20 @@ priv fn Writer.draw(mut w: Writer, n: u64, answer: u64, streams: Streams, s: Sam
     let rows = phase.window().rows
     let all = w.logits.view_of()[answer * rows..]
     let pull = streams.at(step)
-    let mixed = std.num.min(n, pull.streams())
+    let guides = std.num.min(n, streams.guides)
+    let mixed = std.num.min(guides, pull.streams())
     if mixed == 3 {
         mix_dual_guidance(mut w.mixed.slice_mut(0, rows), all[..rows], all[rows..2 * rows], all[2 * rows..3 * rows], pull.cfg, pull.lyrics)
     } else if mixed == 2 {
         mix_guidance(mut w.mixed.slice_mut(0, rows), all[..rows], all[rows..2 * rows], pull.cfg)
+    } else if n > guides {
+        for i in 0..rows { w.mixed[i] = all[i] }
     }
-    let logits = if mixed > 1 { w.mixed.view_of()[..rows] } else { all[..rows] }
+    for i in 0..n - guides {
+        let at = (guides + i) * rows
+        mix_emphasis(mut w.mixed.slice_mut(0, rows), all[..rows], all[at..at + rows], streams.weights[i])
+    }
+    let logits = if mixed > 1 || n > guides { w.mixed.view_of()[..rows] } else { all[..rows] }
     try { w.sampler.sample(logits, s, tokens, step, phase, seed)? } catch {
         BadLogits { .. } => fail .Engine { why: "the model's logits are not numbers at token $step" }
     }

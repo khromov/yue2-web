@@ -2,7 +2,7 @@
 /// music without its sound, and the sound of music that is given, all of it or a stretch.
 ///
 /// Keeping the start of the music ([[Request.keep]]) is the reference's. Guidance that changes on the
-/// way and stretches with held ends are not in it.
+/// way, emphasis and stretches with held ends are not in it.
 namespace yue
 
 /// How hard the style and the lyrics pull from a music frame on, until the next span's.
@@ -13,6 +13,17 @@ pub struct GuidanceSpan {
     /// As [[Request.cfg_scale]] and [[Request.cfg_lyrics]].
     pub cfg_scale: f32
     pub cfg_lyrics: f32
+}
+
+/// A guidance stream more, for something in the prompt that shall pull harder: its own prompt has the style
+/// and the words without it. Every logit moves by `weight` times what the thing left out adds to it.
+///
+/// What is left out is the caller's to say: this package knows no tags and no lines.
+pub struct Emphasis {
+    pub style: str
+    pub lyrics: str
+    /// 0 does nothing, and takes no stream; below 0 it pulls less.
+    pub weight: f32
 }
 
 pub struct Music {
@@ -58,18 +69,20 @@ pub const SPARE: u64 = FRAME_RATE
 
 /// Writes the music to the score the request brings, and makes no sound. It goes on from the codes the
 /// request keeps, if any. The spans, sorted and the first from frame 0, take the place of the request's
-/// own guidance; without any, that holds throughout. Only `lm_seed` must be resolved.
+/// own guidance; without any, that holds throughout. Each emphasis comes on top of it, in all of the new
+/// music. Only `lm_seed` must be resolved.
 ///
 /// It may not end before the request's floor, where [[generate]] lets it end 10 s before the score does.
 ///
 /// The music tower stays loaded, as after [[plan]].
-pub fn write_music(r: Request, t: Tokenizer, spans: [GuidanceSpan], options: RunOptions) -> Music
+pub fn write_music(r: Request, t: Tokenizer, spans: [GuidanceSpan], emphasis: [Emphasis], options: RunOptions) -> Music
     needs { Backend, Libm, Monitor } fails { Error }
 {
     r.validate()?
     if r.lm_seed < 0 { fail .BadRequest { why: "the music's seed is not resolved" } }
     if r.mode != .Off && r.abc.is_empty() { fail .BadRequest { why: "music alone needs its score: abc, or cot off" } }
     check_spans(spans)?
+    if emphasis.any({ e => !e.weight.is_finite() }) { fail .BadRequest { why: "the weight of an emphasis must be a finite number" } }
     Backend.set_fast_math(options.fast_math)?
     let times: Vec<StageTime> = []
     let written = try {
@@ -77,7 +90,7 @@ pub fn write_music(r: Request, t: Tokenizer, spans: [GuidanceSpan], options: Run
         let p = given_score(r, t, r.mode)
         let prompt = music_prompt(t, r.mode, r.style, r.lyrics, p.ids)
         let w = new_writer()
-        write_codes(r, t, r.mode, p, prompt, spans, .AsAsked, mut w, mut times, options)?
+        write_codes(r, t, r.mode, p, prompt, spans, emphasis, .AsAsked, mut w, mut times, options)?
     } catch {
         e => {
             Backend.kv_free()

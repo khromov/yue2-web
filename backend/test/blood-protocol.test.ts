@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
 import { defaultRequest } from '../../src/lib/yue2/request';
 import { BloodProgress } from '../src/blood-progress';
-import { guidanceSpans, parseReport, requestFile } from '../src/blood-protocol';
+import { emphasisOf, guidanceSpans, parseReport, requestFile } from '../src/blood-protocol';
 
 const request = { ...defaultRequest(), lmSeed: 11, seed: 12 };
 const file = (over: Partial<typeof request> = {}) =>
@@ -72,6 +72,20 @@ describe('the request the Blood engine reads', () => {
 			{ from: 100, cfg_scale: 1, cfg_lyrics: 3 }
 		]);
 		expect(guidanceSpans({ request })).toEqual([]);
+	});
+
+	test('says an emphasis by what the prompt is without it', () => {
+		const song = { ...request, style: 'Folk, cello \ud800, sax', lyrics: 'One\nTwo' };
+		const emphasis = [
+			{ kind: 'tag' as const, text: 'folk', weight: 2 },
+			{ kind: 'line' as const, text: 'Two', weight: -0.5 },
+			{ kind: 'tag' as const, text: 'sax', weight: 0 }
+		];
+		expect(emphasisOf({ request: song, emphasis })).toEqual([
+			{ style: 'cello \ufffd, sax', lyrics: 'One\nTwo', weight: 2 },
+			{ style: 'Folk, cello \ufffd, sax', lyrics: 'One', weight: -0.5 }
+		]);
+		expect(emphasisOf({ request: song })).toEqual([]);
 	});
 
 	test('refuses seeds that aren’t drawn, and leaves no broken text', () => {

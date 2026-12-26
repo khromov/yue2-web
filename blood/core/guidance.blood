@@ -23,6 +23,18 @@ pub fn mix_guidance(mut out: [f32], cond: [f32], uncond: [f32], cfg: f32)
     }
 }
 
+/// A stream more on top of the guidance: `out + weight * (cond - without)`, where `without` is the stream
+/// whose prompt lacks something, so that this something pulls harder.
+///
+/// The reference has none. The web app's engine reckons in doubles and rounds each sum once (`editMix` in
+/// `src/lib/yue2/edit.ts`), and so does this.
+pub fn mix_emphasis(mut out: [f32], cond: [f32], without: [f32], weight: f32)
+    requires cond.len() == out.len() && without.len() == out.len()
+{
+    let w = weight.to_f64()
+    for i in 0..out.len() { out[i] = (out[i].to_f64() + w * (cond[i].to_f64() - without[i].to_f64())).to_f32() }
+}
+
 /// Dual guidance: `uncond + cfg * (styled - uncond) + lyrics * (cond - styled)`, the pull of the
 /// style and the pull of the lyrics each at its own scale. `styled` is the stream whose prompt
 /// has no lyrics.

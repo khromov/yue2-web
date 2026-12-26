@@ -63,6 +63,10 @@ renders it in joined pieces. For the same reason kept tokens that fill the windo
 - **Guidance that changes at given frames.** All streams that any new frame needs are decoded from the
   start, and every frame is mixed from those its own guidance needs. One span for the whole song gives the
   bytes of a request with its scales.
+- **Emphasis: something of the prompt that pulls harder.** One stream more for each, whose prompt has the
+  style and the words without it, up to 8 streams with the guidance's own. After the guidance every logit gets
+  `weight * (conditional - without)`, reckoned in doubles and rounded once, as `editMix` in
+  `src/lib/yue2/edit.ts` has it. Without any the streams, their order and every byte are what they were.
 - **The sound of given tokens, whole or a stretch.** Whole, it is a replay, byte for byte. A stretch is a
   short song of its own to the network: the prompt, then the tokens of the stretch and its margins, from the
   same piece of the noise. Margins whose latents are known get the velocity `noise - known` instead of the

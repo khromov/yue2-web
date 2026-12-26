@@ -114,7 +114,8 @@ server refuses to write a score or a whole song.
 - The page asks for the same selections as ever (`webgpu-gguf` ids): they name the files.
 - In exact mode it wrote the same music tokens as the WebGPU engine for the same requests and seeds,
   in a few short tests; the sound differs by rounding.
-- It can't make a single line or tag stronger or weaker (`emphasis`): such a job is refused.
+- A style tag made stronger (`emphasis`) needs a program from December 26, 2026 or later. An older one
+  can't read the order: the job fails and says so.
 - The page gets the guidance, solver, steps and seeds it asked for: this server says all of them,
   as Blood's own defaults are others.
 - After three minutes with nothing to do the engine gives its memory back.

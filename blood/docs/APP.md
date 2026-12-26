@@ -90,7 +90,7 @@ here too), lit by blood instead of lime.
 ## For the web app's editor
 
 The studio ([docs/STUDIO.md](../../docs/STUDIO.md)) makes songs in parts. Its server drives
-`yue2-app engine` as the window does, with two orders more. The operations themselves are
+`yue2-app engine` as the window does, with three orders more. The operations themselves are
 `core/edit.blood`.
 
 Every order and report is one JSON value on a line of its own: a string when it has no fields
@@ -127,6 +127,24 @@ Every order and report is one JSON value on a line of its own: a string when it 
 - Answer: `{"Wrote":{"kept":3,"lm_seed":7,"truncated":true}}`, after `tokens.json` is in `folder`: a
   JSON array of all the codes, the kept ones first. `truncated` says that the length ended the music, not
   the model.
+
+**`Emphasised`** writes music in which something of the prompt pulls harder:
+
+```json
+{
+	"Emphasised": {
+		"job": { "model": "..." },
+		"emphasis": [{ "style": "folk", "lyrics": "[Verse]\nla", "weight": 1 }]
+	}
+}
+```
+
+- `job` is a `Music` order's, and so is the answer.
+- `style` and `lyrics` are the request's without the thing that shall be heard more: without `saxophone`, for
+  a request whose style is `folk, saxophone`. `weight` says how hard it pulls; 0 does nothing, below 0 it
+  pulls less. There may be 8 streams in all: five of these beside guidance with a `cfg_lyrics` of its own.
+- It is an order of its own because a program from before it would pass over a field it doesn't know, and make
+  the music without. An order it doesn't know it answers with `Failed`.
 
 **`Render`** makes the sound of codes that are given:
 

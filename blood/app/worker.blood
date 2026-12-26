@@ -189,14 +189,15 @@ priv fn read_job(request: str, abc_ids: Option<Vec<i32>>) -> yue.Request needs {
 }
 
 /// Writes music: `tokens.json` in the job's folder.
-priv fn write_music(job: MusicJob, t: yue.Tokenizer) -> Report
+priv fn write_music(job: MusicJob, emphasis: [Emphasis], t: yue.Tokenizer) -> Report
     needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Random } fails { yue.Error }
 {
     let r = read_job(job.request, job.abc_ids)?
     r.tokens = []
     r.keep = job.keep.clone()
     let spans = [yue.GuidanceSpan { from: g.from, cfg_scale: g.cfg_scale.to_f32(), cfg_lyrics: (g.cfg_lyrics ?? -1.0).to_f32() } for g in job.guidance]
-    let music = yue.write_music(r, t, spans, yue.RunOptions { fast_math: job.fast })?
+    let more = [yue.Emphasis { style: e.style.clone(), lyrics: e.lyrics.clone(), weight: e.weight.to_f32() } for e in emphasis]
+    let music = yue.write_music(r, t, spans, more, yue.RunOptions { fast_math: job.fast })?
     try {
         std.sys.Fs.make_dir_all(job.folder)?
         std.sys.Fs.write_atomic(std.path.join(job.folder, "tokens.json"), std.bytes.of_str(std.json.encode(music.codes)))?
@@ -236,7 +237,8 @@ priv fn carry_out(order: Order, t: yue.Tokenizer) needs { yue.Backend, yue.Libm,
     let ended = try {
         match order {
             .Make { job } => make(job, t)?
-            .Music { job } => write_music(job, t)?
+            .Music { job } => write_music(job, [], t)?
+            .Emphasised { job, emphasis } => write_music(job, emphasis, t)?
             .Render { job } => render(job, t)?
             .Cancel => Report.Stopped
         }

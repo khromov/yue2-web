@@ -93,7 +93,7 @@ describe('a person’s own server with the Blood engine', () => {
 		expect(await engine.info()).toMatchObject({
 			engine: 'blood',
 			local: true,
-			emphasis: false,
+			emphasis: true,
 			mock: false
 		});
 		expect(await engine.resolve(selection)).toEqual(runs);
@@ -127,13 +127,13 @@ describe('a person’s own server with the Blood engine', () => {
 		expect(wav!.size).toBe(result.result.wavBytes);
 	});
 
-	test('says no to an emphasis, in plain words', async () => {
+	test('makes a tag stronger, or says that its program is too old to', async () => {
 		const emphasis = [{ kind: 'tag' as const, text: 'cello', weight: 1 }];
-		const e = await engine
-			.music({ selection: runs, request: request(), emphasis })
-			.catch((err: unknown) => err);
-		expect(e).toMatchObject({ code: 'not-offered' });
-		expect((e as Error).message).toContain('Blood');
+		const music = (style: string) =>
+			engine.music({ selection: runs, request: request({ style }), emphasis });
+		expect((await music('folk, cello')).tokens).toEqual([101, 102, 103]);
+		const e = await music('old, cello').catch((err: unknown) => err);
+		expect((e as Error).message).toContain('older than the server');
 	});
 
 	test('takes several jobs at once and a cancel; the others go on', async () => {

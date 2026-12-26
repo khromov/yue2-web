@@ -53,7 +53,7 @@ export interface RemoteInfo {
 	engine?: ServerEngineId;
 	/** The kinds of job it takes (absent: plan and generate). */
 	kinds?: JobKind[];
-	/** It can make one line or tag stronger or weaker (MusicJob.emphasis). */
+	/** It can make one style tag or line stronger or weaker (MusicJob.emphasis): either engine does. */
 	emphasis?: boolean;
 	/** The page asking is on the server's own machine, and the server is set up for that (LOCAL). */
 	local?: boolean;

@@ -160,7 +160,7 @@ function info(req: Request, server: Bun.Server<undefined>): RemoteInfo {
 		maxSteps: config.maxSteps,
 		engine: config.engine,
 		kinds: ['plan', 'generate', 'music', 'render'],
-		emphasis: config.engine !== 'blood',
+		emphasis: true,
 		local: isOwner(req, server)
 	};
 }
