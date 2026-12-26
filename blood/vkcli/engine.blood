@@ -9,7 +9,7 @@ priv fn with_model(first: worker.Order, cell: Shared<Mutex<worker.Inbox>>, index
 {
     let (model, decoder) = first.files()
     worker.report(.Begin { stage: .Open })
-    let state = vkengine.State.open(kernels_dir(), model, .Some(decoder.clone()), index, untested_gpus()) catch { vkengine.Error { message } => {
+    let state = vkengine.State.open(kernels_dir(), model, .Some(decoder.clone()), index) catch { vkengine.Error { message } => {
         worker.report(.Failed { why: message })
         return worker.wait(cell)
     } }

@@ -25,10 +25,7 @@ pub fn gpu_index() -> u64 needs { std.sys.Env } fails { cli2.Error } {
     n
 }
 
-/// Whether `$YUE2_UNTESTED_GPU` asks to run on GPUs the engine was not tested on.
-pub fn untested_gpus() -> bool needs { std.sys.Env } { (std.sys.Env.var("YUE2_UNTESTED_GPU") ?? "0") == "1" }
-
-/// Says on stderr that the GPU is one of those.
+/// Says on stderr that the engine was not tested on this GPU.
 pub fn warn(text: Option<str>) needs { std.sys.Stdio } {
     if text is .Some(said) { std.sys.Stdio.eprintln("Warning: $said") }
 }

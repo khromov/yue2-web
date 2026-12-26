@@ -27,8 +27,8 @@ song than the C++ engine does. It needs 16 x 16 x 16 cooperative matrices of 8-b
 
 ### RDNA 4 is not validated
 
-Nobody has run any of this on such a card. The program refuses unless `YUE2_UNTESTED_GPU=1` is set, and then says on
-stderr that support is not fully validated. What there is for it was written from documents:
+Nobody has run any of this on such a card. It runs there as on RDNA 3, and says on stderr that support is not fully
+validated. What there is for it was written from documents:
 
 - **The layout of matrices.** A thread there holds other rows of a sum than on RDNA 3, and half as much of a factor.
   `kernels/vulkan/own/held.glsl` has both, and the sources: ggml, Mesa, and AMD's compiler LLPC. ggml's product shader is
@@ -42,7 +42,7 @@ stderr that support is not fully validated. What there is for it was written fro
 - **The trials stand guard there too.** Where a shader of ours gives other bits, ggml's does the work, and the program
   says so.
 
-To validate it on such a card, with `YUE2_UNTESTED_GPU=1` set:
+To validate it on such a card:
 
 1. `blood test vkengine` and `blood test vulkan` in `blood/`, after `bun kernels/vulkan/build.ts`. The tests try every
    shader of ours against ggml's; the two that imitate the layout are left out there.
