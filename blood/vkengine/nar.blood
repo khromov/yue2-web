@@ -84,7 +84,7 @@ priv linear struct Evaluation { shape: NarShape, recorded: vulkan.Recorded, word
 pub linear struct Nar {
     pub config: engine.Config
     priv turn: Turn
-    priv weights: vulkan.Buffer
+    priv weights: Store
     priv layers: Vec<Layer>
     // the same weights for products of many rows, once such are asked for
     priv panels: Option<PanelStore>
@@ -128,7 +128,7 @@ pub fn check_model(w: Weights, c: engine.Config) fails { Error } {
     if w.find("model.layers.${c.layers}.input_layernorm.weight").is_some() {
         fail Error { message: "the model has more layers than the ${c.layers} its config speaks of" }
     }
-    let p = Plan.new()
+    let p = Plan.new(1u64 << 62)
     for i in 0..c.layers { let _ = plan_layer(mut p, w, c, i, false)? }
     let _ = projection(w, "model.embed_tokens.weight", c.hidden, c.vocab)?
     if !c.tied { let _ = projection(w, "lm_head.weight", c.hidden, c.vocab)? }
@@ -138,10 +138,10 @@ pub fn check_model(w: Weights, c: engine.Config) fails { Error } {
 /// Loads the sound tower into GPU memory.
 pub fn Nar.load(g: Gpu, w: Weights) -> Nar needs { vulkan.Sys, Math, std.tasks.Tasks } fails { Error } {
     let c = read_config(w)?
-    let p = Plan.new()
+    let p = Plan.new(g.device.max_buffer)
     let plan = plan_nar(mut p, w, c)?
     let weights = p.load(g, w)?
-    errdefer g.device.free(move weights)
+    errdefer weights.free(g)
     let memory = g.buffer(16)?
     let v = plan.vectors
     let ends = Ends {
@@ -160,7 +160,7 @@ pub fn Nar.free(move n: Nar, g: Gpu) needs { vulkan.Sys } {
     let Nar { weights, memory, evaluation, panels, .. } = n
     if move panels is .Some(s) { free_panels(move s, g) }
     if move evaluation is .Some(e) { e.forget() }
-    g.device.free(move weights)
+    weights.free(g)
     g.device.free(move memory)
 }
 
@@ -192,7 +192,7 @@ priv fn nar_slots(g: Gpu, c: engine.Config, kv: Cache, s: NarShape) -> NarSlots 
     let mask = embedding + column(c.hidden, n)
     let warmth = mask + if s.wide { 0 } else { pad_to(2 * (s.prefix + n) * pad_to(n, 64), 256) }
     let block = warmth + 2 * column(c.hidden, 1)
-    let velocity = block + block_bytes(c, g.device.cores, n, attention)
+    let velocity = block + block_bytes(c, g.bounds(), n, attention)
     NarSlots { x: 0, time, positions, embedding, mask, warmth, block, velocity, bytes: velocity + column(c.latent_dim, n) }
 }
 
@@ -220,7 +220,7 @@ priv fn Nar.program(a: Nar, mut g: Gpu, kv: Cache, s: NarShape) -> vulkan.Progra
     let mask = a.memory.region(at.mask)
     for l in 0..c.layers {
         let ly: view Layer = a.layers[l]
-        let panels: Option<PanelLayer> = if a.panels is .Some(store) && suits_panels(g.device.cores, c, ly, n) { .Some(store.layers[l].clone()) } else { .None }
+        let panels: Option<PanelLayer> = if a.panels is .Some(store) && suits_panels(g.bounds(), c, ly, n) { .Some(store.layers[l].clone()) } else { .None }
         let x = project(mut g, mut p, c, a.turn, ly, b, n, positions, false, panels)?
         copy_halves(mut g, mut p, x.k.swap12(), after(kv.keys(l, s.set, 1, s.prefix + n), s.prefix))?
         copy_halves(mut g, mut p, x.v.swap12(), after(kv.values(l, s.set, 1, s.prefix + n), s.prefix))?

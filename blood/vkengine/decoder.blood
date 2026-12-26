@@ -550,10 +550,21 @@ priv fn Pen.put(
 }
 
 /// How the workgroups of a convolution with `lanes` sums a value are laid out. A window's rows overlap with
-/// its neighbours', so a workgroup makes 32 rows or more at a time. The smallest and fastest found here.
-priv fn conv_shape(c: Conv, lanes: u64) -> Workgroup {
+/// its neighbours', so a workgroup makes 32 rows or more at a time. The smallest and fastest found here, with
+/// fewer channels at a time where a workgroup cannot share `shared` bytes for more: the sums are the same.
+priv fn conv_shape(c: Conv, lanes: u64, shared: u64) -> Workgroup {
     if c.kernel == 1 || lanes <= 16 { return Workgroup { threads: 256, down: 1, chunk: 64 } }
-    Workgroup { threads: 512, down: lanes / 16, chunk: std.num.min(c.from, 128) }
+    let down = lanes / 16
+    let most = std.num.min(c.from, 128)
+    Workgroup { threads: 512, down, chunk: if most * window_bytes(c, 64 / lanes * 8 * down) > shared { 64 } else { most } }
+}
+
+/// Bytes a workgroup of decoder.comp shares for each channel it reads, to make `rows` rows: HIGH in the shader,
+/// in fours of floats.
+priv fn window_bytes(c: Conv, rows: u64) -> u64 {
+    let before = (c.kernel - 1) / 2 * c.dilation
+    let skew = (4 - before % 4) % 4
+    (skew + rows + 2 * before + 3) / 4 * 16
 }
 
 priv fn convolve(
@@ -580,7 +591,7 @@ priv fn convolve(
         rows
         out_rows: rows
         stride: 1
-        shape: conv_shape(c, lanes)
+        shape: conv_shape(c, lanes, d.max_shared)
     }, x, y, end)?
 }
 

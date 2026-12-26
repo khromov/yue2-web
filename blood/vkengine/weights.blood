@@ -79,43 +79,85 @@ pub fn read_config(w: Weights) -> engine.Config fails { Error } {
 
 // ---------------------------------------------------------------- a tower's memory
 
-/// Tensors on their way to one buffer: where each piece of the file goes.
-pub struct Plan { pieces: Vec<Piece>, vectors: Vec<Piece>, bytes: u64 }
+/// Places for things of any size in buffers of `most` bytes each, counted through all of them as if every one
+/// were that long. No thing lies in two buffers.
+@derive(Copy)
+pub struct Places { most: u64, end: u64 }
+
+pub fn Places.new(most: u64) -> Places requires most >= 256 { Places { most: most / 256 * 256, end: 0 } }
+
+/// Room for `bytes` more, which must be fewer than a buffer holds.
+pub fn Places.take(mut p: Places, bytes: u64) -> u64 requires bytes > 0 {
+    let last = (p.end + bytes - 1) / p.most
+    if p.end / p.most != last { p.end = last * p.most }
+    let at = p.end
+    p.end = pad_to(at + bytes, 256)
+    at
+}
+
+/// The buffers that go with [[Places]]: one, unless the GPU's are too small for all. AMD's driver on Windows
+/// allows 2 GB, and a tower of the 4.6B has more.
+pub linear struct Store { priv parts: Vec<vulkan.Buffer>, priv most: u64 }
+
+pub fn Store.open(g: Gpu, p: Places) -> Store needs { vulkan.Sys } fails { Error } {
+    let s = Store { parts: Vec.new_linear(), most: p.most }
+    errdefer s.free(g)
+    let from: u64 = 0
+    while from < p.end {
+        s.parts.push_linear(g.buffer(std.num.min(p.end - from, p.most))?)
+        from += p.most
+    }
+    s
+}
+
+pub fn Store.free(move s: Store, g: Gpu) needs { vulkan.Sys } {
+    let Store { parts, .. } = s
+    parts.drain_with { move b => g.device.free(move b) }
+}
+
+/// The place `at`, as [[Places.take]] gave it.
+pub fn Store.region(s: Store, at: u64) -> vulkan.Region { s.parts.view_linear()[at / s.most].region(at % s.most) }
+
+/// Tensors on their way to a store: where each piece of the file goes.
+pub struct Plan { pieces: Vec<Piece>, vectors: Vec<Piece>, places: Places }
 
 @derive(Copy)
 pub struct Piece { from: u64, to: u64, bytes: u64 }
 
-pub fn Plan.new() -> Plan { Plan { pieces: [], vectors: [], bytes: 0 } }
+/// `most` is what a buffer of the GPU holds.
+pub fn Plan.new(most: u64) -> Plan { Plan { pieces: [], vectors: [], places: Places.new(most) } }
 
-/// The rows of `parts`, one tensor after the other, as one matrix. Gives its place in the buffer.
+/// The rows of `parts`, one tensor after the other, as one matrix. Gives its place in the store.
 pub fn Plan.matrix(mut p: Plan, parts: [Tensor]) -> u64 {
-    let start = p.bytes
+    let bytes: u64 = 0
+    for t in parts { bytes += t.bytes }
+    let start = p.places.take(bytes)
     let at = start
     for t in parts {
         p.pieces.push(Piece { from: t.offset, to: at, bytes: t.bytes })
         at += t.bytes
     }
-    p.bytes = pad_to(at, 256)
     start
 }
 
 /// A vector, as float32 whatever the file has it as.
 pub fn Plan.vector(mut p: Plan, t: Tensor) -> u64 {
-    let start = p.bytes
     let wide = t.ty != .F32
+    let start = p.places.take(if wide { 2 * t.bytes } else { t.bytes })
     let piece = Piece { from: t.offset, to: start, bytes: t.bytes }
     if wide { p.vectors.push(piece) } else { p.pieces.push(piece) }
-    p.bytes = pad_to(start + if wide { 2 * t.bytes } else { t.bytes }, 256)
     start
 }
 
 /// Bytes read from the file in one go: small enough to share out among the processor's cores.
 priv const SHARE: u64 = 16777216
 
-/// Reads all of it into a buffer.
-pub fn Plan.load(p: Plan, g: Gpu, w: Weights) -> vulkan.Buffer needs { vulkan.Sys, std.tasks.Tasks } fails { Error } {
-    let b = g.buffer(p.bytes)?
-    errdefer g.device.free(move b)
+/// Reads all of it into buffers.
+pub fn Plan.load(p: Plan, g: Gpu, w: Weights) -> Store needs { vulkan.Sys, std.tasks.Tasks } fails { Error } {
+    let most = p.places.most
+    for x in p.pieces { if x.bytes > most { fail Error { message: "a matrix of the model has ${x.bytes / 1048576} MB, more than the GPU allows in one piece" } } }
+    let store = Store.open(g, p.places)?
+    errdefer store.free(g)
     let shares: Vec<Piece> = []
     for x in p.pieces {
         let done: u64 = 0
@@ -126,7 +168,7 @@ pub fn Plan.load(p: Plan, g: Gpu, w: Weights) -> vulkan.Buffer needs { vulkan.Sy
         }
     }
     let fd = w.fd
-    let read = std.tasks.par_map_dynamic(shares, 1) { s => b.load(s.to, fd, s.from, s.bytes) }
+    let read = std.tasks.par_map_dynamic(shares, 1) { s => store.parts.view_linear()[s.to / most].load(s.to % most, fd, s.from, s.bytes) }
     if read.contains(false) { fail Error { message: "cannot read ${w.path}" } }
     for x in p.vectors {
         // bfloat16 is the upper half of a float
@@ -137,7 +179,7 @@ pub fn Plan.load(p: Plan, g: Gpu, w: Weights) -> vulkan.Buffer needs { vulkan.Sy
             wide.push_byte(raw[2 * i])
             wide.push_byte(raw[2 * i + 1])
         }
-        b.write(x.to, wide)
+        store.parts.view_linear()[x.to / most].write(x.to % most, wide)
     }
-    b
+    store
 }

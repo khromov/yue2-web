@@ -72,7 +72,7 @@ pub struct LayerPlan { norms: [u64; 4], qkv: Slab, gate_up: Slab, out: Slab, dow
 @derive(Copy)
 pub struct Slab { at: u64, ty: engine.Type, columns: u64, rows: u64 }
 
-pub fn Slab.view(s: Slab, b: vulkan.Buffer) -> View { View.of(b.region(s.at), s.ty, [s.columns, s.rows, 1, 1]) }
+pub fn Slab.view(s: Slab, b: Store) -> View { View.of(b.region(s.at), s.ty, [s.columns, s.rows, 1, 1]) }
 
 /// Puts tensors of the same type and width into the plan as one matrix.
 pub fn Plan.slab(mut p: Plan, parts: [Tensor]) -> Slab {
@@ -114,7 +114,7 @@ priv fn plan_layer(mut p: Plan, w: Weights, c: engine.Config, i: u64, sound: boo
     }
 }
 
-pub fn LayerPlan.placed(l: LayerPlan, b: vulkan.Buffer) -> Layer {
+pub fn LayerPlan.placed(l: LayerPlan, b: Store) -> Layer {
     Layer {
         input_norm: b.region(l.norms[0])
         post_norm: b.region(l.norms[1])
@@ -147,24 +147,24 @@ priv struct Block {
 @inline priv fn column(width: u64, n: u64) -> u64 { pad_to(4 * width * n, 256) }
 
 /// Bytes of a [[Block]]'s scratch memory for `n` columns, with `attention` for the attention.
-priv fn scratch_bytes(c: engine.Config, cores: u64, n: u64, attention: u64) -> u64 {
-    let most = std.num.max(attention, product_scratch(cores, .Q8, 2 * c.inner, n, c.hidden))
+priv fn scratch_bytes(c: engine.Config, b: Bounds, n: u64, attention: u64) -> u64 {
+    let most = std.num.max(attention, product_scratch(b, .Q8, 2 * c.inner, n, c.hidden))
     // few weight rows can need more than many: ggml does these in parts
     let others = [
-        product_scratch(cores, .Q8, c.hidden, n, c.inner)
-        product_scratch(cores, .Q8, c.hidden, n, c.heads * c.head_dim)
-        product_scratch(cores, .Q8, (c.heads + 2 * c.kv_heads) * c.head_dim, n, c.hidden)
-        product_scratch(cores, .Q8, c.latent_dim, n, c.hidden)
-        product_scratch(cores, .Bf16, c.hidden, n, c.latent_dim)
+        product_scratch(b, .Q8, c.hidden, n, c.inner)
+        product_scratch(b, .Q8, c.hidden, n, c.heads * c.head_dim)
+        product_scratch(b, .Q8, (c.heads + 2 * c.kv_heads) * c.head_dim, n, c.hidden)
+        product_scratch(b, .Q8, c.latent_dim, n, c.hidden)
+        product_scratch(b, .Bf16, c.hidden, n, c.latent_dim)
     ]
     for bytes in others { most = std.num.max(most, bytes) }
     pad_to(most, 256)
 }
 
 /// Bytes a [[Block]] takes for `n` columns.
-priv fn block_bytes(c: engine.Config, cores: u64, n: u64, attention: u64) -> u64 {
+priv fn block_bytes(c: engine.Config, b: Bounds, n: u64, attention: u64) -> u64 {
     let first = (3 * c.heads + 3 * c.kv_heads) * c.head_dim
-    3 * column(c.hidden, n) + std.num.max(column(first, n) + 1024, column(3 * c.inner, n) + 256) + scratch_bytes(c, cores, n, attention)
+    3 * column(c.hidden, n) + std.num.max(column(first, n) + 1024, column(3 * c.inner, n) + 256) + scratch_bytes(c, b, n, attention)
 }
 
 /// Lays a block out from `at` on.
@@ -299,7 +299,7 @@ priv struct Slots {
 pub linear struct Ar {
     pub config: engine.Config
     priv turn: Turn
-    priv weights: vulkan.Buffer
+    priv weights: Store
     priv layers: Vec<Layer>
     priv embed: View
     priv head: View
@@ -325,14 +325,14 @@ pub linear struct Ar {
 /// Loads the music tower into GPU memory.
 pub fn Ar.load(mut g: Gpu, w: Weights) -> Ar needs { vulkan.Sys, Math, std.sys.Fs, std.tasks.Tasks } fails { Error } {
     let c = read_config(w)?
-    let p = Plan.new()
+    let p = Plan.new(g.device.max_buffer)
     let embed = p.slab([projection(w, "model.embed_tokens.weight", c.hidden, c.vocab)?])
     let head = if c.tied { embed } else { p.slab([projection(w, "lm_head.weight", c.hidden, c.vocab)?]) }
     let norm = p.vector(vector(w, "model.norm.weight", c.hidden)?)
     let plans: Vec<LayerPlan> = []
     for i in 0..c.layers { plans.push(plan_layer(mut p, w, c, i, false)?) }
     let weights = p.load(g, w)?
-    errdefer g.device.free(move weights)
+    errdefer weights.free(g)
     let step_memory = g.buffer(16)?
     errdefer g.device.free(move step_memory)
     let prefill_memory = g.buffer(16)?
@@ -360,7 +360,7 @@ pub fn Ar.load(mut g: Gpu, w: Weights) -> Ar needs { vulkan.Sys, Math, std.sys.F
 pub fn Ar.free(move a: Ar, g: Gpu) needs { vulkan.Sys } {
     let Ar { weights, steps, step_memory, prefill_memory, .. } = a
     steps.drain_with { move s => s.forget() }
-    g.device.free(move weights)
+    weights.free(g)
     g.device.free(move step_memory)
     g.device.free(move prefill_memory)
 }
@@ -397,8 +397,8 @@ priv fn slots_of(g: Gpu, c: engine.Config, kv: Cache, s: Shape) -> Slots {
     let rows = positions + pad_to(4 * most, 256)
     let mask = rows + pad_to(8 * most, 256)
     let block = mask + if s.wide.is_some() { 0 } else { pad_to(2 * s.window * most, 256) }
-    let logits = block + block_bytes(c, g.device.cores, n, attention)
-    let panels = pad_to(logits + 4 * s.rows * s.answers + product_scratch(g.device.cores, .Q8, s.rows, s.answers, c.hidden) + 256, 256)
+    let logits = block + block_bytes(c, g.bounds(), n, attention)
+    let panels = pad_to(logits + 4 * s.rows * s.answers + product_scratch(g.bounds(), .Q8, s.rows, s.answers, c.hidden) + 256, 256)
     let weights = c.hidden * (3 * c.inner + 2 * (c.heads + c.kv_heads) * c.head_dim)
     Slots { ids: 0, positions, rows, mask, block, logits, panels, bytes: panels + if s.paneled { weights / 32 * PANEL_MOST + 1024 } else { 0 } }
 }
@@ -492,7 +492,7 @@ pub fn Ar.forward(mut a: Ar, mut g: Gpu, mut kv: Cache, set: u64, tokens: [i32],
     let n = tokens.len()
     let window = make_room(g, mut kv, kv.length(set) + n)?
     let wide: Option<u64> = if suits_wide(g.device.cores, a.config, n) && wide_proven(mut g) { .Some(kv.length(set) + 1) } else { .None }
-    let s = Shape { tokens: n, streams: 1, first: set, window, row0, rows, answers: 1, version: kv.version, paneled: n >= PANELED && (a.layers.all { ly => suits_panels(g.device.cores, a.config, ly, n) }) && proven(mut g), wide }
+    let s = Shape { tokens: n, streams: 1, first: set, window, row0, rows, answers: 1, version: kv.version, paneled: n >= PANELED && (a.layers.all { ly => suits_panels(g.bounds(), a.config, ly, n) }) && proven(mut g), wide }
     let spent = a.run_prefill(mut g, kv, s, tokens, mut out) catch {
         Error { message } => {
             kv.spoiled(set)

@@ -141,17 +141,13 @@ priv fn panel_finish(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, ly: La
 
 /// Whether a layer of `n` rows can go through panels and give ggml's bytes: ggml adds a product up in parts
 /// where it is small for the GPU, which rounds otherwise.
-priv fn suits_panels(cores: u64, c: engine.Config, ly: Layer, n: u64) -> bool {
+priv fn suits_panels(b: Bounds, c: engine.Config, ly: Layer, n: u64) -> bool {
     if n < LEAST_ROWS || c.hidden > 2048 { return false }
     for w in [ly.qkv, ly.out, ly.gate_up, ly.down] {
         if !fits_panels(w) { return false }
         let (k, m) = (w.ne[0], w.ne[1])
-        let (bm, bn): (u64, u64) = match tile_of(m, n) {
-            0 => (32, 32)
-            1 => (64, 64)
-            _ => if w.ty == .Q6 { (64, 128) } else { (128, 128) }
-        }
-        if parts_of(cores, m, n, k, bm, bn) > 1 { return false }
+        let (bm, bn) = tile_sides(w.ty, m, n, b.shared)
+        if parts_of(b.cores, m, n, k, bm, bn) > 1 { return false }
     }
     true
 }
@@ -175,36 +171,36 @@ pub fn Gpu.products_note(g: Gpu) -> Option<str> {
 }
 
 /// A tower's layers in panels, in memory of their own.
-pub linear struct PanelStore { buffer: vulkan.Buffer, layers: Vec<PanelLayer> }
+pub linear struct PanelStore { store: Store, layers: Vec<PanelLayer> }
 
 /// Lays all layers out in panels, for evaluations of `n` rows. None if they do not suit these, or if there is
 /// no memory for a second copy.
 priv fn open_panels(mut g: Gpu, c: engine.Config, layers: Vec<Layer>, n: u64) -> Option<PanelStore> needs { vulkan.Sys, std.sys.Fs } fails { Error } {
-    let bytes: u64 = 0
+    let places = Places.new(g.device.max_buffer)
+    let starts: Vec<u64> = []
     for ly in layers {
-        if !suits_panels(g.device.cores, c, ly, n) { return .None }
-        bytes += layer_panel_bytes(ly)
+        if !suits_panels(g.bounds(), c, ly, n) || layer_panel_bytes(ly) > places.most { return .None }
+        starts.push(places.take(layer_panel_bytes(ly)))
     }
     if !proven(mut g) { return .None }
-    let buffer = g.buffer(bytes) catch { Error { .. } => return .None }
-    errdefer g.device.free(move buffer)
+    let store = Store.open(g, places) catch { Error { .. } => return .None }
+    errdefer store.free(g)
     let made: Vec<PanelLayer> = []
     let p = vulkan.Program.new()
-    let at: u64 = 0
-    for ly in layers {
-        made.push(pack_layer(mut g, mut p, ly, buffer.region(at))?)
-        at += layer_panel_bytes(ly)
+    for i in 0..layers.len() {
+        let ly: view Layer = layers[i]
+        made.push(pack_layer(mut g, mut p, ly, store.region(starts[i]))?)
         if made.len() % 8 == 0 { p.cut() }
     }
     let r = g.record(p)?
     defer r.forget()
     let _ = g.run(r)?
-    .Some(PanelStore { buffer, layers: made })
+    .Some(PanelStore { store, layers: made })
 }
 
 priv fn free_panels(move s: PanelStore, g: Gpu) needs { vulkan.Sys } {
-    let PanelStore { buffer, .. } = s
-    g.device.free(move buffer)
+    let PanelStore { store, .. } = s
+    store.free(g)
 }
 
 // ---------------------------------------------------------------- the trial
@@ -277,7 +273,7 @@ priv fn try_products(mut g: Gpu, ty: engine.Type, n: u64, d: u64) -> bool needs 
     let heads = states + 8 * d * n
     let panels = pad_to(heads + 8 * d * n, 256)
     let blocks = panels + 5 * pad_to(40 * d * d / 32, 256)
-    let size = pad_to(block_bytes(c, g.device.cores, n, 0) + 65536, 256)
+    let size = pad_to(block_bytes(c, g.bounds(), n, 0) + 65536, 256)
     let b = g.buffer(blocks + 2 * size)?
     defer g.device.free(move b)
     for (at, rows) in [(0u64, d), (out_at, d), (gate_at, 2 * d), (down_at, d)] { b.write(at, trial_weights(ty, d, rows, mut state)) }

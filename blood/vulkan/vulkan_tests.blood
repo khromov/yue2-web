@@ -49,7 +49,12 @@ test "a trace names a shader's file by the hash the reference gives it" {
 
 test "a shader runs, keeps small numbers on request, and is timed" {
     provide { std.sys.Host, Sys } {
-        let d = Device.open(0) catch { Error { .. } => return }
+        let d = Device.open(0) catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
         defer d.close()
         let s = Shaders.open(SHADERS)
         defer s.close(d)
@@ -94,7 +99,12 @@ test "a file is read at any place, whatever its name, up to its end" {
 
 test "a fill writes words of 4 bytes and nothing past them" {
     provide { std.sys.Host, Sys } {
-        let d = Device.open(0) catch { Error { .. } => return }
+        let d = Device.open(0) catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
         defer d.close()
         let b = d.buffer(256)?
         defer d.free(move b)

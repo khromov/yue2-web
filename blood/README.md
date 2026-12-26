@@ -65,7 +65,7 @@ blood build vkcli.main -o out/yue2.exe
 ```
 
 `build.ts` also copies the SDK's headers and import library to `vulkan/sdk`, where the build looks for them. The
-rest is as on Linux. No song has been made on Windows yet: see [docs/VULKAN.md](docs/VULKAN.md#windows).
+rest is as on Linux. [docs/VULKAN.md](docs/VULKAN.md#windows) says what was tested there.
 
 ## The app
 

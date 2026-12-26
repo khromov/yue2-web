@@ -35,8 +35,14 @@ The engine builds and opens the GPU there, with the same shaders and choices. Wh
 `vulkan/csrc/host.c` (files, sleep, fills), `vulkan/csrc/vk.c` (the clock) and `vkengine/csrc/math.c` (AVX-512, sine
 and cosine).
 
-- **Not validated:** it was built and its unit tests run on an Intel N100, whose GPU has no matrix units and no subgroups of 64. The engine
-  refuses it, so the towers and the decoder have not run on Windows.
+- **Tested on one machine:** Radeon 760M (RDNA 3), AMD's driver 26.9.2, Ryzen 5 7640HS. Both models make songs
+  there, and Vulkan's validation layer finds nothing wrong. An Intel N100, whose GPU has no matrix units and no
+  subgroups of 64, is refused with a message.
+- **The sound stage's attention falls back on ggml's shader:** ours rounds differently with AMD's driver, and its trial
+  turns it down. The song is right, but takes longer. The products and the decode steps pass theirs.
+- **Smaller limits than Mesa's.** A workgroup shares 32 KB: products of Q8_0 weights take ggml's 64 x 64 tile, as ggml
+  does there, and the decoder reads 64 channels at a time. Neither changes a bit. A buffer holds 2 GB, so a tower's
+  weights may lie in several.
 - **Exact is not promised.** `core/platform.blood` gives Windows the arithmetic and the sort order of Linux. The C
   library's functions and the driver's compiler are others, so a song may differ from the one Linux makes. The parity
   suite does not run there.

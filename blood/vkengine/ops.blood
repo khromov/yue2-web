@@ -45,8 +45,8 @@ priv fn check_device(d: vulkan.Device, untested: bool) fails { Error } {
         "8-bit dot products"
     } else if d.least_subgroup > 32 || d.most_subgroup < 64 {
         "subgroups of 32 and of 64"
-    } else if d.max_shared < 49152 {
-        "48 KB of memory shared in a workgroup"
+    } else if d.max_shared < 32768 {
+        "32 KB of memory shared in a workgroup"
     } else {
         return
     }
@@ -90,6 +90,13 @@ pub fn Gpu.warning(g: Gpu) -> Option<str> {
 
 /// The dispatches run so far, or nothing when tracing is off.
 pub fn Gpu.traced(g: Gpu) -> [u8] { g.trace.view_of() }
+
+/// What of a GPU decides how ggml does a product: its cores, or 0 if the driver does not say, and the bytes the
+/// threads of a workgroup can share.
+@derive(Copy)
+pub struct Bounds { cores: u64, shared: u64 }
+
+pub fn Gpu.bounds(g: Gpu) -> Bounds { Bounds { cores: g.device.cores, shared: g.device.max_shared } }
 
 /// A number no caller had before.
 priv fn next_version(g: Gpu) -> u64 { g.versions.fetch_add(1, .Relaxed) + 1 }
@@ -321,12 +328,15 @@ priv fn narrow_bytes(n: u64) -> u64 { up(n, 128) * 144 }
 
 /// Memory a product of `m` rows of weights with `n` columns of `k` values needs beside its result: the
 /// columns in 8 bits, or in bfloat16 and padded; and the parts of a product done in parts.
-pub fn product_scratch(cores: u64, ty: engine.Type, m: u64, n: u64, k: u64) -> u64 {
+pub fn product_scratch(b: Bounds, ty: engine.Type, m: u64, n: u64, k: u64) -> u64 {
     let narrow = if ty == .Bf16 { 2 * k * pad_to(n, 128) } else { narrow_bytes(n * k) }
     if n <= FEW { return pad_to(narrow, 256) }
-    // the narrower tiles of Q6_K make more of them, and so no more parts
-    let (bm, bn) = tile_sides(.Q8, m, n)
-    let parts = parts_of(cores, m, n, k, bm, bn)
+    // enough for either type of weights: their tiles differ, and so may their parts
+    let parts: u64 = 1
+    for weights in [engine.Type.Q8, engine.Type.Q6] {
+        let (bm, bn) = tile_sides(weights, m, n, b.shared)
+        parts = std.num.max(parts, parts_of(b.cores, m, n, k, bm, bn))
+    }
     pad_to(narrow, 256) + if parts > 1 { 4 * m * n * parts } else { 0 }
 }
 
@@ -411,12 +421,16 @@ pub fn mul_mat_few(
 /// The tile of a product by its number of weight rows and columns: 0 the small one, 2 the large one.
 priv fn tile_of(m: u64, n: u64) -> u64 { if m <= 32 || n <= 32 { 0 } else if m <= 64 || n <= 64 { 1 } else { 2 } }
 
-/// Its sides.
-priv fn tile_sides(ty: engine.Type, m: u64, n: u64) -> (u64, u64) {
+/// Bytes the threads of a workgroup share for the large tile of Q8_0 (mul_mmq_cm1.comp).
+priv const LARGE_SHARED: u64 = 40960
+
+/// Its sides, where a workgroup can share `shared` bytes: ggml does without the large tile where these are too
+/// few for it (ggml_vk_matmul_cm1_int_shmem_support). AMD's own driver gives 32 KB, Mesa's 64.
+priv fn tile_sides(ty: engine.Type, m: u64, n: u64, shared: u64) -> (u64, u64) {
     match tile_of(m, n) {
         0 => (32, 32)
         1 => (64, 64)
-        _ => if ty == .Q6 { (64, 128) } else { (128, 128) }
+        _ => if ty == .Q6 { (64, 128) } else if ty == .Q8 && shared < LARGE_SHARED { (64, 64) } else { (128, 128) }
     }
 }
 
@@ -443,7 +457,7 @@ priv fn parts_of(cores: u64, m: u64, n: u64, k: u64, bm: u64, bn: u64) -> u64 {
 priv fn mul_mat_many(mut g: Gpu, mut p: vulkan.Program, w: View, x: View, out: View, scratch: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let (k, m, n) = (w.ne[0], w.ne[1], x.ne[1])
     let size = tile_of(m, n)
-    let (bm, bn) = tile_sides(w.ty, m, n)
+    let (bm, bn) = tile_sides(w.ty, m, n, g.device.max_shared)
     let parts = parts_of(g.device.cores, m, n, k, bm, bn)
     let padded = if w.ty == .Bf16 { pad_to(n, bn) } else { n }
     let (pipe, input) = if w.ty == .Bf16 {

@@ -145,7 +145,7 @@ priv fn try_step_products(mut g: Gpu, b: vulkan.Buffer) needs { vulkan.Sys, std.
         let ggml = View.floats(b.region(step_share(mut s, 4 * rows * n)), rows, n)
         b.fill(own.at.offset, 4294967295, own.span())
         b.zero(ggml.at.offset, ggml.span())
-        let scratch = b.region(step_share(mut s, product_scratch(g.device.cores, ty, rows, n, columns)))
+        let scratch = b.region(step_share(mut s, product_scratch(g.bounds(), ty, rows, n, columns)))
         let p = vulkan.Program.new()
         mul_mat_few(mut g, mut p, w, x, own, .Some(rest), scratch, true)?
         for i in 0..n { mul_mat_few(mut g, mut p, w, x.rows(i, 1), ggml.rows(i, 1), .Some(rest.rows(i, 1)), scratch, false)? }

@@ -1,4 +1,4 @@
-/// The decoder's shader against a plain model of the processor's sums. The tests that need a GPU pass
+/// The decoder's shader against a plain model of the processor's sums. The tests that need a GPU are skipped
 /// without one.
 namespace vkengine;
 
@@ -26,6 +26,21 @@ test "a step up's columns are each of its weights once" {
         let seen: Vec<bool> = std.Vec.filled(64 * 2 * stride, false)
         for column in 0..seen.len() { seen[up_value(column, stride)] = true }
         assert !seen.contains(false)
+    }
+}
+
+test "a convolution shares no more than the GPU allows, and as much as was found fastest" {
+    for shared in [32768u64, 49152, 65536] {
+        for lanes in [8u64, 16, 32, 64] {
+            for dilation in [1u64, 3, 9] {
+                let c = Conv { w: 0, bias: .None, from: 1024, to: 1024, kernel: 7, dilation }
+                let g = conv_shape(c, lanes, shared)
+                assert g.chunk * window_bytes(c, 64 / lanes * 8 * g.down) <= shared
+                // whole registers' worth of products, or the sums would be others
+                assert g.chunk * c.kernel % lanes == 0
+                if shared > 32768 && lanes > 16 { assert g.chunk == 128 }
+            }
+        }
     }
 }
 
@@ -68,10 +83,18 @@ priv fn in_eights(x: Vec<f32>, rows: u64, channels: u64) -> Vec<f32> {
 
 test "convolutions add up in the processor's order" {
     provide { std.sys.Host, vulkan.Sys } {
-        let d = vulkan.Device.open(0) catch { vulkan.Error { .. } => return }
+        let d = vulkan.Device.open(0) catch {
+            vulkan.Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
         defer d.close()
         // no GPU that runs the decoder is no failure
-        if !fits_decoder(d) { return }
+        if !fits_decoder(d) {
+            std.test.skip("${d.name} does not run the decoder")
+            return
+        }
         let s = vulkan.Shaders.open("kernels/vulkan/spirv")
         defer s.close(d)
         let b = d.buffer(4194304)?
@@ -113,10 +136,18 @@ test "convolutions add up in the processor's order" {
 
 test "steps up add up in the processor's order" {
     provide { std.sys.Host, vulkan.Sys } {
-        let d = vulkan.Device.open(0) catch { vulkan.Error { .. } => return }
+        let d = vulkan.Device.open(0) catch {
+            vulkan.Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
         defer d.close()
         // no GPU that runs the decoder is no failure
-        if !fits_decoder(d) { return }
+        if !fits_decoder(d) {
+            std.test.skip("${d.name} does not run the decoder")
+            return
+        }
         let s = vulkan.Shaders.open("kernels/vulkan/spirv")
         defer s.close(d)
         let b = d.buffer(4194304)?
