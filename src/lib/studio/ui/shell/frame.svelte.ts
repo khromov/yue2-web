@@ -1,5 +1,6 @@
 // What of the studio's frame is open, and what it says to screen readers.
 
+import { tick } from 'svelte';
 import type { ErrorCode, WayOut } from '../../state/errors';
 import type { Refusal } from '../../state/orders';
 import { studio } from '../../state/studio.svelte';
@@ -14,6 +15,10 @@ export const frame = $state({
 	queue: false,
 	/** The keyboard shortcuts. */
 	keys: false,
+	/** The introduction (Introduce.svelte). */
+	intro: false,
+	/** The page was opened by a link to a song that isn't here; it was told of (news.svelte.ts). */
+	linkGone: false,
 	/** Last thing said to screen readers alone. */
 	said: ''
 });
@@ -21,6 +26,13 @@ export const frame = $state({
 export const openSongs = () => (frame.songs = true);
 export const openQueue = () => (frame.queue = true);
 export const openKeys = () => (frame.keys = true);
+
+/** The introduction again. From the list of keys: that one goes first, so that the focus finds its way back. */
+export async function openIntro() {
+	frame.keys = false;
+	await tick();
+	frame.intro = true;
+}
 
 /** For what the eye sees by itself: a loop switched by a key, a section moved. */
 export function say(text: string) {

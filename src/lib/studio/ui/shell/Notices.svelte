@@ -1,12 +1,11 @@
 <!--
 	What concerns the whole song or the whole studio: a recording that could not be stored, that the song
 	can't be saved, that another tab has it, that closing the page stopped a job, that this browser can't
-	make music. One at a time, the worst first; and on a first visit the one hint there is.
+	make music. One at a time, the worst first.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { shellTexts } from '../../i18n/shell';
-	import { store, stored } from '../../state/page';
 	import { studio } from '../../state/studio.svelte';
 	import { errorText, readOnlyText, wayText } from '../../state/texts';
 	import { jobTitle } from '../shared/jobs';
@@ -17,20 +16,15 @@
 	const { t } = shellTexts;
 	const { library, queue, setup } = studio;
 
-	const HINT_KEY = 'yue2.studio.hint';
-
 	/** Put away for this visit: what it was about, so that the same of another song shows again. */
 	let closed = $state<string[]>([]);
-	let hinted = $state(stored(HINT_KEY) !== null);
 
 	const project = $derived(studio.project);
 	const missing = $derived(studio.found.missing.length);
-	const untouched = $derived(!project.songs.length && !project.tracks.length);
 
 	const stopped = $derived(studio.stopped);
 
-	type Which =
-		'read-only' | 'save' | 'stopped' | 'missing' | 'problems' | 'no-gpu' | 'no-split' | 'hint';
+	type Which = 'read-only' | 'save' | 'stopped' | 'missing' | 'problems' | 'no-gpu' | 'no-split';
 	const which = $derived.by((): Which | null => {
 		const open = (w: Which, about = '') => !closed.includes(`${w} ${about}`);
 		if (studio.readOnly) return 'read-only';
@@ -40,8 +34,6 @@
 		if (studio.found.problems.length && open('problems', project.id)) return 'problems';
 		if (setup.refusal === 'no-webgpu' && open('no-gpu')) return 'no-gpu';
 		if (!setup.canSplit && setup.place === 'server' && open('no-split')) return 'no-split';
-		if (!hinted && untouched && !queue.busy && project.sections.length > 1)
-			return library.list?.length === 1 ? 'hint' : null;
 		return null;
 	});
 
@@ -54,15 +46,6 @@
 	});
 
 	const close = (w: Which, about = '') => (closed = [...closed, `${w} ${about}`]);
-
-	function noMoreHint() {
-		hinted = true;
-		store(HINT_KEY, '1');
-	}
-	// who has made something has found the way
-	$effect(() => {
-		if (!hinted && queue.busy) noMoreHint();
-	});
 </script>
 
 {#if studio.intake.unstored}
@@ -130,10 +113,4 @@
 	<Notice tone="warning" icon="warning" text={t('notice.noGpu')} onclose={() => close('no-gpu')} />
 {:else if which === 'no-split'}
 	<Notice icon="info" text={t('notice.noSplit')} onclose={() => close('no-split')} />
-{:else if which === 'hint'}
-	<Notice icon="info" text={t('notice.hint')}>
-		{#snippet actions()}
-			<button type="button" onclick={noMoreHint}>{t('notice.hintClose')}</button>
-		{/snippet}
-	</Notice>
 {/if}

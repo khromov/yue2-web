@@ -29,6 +29,7 @@
 	import Confirm from './shared/Confirm.svelte';
 	import { bring } from './shared/bring.svelte';
 	import { fileKind } from './shared/files';
+	import Introduce from './shell/Introduce.svelte';
 	import Keys from './shell/Keys.svelte';
 	import { tellNews, undoStep } from './shell/news.svelte';
 	import Notices from './shell/Notices.svelte';
@@ -61,6 +62,9 @@
 	/** Under this the editor doesn't fit; the song can still be heard. */
 	const wide = new MediaQuery('min-width: 1024px', true);
 
+	/** The first tab is on the page: from here on something may come over it. */
+	let there = $state(false);
+
 	$effect(platform.look);
 	tellNews();
 
@@ -75,7 +79,7 @@
 
 	/** To Quick song: jobs go on there, but nothing is heard or recorded that can't be stopped. */
 	function leave() {
-		frame.songs = frame.queue = frame.keys = false;
+		frame.songs = frame.queue = frame.keys = frame.intro = false;
 		if (intake.recording === 'recording') void intake.stop().then(() => intake.close());
 		else intake.close();
 		if (transport.playing) transport.stop();
@@ -207,6 +211,7 @@
 					<Stage
 						onfirst={() => {
 							onready();
+							there = true;
 							loadAhead();
 						}}
 					/>
@@ -220,6 +225,7 @@
 			<Keys />
 			<Arrivals />
 			<Confirm />
+			<Introduce {there} />
 		{:else}
 			<Small />
 			<Toasts />

@@ -21,6 +21,7 @@
 	import { toasts } from '../kit/toast-list.svelte';
 	import Waveform from '../kit/Waveform.svelte';
 	import { goTo, isRecording, playFrom, say } from './frame.svelte';
+	import { downloadOf } from '../shared/jobs';
 	import { placeName, sectionName, trackNames } from '../shared/names';
 	import { firstThatFits, sectionForms } from '../kit/section-names';
 	import { textWidth } from '../kit/text-width.svelte';
@@ -92,7 +93,8 @@
 					job.progress.overall
 				);
 				lit = shares[own.indexOf(i)] ?? 0;
-				front = own[shares.findIndex((x) => x < 1)] === i;
+				// a download counts by itself, and says so where jobs are listed: nothing is worked on here yet
+				front = !downloadOf(job) && own[shares.findIndex((x) => x < 1)] === i;
 			}
 			return {
 				id: s.id,

@@ -2,7 +2,7 @@
 // English and nothing cut off, and the switch in the middle of work.
 import { expect, test, type Page } from '@playwright/test';
 import { started } from './started';
-import { errorsOf } from './studio';
+import { errorsOf, pastIntro } from './studio';
 
 const TABS = { sv: ['Låt', 'Stems', 'Spela in', 'Nivåer', 'Export', 'Inställningar'] } as const;
 
@@ -50,6 +50,7 @@ for (const [locale, song, words] of [
 		test('every tab speaks it, and every key has room for its words', async ({ page }) => {
 			test.setTimeout(120_000);
 			const errors = errorsOf(page);
+			await pastIntro(page);
 			await page.goto('./?mock');
 			await started(page);
 			await expect(page.getByRole('tab', { name: song, exact: true })).toBeVisible();
@@ -75,6 +76,7 @@ for (const [locale, song, words] of [
 test('the language changes in the middle of work, and so do messages that stand there', async ({
 	page
 }) => {
+	await pastIntro(page);
 	await page.goto('./?mock');
 	await started(page);
 	await page.getByRole('button', { name: 'Delete Intro' }).first().click();

@@ -19,7 +19,15 @@ export function errorsOf(page: Page): string[] {
 	return errors;
 }
 
+/**
+ * As a visitor who has seen the introduction: it covers the studio at a first visit
+ * (studio-intro.e2e.ts). Before the page is opened.
+ */
+export const pastIntro = (page: Page) =>
+	page.addInitScript(() => localStorage.setItem('yue2.studio.intro', '1'));
+
 export async function openStudio(page: Page, url = './?mock') {
+	await pastIntro(page);
 	await page.goto(url);
 	await started(page);
 	await expect(page.getByRole('listbox', { name: 'Sections of the song' })).toBeVisible();

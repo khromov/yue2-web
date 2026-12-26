@@ -146,6 +146,33 @@ studio is there, and after half a second the brand's four bars breathe in the mi
 screen: the one moment something is under way with nothing to say about it yet, not even in which
 language.
 
+**The introduction** (`src/lib/studio/ui/intro/`) lies over the studio at a first visit. The studio is seen
+for a moment first, then it waits behind, dimmed and without its colours, so that the one lime key is the one
+to press; the colours come back as the panel goes. Six steps, each a picture, a heading of a few words and
+two short sentences: first what you can get done, then how it goes here. It speaks of what the keys and tabs
+are called (stems, takes, "Make the song"), and says once that the band is an AI. The last step ends with
+playing the song that is open, and calls it what it is until a band has played it: a sketch. What a person
+should know before they begin (what leaves the computer, the download, the time it takes, that this browser
+can't make songs) is a quieter line under the step it belongs to, and says what is true where their songs are
+made. It never comes twice: the list of shortcuts opens it again.
+
+- **One picture, not six.** The same 176 bars are the mark of the studio opening into a whole song, the tune
+  over its words, the lanes of six stems, a hummed line and the finished mix. `figures.ts` says where each
+  bar stands in every picture and what happens at each step, `motion.ts` takes it there from wherever it is.
+  It is drawn in the studio's own language: its keys, lanes, takes, piano roll and faders.
+- **What moves is what the sentence says, one thing after the other.** The song comes apart where the
+  playhead has been; the rest of the lanes step back while one clip gets new takes; a stem swells as its
+  fader goes up, and the finished song comes out when all are set.
+- **Colours keep their meaning on the way.** A colour is an instrument, so between two of them the bars are
+  white, as a song is that hasn't come apart. Chords passed without a sound are lit white, lime when heard.
+- **It moves once, then rests:** from left to right, as music is read, in at most four seconds and with the
+  page's own easing. Going back only puts the picture back, thin on the way: no bar is wide and high at once
+  (`figures.spec.ts`). A jump over several steps fades. With reduced motion every picture stands complete.
+- **Nothing jumps.** All steps' words lie in one place, so the panel is as high as the longest of them in the
+  language shown; a key with two labels is as wide as the longer one.
+- **No sound by itself.** The four chords can be heard with a key, and stop when the step is left.
+- Under 1024 px there is none: the editor it is about doesn't open there.
+
 ### The studio's colours
 
 A song in the editor is up to ten kinds of stems on one timeline and one desk, and telling them
@@ -282,4 +309,5 @@ only`), a stage is what happens to the song (`Load the music model`, `Make the s
 - `src/lib/studio/ui/kit/`: the studio's tokens (`studio.css`), icons and controls; `/dev/kit` shows
   them (`src/routes/dev/kit`).
 - `src/lib/studio/ui/shared/`: what several tabs show, the piano roll among it.
+- `src/lib/studio/ui/intro/`: the introduction, its pictures and how they move.
 - `src/lib/ui/LanguageSwitch.svelte`, `src/lib/i18n/`: the language switch and the dictionaries.

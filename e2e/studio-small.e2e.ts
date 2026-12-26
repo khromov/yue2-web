@@ -2,12 +2,13 @@
 // that is made wide again it is the editor.
 import { expect, test } from '@playwright/test';
 import { started } from './started';
-import { errorsOf } from './studio';
+import { errorsOf, pastIntro } from './studio';
 
 test.use({ viewport: { width: 390, height: 844 } });
 
 test('a narrow window plays the song and leads to Quick song', async ({ page }) => {
 	const errors = errorsOf(page);
+	await pastIntro(page);
 	await page.goto('./?mock');
 	await started(page);
 	await expect(page.getByRole('heading', { level: 1, name: 'Nearly there' })).toBeVisible();

@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { expect, test, type Response } from '@playwright/test';
 import { started } from './started';
-import { goTo, makeSong as makeStudioSong } from './studio';
+import { goTo, makeSong as makeStudioSong, pastIntro } from './studio';
 
 const WASM_DIR = '_app/immutable/workers/assets';
 
@@ -147,6 +147,7 @@ test('after one online visit, the app reloads, opens, makes and exports a song o
 
 	// The page in a new tab, without its query string
 	const tab = await context.newPage();
+	await pastIntro(tab);
 	tab.on('pageerror', (e) => errors.push(e.message));
 	const opened = await tab.goto('./quick');
 	expect(opened?.fromServiceWorker()).toBe(true);

@@ -207,6 +207,7 @@ export function tellNews() {
 		if (!studio.askedForGone) return;
 		untrack(() => {
 			studio.askedForGone = false;
+			frame.linkGone = true;
 			toasts.show({ text: () => t('notice.gone'), tone: 'warning', key: 'library' });
 		});
 	});

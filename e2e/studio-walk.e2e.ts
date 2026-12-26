@@ -42,7 +42,9 @@ test('a song from its chords to the finished files', async ({ page }) => {
 
 	await test.step('the first visit finds a song, and its chords can be heard', async () => {
 		await openStudio(page);
-		await expect(page.getByText(/^This is a small song to begin with/)).toBeVisible();
+		await expect(page.getByRole('textbox', { name: 'Name of the song' })).toHaveValue(
+			'Nearly there'
+		);
 		await page.getByRole('button', { name: 'Play the chords of Verse 1' }).click();
 		// the key is the one to stop them now
 		const verse = page.getByRole('region', { name: 'Verse 1' });

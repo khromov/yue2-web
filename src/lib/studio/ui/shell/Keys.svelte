@@ -1,9 +1,13 @@
-<!-- The keyboard shortcuts: those that work everywhere, the strip's, and those of the tab that is open. -->
+<!--
+	The keyboard shortcuts: those that work everywhere, the strip's, and those of the tab that is open. And the way
+	back to the introduction, as this is where help is looked for.
+-->
 <script lang="ts">
+	import { introTexts } from '../../i18n/intro';
 	import { shellTexts } from '../../i18n/shell';
 	import Dialog from '../kit/Dialog.svelte';
 	import Shortcut from '../kit/Shortcut.svelte';
-	import { frame } from './frame.svelte';
+	import { frame, openIntro } from './frame.svelte';
 	import { tabKeys, type KeyLine } from './tab-keys.svelte';
 
 	const { t } = shellTexts;
@@ -48,7 +52,10 @@
 
 <Dialog bind:open={frame.keys} title={t('keys')} size="l">
 	<div class="columns">
-		{@render group(t('keys.everywhere'), everywhere)}
+		<div>
+			{@render group(t('keys.everywhere'), everywhere)}
+			<button type="button" class="small" onclick={openIntro}>{introTexts.t('show')}</button>
+		</div>
 		<div>
 			{@render group(t('keys.strip'), strip)}
 			{#each tabKeys() as { tab, lines } (tab)}
@@ -99,5 +106,8 @@
 		margin-top: 18px;
 		font-size: 0.8rem;
 		color: var(--faint);
+	}
+	.small {
+		margin-top: 18px;
 	}
 </style>

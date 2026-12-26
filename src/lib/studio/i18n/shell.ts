@@ -167,9 +167,6 @@ export const shellTexts = defineTexts({
 		'tab.brokenText': 'Your song is safe. Try again, or go on in another tab.',
 
 		// messages across the page
-		'notice.hint':
-			'This is a small song to begin with. Press play to hear its chords, change what you like, then make it.',
-		'notice.hintClose': 'Got it',
 		broken: 'The studio stopped working',
 		brokenText: 'The song is saved as you work. Reload the page to go on.',
 		'notice.takeOver': 'Edit it here',
@@ -401,9 +398,6 @@ export const shellTexts = defineTexts({
 		'tab.broken': 'Något gick fel i den här delen av studion',
 		'tab.brokenText': 'Din låt är i säkerhet. Försök igen, eller fortsätt i en annan flik.',
 
-		'notice.hint':
-			'Det här är en liten låt att börja med. Tryck på spela för att höra ackorden, ändra vad du vill och gör den sedan.',
-		'notice.hintClose': 'Uppfattat',
 		broken: 'Studion slutade fungera',
 		brokenText: 'Låten sparas medan du arbetar. Ladda om sidan för att fortsätta.',
 		'notice.takeOver': 'Redigera här',
@@ -670,9 +664,6 @@ export const shellTexts = defineTexts({
 		'tab.broken': 'У цій частині студії щось пішло не так',
 		'tab.brokenText': 'Ваша пісня в безпеці. Спробуйте ще раз або продовжуйте в іншій вкладці.',
 
-		'notice.hint':
-			'Це маленька пісня для початку. Натисніть «Грати», щоб почути акорди, змініть що завгодно, а тоді створіть її.',
-		'notice.hintClose': 'Зрозуміло',
 		broken: 'Студія перестала працювати',
 		brokenText: 'Пісня зберігається під час роботи. Перезавантажте сторінку, щоб продовжити.',
 		'notice.takeOver': 'Редагувати тут',
