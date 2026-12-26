@@ -7,11 +7,12 @@ shows for a local one. Bun only. One of two engines does the work (`ENGINE`):
 - `webgpu`, the default: the app's own pipeline and WebGPU engine (`src/lib/yue2`,
   `src/lib/engines/webgpu-gguf`), the same code and kernels as the browser, with
   [Dawn](https://github.com/dawn-gpu/node-webgpu) (the `webgpu` package) as `navigator.gpu`.
-- `blood`: the Blood engine for Macs with Apple silicon ([blood/](../blood/README.md)), a program of its own.
+- `blood`: the Blood engine ([blood/](../blood/README.md)), a program of its own: for Macs with Apple silicon on Metal, and
+  for GPUs like AMD's RDNA 3 under Linux and Windows on Vulkan.
 
 ```
 page ──HTTP/SSE──▶ index.ts (Bun.serve: queue, PoW, CORS) ──IPC──▶ runner.ts (Dawn + engine)
-                                                       or ──JSON lines──▶ yue2-app engine (Blood)
+                                                       or ──JSON lines──▶ yue2-app or yue2 engine (Blood)
 ```
 
 The GPU work runs in a child process, one job at a time: Dawn crashes Bun when used from a Worker
@@ -100,10 +101,11 @@ works for a public server as well.
 
 ### The Blood engine
 
-`ENGINE=blood` runs `yue2-app engine` and talks to it in JSON lines (`src/blood-protocol.ts`). Build
-the program first ([blood/README.md](../blood/README.md), "The app"); `BLOOD_APP` names it where it isn't at
-`blood/out/yue2-app` (kept outside `blood/`, it finds its shaders with `YUE2_BLOOD` set to that
-folder). It reads the same model files from `MODELS_DIR`, downloaded the same way (`fetch-models`).
+`ENGINE=blood` runs `yue2-app engine` on a Mac and `yue2 engine` on Linux and Windows, and talks to it in JSON
+lines (`src/blood-protocol.ts`): both take the same orders. Build the program first
+([blood/README.md](../blood/README.md): "The app", or "On Linux" and "On Windows"); `BLOOD_APP` names it where it isn't
+in `blood/out`. Kept outside `blood/`, the Mac's finds its shaders with `YUE2_BLOOD` set to that folder, and the other
+with `YUE2_KERNELS` set to `blood/kernels/vulkan/spirv`. On Vulkan `YUE2_GPU` picks one of several GPUs. It reads the same model files from `MODELS_DIR`, downloaded the same way (`fetch-models`).
 
 The Mac app keeps its own in that layout too:
 `MODELS_DIR="$HOME/Library/Application Support/YuE2/models"`. Name the ones you have in
@@ -215,7 +217,7 @@ All from the environment (Bun reads `.env`).
 | Variable           | Default                | What                                                                                                                                                                                                                            |
 | ------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ENGINE`           | `webgpu`               | what runs the jobs: `webgpu` or `blood`                                                                                                                                                                                         |
-| `BLOOD_APP`        | `blood/out/yue2-app`   | the Blood engine's program                                                                                                                                                                                                      |
+| `BLOOD_APP`        | in `blood/out`         | the Blood engine's program: `yue2-app` on a Mac, else `yue2`                                                                                                                                                                    |
 | `LOCAL`            | off                    | a server for the person at its machine: see above                                                                                                                                                                               |
 | `SERVE_SITE`       | none                   | a build of the site to serve beside the API                                                                                                                                                                                     |
 | `MAX_BODY_MB`      | `1`                    | largest request                                                                                                                                                                                                                 |

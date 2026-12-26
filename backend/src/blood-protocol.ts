@@ -1,4 +1,4 @@
-// What this server and the Blood engine's process (`yue2-app engine`) say to each other: one JSON
+// What this server and the Blood engine's process (`yue2-app engine`, `yue2 engine`) say to each other: one JSON
 // value a line, orders on its stdin and reports on its stdout. A variant without fields is its
 // name ("Cancel"), one with fields an object with that one key ({"Make":{"job":{…}}}).
 

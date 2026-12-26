@@ -40,7 +40,7 @@ wants a window at least 1024 px wide; on a phone it plays the song, and Quick so
 Without one, a site built with a remote server (`VITE_REMOTE_SERVER`) can make the song there:
 the same pipeline and engine run on the server's GPU, queued, with the run's stages shown as for
 a local one. The server, a small Bun service, is in [backend/](backend/README.md). It can also run on
-your own machine and serve the site itself, with the Blood engine on an Apple silicon Mac
+your own machine and serve the site itself, with the Blood engine on an Apple silicon Mac, or on Linux and Windows with a GPU like AMD's RDNA 3
 ([how](backend/README.md#on-your-own-mac-or-pc)); splitting into stems is always done in the browser.
 
 ## The Mac app

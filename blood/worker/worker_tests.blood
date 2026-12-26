@@ -1,4 +1,4 @@
-namespace app
+namespace worker
 
 /// A tokenizer with a token for each byte, and the tokens of `more` (base64 and rank), which have merges.
 priv fn byte_tokenizer(more: str) -> yue.Tokenizer fails { yue.BadVocabulary } {

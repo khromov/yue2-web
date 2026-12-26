@@ -79,7 +79,7 @@ priv fn fresh_state() -> State needs { std.sys.Env, std.sys.Env.TestControl, std
 /// The run on show; an empty one when there is none, which no test expects.
 priv fn run_of(s: State) -> Run {
     if s.run is .Some(r) { return r.clone() }
-    let job = Job { model: "", decoder: "", request: "", fast: false, plan: false, folder: "" }
+    let job = worker.Job { model: "", decoder: "", request: "", fast: false, plan: false, folder: "" }
     Run { stages: [], began: 0, ended: 0, ending: .Done, score: Area.of("none"), notes: [], job, draft: Take { id: "", title: "", style: "", made: 0, took: 0.0, model: .Better, weights: .Q8, decoder: .Ruach, seconds: 0.0, lm_seed: 0, seed: 0 } }
 }
 
@@ -89,12 +89,12 @@ priv fn asked(cell: Shared<Mutex<Script>>) -> Vec<str> {
     Shared.with_mutex(cell) { mut k => std.mem.replace(mut k.asked, []) }
 }
 
-priv fn says(cell: Shared<Mutex<Script>>, reports: [Report]) {
+priv fn says(cell: Shared<Mutex<Script>>, reports: [worker.Report]) {
     let lines = std.text.join([std.json.encode(r) for r in reports], "\n")
     Shared.with_mutex(cell) { mut k => k.engine = "$lines\n" }
 }
 
-priv fn made() -> Made { Made { seconds: 12.0, score: "X:1", truncated: true, lm_seed: 11, seed: 22, peaks: [1, 2, 3] } }
+priv fn made() -> worker.Made { worker.Made { seconds: 12.0, score: "X:1", truncated: true, lm_seed: 11, seed: 22, peaks: [1, 2, 3] } }
 
 test "a song is asked for, followed, kept and played" {
     let cell: Shared<Mutex<Script>> = Shared.new_mutex(Script.new())

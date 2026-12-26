@@ -85,7 +85,7 @@ beforeAll(async () => {
 afterAll(async () => {
 	server.kill();
 	await server.exited;
-	await rm(dir, { recursive: true, force: true });
+	await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 });
 
 describe('a person’s own server with the Blood engine', () => {
@@ -210,6 +210,9 @@ describe('a person’s own server with the Blood engine', () => {
 		expect(folders.length).toBeGreaterThan(3);
 		expect(folders.every((f) => /^[0-9a-f-]{36}$/.test(f))).toBe(true);
 		// lyrics and songs are in them, for no other user of this machine to read
-		for (const f of folders) expect((await stat(join(dir, 'results', f))).mode & 0o077, f).toBe(0);
+		// (Windows has no such modes: a folder there is as open as the one it is in)
+		if (process.platform !== 'win32')
+			for (const f of folders)
+				expect((await stat(join(dir, 'results', f))).mode & 0o077, f).toBe(0);
 	});
 });

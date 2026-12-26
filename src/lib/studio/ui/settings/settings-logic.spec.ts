@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DECODERS, GGUF, GGUF_DECODERS, MODELS, type HFFile } from '../../../yue2/models';
 import type { CachedEntry } from '../../../yue2/storage';
 import { SPLITTERS } from '../../separation/catalog';
-import { BLOOD_ADDRESS, RUACH, START_BLOOD } from './blood';
+import { BLOOD_ADDRESS, RUACH, START_BLOOD, SYSTEMS, systemOf } from './blood';
 import { readLicence } from './licence';
 import { cardMemory, machineOf, suits } from './machine';
 import { find, matches } from './search';
@@ -141,10 +141,39 @@ describe('the Blood engine', () => {
 
 	it('starts with the settings the server has', () => {
 		const config = read('backend/src/config.ts');
-		for (const [, name] of START_BLOOD[1].matchAll(/([A-Z_]+)=/g)) expect(config).toContain(name);
 		expect(config).toContain(`'PORT', ${new URL(BLOOD_ADDRESS).port}`);
-		// where the first line builds the engine is where the server looks for it
-		expect(START_BLOOD[0]).toContain('-o out/yue2-app)');
-		expect(config).toContain('../../blood/out/yue2-app');
+		for (const system of SYSTEMS) {
+			const names = [...START_BLOOD[system][1].matchAll(/([A-Z_]+)=/g)].map(([, name]) => name);
+			expect(names).toEqual(['LOCAL', 'PREFETCH', 'SERVE_SITE', 'ENGINE']);
+			for (const name of names)
+				expect(config).toMatch(new RegExp(`flag\\('${name}'|env\\.${name}\\b`));
+		}
+	});
+
+	it('builds the engine where the server looks for it', () => {
+		const config = read('backend/src/config.ts');
+		expect(config).toContain("'../../blood/out', BLOOD_PROGRAM");
+		const program =
+			/BLOOD_PROGRAM =\s*process\.platform === 'darwin' \? '(.+?)' : process\.platform === 'win32' \? '(.+?)' : '(.+?)';/;
+		const [, mac, windows, linux] = program.exec(config) ?? [];
+		for (const [system, name] of Object.entries({ mac, windows, linux }))
+			expect(START_BLOOD[system as keyof typeof START_BLOOD][0]).toMatch(
+				new RegExp(` -o out/${name}[;)]`)
+			);
+	});
+
+	it('builds it as its own instructions say', () => {
+		const readme = read('blood/README.md');
+		for (const system of SYSTEMS)
+			for (const step of START_BLOOD[system][0].match(/(bun kernels|blood )[^;&)]+[^;&) ]/g) ?? [])
+				expect(readme).toContain(`\n${step}\n`);
+	});
+
+	it('knows the computer the page is open on', () => {
+		const agent = (system: string) => `Mozilla/5.0 (${system}) AppleWebKit/537.36 Chrome/145.0.0.0`;
+		expect(systemOf(agent('Windows NT 10.0; Win64; x64'))).toBe('windows');
+		expect(systemOf(agent('X11; Linux x86_64'))).toBe('linux');
+		expect(systemOf(agent('Macintosh; Intel Mac OS X 10_15_7'))).toBe('mac');
+		expect(systemOf('')).toBe('mac');
 	});
 });

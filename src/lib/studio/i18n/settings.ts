@@ -64,16 +64,21 @@ export const settingsTexts = defineTexts({
 		'place.free': 'Free it now',
 		'place.freed': 'The graphics memory is free. The next song loads the models again.',
 
-		'blood.title': 'Use a Mac’s own engine: Blood',
+		'blood.title': 'Use your computer’s own engine: Blood',
 		'blood.text':
-			'Blood makes the same songs with the same models outside the browser, written for Apple’s chips. In a copy of the <source>source code</source>, run these two lines:',
+			'Blood makes the same songs with the same models outside the browser: with Metal on a Mac, with Vulkan on Linux and Windows. In a copy of the <source>source code</source>, run these two lines:',
+		'blood.system': 'The computer it runs on',
 		'blood.line': 'Line {n}',
 		'blood.copy': 'Copy',
 		'blood.copied': 'Copied',
 		'blood.then':
 			'Then open <address>the studio it serves</address>, which finds the engine by itself. It keeps its own songs and models, so the models are downloaded once more.',
-		'blood.needs':
-			'Needs a Mac with Apple silicon, macOS 15 or later, <code>Bun</code>, <code>Blood 0.0.19</code> and <code>Clang</code>. <help>More in the instructions</help>.',
+		'blood.needs.mac':
+			'Needs a Mac with Apple silicon, macOS 15 or later, <code>Bun</code>, <code>Blood 0.0.23</code> and <code>Clang</code>. <help>More in the instructions</help>.',
+		'blood.needs.linux':
+			'Needs a graphics card like AMD’s RDNA 3 with Mesa’s driver, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>Clang</code>, Vulkan’s headers and loader, and <code>glslc</code>. <help>More in the instructions</help>.',
+		'blood.needs.windows':
+			'The lines are for PowerShell. Needs 64-bit Windows 10 or 11, a graphics card like AMD’s RDNA 3, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>LLVM</code>, Visual Studio’s Build Tools for C++ and the Vulkan SDK. <help>More in the instructions</help>.',
 		'blood.modified':
 			'The Blood engine is a modified version, made for this project. Ruach Studio’s author has not made or endorsed it. <source>Its source code</source>.',
 
@@ -390,16 +395,21 @@ export const settingsTexts = defineTexts({
 		'place.free': 'Frigör det nu',
 		'place.freed': 'Grafikminnet är fritt. Nästa låt läser in modellerna igen.',
 
-		'blood.title': 'Använd en egen motor på Mac: Blood',
+		'blood.title': 'Använd datorns egen motor: Blood',
 		'blood.text':
-			'Blood gör samma låtar med samma modeller utanför webbläsaren, skrivet för Apples kretsar. Kör de här två raderna i en kopia av <source>källkoden</source>:',
+			'Blood gör samma låtar med samma modeller utanför webbläsaren: med Metal på Mac, med Vulkan på Linux och Windows. Kör de här två raderna i en kopia av <source>källkoden</source>:',
+		'blood.system': 'Datorn den körs på',
 		'blood.line': 'Rad {n}',
 		'blood.copy': 'Kopiera',
 		'blood.copied': 'Kopierat',
 		'blood.then':
 			'Öppna sedan <address>studion som den visar</address>. Den hittar motorn själv. Den har egna låtar och modeller, så modellerna laddas ner en gång till.',
-		'blood.needs':
-			'Kräver en Mac med Apple-krets, macOS 15 eller senare, <code>Bun</code>, <code>Blood 0.0.19</code> och <code>Clang</code>. <help>Mer i anvisningarna</help>.',
+		'blood.needs.mac':
+			'Kräver en Mac med Apple-krets, macOS 15 eller senare, <code>Bun</code>, <code>Blood 0.0.23</code> och <code>Clang</code>. <help>Mer i anvisningarna</help>.',
+		'blood.needs.linux':
+			'Kräver ett grafikkort som AMD:s RDNA 3 med Mesas drivrutin, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>Clang</code>, Vulkans headerfiler och laddare samt <code>glslc</code>. <help>Mer i anvisningarna</help>.',
+		'blood.needs.windows':
+			'Raderna är för PowerShell. Kräver 64-bitars Windows 10 eller 11, ett grafikkort som AMD:s RDNA 3, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>LLVM</code>, Visual Studios Build Tools för C++ och Vulkan SDK. <help>Mer i anvisningarna</help>.',
 		'blood.modified':
 			'Blood-motorn är en ändrad version, gjord för det här projektet. Ruach Studios upphovsman har varken gjort eller godkänt den. <source>Dess källkod</source>.',
 
@@ -717,16 +727,21 @@ export const settingsTexts = defineTexts({
 		'place.free': 'Звільнити зараз',
 		'place.freed': 'Памʼять відеокарти вільна. Наступна пісня знову завантажить у неї моделі.',
 
-		'blood.title': 'Власний рушій для Mac: Blood',
+		'blood.title': 'Власний рушій компʼютера: Blood',
 		'blood.text':
-			'Blood створює ті самі пісні тими самими моделями поза браузером, його написано для процесорів Apple. У копії <source>вихідного коду</source> виконайте ці два рядки:',
+			'Blood створює ті самі пісні тими самими моделями поза браузером: через Metal на Mac, через Vulkan на Linux і Windows. У копії <source>вихідного коду</source> виконайте ці два рядки:',
+		'blood.system': 'Компʼютер, на якому він працює',
 		'blood.line': 'Рядок {n}',
 		'blood.copy': 'Копіювати',
 		'blood.copied': 'Скопійовано',
 		'blood.then':
 			'Потім відкрийте <address>студію, яку він показує</address>: вона знайде рушій сама. У неї власні пісні й моделі, тож моделі завантажаться ще раз.',
-		'blood.needs':
-			'Потрібні Mac із процесором Apple, macOS 15 або новіша, <code>Bun</code>, <code>Blood 0.0.19</code> і <code>Clang</code>. <help>Докладніше в інструкції</help>.',
+		'blood.needs.mac':
+			'Потрібні Mac із процесором Apple, macOS 15 або новіша, <code>Bun</code>, <code>Blood 0.0.23</code> і <code>Clang</code>. <help>Докладніше в інструкції</help>.',
+		'blood.needs.linux':
+			'Потрібні відеокарта на зразок AMD RDNA 3 із драйвером Mesa, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>Clang</code>, заголовки й завантажувач Vulkan та <code>glslc</code>. <help>Докладніше в інструкції</help>.',
+		'blood.needs.windows':
+			'Рядки призначені для PowerShell. Потрібні 64-розрядна Windows 10 або 11, відеокарта на зразок AMD RDNA 3, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>LLVM</code>, Visual Studio Build Tools для C++ і Vulkan SDK. <help>Докладніше в інструкції</help>.',
 		'blood.modified':
 			'Рушій Blood є зміненою версією, зробленою для цього проєкту. Автор Ruach Studio її не створював і не схвалював. <source>Її вихідний код</source>.',
 

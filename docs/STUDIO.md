@@ -133,7 +133,8 @@ throw what is wrong in words for the person, and free the KV cache when they are
 
 `StudioEngine` has two implementations. The page's worker is shared with the old page: one
 `EngineClient`, one GPU device, one queue. A server is `backend/` with `ENGINE=webgpu` (Dawn, today's)
-or `ENGINE=blood`, which drives `yue2-app engine` over JSON lines. The server on a person's own
+or `ENGINE=blood`, which drives `yue2-app engine` (Metal, on a Mac) or `yue2 engine` (Vulkan, on Linux and
+Windows) over JSON lines. The server on a person's own
 machine serves the built site too, so that the page and it share an origin: no permission prompt in
 Chrome, no mixed content in Safari.
 

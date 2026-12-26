@@ -1,5 +1,5 @@
 // Where the studio's music is made: this browser (WebGPU), the remote server, or a Blood engine on
-// the person's own Mac behind the same server. One interface, so the editor never asks which.
+// the person's own computer behind the same server. One interface, so the editor never asks which.
 
 import type { MusicJob, MusicResult, RenderJob, RenderResult } from '../../yue2/edit-types';
 import type { PipelineEvent, PlanResult, Selection } from '../../yue2/pipeline';

@@ -4,10 +4,17 @@
 //   stuck    never ends, not even when cancelled         crash   the process dies in the middle
 //   refuse   fails with a message that names a path     slow    takes 300 ms
 //   old      an engine from before it told a score's ids, and from before an emphasis
-// STUB_LOG: a file that gets every order it reads, a line each.
+// STUB_LOG: a file that gets every order it reads, a line each. Built as a program of its own (Windows,
+// blood-setup.ts), it writes to `orders` beside itself.
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+
+const LOG =
+	process.env.STUB_LOG ??
+	(basename(process.execPath).startsWith('yue2-app')
+		? join(dirname(process.execPath), 'orders')
+		: undefined);
 
 interface StubJob {
 	model: string;
@@ -128,7 +135,7 @@ for await (const chunk of Bun.stdin.stream()) {
 	const lines = (rest + new TextDecoder().decode(chunk)).split('\n');
 	rest = lines.pop()!;
 	for (const line of lines) {
-		if (process.env.STUB_LOG) appendFileSync(process.env.STUB_LOG, `${line}\n`);
+		if (LOG) appendFileSync(LOG, `${line}\n`);
 		const order = JSON.parse(line) as string | Record<string, { job: StubJob }>;
 		if (typeof order === 'string') {
 			if (hanging === 'hang') say('Stopped');

@@ -1,5 +1,5 @@
-// The HTTP server's handle on the Blood engine (ENGINE=blood): `yue2-app engine`, a child process
-// that takes jobs as JSON lines (blood-protocol.ts), one at a time, and keeps its model open for
+// The HTTP server's handle on the Blood engine (ENGINE=blood): `yue2-app engine` on a Mac, `yue2 engine`
+// on Linux and Windows (Vulkan), a child process that takes jobs as JSON lines (blood-protocol.ts), one at a time, and keeps its model open for
 // the next. This side finds and downloads the model files, writes the files a job reads, turns the
 // engine's reports into the pipeline's events, and reads what it made.
 //
@@ -70,7 +70,9 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 		// it opens the GPU at its first job; until then it waits for a line
 		queueMicrotask(() => {
 			if (this.proc !== proc) return;
-			this.gpu = `${cpus()[0]?.model ?? 'Mac'} · Blood`;
+			// a Mac's chip is its GPU too; elsewhere the engine finds one when it opens a model
+			const chip = process.platform === 'darwin' ? cpus()[0]?.model : 'Vulkan';
+			this.gpu = `${chip ?? 'Mac'} · Blood`;
 			this.gpuError = null;
 			this.becameReady();
 		});

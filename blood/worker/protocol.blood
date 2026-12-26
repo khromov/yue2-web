@@ -2,7 +2,7 @@
 /// writes [[Order]]s to the engine's stdin; the engine and the MP3 encoder write [[Report]]s to
 /// their stdout. The web app's server drives the engine the same way, for its editor: the orders
 /// [[Order.Music]] and [[Order.Render]] are only for that (`docs/APP.md`).
-namespace app
+namespace worker
 
 /// What a run is busy with. The names are the run panel's.
 @derive(Copy, Eq, Show, std.Json)

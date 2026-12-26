@@ -81,6 +81,10 @@ export function allowedDecoders(raw: string | undefined): DecoderId[] {
 	return out;
 }
 
+/** The Mac app, on Metal, or elsewhere the command line's program, on Vulkan. Both have a mode `engine`. */
+const BLOOD_PROGRAM =
+	process.platform === 'darwin' ? 'yue2-app' : process.platform === 'win32' ? 'yue2.exe' : 'yue2';
+
 /** ENGINE: what runs the jobs. */
 export function engineId(raw: string | undefined): ServerEngineId {
 	const id = raw?.trim() || 'webgpu';
@@ -105,8 +109,8 @@ export const config = {
 	corsOrigins: list('CORS_ORIGINS', local ? 'local' : '*'),
 	/** The app's own WebGPU engine on Dawn (runner.ts), or the Blood engine (blood-host.ts). */
 	engine: engineId(env.ENGINE),
-	/** The Blood engine's program: `yue2-app`, by default where blood/README.md builds it. */
-	bloodApp: resolve(env.BLOOD_APP || join(import.meta.dir, '../../blood/out/yue2-app')),
+	/** The Blood engine's program, by default where blood/README.md builds it: see `BLOOD_PROGRAM`. */
+	bloodApp: resolve(env.BLOOD_APP || join(import.meta.dir, '../../blood/out', BLOOD_PROGRAM)),
 	/** A build of the site to serve beside the API, or null. */
 	serveSite: env.SERVE_SITE ? resolve(env.SERVE_SITE) : null,
 	/** Largest request. 1 MB holds every job of the page and the studio with room to spare. */

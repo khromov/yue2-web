@@ -44,7 +44,7 @@ const site = config.serveSite ? await Site.open(config.serveSite) : null;
 async function bloodHost(): Promise<EngineHost> {
 	if (!(await Bun.file(config.bloodApp).exists()))
 		throw new Error(
-			`BLOOD_APP: no program at ${config.bloodApp}. Build it (blood/README.md, "The app") or say where it is.`
+			`BLOOD_APP: no program at ${config.bloodApp}. Build it (blood/README.md) or say where it is.`
 		);
 	useModelsDir(config);
 	if (config.prefetch)

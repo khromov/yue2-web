@@ -67,6 +67,12 @@ blood build vkcli.main -o out/yue2.exe
 `build.ts` also copies the SDK's headers and import library to `vulkan/sdk`, where the build looks for them. The
 rest is as on Linux. [docs/VULKAN.md](docs/VULKAN.md#windows) says what was tested there.
 
+## For other programs
+
+`yue2 engine` stays open and takes orders on stdin, a JSON value a line, and reports on stdout: whole songs, scores, music
+alone and sound alone, with the model kept open between them (`worker/protocol.blood`). The server of the web app uses it
+([backend/README.md](../backend/README.md), `ENGINE=blood`), as it uses `yue2-app engine` on a Mac.
+
 ## The app
 
 ```sh

@@ -1,0 +1,34 @@
+/// `yue2 engine`: the engine's process on Vulkan, for programs that keep it running, such as the server of the web app. It
+/// takes the orders and gives the reports of the Mac app's (`blood/worker`).
+namespace vkcli
+
+/// Opens the model an order needs, carries it out, and goes on while the next ones use the same files. The order that needs
+/// others.
+priv fn with_model(first: worker.Order, cell: Shared<Mutex<worker.Inbox>>, index: u64) -> Option<worker.Order>
+    needs { worker.Wire, vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+{
+    let (model, decoder) = first.files()
+    worker.report(.Begin { stage: .Open })
+    let state = vkengine.State.open(kernels_dir(), model, .Some(decoder.clone()), index, untested_gpus()) catch { vkengine.Error { message } => {
+        worker.report(.Failed { why: message })
+        return worker.wait(cell)
+    } }
+    if state.warning() is .Some(text) { worker.report(.Note { text }) }
+    let t = state.tokenizer() catch { vkengine.Error { message } => {
+        vkengine.State.close(move state)
+        worker.report(.Failed { why: message })
+        return worker.wait(cell)
+    } }
+    provide { worker.Reporter(cell) } {
+        provide { vkengine.OnGpu(move state), vkengine.SystemLibm } { worker.serve(first, cell, t) }
+    }
+}
+
+/// Takes orders on stdin until it ends.
+pub fn work() needs { worker.Wire, vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
+    let index = gpu_index()?
+    let cell: Shared<Mutex<worker.Inbox>> = Shared.new_mutex(worker.new_inbox())
+    let next = worker.wait(cell)
+    while next is .Some(order) { next = with_model(order, cell, index) }
+    Shared.release_mutex(move cell)
+}

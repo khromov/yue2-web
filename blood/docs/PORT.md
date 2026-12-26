@@ -85,6 +85,7 @@ renders it in joined pieces. For the same reason kept tokens that fill the windo
 | `vulkan/`   | `vulkan`   | Vulkan: device, buffers, shaders, recorded programs, over a thin C file                                                           | yes         |
 | `vkengine/` | `vkengine` | the engine on Vulkan: implements `yue.Backend`, see VULKAN.md                                                                     | yes         |
 | `vkcli/`    | `vkcli`    | the `yue2` command on Linux and Windows, with `cli/`'s command line                                                               | no          |
+| `worker/`   | `worker`   | the engine's process: orders on stdin, reports on stdout. The Mac app and `yue2 engine` put their engine behind it                | yes         |
 | `lame/`     | `lame`     | MP3 encoding: LAME's source and its wrapper                                                                                       | yes         |
 | `app/`      | `app`      | the Mac app, see APP.md                                                                                                           | yes         |
 | `parity/`   |            | the parity and benchmark suite (Bun), which builds and runs the C++ reference                                                     |             |

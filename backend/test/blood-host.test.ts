@@ -79,7 +79,8 @@ beforeEach(async () => {
 });
 afterEach(async () => {
 	host?.stop();
-	await rm(dir, { recursive: true, force: true });
+	// Windows lets go of a program's file a moment after its end
+	await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 });
 
 describe('BloodHost', () => {

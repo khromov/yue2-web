@@ -2,7 +2,7 @@
 namespace app
 
 /// What a stage does, in simple mode to the song and in Pro mode in the engine.
-pub fn stage_name(g: Stage, pro: bool) -> str {
+pub fn stage_name(g: worker.Stage, pro: bool) -> str {
     match g {
         .Open => if pro { "Opening the model" } else { "Getting ready" }
         .LoadMusic => if pro { "Loading the music tower" } else { "Loading the music model" }
@@ -16,7 +16,7 @@ pub fn stage_name(g: Stage, pro: bool) -> str {
 }
 
 /// How much of a song's time a stage takes, about: for the vial.
-priv fn weight(g: Stage) -> f32 {
+priv fn weight(g: worker.Stage) -> f32 {
     match g {
         .Score => 20.0
         .Music => 35.0

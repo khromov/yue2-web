@@ -1,13 +1,38 @@
-// Starting the studio with the Blood engine on a Mac, and what its licence asks to be shown. The
-// lines are those of backend/README.md ("On your own Mac or PC") and blood/README.md ("The app").
+// Starting the studio with the Blood engine on this computer, and what its licence asks to be shown.
+// The lines are those of backend/README.md ("On your own Mac or PC") and blood/README.md ("The app",
+// "On Linux" and "On Windows").
 
 const SOURCE = 'https://github.com/khromov/yue2-web';
 
-/** In a copy of the source: the first builds the engine and the page, the second starts both. */
-export const START_BLOOD = [
-	'(cd blood && blood build app.main -o out/yue2-app) && bun install && bun run build',
-	'cd backend && bun install && LOCAL=1 PREFETCH=0 SERVE_SITE=../build ENGINE=blood bun src/index.ts'
-] as const;
+/** Where the engine runs: on Metal on a Mac, on Vulkan elsewhere. */
+export const SYSTEMS = ['mac', 'linux', 'windows'] as const;
+export type System = (typeof SYSTEMS)[number];
+
+const PAGE = 'bun install && bun run build';
+const SERVER =
+	'cd backend && bun install && LOCAL=1 PREFETCH=0 SERVE_SITE=../build ENGINE=blood bun src/index.ts';
+
+/**
+ * In a copy of the source: the first line builds the engine and the page, the second starts both.
+ * Those of Windows are for PowerShell, whose older version, the one Windows comes with, has no `&&`.
+ */
+export const START_BLOOD: Record<System, readonly [build: string, start: string]> = {
+	mac: [`(cd blood && blood pkg fetch && blood build app.main -o out/yue2-app) && ${PAGE}`, SERVER],
+	linux: [
+		`(cd blood && bun kernels/vulkan/build.ts && blood pkg fetch && blood build vkcli.main -o out/yue2) && ${PAGE}`,
+		SERVER
+	],
+	windows: [
+		'cd blood; bun kernels/vulkan/build.ts; blood pkg fetch; blood build vkcli.main -o out/yue2.exe; cd ..; bun install; bun run build',
+		"cd backend; bun install; $env:LOCAL='1'; $env:PREFETCH='0'; $env:SERVE_SITE='../build'; $env:ENGINE='blood'; bun src/index.ts"
+	]
+};
+
+/** The computer the page is open on, by its browser's user agent; a Mac where that says nothing. */
+export function systemOf(userAgent: string): System {
+	if (/Windows/i.test(userAgent)) return 'windows';
+	return /Linux|X11|CrOS/i.test(userAgent) ? 'linux' : 'mac';
+}
 
 /** Where the page is then (PORT in backend/src/config.ts). */
 export const BLOOD_ADDRESS = 'http://localhost:8787';

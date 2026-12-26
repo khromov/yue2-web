@@ -45,8 +45,8 @@ Everything of the person's is in `~/Library/Application Support/YuE2` (`YUE2_HOM
 One program plays every part; the window starts itself again for the others:
 
 - `yue2-app`: the window. It never waits for anything: it looks at its helpers on a timer.
-- `yue2-app engine`: the engine (`worker.blood`). It reads jobs on stdin and reports on stdout, one JSON
-  value a line (`protocol.blood`). It keeps the model open for the next song, stops for a cancel within
+- `yue2-app engine`: the engine (`../worker/worker.blood`). It reads jobs on stdin and reports on stdout, one JSON
+  value a line (`../worker/protocol.blood`). It keeps the model open for the next song, stops for a cancel within
   a token or a step, and ends when the window does. After three idle minutes the window ends it, which
   gives its memory back.
 - `yue2-app mp3`: LAME, from `../lame`.

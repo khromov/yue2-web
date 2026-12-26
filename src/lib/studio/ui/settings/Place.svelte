@@ -1,5 +1,6 @@
-<!-- Where songs are made: this browser, or a server; what each is, and how to start Blood on a Mac. -->
+<!-- Where songs are made: this browser, or a server; what each is, and how to start Blood. -->
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { external } from '../../../i18n/i18n.svelte';
 	import Rich from '../../../i18n/Rich.svelte';
 	import { formatDuration } from '../../../ui/format';
@@ -11,8 +12,17 @@
 	import { studio } from '../../state/studio.svelte';
 	import { refusalText, stateTexts } from '../../state/texts';
 	import Icon from '../kit/Icon.svelte';
+	import Segmented from '../kit/Segmented.svelte';
 	import { toasts } from '../kit/toast-list.svelte';
-	import { BLOOD_ADDRESS, BLOOD_HELP, SOURCE_LINK, START_BLOOD } from './blood';
+	import {
+		BLOOD_ADDRESS,
+		BLOOD_HELP,
+		SOURCE_LINK,
+		START_BLOOD,
+		SYSTEMS,
+		systemOf,
+		type System
+	} from './blood';
 	import Group from './Group.svelte';
 	import Out from './Out.svelte';
 	import Radio from './Radio.svelte';
@@ -70,17 +80,23 @@
 		toasts.show({ text: () => t('place.freed') });
 	}
 
-	let copied = $state<number | null>(null);
-	async function copy(line: number) {
+	const SYSTEM_NAMES: Record<System, string> = { mac: 'Mac', linux: 'Linux', windows: 'Windows' };
+	let system = $state<System>('mac');
+	onMount(() => {
+		system = systemOf(navigator.userAgent);
+	});
+
+	let copied = $state<string | null>(null);
+	async function copy(line: string) {
 		try {
-			await navigator.clipboard.writeText(START_BLOOD[line]);
+			await navigator.clipboard.writeText(line);
 			copied = line;
 		} catch {
 			/* not allowed: the line can be marked and copied by hand */
 		}
 	}
 
-	const words = 'GPU WebGPU Blood Metal Mac Apple server Dawn engine';
+	const words = 'GPU WebGPU Blood Metal Vulkan Mac Apple Linux Windows PC AMD server Dawn engine';
 </script>
 
 {#snippet source(text: string)}<Out href={SOURCE_LINK} {text} />{/snippet}
@@ -178,28 +194,36 @@
 	</Row>
 
 	{#if blood}
-		<Row label="Blood" words="Ruach Studio AGPL Metal" wide><RuachCredit /></Row>
+		<Row label="Blood" words="Ruach Studio AGPL Metal Vulkan" wide><RuachCredit /></Row>
 	{:else}
 		<Row label={t('blood.title')} {words} wide>
 			<div class="blood">
 				<p><Rich parts={rich('blood.text')} slots={{ source }} /></p>
+				<div>
+					<Segmented
+						label={t('blood.system')}
+						options={SYSTEMS.map((value) => ({ value, label: SYSTEM_NAMES[value] }))}
+						bind:value={system}
+						size="s"
+					/>
+				</div>
 				<ol>
-					{#each START_BLOOD as line, i (line)}
+					{#each START_BLOOD[system] as line, i (line)}
 						<li>
 							<code>{line}</code>
 							<button
 								type="button"
 								class="small"
 								aria-label="{t('blood.copy')}: {t('blood.line', { n: i + 1 })}"
-								onclick={() => copy(i)}
+								onclick={() => copy(line)}
 							>
-								{t(copied === i ? 'blood.copied' : 'blood.copy')}
+								{t(copied === line ? 'blood.copied' : 'blood.copy')}
 							</button>
 						</li>
 					{/each}
 				</ol>
 				<p><Rich parts={rich('blood.then')} slots={{ address }} /></p>
-				<p class="faint"><Rich parts={rich('blood.needs')} slots={{ help }} /></p>
+				<p class="faint"><Rich parts={rich(`blood.needs.${system}`)} slots={{ help }} /></p>
 			</div>
 		</Row>
 	{/if}
