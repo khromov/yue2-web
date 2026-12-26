@@ -1,19 +1,20 @@
 <script lang="ts">
+	import { createSubscriber } from 'svelte/reactivity';
 	import { external, fixed, show, shownInEnglish, t } from '../i18n/i18n.svelte';
+	import type { KernelKind } from '../yue2/backend';
 	import { app, type StageState } from './app.svelte';
 	import Bars from './Bars.svelte';
 	import { formatBytes, formatDuration } from './format';
 
-	let now = $state(performance.now());
-	// A new run starts its clock at once, not at the next tick (a run that fails validation never ticks)
-	$effect(() => {
-		void app.run?.startedAt;
-		now = performance.now();
-	});
-	$effect(() => {
-		if (!app.busy) return;
-		const id = setInterval(() => (now = performance.now()), 250);
+	const everyQuarter = createSubscriber((tick) => {
+		const id = setInterval(tick, 250);
 		return () => clearInterval(id);
+	});
+	// A new run starts its clock at once, not at the next tick (a run that fails validation never ticks)
+	const now = $derived.by(() => {
+		void app.run?.startedAt;
+		if (app.busy) everyQuarter();
+		return performance.now();
 	});
 
 	const run = $derived(app.run);
@@ -43,18 +44,17 @@
 		return p / Math.max(1, run.stages.length);
 	});
 
-	// On a single column the stage sits below the form: bring it into view when a song starts
 	let lastStart = 0;
-	$effect(() => {
-		const r = run;
-		if (!r || !panel || r.startedAt === lastStart) return;
-		lastStart = r.startedAt;
-		if (r.kind !== 'generate' || !matchMedia('(max-width: 1023px)').matches) return;
+	/** On a single column the stage sits below the form: bring it into view when a song starts. */
+	function showStart(stage: HTMLElement) {
+		if (!run || run.startedAt === lastStart) return;
+		lastStart = run.startedAt;
+		if (run.kind !== 'generate' || !matchMedia('(max-width: 1023px)').matches) return;
 		const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 		requestAnimationFrame(() =>
-			panel?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+			stage.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
 		);
-	});
+	}
 
 	function pct(s: StageState): number {
 		if (s.status === 'done') return 100;
@@ -117,11 +117,18 @@
 	}
 
 	const num = (n: number) => fixed(n, 0);
+
+	/** The kernels of a part of the model: "f16", "fast + exact". */
+	const kinds = (used: KernelKind[]) =>
+		used
+			.map((k) => (k === 'f16' ? k : t(k === 'fast' ? 'run.kernelFast' : 'run.kernelExact')))
+			.join(' + ');
 </script>
 
 {#if run}
 	<section
 		bind:this={panel}
+		{@attach showStart}
 		class="runpanel {phase}"
 		aria-label={t('run.region')}
 		aria-busy={!run.finished}
@@ -131,7 +138,7 @@
 			<div class="top">
 				{#if run.remote}
 					<p class="remote">
-						<span class="led" class:on={!run.finished} aria-hidden="true"></span>
+						<span class={['led', { on: !run.finished }]} aria-hidden="true"></span>
 						{t('run.remote')}
 					</p>
 				{/if}
@@ -238,7 +245,7 @@
 									>
 										{external(s.detail)}
 									</div>{/if}
-								<div class="bar" class:indeterminate={s.total === 0}>
+								<div class={['bar', { indeterminate: s.total === 0 }]}>
 									<span style:width="{pct(s)}%"></span>
 								</div>
 							{/if}
@@ -246,6 +253,23 @@
 					</li>
 				{/each}
 			</ol>
+			{#if pro && run!.kernels}
+				{@const k = run!.kernels}
+				<p class="kernels">
+					<span>{t('run.kernels')}</span>
+					{#if k.use === 'fast'}
+						<span>{t('run.kernelsMusic')} <span class="mono">{kinds(k.music)}</span></span>
+						<span>{t('run.kernelsSound')} <span class="mono">{kinds(k.sound)}</span></span>
+						<span>{t('run.kernelsDecoder')} <span class="mono">{kinds(k.decoder)}</span></span>
+					{:else if k.use === 'off'}
+						<span>{t('run.kernelsOff')}</span>
+					{:else if k.use === 'untimed'}
+						<span>{t('run.kernelsUntimed')}</span>
+					{:else}
+						<span>{t('run.kernelsUnfit')}</span>
+					{/if}
+				</p>
+			{/if}
 		{/snippet}
 
 		{#if phase === 'done'}
@@ -503,6 +527,21 @@
 	}
 	.bar {
 		margin-top: 7px;
+	}
+	/* under the stages, in line with their names */
+	.kernels {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 2px 14px;
+		margin: 0 0 0 32px;
+		font-size: 0.72rem;
+		color: var(--faint);
+	}
+	.chain .kernels {
+		margin-top: 8px;
+	}
+	.kernels .mono {
+		color: var(--muted);
 	}
 	pre {
 		margin: 8px 0 0;

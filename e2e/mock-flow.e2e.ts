@@ -9,7 +9,7 @@ test('simple mode makes a song, pro mode edits the chords and makes another', as
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	// The engine picker is Pro mode's: ?mock picks the stand-in engine there
 	await page.getByRole('radio', { name: 'Pro' }).click();
@@ -46,10 +46,18 @@ test('simple mode makes a song, pro mode edits the chords and makes another', as
 	const takes = page.locator('article.take');
 	await expect(takes).toHaveCount(1);
 	await expect(takes.first().locator('audio')).toHaveAttribute('src', /^blob:/);
+	// simple mode names no kernels
+	const progress = page.getByRole('region', { name: 'Progress' });
+	await progress.getByText('All 9 stages').click();
+	await expect(progress.getByText('GPU kernels')).toHaveCount(0);
 
 	// Pro mode: write the score, change a chord everywhere, make the song from it
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await page.getByRole('button', { name: /Write (the|a new) score/ }).click();
+	// under the stages, the kernels the run gets
+	await expect(progress.getByText('GPU kernels')).toBeVisible();
+	await expect(progress).toContainText(/music tower\s+fast \+ exact/);
+	await expect(progress).toContainText(/sound tower\s+f16/);
 	await expect(page.getByRole('heading', { name: 'Done' })).toBeVisible({ timeout: 60_000 });
 	const em = page.locator('button.chord', { hasText: 'Em' });
 	await expect(em).toBeVisible();
@@ -81,7 +89,7 @@ test('simple mode makes a song, pro mode edits the chords and makes another', as
 test('a cleared sampling field stops the run with a message, before anything runs', async ({
 	page
 }) => {
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await page.locator('summary', { hasText: 'Sampling' }).click();
@@ -107,7 +115,7 @@ test('a run that fails under way marks the stage it stopped at, and can be tried
 		.route('**/qwen.tiktoken', (route) =>
 			fail ? route.fulfill({ status: 404, body: '' }) : route.fallback()
 		);
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await expect(page.getByRole('radio', { name: 'Mock' })).toBeChecked();

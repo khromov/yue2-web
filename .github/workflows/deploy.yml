@@ -37,6 +37,9 @@ jobs:
           BASE_PATH: /${{ github.event.repository.name }}
           # The remote server (backend/) the site offers, if any: a repository variable
           VITE_REMOTE_SERVER: ${{ vars.REMOTE_SERVER }}
+      # The trailer the README links to: GitHub plays no video files of a repository. Copied in after the
+      # build, so that the service worker doesn't know it and no visitor downloads it unasked
+      - run: cp promo/yue2-in-blood.mp4 build/trailer.mp4
       - uses: actions/upload-pages-artifact@v3
         with:
           path: build

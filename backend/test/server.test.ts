@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RemoteClient, RemoteError } from '../../src/lib/remote/client';
 import { solvePow } from '../../src/lib/remote/pow';
-import type { Challenge, JobBody, RemoteInfo } from '../../src/lib/remote/protocol';
+import type { Challenge, JobBody, RemoteInfo, SongJob } from '../../src/lib/remote/protocol';
 import { CancelledError } from '../../src/lib/yue2/cancelled';
 import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
 import { defaultRequest } from '../../src/lib/yue2/request';
@@ -24,7 +24,7 @@ const ORIGIN = 'https://app.example';
 let server: Bun.Subprocess;
 let results: string;
 
-const job = (over: Partial<GenerateLike> = {}): Omit<JobBody, 'pow'> => ({
+const job = (over: Partial<GenerateLike> = {}): SongJob => ({
 	kind: 'generate',
 	selection: { engine: 'mock', model: 'ftw-4.6b', weights: 'mock', decoder: 'map-vae' },
 	request: { ...defaultRequest(), duration: 6, lmSeed: 1, seed: 2, ...over }
@@ -98,6 +98,8 @@ describe('the remote server', () => {
 		const info = (await (await fetch(`${base}/api/info`)).json()) as RemoteInfo;
 		expect(info).toMatchObject({ waiting: 0, running: false, mock: true, maxQueue: 20 });
 		expect(info.models['ftw-4.6b']).toEqual(['Q6_K']);
+		expect(info).toMatchObject({ engine: 'webgpu', emphasis: true, local: false });
+		expect(info.kinds).toEqual(['plan', 'generate', 'music', 'render']);
 	});
 
 	test('answers CORS for its origin only', async () => {
@@ -111,6 +113,10 @@ describe('the remote server', () => {
 		const other = await fetch(`${base}/api/info`, { headers: { Origin: 'https://evil.example' } });
 		expect(other.status).toBe(403);
 		expect(other.headers.get('access-control-allow-origin')).toBeNull();
+		// this server has no page of its own (SERVE_SITE): one that seems to be is no exception
+		const Host = `rebound.example:${port}`;
+		const own = await fetch(`${base}/api/info`, { headers: { Host, Origin: `http://${Host}` } });
+		expect(own.status).toBe(403);
 	});
 
 	test('wants a proof of work', async () => {
@@ -156,6 +162,81 @@ describe('the remote server', () => {
 		);
 		expect(wav).toBeNull();
 		expect(result.kind === 'plan' && result.plan.score).toContain('K:G');
+	});
+
+	test('writes music and paints it, a song and a window: the studio’s raw sound', async () => {
+		const c = clientAs('10.0.3.1');
+		const events: PipelineEvent[] = [];
+		const on = {
+			onQueue: () => {},
+			onStart: () => {},
+			onEvent: (e: PipelineEvent) => events.push(e)
+		};
+		const { selection, request } = job({
+			abc: 'X:1\nM:4/4\nK:G\n"G" G4 B4 |',
+			duration: 4,
+			steps: 8
+		});
+		const keep = Array.from({ length: 10 }, (_, i) => 6700 + i);
+		const music = await c.music({ selection, request, keep }, on);
+		expect(music.kept).toBe(10);
+		expect(music.tokens.slice(0, 10)).toEqual(keep);
+		expect(music.tokens).toHaveLength(100);
+		expect(music.lmSeed).toBe(1);
+		expect(music.timings.music?.units).toBe(90);
+
+		const { tokens } = music;
+		const song = await c.render({ selection, request, tokens }, on);
+		expect(song).toMatchObject({ audioFrom: 0, audioFrames: 100, seed: 2 });
+		expect(song.latents).toHaveLength(100 * 64);
+		expect(song.audio).toHaveLength(2 * 100 * 1920);
+		// the mock sings at a quarter of full scale; a normalised sound would reach it
+		const peak = song.audio.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+		expect(peak).toBeGreaterThan(0.1);
+		expect(peak).toBeLessThan(0.5);
+
+		const window = {
+			from: 40,
+			to: 60,
+			margin: 15,
+			known: song.latents.slice(25 * 64, 75 * 64)
+		};
+		// before the window, what the song has elsewhere: no solver would find that by itself
+		window.known.set(song.latents.subarray(60 * 64, 75 * 64));
+		const part = await c.render({ selection, request, tokens, window }, on);
+		expect(part).toMatchObject({ audioFrom: 25, audioFrames: 50 });
+		expect(part.latents).toHaveLength(20 * 64);
+		expect(part.audio).toHaveLength(2 * 50 * 1920);
+		// the margins are held to what was known, to the bit: they sound as those latents did
+		const frames = (audio: Float32Array, from: number, to: number) =>
+			audio.subarray(from * 1920, to * 1920);
+		expect(frames(part.audio, 0, 15)).toEqual(frames(song.audio, 60, 75));
+		expect(frames(part.audio, 35, 50)).toEqual(frames(song.audio, 60, 75));
+		expect(frames(song.audio, 25, 40)).not.toEqual(frames(song.audio, 60, 75));
+		expect(events.filter((e) => e.type === 'stage').map((e) => e.stage)).toContain('sound');
+	});
+
+	test('refuses a studio job that makes no sense, before it is queued', async () => {
+		const { selection, request } = job({ abc: 'X:1\nK:G\nG4|' });
+		const c = clientAs('10.0.3.2');
+		const on = { onQueue: () => {}, onStart: () => {}, onEvent: () => {} };
+		const render = c.render(
+			{ selection, request, tokens: [1, 2, 3], window: { from: 2, to: 9 } },
+			on
+		);
+		expect(await render.catch((e: unknown) => e)).toMatchObject({ code: 'bad-request' });
+		const release = await fetch(`${base}/api/release`, { method: 'POST' });
+		// nobody's own machine: LOCAL isn't set
+		expect(release.status).toBe(403);
+	});
+
+	test('takes no body past its limit', async () => {
+		const res = await fetch(`${base}/api/jobs`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: `"${'x'.repeat(1 << 20)}"`
+		});
+		expect(res.status).toBe(413);
 	});
 
 	test('queues a second client behind the first, one job per client, cancels', async () => {
@@ -245,5 +326,8 @@ describe('the remote server', () => {
 		const res = await fetch(`${base}/api/jobs/nope/events`);
 		expect(res.status).toBe(404);
 		expect((await fetch(`${base}/api/jobs/nope/audio`)).status).toBe(404);
+		expect((await fetch(`${base}/api/jobs/nope/latents`)).status).toBe(404);
+		// it serves no site
+		expect((await fetch(`${base}/`)).status).toBe(404);
 	});
 });

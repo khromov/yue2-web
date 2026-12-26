@@ -6,13 +6,13 @@
 // their kind since the last stage change, so the history stays a few dozen entries long, and they
 // reach the streams at most every PROGRESS_MS.
 
-import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { RemoteEvent, RemoteResult } from '../../src/lib/remote/protocol';
+import type { JobKind, RemoteEvent, RemoteResult } from '../../src/lib/remote/protocol';
 import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
 import type { Config } from './config';
+import { RunError, type EngineHost } from './engine-host';
 import type { JobSpec } from './request';
-import { RunError, type RunnerHost } from './runner-host';
+import { removeFolder, resultFile, type ResultFile } from './results';
 
 const PROGRESS_MS = 250;
 /** How long a failed or cancelled job is kept for a late event stream (nothing to download). */
@@ -57,10 +57,11 @@ export class Job {
 	private pending = new Map<string, Entry>();
 	private flushTimer: Timer | null = null;
 
-	/** Where the runner writes a song's WAV. */
-	readonly wavPath: string | null;
+	readonly kind: JobKind;
+	/** Where the engine puts what it makes (results.ts). */
+	readonly folder: string;
 
-	/** What to run; dropped once the job is over (it can hold half a megabyte of tokens and text). */
+	/** What to run; dropped once the job is over (it can hold a megabyte of tokens and latents). */
 	spec: JobSpec | null;
 
 	constructor(
@@ -70,7 +71,13 @@ export class Job {
 		resultsDir: string
 	) {
 		this.spec = spec;
-		this.wavPath = spec.kind === 'generate' ? join(resultsDir, `${this.id}.wav`) : null;
+		this.kind = spec.kind;
+		this.folder = join(resultsDir, this.id);
+	}
+
+	/** What there is to download of it: null until it is done, and for a kind without any. */
+	file(what: 'audio' | 'latents'): ResultFile | null {
+		return this.status === 'done' ? resultFile(this.kind, what, this.folder) : null;
 	}
 
 	get finished(): boolean {
@@ -155,7 +162,7 @@ export class Jobs {
 	private byClient = new Map<string, Job>();
 
 	constructor(
-		private runner: RunnerHost,
+		private engine: EngineHost,
 		private cfg: Config
 	) {}
 
@@ -193,7 +200,7 @@ export class Jobs {
 			return true;
 		}
 		job.cancelRequested = true;
-		this.runner.cancel(id);
+		this.engine.cancel(id);
 		return true;
 	}
 
@@ -224,11 +231,11 @@ export class Jobs {
 			job.push({ type: 'pipeline', event: { type: 'log', message } });
 		this.places();
 		const timeout = setTimeout(
-			() => this.runner.kill(job.id, 'The song took longer than this server allows.'),
+			() => this.engine.kill(job.id, 'The song took longer than this server allows.'),
 			this.cfg.jobTimeoutMs
 		);
 		try {
-			const result = await this.runner.run(job.id, job.spec!, job.wavPath ?? '', (event) =>
+			const result = await this.engine.run(job.id, job.spec!, job.folder, (event) =>
 				job.push({ type: 'pipeline', event })
 			);
 			job.result = result;
@@ -251,7 +258,7 @@ export class Jobs {
 	}
 
 	/**
-	 * Cancel jobs nobody watches any more; forget finished ones after a while: a song (and its WAV)
+	 * Cancel jobs nobody watches any more; forget finished ones after a while: a song (and its files)
 	 * after RESULT_TTL_S, a failed or cancelled job (nothing to fetch) after a minute at most.
 	 */
 	sweep(now = Date.now()) {
@@ -265,7 +272,7 @@ export class Jobs {
 			const ttl = job.status === 'done' ? this.cfg.resultTtlMs : keepFailed;
 			if (now - job.finishedAt > ttl) {
 				this.jobs.delete(job.id);
-				if (job.wavPath) void unlink(job.wavPath).catch(() => {});
+				void removeFolder(job.folder);
 			}
 		}
 	}

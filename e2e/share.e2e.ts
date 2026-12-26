@@ -113,7 +113,7 @@ test('a shared take is made again, the same, from its link', async ({
 	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
 
 	// A take in simple mode (new seeds every run), with words of its own
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	const lyrics = '[Verse]\nSung again from a link\nNote for note\n';
 	await page.getByRole('textbox', { name: 'Lyrics' }).fill(lyrics);
@@ -124,8 +124,8 @@ test('a shared take is made again, the same, from its link', async ({
 	await expect(take.getByRole('button', { name: 'Link copied' })).toBeVisible();
 	const link = await page.evaluate(() => navigator.clipboard.readText());
 	// the page's address without its query string (?mock), the song in the fragment
-	expect(link.startsWith(`${origin}/#song=`)).toBe(true);
-	expect(link.slice(`${origin}/#song=`.length)).toMatch(/^[\w-]+$/);
+	expect(link.startsWith(`${origin}/quick#song=`)).toBe(true);
+	expect(link.slice(`${origin}/quick#song=`.length)).toMatch(/^[\w-]+$/);
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	const seeds = await take.getByTitle('Music seed · sound seed').textContent();
 	const wav = await wavHash(page, take);
@@ -145,7 +145,8 @@ test('a shared take is made again, the same, from its link', async ({
 	const other = await browser.newContext({ baseURL: origin, locale: 'en-US' });
 	const visitor = await other.newPage();
 	visitor.on('pageerror', (e) => errors.push(e.message));
-	await visitor.goto(link.replace('/#', '/?mock#'));
+	// The link as it was made before the editor took the front page: that sends it on here.
+	await visitor.goto(link.replace('/quick#', '/?mock#'));
 	await started(visitor);
 	// shown with the song already in the form (held until then), at once
 	expect(await visitor.getByRole('textbox', { name: 'Lyrics' }).inputValue()).toBe(lyrics);
@@ -157,7 +158,7 @@ test('a shared take is made again, the same, from its link', async ({
 	const [lmSeed, seed] = seeds!.split('·').map((s) => s.trim());
 	await expect(visitor.getByLabel(/^Music seed/)).toHaveValue(lmSeed);
 	await expect(visitor.getByLabel(/^Sound seed/)).toHaveValue(seed);
-	await expect.poll(() => visitor.url()).toBe(`${origin}/?mock`);
+	await expect.poll(() => visitor.url()).toBe(`${origin}/quick?mock`);
 	await expect(visitor.locator('article.take')).toHaveCount(0);
 
 	// Made again: the same seeds and the same sound
@@ -175,7 +176,7 @@ test('a shared take is made again, the same, from its link', async ({
 	await visitor.evaluate((hash) => (location.hash = hash), new URL(link).hash);
 	await expect(notice).toBeVisible();
 	await expect(words).toHaveValue(lyrics);
-	await expect.poll(() => visitor.url()).toBe(`${origin}/?mock`);
+	await expect.poll(() => visitor.url()).toBe(`${origin}/quick?mock`);
 	await visitor.getByRole('button', { name: 'Undo' }).click();
 	await expect(notice).toHaveCount(0);
 	await expect(words).toHaveValue('[Verse]\nMy own words');
@@ -200,12 +201,12 @@ test('a shared take is made again, the same, from its link', async ({
 	await expect
 		.poll(() => visitor.evaluate(() => localStorage.getItem('yue2.settings.v1')))
 		.toContain('My own words');
-	await visitor.goto('/?mock#song=c2hvcnQ');
+	await visitor.goto('/quick?mock#song=c2hvcnQ');
 	await started(visitor);
 	const broken = visitor.getByText('This share link can’t be read.');
 	await expect(broken).toBeVisible();
 	await expect(words).toHaveValue('[Verse]\nMy own words');
-	await expect.poll(() => visitor.url()).toBe(`${origin}/?mock`);
+	await expect.poll(() => visitor.url()).toBe(`${origin}/quick?mock`);
 	// dismissed, the focus goes on to the go button
 	await visitor.getByRole('button', { name: 'Dismiss' }).click();
 	await expect(broken).toHaveCount(0);

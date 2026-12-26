@@ -19,17 +19,23 @@ export default defineConfig({
 	projects: [
 		{ name: 'root' },
 		{
-			// The service worker under the production base path
+			// The service worker, the front page and its share links under the production base path
 			name: 'base-path',
 			use: { baseURL: 'http://localhost:4174/yue2-web/' },
-			testMatch: '**/e2e/offline.e2e.ts'
+			testMatch: ['**/e2e/offline.e2e.ts', '**/e2e/front.e2e.ts']
 		},
 		{
 			// Firefox restores form values on a reload, and hydration keeps a restored value: the
-			// reset, the prerendered page and the languages there too
+			// reset, the prerendered pages and the languages there too
 			name: 'firefox',
 			use: { browserName: 'firefox' },
-			testMatch: ['**/e2e/reset-settings.e2e.ts', '**/e2e/ssr.e2e.ts', '**/e2e/i18n.e2e.ts']
+			testMatch: [
+				'**/e2e/reset-settings.e2e.ts',
+				'**/e2e/ssr.e2e.ts',
+				'**/e2e/front.e2e.ts',
+				'**/e2e/i18n.e2e.ts',
+				'**/e2e/studio-languages.e2e.ts'
+			]
 		}
 	]
 });

@@ -31,7 +31,7 @@ export const MODELS: Record<ModelFamily, ModelInfo> = {
 		params: '4.6B',
 		layers: 38,
 		license: 'CC BY-NC-SA 4.0',
-		homepage: 'https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B',
+		homepage: 'https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B_v2',
 		description:
 			'Ruach Studio’s depth-upscaled YuE2 (38 layers), trained further on 6,648 h of music.'
 	},
@@ -56,23 +56,29 @@ export const DECODERS: Record<DecoderId, { label: string; license: string; homep
 		label: 'VAE RS x3 v1 (Ruach Studio)',
 		license: 'CC BY-NC 4.0',
 		homepage: 'https://huggingface.co/goldhub/YuE2-VAE-RS-x3'
+	},
+	'rs-x3-v2': {
+		label: 'VAE RS x3 v2 (Ruach Studio)',
+		license: 'CC BY-NC 4.0',
+		homepage: 'https://huggingface.co/goldhub/YuE2-VAE-RS-x3'
 	}
 };
 
-// Official GGUF files (used by the webgpu-gguf engine)
+// Official GGUF files (used by the webgpu-gguf engine). The 4.6B's are v2: the same file names as
+// v1 (goldhub/YuE2-RS-FTW-4.6B), the same music tower, a retrained sound tower.
 export const GGUF = {
 	'ftw-4.6b': {
 		Q6_K: {
-			repo: 'goldhub/YuE2-RS-FTW-4.6B',
-			revision: '32da3a2bec7c6316cdbc43b62129171420be7c43',
+			repo: 'goldhub/YuE2-RS-FTW-4.6B_v2',
+			revision: 'e83aaaa23bacc1a7b35aa727f97577aebc45cb89',
 			path: 'YuE2-RS-FTW-4.6B-Q6_K.gguf',
-			size: 3769449792
+			size: 3769449824
 		},
 		Q8_0: {
-			repo: 'goldhub/YuE2-RS-FTW-4.6B',
-			revision: '32da3a2bec7c6316cdbc43b62129171420be7c43',
+			repo: 'goldhub/YuE2-RS-FTW-4.6B_v2',
+			revision: 'e83aaaa23bacc1a7b35aa727f97577aebc45cb89',
 			path: 'YuE2-RS-FTW-4.6B-Q8_0.gguf',
-			size: 4880144704
+			size: 4880144736
 		}
 	},
 	'yue2-3b': {
@@ -102,6 +108,12 @@ export const GGUF_DECODERS = {
 		repo: 'goldhub/YuE2-VAE-RS-x3',
 		revision: '34fffc5d08d7f0595a0ec6b9405b4e1aded70803',
 		path: 'VAE-RS/YuE2-VAE-RS-x3_v1-F32.gguf',
+		size: 803056768
+	},
+	'rs-x3-v2': {
+		repo: 'goldhub/YuE2-VAE-RS-x3',
+		revision: 'bbe142eb29d7de26b1a9a713dfa723822fdfc6c4',
+		path: 'VAE-RS/YuE2-VAE-RS-x3_v2-F32.gguf',
 		size: 803056768
 	}
 } satisfies Record<DecoderId, HFFile>;
@@ -183,7 +195,11 @@ export function getModelBaseOverride(): string | null {
 
 export function hfUrl(f: HFFile): string {
 	const base = readOverride();
-	if (base) return `${base}/${f.repo}/${f.path}`;
+	return base ? `${base}/${f.repo}/${f.path}` : hubUrl(f);
+}
+
+/** The file on Hugging Face, whatever mirror is set: only these are ever cached (storage.ts). */
+export function hubUrl(f: HFFile): string {
 	return `https://huggingface.co/${f.repo}/resolve/${f.revision}/${f.path}`;
 }
 

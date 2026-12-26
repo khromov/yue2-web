@@ -24,7 +24,7 @@ describe('settingsDiff', () => {
 		const reordered = {
 			keepSeeds: d.keepSeeds,
 			request: Object.fromEntries(Object.entries(d.request).reverse()),
-			selection: { decoder: 'rs-x3-v1', weights: 'Q6_K', model: 'ftw-4.6b', engine: 'webgpu-gguf' },
+			selection: { decoder: 'rs-x3-v2', weights: 'Q6_K', model: 'ftw-4.6b', engine: 'webgpu-gguf' },
 			mode: d.mode
 		};
 		expect(settingsDiff(reordered, defaultSettings())).toBeUndefined();

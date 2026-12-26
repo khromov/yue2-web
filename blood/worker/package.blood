@@ -1,0 +1,12 @@
+/// The engine's process: orders on stdin, reports on stdout, a JSON value a line. The Mac app and the server start it, with
+/// Metal (`app`) or Vulkan (`vkcli`) behind it.
+Package {
+    name: "worker"
+    caps: [.Fs, .Stdio, .Clock, .Random]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Process]
+    deps: [Dep { name: "yue" }]
+    ffi: Ffi {
+        symbols: ["yue_wire_has", "yue_wire_takes"]
+        common: Link { c_sources: ["csrc/wire.c"] }
+    }
+}

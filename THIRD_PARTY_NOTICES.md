@@ -28,3 +28,37 @@ with a few [@swc/helpers](https://github.com/swc-project/swc) functions (Apache-
   (`make`), install it in place of the `wasm-media-encoders` package and build the app again
   (`bun run build`). The steps are in the notice. Swapping the chunk in a built site does not work:
   the bundler renames the chunk's exports.
+
+## The studio
+
+What the editor at `/` brings besides the app's own code. Settings and Export say the same to the
+people who use it.
+
+- **Libraries, all MIT:** [midi-file](https://github.com/carter-thaxton/midi-file) (© 2016 Carter
+  Thaxton), [client-zip](https://github.com/Touffy/client-zip) (© 2020 David Junger) and
+  [signalsmith-stretch](https://www.npmjs.com/package/signalsmith-stretch) (Geraint Luff, Signalsmith
+  Audio).
+- **SwiftF0**, the note finder: MIT, © 2025-2026 Lars Nieradzik, shipped with the site in
+  [static/studio/swift-f0/](static/studio/swift-f0/) with its license and source.
+- **The voice that reads English words aloud**, [tiny-voca](https://huggingface.co/n4ze3m/tiny-voca)
+  (n4ze3m): Apache-2.0. It is not part of the site: the browser fetches it from Hugging Face when the
+  voice is first switched on, and the page changes it in memory only, to tell it how long each sound is
+  and how high ([src/lib/studio/voice/graph.ts](src/lib/studio/voice/graph.ts)).
+- **CMU Pronouncing Dictionary**, which comes with that voice in its own signs: BSD, © 1993-2015
+  Carnegie Mellon University, with its notice in
+  [static/licenses/cmudict/LICENSE.txt](static/licenses/cmudict/LICENSE.txt). How words that aren't in it
+  are read is the app's own.
+- **The voice that reads Ukrainian words aloud**, [liltts](https://huggingface.co/skypro1111/liltts)
+  (© 2026 the liltts authors): its weights are MIT. Not part of the site either: the browser fetches them
+  when a song with Ukrainian lines is first read aloud. They were trained on the
+  [Ukrainian Emotional Dataset](https://huggingface.co/datasets/skypro1111/ukrainian_emotional_dataset)
+  (skypro1111), CC BY 4.0. The dictionary of stresses that comes with them is that of
+  [ukrainian-word-stress](https://github.com/lang-uk/ukrainian-word-stress): MIT, © 2022 lang-uk. How
+  letters become sounds and numbers words is the app's own
+  ([src/lib/studio/voice/ukrainian.ts](src/lib/studio/voice/ukrainian.ts)); no code of liltts is used.
+- **Chord statistics** counted from the McGill Billboard annotations (CC0), cited in
+  [src/lib/studio/theory/billboard.ts](src/lib/studio/theory/billboard.ts).
+- **Stem splitters** are not part of the site: the browser fetches them from Hugging Face when a song
+  is first split. The authors of BS-RoFormer SW state no license for its weights, and the author of
+  HTDemucs calls that of its weights unclear
+  ([src/lib/studio/separation/catalog.ts](src/lib/studio/separation/catalog.ts)).

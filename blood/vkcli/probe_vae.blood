@@ -15,7 +15,7 @@ pub fn probe_vae(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, s
     let timing = std.sys.Env.var("YUE2_GPU_TIMES").is_some()
     let index = gpu_index()?
     try {
-        let g = vkengine.Gpu.open(kernels_dir(), false, timing, index, untested_gpus())?
+        let g = vkengine.Gpu.open(kernels_dir(), false, timing, index)?
         defer vkengine.Gpu.close(move g)
         warn(g.warning())
         vkengine.choose_ahead(mut g)

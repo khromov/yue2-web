@@ -7,7 +7,7 @@ test('Reset all settings restores the defaults', async ({ page }) => {
 	const stored = () => page.evaluate(() => localStorage.getItem('yue2.settings.v1') ?? '');
 	const lyrics = page.getByRole('textbox', { name: 'Lyrics' });
 	const length = page.getByRole('slider', { name: 'Length, at most' });
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	await lyrics.fill('[Verse]\nWords of my own');
 	await length.focus();
@@ -48,7 +48,7 @@ test('Reset all settings restores the defaults', async ({ page }) => {
 });
 
 test('Reset all settings asks first, and does nothing when declined', async ({ page }) => {
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await page.getByLabel(/Faster GPU kernels/).uncheck();

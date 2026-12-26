@@ -1,5 +1,4 @@
-/// The C++ engine, on ggml, for GPUs that the port has no shaders for: NVIDIA's, Intel's, AMD's older ones, and RDNA 4 as
-/// long as the port was not validated there. It takes the same models and requests. It is a program of its own,
+/// The C++ engine, on ggml, for GPUs that the port has no shaders for: NVIDIA's, Intel's, AMD's older ones. It takes the same models and requests. It is a program of its own,
 /// `yue-synth` (and `yue-plan` for a score alone), which this one starts in its place: no ggml is built in here.
 namespace vkcli
 
@@ -108,5 +107,5 @@ priv fn drop_file(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remov
 /// failure, such as a model that is not there, stays what it is.
 priv fn unfit(asked: Choice) -> Option<str> needs { vulkan.Sys, std.sys.Env } {
     if asked != .Auto { return .None }
-    vkengine.unfit(gpu_index() catch { cli2.Error { .. } => return .None }, untested_gpus())
+    vkengine.unfit(gpu_index() catch { cli2.Error { .. } => return .None })
 }

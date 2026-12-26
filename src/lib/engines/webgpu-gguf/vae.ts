@@ -636,7 +636,9 @@ export class VaeRunner {
 				if (i >= B - HEAVY) this.gpu.submit();
 			}
 			this.convOut(this.w.conv2, a, b, x0, plan.out, [o0, o1], this.w.snake);
-			this.gpu.submit();
+			// a piece like the others when paced: the next tile's first waits for it
+			if (paced) await this.gpu.pace();
+			else this.gpu.submit();
 		} catch (e) {
 			this.gpu.discard();
 			throw e;

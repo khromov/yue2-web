@@ -541,8 +541,7 @@ test('the reference runs on the GPU the candidate was sent to, without the switc
 		RADV_DEBUG: 'nocache',
 		MESA_SHADER_CACHE_DISABLE: '1',
 		VK_LOADER_DEBUG: 'all',
-		GGML_VK_DISABLE_COOPMAT: '1',
-		YUE2_UNTESTED_GPU: '1'
+		GGML_VK_DISABLE_COOPMAT: '1'
 	};
 	const before = { ...process.env };
 	try {

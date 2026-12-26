@@ -8,15 +8,51 @@ import type { ExternalCatalog } from './external';
 import type { Dictionary } from './messages';
 
 export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
-	'meta.title': 'YuE2 · безкоштовна альтернатива Suno на вашому компʼютері',
+	'meta.title': 'YuE2 Studio · безкоштовна альтернатива Suno на вашому компʼютері',
 	'meta.description':
+		'Безкоштовний музичний редактор у браузері. Напишіть акорди й текст, нехай модель їх зіграє та заспіває, працюйте з кожним стемом, записуйте своє та зводьте. Без облікового запису й без надсилання даних.',
+	'meta.quickTitle': 'Швидка пісня · YuE2: ціла пісня з вашого тексту й стилю',
+	'meta.quickDescription':
 		'Створюйте цілі пісні з вокалом зі свого тексту й стилю — безкоштовно, на власному компʼютері. Без облікового запису й без надсилання даних: модель YuE2 працює просто у браузері.',
 
+	'top.studio': 'Студія',
 	'top.mode': 'Режим',
 	'top.simple': 'Простий',
 	'top.pro': 'Pro',
 	'top.language': 'Мова',
 	'top.languageAuto': 'Автоматично ({language})',
+
+	'about.quick': 'Швидка пісня',
+	'about.line1': 'Від акордів і тексту',
+	'about.line2': 'до готового міксу.',
+	'about.lede':
+		'YuE2 Studio — безкоштовний музичний редактор, що працює на вашому компʼютері. Напишіть пісню, нехай модель її зіграє та заспіває, а далі працюйте з кожним стемом, доки пісня не стане вашою. Модель завантажується один раз; нічого з написаного вами не залишає компʼютер.',
+	'about.tabs': 'Пʼять вкладок — у тому порядку, як народжується пісня',
+	'about.tabSong': 'Пісня',
+	'about.tabSongText':
+		'Частини, акорди, текст і стиль. Слухайте акорди, щойно їх обрали, і бачте, які рядки задовгі для співу.',
+	'about.tabStems': 'Стеми',
+	'about.tabStemsText':
+		'Модель грає весь гурт, а ви отримуєте його окремими стемами. Переробіть один із них або лише одну частину й обирайте між дублями.',
+	'about.tabRecord': 'Запис',
+	'about.tabRecordText':
+		'Співайте чи грайте під пісню або додайте звуковий файл чи MIDI. Ваш запис стане таким самим стемом, як інші.',
+	'about.tabLevels': 'Рівні',
+	'about.tabLevelsText':
+		'Фейдер для кожного стема: наскільки гучно, лівіше чи правіше, без звуку чи наодинці.',
+	'about.tabExport': 'Експорт',
+	'about.tabExportText': 'Готовий мікс у WAV або MP3, стеми окремо, акорди в MIDI.',
+	'about.quickTitle': 'Потрібна лише пісня?',
+	'about.quickText':
+		'«Швидка пісня» створює цілу пісню з вашого тексту й стилю. Редагувати нічого не треба.',
+	'about.quickLink': 'Відкрити «Швидку пісню»',
+	'about.needsTitle': 'Що потрібно',
+	'about.needs':
+		'Компʼютер і браузер із WebGPU: свіжий Chrome, Edge чи Safari. Найкраще працює відеокарта з 8 ГБ памʼяті або більше. Модель — це 3–5 ГБ завантаження, лише першого разу.',
+	'about.noScript':
+		'Студії потрібен JavaScript. Увімкніть його для цієї сторінки та перезавантажте її.',
+	'about.failed': 'Не вдалося завантажити студію. Перевірте зʼєднання і спробуйте ще раз.',
+	'about.tryAgain': 'Спробувати ще раз',
 
 	'hero.line1': 'Генерація музики з вокалом,',
 	'hero.line2': 'безкоштовно й локально.',
@@ -75,9 +111,12 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	'how.note':
 		'Усе працює на вашому компʼютері, нічого не надсилається. Модель (3–5 ГБ) завантажується під час першого запуску й зберігається. Найкраще працюють відеокарта з 8 ГБ памʼяті або більше та свіжий Chrome, Edge чи Safari.',
 	footer:
-		'Моделі: <ftw/> від Ruach Studio (CC BY-NC-SA 4.0) і <map/> від m-a-p (CC BY-NC 4.0); декодери від m-a-p і Ruach Studio (CC BY-NC 4.0). Лише для некомерційного використання. Конвеєр портовано з <cpp/> (MIT). Моделі завантажуються з Hugging Face; нічого з написаного вами нікуди не надсилається.',
+		'Моделі: <ftw/> від Ruach Studio (CC BY-NC-SA 4.0) і <map/> від m-a-p (CC BY-NC 4.0); декодери від m-a-p і Ruach Studio (CC BY-NC 4.0). Лише для некомерційного використання. Конвеєр портовано з <cpp/> (MIT). Моделі завантажуються з Hugging Face.',
+	'footer.blood':
+		'Рушій Blood на цьому сервері є зміненою версією, зробленою для цього проєкту. Автор Ruach Studio її не створював і не схвалював. <source>Її вихідний код</source>.',
 	'footer.mp3':
 		'Експорт у MP3 використовує <lame>LAME</lame> (<lgpl>LGPL</lgpl>, <source>вихідний код</source>).',
+	'footer.private': 'Нічого з написаного вами нікуди не надсилається.',
 	'footer.version': 'Версія <commit/>.',
 
 	'compose.region': 'Пісня',
@@ -369,6 +408,15 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 	},
 	'run.remoteNext': 'Ваша наступна',
 	'run.remoteStarting': 'Запуск на сервері…',
+	'run.kernels': 'Обчислення на GPU',
+	'run.kernelsMusic': 'музична вежа',
+	'run.kernelsSound': 'звукова вежа',
+	'run.kernelsDecoder': 'декодер',
+	'run.kernelFast': 'швидкі',
+	'run.kernelExact': 'точні',
+	'run.kernelsOff': 'точні: швидкий режим вимкнено',
+	'run.kernelsUntimed': 'точні: швидкість на таких GPU ще не виміряно',
+	'run.kernelsUnfit': 'точні: швидкі не працюють на цьому GPU',
 
 	'stage.engine': 'Запуск рушія',
 	'stage.tokenizer': 'Завантаження токенізатора',
@@ -525,6 +573,7 @@ export const uk: Dictionary<'one' | 'few' | 'many' | 'other'> = {
 		'Файли моделей завантажуються один раз і зберігаються в приватному сховищі браузера для цього сайту.',
 	'storage.usage': 'Використано {usage} з {quota} доступних.',
 	'storage.evict': 'Браузер може видалити їх, якщо забракне місця.',
+	'storage.old': 'стара версія',
 	'storage.partial': 'неповний',
 	'storage.delete': 'Видалити',
 	'storage.total': {
@@ -590,8 +639,10 @@ export const ukExternal: ExternalCatalog = {
 		'GGUF від Serveurperso, до 2,4 ГБ на вежу; шлях Q8_0 перевірено лише на синтетичних тензорах',
 	'float32, ~0.25 GB of weights + ~0.55 GB of tile buffers':
 		'float32, ~0,25 ГБ ваг + ~0,55 ГБ буферів для тайлів',
-	'Ruach Studio default; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers':
-		'типовий у Ruach Studio; float32, ~0,77 ГБ ваг + ~0,62 ГБ буферів для тайлів',
+	'float32, ~0.77 GB of weights + ~0.62 GB of tile buffers':
+		'float32, ~0,77 ГБ ваг + ~0,62 ГБ буферів для тайлів',
+	'Ruach Studio’s pick of the x3 decoders; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers':
+		'вибір Ruach Studio серед декодерів x3; float32, ~0,77 ГБ ваг + ~0,62 ГБ буферів для тайлів',
 	'8-bit weights in blocks of 32 (as GGUF Q8_0); recommended':
 		'8-бітні ваги блоками по 32 (як у GGUF Q8_0); рекомендовано',
 	'4-bit weights: smaller and lower quality, not recommended for the 4.6B':

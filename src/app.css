@@ -294,6 +294,8 @@ input[type='range']:hover::-webkit-slider-thumb {
 
 input[type='range']:focus-visible {
 	outline: none;
+	/* the thumb has the ring, not the track's box */
+	box-shadow: none;
 }
 
 input[type='range']:focus-visible::-webkit-slider-thumb {

@@ -13,7 +13,7 @@ export type BackendId = 'webgpu-gguf' | 'onnx-webgpu' | 'mock';
 export type ModelFamily = 'ftw-4.6b' | 'yue2-3b';
 
 /** Logical decoder (VAE). */
-export type DecoderId = 'map-vae' | 'rs-x3-v1';
+export type DecoderId = 'map-vae' | 'rs-x3-v1' | 'rs-x3-v2';
 
 export interface LoadProgress {
 	/** What is happening, for the UI: "Downloading YuE2-RS-FTW-4.6B-Q6_K.gguf", "Uploading weights". */
@@ -66,6 +66,21 @@ export interface DeviceInfo {
 	limits: Record<string, number>;
 }
 
+/** What a GPU kernel is: exact (yue2.cpp's rounding), fast, or fast with half-precision sums. */
+export type KernelKind = 'f16' | 'fast' | 'exact';
+
+/** The kernels a run gets on this device, for the page to show (Pro mode's run panel). */
+export interface KernelReport {
+	/**
+	 * 'fast': some fast kernel runs, and the parts below say where. Else every kernel is exact:
+	 * fast mode is off, nobody has timed this kind of GPU, or the fast kernels do not run on it.
+	 */
+	use: 'fast' | 'off' | 'untimed' | 'unfit';
+	music: KernelKind[];
+	sound: KernelKind[];
+	decoder: KernelKind[];
+}
+
 /**
  * A backend instance. All methods may be called from a Web Worker (the pipeline runs in one).
  * Calls are strictly sequential: the pipeline never issues a call before the previous resolved.
@@ -114,7 +129,8 @@ export interface YuE2Backend {
 	/**
 	 * Make the cache hold `sets` sets of `rows` rows each. Sets below min(old, new) keep their
 	 * contents and lengths (rows beyond the new capacity are dropped); new sets start empty.
-	 * Called with sets = 1..3 before each AR stage and with sets = 1 before the NAR.
+	 * Called with sets = 1..3 before each AR stage (up to 8 for the studio's emphasis, edit.ts) and
+	 * with sets = 1 before the NAR.
 	 */
 	kvConfigure(sets: number, rows: number): Promise<void>;
 	/** Valid length (rows written) of a set. */
@@ -149,6 +165,29 @@ export interface YuE2Backend {
 		rows: number
 	): Promise<Float32Array>;
 
+	/**
+	 * Optional. Append `tokens` (1 to EACH_MOST of them, guess.ts) to ONE set at positions
+	 * kvLength(set).. and run them causally in one forward, as arForward does, but return the
+	 * logits of EVERY token: [tokens.length * rows] float32, token after token (empty for rows = 0,
+	 * see arForward). Row i is what one step per token would give after tokens[0..i], so the
+	 * caller may keep the first rows and kvTrim the rest away.
+	 * Several tokens in one forward may round differently than one after another, so the pipeline
+	 * calls it in fast mode only (the request's `fast`), for the score's guessed tokens
+	 * (pipeline.ts writeAhead). Without it the pipeline makes one arForwardBatch per token.
+	 */
+	arForwardEach?(
+		set: number,
+		tokens: Int32Array,
+		row0: number,
+		rows: number
+	): Promise<Float32Array>;
+
+	/** Optional. False: do not guess score tokens on this device, though arForwardEach is there. */
+	readonly guesses?: boolean;
+
+	/** Optional. The kernels the next run gets, once setFastMode has settled. */
+	kernels?(): KernelReport;
+
 	// ---------------------------------------------------------------- NAR (sound tower)
 
 	/**
@@ -159,7 +198,7 @@ export interface YuE2Backend {
 	 *  - arLen: rows [0, arLen) of cache set `set` form the AR prefix the block attends to (no mask).
 	 *  - t: the flow time AFTER the timestep shift, i.e. the value the sinusoidal time features are
 	 *    computed from (see docs/ENGINE_CONTRACT.md: nar_shift_t(nar_logit_clamped(t_grid))).
-	 * Returns v: [T, 64] float32 (the START/END frames dropped).
+	 * Returns v: [T, 64] float32 (the START/END frames dropped), the caller's to change and keep.
 	 */
 	narVelocity(
 		x: Float32Array,

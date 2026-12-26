@@ -32,7 +32,8 @@ export const EXTERNAL_TEXTS = [
 	'Serveurperso GGUF, up to 1.8 GB of weights on the GPU per tower; validated against yue2.cpp',
 	'Serveurperso GGUF, up to 2.4 GB per tower; Q8_0 path validated on synthetic tensors only',
 	'float32, ~0.25 GB of weights + ~0.55 GB of tile buffers',
-	'Ruach Studio default; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers',
+	'float32, ~0.77 GB of weights + ~0.62 GB of tile buffers',
+	'Ruach Studio’s pick of the x3 decoders; float32, ~0.77 GB of weights + ~0.62 GB of tile buffers',
 	'8-bit weights in blocks of 32 (as GGUF Q8_0); recommended',
 	'4-bit weights: smaller and lower quality, not recommended for the 4.6B',
 

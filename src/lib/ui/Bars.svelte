@@ -23,11 +23,10 @@
 	const lit = $derived(Math.round(Math.max(0, Math.min(1, progress)) * count));
 </script>
 
-<div class="bars {tone}" class:live aria-hidden="true">
+<div class={['bars', tone, { live }]} aria-hidden="true">
 	{#each heights as h, i (i)}
 		<span
-			class:lit={i < lit}
-			class:edge={live && i >= lit - 4 && i <= lit}
+			class={{ lit: i < lit, edge: live && i >= lit - 4 && i <= lit }}
 			style:--h={h.toFixed(3)}
 			style:--d={`-${((i * 0.137) % 1.3).toFixed(2)}s`}
 		></span>

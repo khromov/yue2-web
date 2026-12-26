@@ -1,5 +1,6 @@
 /// The `yue2` command on Linux and Windows: `yue2 generate ...` makes a song, `yue2 plan ...` its score alone, and
-/// `yue2 probe lm|nar|vae|script ...` runs one stage of the engine for the parity suite. The command line is
+/// `yue2 probe lm|nar|vae|script ...` runs one stage of the engine for the parity suite. `yue2 engine` takes orders on
+/// stdin, for other programs. The command line is
 /// `cli2`'s.
 namespace vkcli
 
@@ -24,20 +25,18 @@ pub fn gpu_index() -> u64 needs { std.sys.Env } fails { cli2.Error } {
     n
 }
 
-/// Whether `$YUE2_UNTESTED_GPU` asks to run on GPUs the engine was not tested on.
-pub fn untested_gpus() -> bool needs { std.sys.Env } { (std.sys.Env.var("YUE2_UNTESTED_GPU") ?? "0") == "1" }
-
-/// Says on stderr that the GPU is one of those.
+/// Says on stderr that the engine was not tested on this GPU.
 pub fn warn(text: Option<str>) needs { std.sys.Stdio } {
     if text is .Some(said) { std.sys.Stdio.eprintln("Warning: $said") }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, vulkan.Sys, vkengine.Math, std.tasks.PoolTasks } {
+    provide { std.sys.Host, worker.Wire, vulkan.Sys, vkengine.Math, std.tasks.PoolTasks } {
         let args = std.os.args()
         let done = try {
             if args.len() > 0 && args[0] == "generate" { return finish(try { generate(cli2.Flags.parse(args[1..args.len()])?)? }) }
             if args.len() > 0 && args[0] == "plan" { return finish(try { plan(cli2.Flags.parse(args[1..args.len()])?)? }) }
+            if args.len() == 1 && args[0] == "engine" { return finish(try { work()? }) }
             if args.len() < 2 || args[0] != "probe" { fail cli2.Error { message: cli2.USAGE } }
             let rest = args[2..args.len()]
             match args[1] {

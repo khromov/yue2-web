@@ -6,7 +6,7 @@ namespace vkcli
 priv fn open_model(f: cli2.Flags, decoder: Option<str>) -> (vkengine.State, yue.Tokenizer) needs { vulkan.Sys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { cli2.Error } {
     let model = f.text("--model")?
     let index = gpu_index()?
-    let state = vkengine.State.open(kernels_dir(), model, decoder, index, untested_gpus()) catch { vkengine.Error { message } => fail cli2.Error { message } }
+    let state = vkengine.State.open(kernels_dir(), model, decoder, index) catch { vkengine.Error { message } => fail cli2.Error { message } }
     warn(state.warning())
     let t = state.tokenizer() catch {
         vkengine.Error { message } => {

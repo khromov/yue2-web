@@ -108,7 +108,7 @@ pub fn score(s: State, mut v: ui.View<Msg>, w: f32) {
         } else {
             hint(mut v, "intro", if s.set.mode == "full" { "The model writes a melody with chords first, then sings it. Write the score now to change it before the song is made, or leave it and one is written on the way." } else { "The model writes a melody first and is free in how it is accompanied." })
             let planning = s.planning()
-            let text = if planning { if s.run is .Some(r) { r.score.clone() } else { "" } } else { s.score.text.clone() }
+            let text = if planning { if s.run is .Some(r) { r.score.text.clone() } else { "" } } else { s.score.text.clone() }
             v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 if planning {
                     button(mut v, "stop", "Stop", "stop.fill", .Plain, true, .Cancel)
@@ -150,9 +150,8 @@ pub fn score(s: State, mut v: ui.View<Msg>, w: f32) {
                     }
                 }
             }
-            if planning {
-                let live = Area { text: text.clone(), top: 1000000.0 }
-                area(mut v, "live-score", "Score being written", live, .None, w, 10, "")
+            if planning && s.run is .Some(r) {
+                area(mut v, "live-score", "Score being written", r.score, .Some(.Live), w, 10, "")
             } else {
                 area(mut v, "score-text", "Score in ABC notation", s.score, .Some(.Score), w, 10, "No score yet. You can also paste one here, in ABC notation:\n\nX:1\nM:4/4\nL:1/8\nQ:1/4=84\nK:Dm\n\"Dm\" A2 AG F2 E2 | \"C\" G4- G2 z2 |")
             }

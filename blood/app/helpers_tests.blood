@@ -4,31 +4,46 @@ namespace app
 test "lines are taken whole, however they arrive" {
     let b = std.bytes.Bytes.new()
     b.push_str("one\ntw")
-    assert take_lines(mut b) == ["one"]
+    assert worker.take_lines(mut b) == [.Some("one")]
     b.push_str("o\n\nthree")
-    assert take_lines(mut b) == ["two", ""]
-    assert take_lines(mut b).is_empty()
+    assert worker.take_lines(mut b) == [.Some("two"), .Some("")]
+    assert worker.take_lines(mut b).is_empty()
     b.push_str("\n")
-    assert take_lines(mut b) == ["three"]
+    assert worker.take_lines(mut b) == [.Some("three")]
+}
+
+test "a line that is no text is not taken for an empty one" {
+    let b = std.bytes.Bytes.new()
+    // a letter's two bytes that arrive apart are text; one of them alone is not
+    b.push_bytes([0x61, 0xC3])
+    assert worker.take_lines(mut b).is_empty()
+    b.push_bytes([0xA5, 0x0A, 0x7B, 0xFF, 0xFE, 0x0A, 0xC3, 0x0A, 0x0A])
+    assert worker.take_lines(mut b) == [.Some("a\u{E5}"), .None, .None, .Some("")]
 }
 
 test "orders and reports survive the pipe" {
-    let o = Order.Make { job: Job { model: "/a", decoder: "/b", request: "{\"style\": \"x\\ny\"}", fast: true, plan: false, folder: "/c" } }
+    let o = worker.Order.Make { job: worker.Job { model: "/a", decoder: "/b", request: "{\"style\": \"x\\ny\"}", fast: true, plan: false, folder: "/c" } }
     let line = std.json.encode(o)
-    assert !line.contains("\n") && std.json.decode<Order>(line)? == o
-    assert std.json.decode<Order>(std.json.encode(Order.Cancel))? == Order.Cancel
-    let r = Report.Song { made: Made { seconds: 1.5, score: "X:1\n", truncated: false, lm_seed: 9007199254740993, seed: 2, peaks: [0, 100] } }
-    assert std.json.decode<Report>(std.json.encode(r))? == r
+    assert !line.contains("\n") && std.json.decode<worker.Order>(line)? == o
+    assert std.json.decode<worker.Order>(std.json.encode(worker.Order.Cancel))? == worker.Order.Cancel
+    let r = worker.Report.Song { made: worker.Made { seconds: 1.5, score: "X:1\n", truncated: false, lm_seed: 9007199254740993, seed: 2, peaks: [0, 100] } }
+    assert std.json.decode<worker.Report>(std.json.encode(r))? == r
+    // what another version says besides is not looked at
+    let more = std.json.encode(o).replace("\"plan\"", "\"later\":[1],\"plan\"")
+    assert more.contains("later") && std.json.decode<worker.Order>(more)? == o
+    // the web app's server reads these
+    assert std.json.encode(worker.Report.Wrote { kept: 3, lm_seed: 5, truncated: false }) == r#"{"Wrote":{"kept":3,"lm_seed":5,"truncated":false}}"#
+    assert std.json.encode(worker.Report.Painted { audio_from: 75, audio_frames: 70, seed: 6 }) == r#"{"Painted":{"audio_from":75,"audio_frames":70,"seed":6}}"#
 }
 
 test "the waveform has the loudest sample of both channels" {
-    let audio: Vec<f32> = std.Vec.filled(PEAKS * 20, 0.0)
+    let audio: Vec<f32> = std.Vec.filled(worker.PEAKS * 20, 0.0)
     audio[5] = -0.5
-    audio[PEAKS * 10 + 25] = 0.25
-    audio[PEAKS * 10 - 1] = 3.0
-    let p = peaks_of(audio)
-    assert p.len() == PEAKS && p[0] == 50 && p[1] == 0 && p[2] == 25 && p[PEAKS - 1] == 100
-    assert peaks_of([]).len() == PEAKS
+    audio[worker.PEAKS * 10 + 25] = 0.25
+    audio[worker.PEAKS * 10 - 1] = 3.0
+    let p = worker.peaks_of(audio)
+    assert p.len() == worker.PEAKS && p[0] == 50 && p[1] == 0 && p[2] == 25 && p[worker.PEAKS - 1] == 100
+    assert worker.peaks_of([]).len() == worker.PEAKS
 }
 
 test "every WAV the engine writes reads back" {
@@ -72,6 +87,41 @@ test "helpers are started, written to, read and stopped" {
         Children.stop(.Engine)
         assert Children.read(.Engine, mut out) == .Absent && !Children.send(.Engine, "x")
         assert (try Children.start(.Download, ["/no/such/program"])).is_err()
+    }
+}
+
+/// The start of a GGUF file that calls itself `name`, and some of the rest of it.
+priv fn gguf_named(name: str, rest: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(427)
+    b.push_u64_le(12)
+    for text in ["general.architecture", "yue2-vae", "general.name", name.clone()] {
+        b.push_u64_le(text.len())
+        b.push_str(text)
+    }
+    for _ in 0..rest { b.push_byte(0) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "a decoder is known by the name in it, not by its size or its file name" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/m")?
+        let f = model_file(4)
+        let right = gguf_named("YuE2-VAE-RS-x3_v2", 9)
+        f.size = right.len()
+        std.sys.Fs.write("/m/mine.gguf", right)?
+        std.sys.Fs.write("/m/YuE2-VAE-RS-x3_v1-F32 (1).gguf", gguf_named("YuE2-VAE-RS-x3_v1", 9))?
+        // two bytes more of name, two fewer of the rest: the same size
+        std.sys.Fs.write("/m/next.gguf", gguf_named("YuE2-VAE-RS-x3_v2.1", 7))?
+        std.sys.Fs.write("/m/short.gguf", gguf_named("YuE2-VAE-RS-x3_v2", 8))?
+        assert is_file(f, "/m/mine.gguf")
+        for name in ["YuE2-VAE-RS-x3_v1-F32 (1).gguf", "next.gguf", "short.gguf", "none.gguf"] { assert !is_file(f, "/m/$name") }
+        // the other files are told by their size alone
+        let w = model_file(0)
+        w.size = f.size
+        assert is_file(w, "/m/next.gguf")
     }
 }
 

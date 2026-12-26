@@ -63,6 +63,15 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		if (on && !this.lm.fastReady) await enableFastMode(this.lm, () => this.probeSubgroups());
 	}
 
+	/** Guessed score tokens (backend.ts): where several rows a forward were seen to give one's bits. */
+	get guesses(): boolean {
+		return this.lm.profile.guess;
+	}
+
+	kernels() {
+		return this.lm.kernelReport();
+	}
+
 	/** Paced mode as asked: true, false, or null for this device's default (pacing.ts). */
 	private pacing: boolean | null = null;
 	/** The page's word that this is a phone or tablet (an iPad, which names itself a Mac). */
@@ -365,6 +374,13 @@ export class WebGpuGgufBackend implements YuE2Backend {
 		if (!this.lm.ar) throw new Error('arForwardBatch: the music tower is not loaded');
 		this.checkRows(row0, rows);
 		return this.guard(() => this.lm.decode(tokens, sets, row0, rows));
+	}
+
+	/** Several tokens of one set in one decode step, the logits of each (Backbone.decodeEach). */
+	async arForwardEach(set: number, tokens: Int32Array, row0: number, rows: number) {
+		if (!this.lm.ar) throw new Error('arForwardEach: the music tower is not loaded');
+		this.checkRows(row0, rows);
+		return this.guard(() => this.lm.decodeEach(set, tokens, row0, rows));
 	}
 
 	async narVelocity(x: Float32Array, T: number, arLen: number, set: number, t: number) {

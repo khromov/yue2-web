@@ -2,14 +2,35 @@
 // nothing after (src/lib/yue2/storage.ts caches them). The dock says so while they are missing.
 
 import { ENGINES } from '../engines';
-import { TOKENIZER, hfUrl, isOverridden, type HFFile } from '../yue2/models';
+import { SPLITTERS } from '../studio/separation/catalog';
+import { VOICE_IDS, voiceFiles } from '../studio/voice/catalog';
+import type { ModelFamily } from '../yue2/backend';
+import { TOKENIZER, hfUrl, hubUrl, isOverridden, type HFFile } from '../yue2/models';
 import type { Selection } from '../yue2/pipeline';
-import { isCached } from '../yue2/storage';
+import { cacheKey, isCached } from '../yue2/storage';
 
 /** The files a run of `selection` downloads: the tokenizer, then the engine's. */
 export function runFiles(selection: Selection): HFFile[] {
 	const { engine, model, weights, decoder } = selection;
 	return [TOKENIZER, ...ENGINES[engine].files(model, weights, decoder)];
+}
+
+/** Every file this version of the app can ask for, in any engine and in the studio, once each. */
+export function knownFiles(): HFFile[] {
+	const files = [TOKENIZER];
+	for (const engine of Object.values(ENGINES))
+		for (const model of Object.keys(engine.models) as ModelFamily[])
+			for (const w of engine.models[model] ?? [])
+				for (const d of engine.decoders) files.push(...engine.files(model, w.id, d.id));
+	for (const { file, fileF32 } of Object.values(SPLITTERS))
+		files.push(file, ...(fileF32 ? [fileF32] : []));
+	files.push(...VOICE_IDS.flatMap(voiceFiles));
+	return [...new Map(files.map((f) => [hubUrl(f), f])).values()];
+}
+
+/** Their cache names. A cached file by another name was an earlier version's: nothing reads it. */
+export async function currentCacheNames(): Promise<Set<string>> {
+	return new Set(await Promise.all(knownFiles().map((f) => cacheKey(hubUrl(f)))));
 }
 
 /**

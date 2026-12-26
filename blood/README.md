@@ -70,8 +70,8 @@ rest is as on Linux. [docs/VULKAN.md](docs/VULKAN.md#windows) says what was test
 ## On other GPUs
 
 The Linux and Windows engine has shaders for GPUs like AMD's RDNA 3. On any other, `yue2` hands the song to the C++ engine
-it was ported from, if that is there, and says so: NVIDIA's, Intel's and AMD's older ones run where ggml runs, and RDNA 4
-does as long as nobody has validated the port on it. The C++ engine is a program of its own, with the same models and
+it was ported from, if that is there, and says so: NVIDIA's, Intel's and AMD's older ones run where ggml runs. The C++
+engine is a program of its own, with the same models and
 requests. To build it, with CMake, Ninja and what the port needs:
 
 ```sh
@@ -87,6 +87,12 @@ CUDA. Then copy `yue-synth`, `yue-plan` and the `ggml` libraries beside them to 
 - `YUE2_ENGINE=ggml` has the C++ engine do everything, `own` never asks it, and `auto` is the default.
 - It picks the GPU itself: `YUE2_GPU` does not reach it, but ggml's own variables do, such as `GGML_VK_VISIBLE_DEVICES`.
 - It writes no `--timings`, and knows no `--fast-math`.
+
+## For other programs
+
+`yue2 engine` stays open and takes orders on stdin, a JSON value a line, and reports on stdout: whole songs, scores, music
+alone and sound alone, with the model kept open between them (`worker/protocol.blood`). The server of the web app uses it
+([backend/README.md](../backend/README.md), `ENGINE=blood`), as it uses `yue2-app engine` on a Mac.
 
 ## The app
 

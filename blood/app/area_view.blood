@@ -91,5 +91,6 @@ pub fn area(mut v: ui.View<Msg>, key: str, label: str, a: Area, id: Option<AreaI
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 7.0, 4.0 + (track - long) * top / most, 3.0, long), fill: ink(LINE_2), radius: 1.5 })
         }
     }
-    if id is .Some(which) { v.on_input { move e => if wants(a, e, g) { .Send(Msg.Typed { area: which, grid: g, event: e }) } else { .Pass } } }
+    // the score being written only scrolls
+    if id is .Some(which) { v.on_input { move e => if wants(a, e, g) && (which != .Live || e.kind is .Wheel { .. }) { .Send(Msg.Typed { area: which, grid: g, event: e }) } else { .Pass } } }
 }

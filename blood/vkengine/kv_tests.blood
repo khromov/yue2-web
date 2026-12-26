@@ -17,7 +17,7 @@ priv fn put_rows(g: Gpu, mut c: Cache, byte: u8, n: u64) needs { vulkan.Sys } {
 
 test "a wrong guess leaves what was there, a rejected score leaves itself" {
     provide { std.sys.Host, vulkan.Sys } {
-        let g = Gpu.open("", false, false, 0, false) catch {
+        let g = Gpu.open("", false, false, 0) catch {
             Error { message } => {
                 std.test.skip(message)
                 return

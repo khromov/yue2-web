@@ -55,6 +55,7 @@ export default defineConfig(
 		extends: [ts.configs.disableTypeChecked]
 	},
 	{
-		ignores: ['backend/dist/', 'vendor/']
+		// the last is what blood/.gitignore leaves out: scratch of the parity runs
+		ignores: ['backend/dist/', 'vendor/', 'blood/parity/.cache/']
 	}
 );

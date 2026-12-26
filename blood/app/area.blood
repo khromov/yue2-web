@@ -418,11 +418,20 @@ pub fn Area.caret_rect(a: Area, g: Grid) -> (f32, f32) {
     (g.pad + width(a.text, rows[r].from, a.caret).to_f32() * g.cell, g.pad + r.to_f32() * g.line - a.top)
 }
 
+/// A place no text reaches: an area scrolled there stays at its end while the text grows.
+pub const LATEST: f32 = 1000000.0
+
 /// How far the text can scroll.
 pub fn Area.most_top(a: Area, g: Grid) -> f32 {
     let rows = wrap(a.text, g.cols).len()
     std.num.max(rows.saturating_sub(g.rows).to_f32() * g.line, 0.0)
 }
+
+/// Where the text is scrolled to as it is drawn: not past its end.
+pub fn Area.shown_top(a: Area, g: Grid) -> f32 { std.num.min(a.top, a.most_top(g)) }
+
+/// Scrolls by the wheel.
+pub fn Area.wheel(mut a: Area, dy: f32, g: Grid) { a.top = std.num.clamp(a.shown_top(g) + dy, 0.0, a.most_top(g)) }
 
 /// Scrolls so that the caret is in view.
 pub fn Area.follow(mut a: Area, g: Grid) {

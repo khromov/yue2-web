@@ -2,7 +2,7 @@
 namespace app
 
 /// What a stage does, in simple mode to the song and in Pro mode in the engine.
-pub fn stage_name(g: Stage, pro: bool) -> str {
+pub fn stage_name(g: worker.Stage, pro: bool) -> str {
     match g {
         .Open => if pro { "Opening the model" } else { "Getting ready" }
         .LoadMusic => if pro { "Loading the music tower" } else { "Loading the music model" }
@@ -16,7 +16,7 @@ pub fn stage_name(g: Stage, pro: bool) -> str {
 }
 
 /// How much of a song's time a stage takes, about: for the vial.
-priv fn weight(g: Stage) -> f32 {
+priv fn weight(g: worker.Stage) -> f32 {
     match g {
         .Score => 20.0
         .Music => 35.0
@@ -121,10 +121,7 @@ pub fn run_panel(s: State, r: Run, mut v: ui.View<Msg>, w: f32) {
             }
         }
         for i in 0..r.notes.len() { hint(mut v, "note$i", r.notes[i]) }
-        if live && !r.job.plan && !r.score.is_empty() {
-            let shown = Area { text: r.score.clone(), top: 1000000.0 }
-            area(mut v, "score", "The model's score", shown, .None, w, 5, "")
-        }
+        if live && !r.job.plan && !r.score.text.is_empty() { area(mut v, "score", "The model's score", r.score, .Some(.Live), w, 5, "") }
     }
 }
 

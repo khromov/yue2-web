@@ -3,9 +3,9 @@ import type { RemoteEvent, RemoteResult } from '../../src/lib/remote/protocol';
 import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
 import { defaultRequest } from '../../src/lib/yue2/request';
 import { config } from '../src/config';
+import { RunError, type EngineHost } from '../src/engine-host';
 import { Jobs, type Job } from '../src/jobs';
 import type { JobSpec } from '../src/request';
-import { RunError, type RunnerHost } from '../src/runner-host';
 
 /** Stands in for the GPU process: each run waits until the test settles it. */
 class FakeRunner {
@@ -18,7 +18,7 @@ class FakeRunner {
 		}
 	>();
 	cancelled: string[] = [];
-	run(id: string, _spec: JobSpec, _wav: string, onEvent: (e: PipelineEvent) => void) {
+	run(id: string, _spec: JobSpec, _folder: string, onEvent: (e: PipelineEvent) => void) {
 		return new Promise<RemoteResult>((resolve, reject) =>
 			this.runs.set(id, { onEvent, resolve, reject })
 		);
@@ -45,7 +45,7 @@ const tick = () => Bun.sleep(0);
 
 function setup(over: Partial<typeof config> = {}) {
 	const runner = new FakeRunner();
-	const jobs = new Jobs(runner as unknown as RunnerHost, { ...config, maxQueue: 2, ...over });
+	const jobs = new Jobs(runner as unknown as EngineHost, { ...config, maxQueue: 2, ...over });
 	return { runner, jobs };
 }
 

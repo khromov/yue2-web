@@ -1,10 +1,14 @@
 // A job as POSTed, checked field by field: the body is untrusted. Only known fields are copied,
-// each of the type it must have, then the app's own validateRequest() and this server's limits.
+// each of the type it must have, then the app's own validation (yue2/request.ts, edit-request.ts)
+// and this server's limits.
 
 import { descriptor as mockEngine } from '../../src/lib/engines/mock/descriptor';
-import type { ApiError, JobKind } from '../../src/lib/remote/protocol';
+import { unpackWindow } from '../../src/lib/remote/codec';
+import type { ApiError, SongJob } from '../../src/lib/remote/protocol';
 import type { DecoderId, ModelFamily } from '../../src/lib/yue2/backend';
-import { CONTEXT, FRAME_RATE, VOCAB_SIZE } from '../../src/lib/yue2/constants';
+import { CODEC_SIZE, CONTEXT, FRAME_RATE, VOCAB_SIZE } from '../../src/lib/yue2/constants';
+import type { Emphasis, MusicJob, RenderJob, RenderWindow } from '../../src/lib/yue2/edit-types';
+import { validateMusicJob, validateRenderJob } from '../../src/lib/yue2/edit-request';
 import type { Selection } from '../../src/lib/yue2/pipeline';
 import type { Cot } from '../../src/lib/yue2/prompt';
 import { validateRequest, type GenerateRequest } from '../../src/lib/yue2/request';
@@ -12,17 +16,19 @@ import type { SamplingParams } from '../../src/lib/yue2/sampling';
 import type { Solver } from '../../src/lib/yue2/solver';
 import type { Config } from './config';
 
-export interface JobSpec {
-	kind: JobKind;
-	selection: Selection;
-	request: GenerateRequest;
-	abcIds?: number[];
+/** What to run, checked, held to this server's limits and unpacked. */
+export type JobSpec = (
+	SongJob | ({ kind: 'music' } & MusicJob) | ({ kind: 'render' } & RenderJob)
+) & {
 	/** What the server held to its limits, said in the run's log when it starts. */
 	notes?: string[];
-}
+};
 
 const MAX_STYLE = 2_000;
 const MAX_TEXT = 20_000;
+/** More than there are bars in the longest song. */
+const MAX_SPANS = 500;
+const MAX_EMPHASIS = 8;
 
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -39,6 +45,12 @@ function str(o: Obj, k: string, max: number): string {
 function num(o: Obj, k: string): number {
 	const v = o[k];
 	if (typeof v !== 'number' || !Number.isFinite(v)) throw new Invalid(`“${k}” must be a number.`);
+	return v;
+}
+function int(o: Obj, k: string, min: number, max: number): number {
+	const v = o[k];
+	if (!isInt(v) || v < min || v > max)
+		throw new Invalid(`“${k}” must be a whole number from ${min} to ${max}.`);
 	return v;
 }
 function ints(v: unknown, k: string, max: number, below: number): number[] {
@@ -81,7 +93,7 @@ function request(v: unknown): GenerateRequest {
 		planRetries: num(v, 'planRetries')
 	};
 	if (v.semanticTokens !== undefined && v.semanticTokens !== null)
-		r.semanticTokens = ints(v.semanticTokens, 'semanticTokens', CONTEXT, 32768);
+		r.semanticTokens = ints(v.semanticTokens, 'semanticTokens', CONTEXT, CODEC_SIZE);
 	if (v.fast !== undefined) {
 		if (typeof v.fast !== 'boolean') throw new Invalid('“fast” must be true or false.');
 		r.fast = v.fast;
@@ -89,7 +101,64 @@ function request(v: unknown): GenerateRequest {
 	return r;
 }
 
-/** The selection, if this server runs it. */
+/** A list of objects, each copied by `item`. */
+function objects<T>(v: unknown, k: string, max: number, item: (o: Obj) => T): T[] {
+	if (!Array.isArray(v) || v.length > max || !v.every(isObj))
+		throw new Invalid(`“${k}” must be a list of at most ${max} objects.`);
+	return v.map(item);
+}
+
+const given = (v: unknown) => v !== undefined && v !== null;
+
+function musicJob(body: Obj, sel: Selection): MusicJob {
+	const job: MusicJob = { selection: sel, request: request(body.request) };
+	// the job brings its tokens beside the request
+	delete job.request.semanticTokens;
+	if (given(body.keep)) job.keep = ints(body.keep, 'keep', CONTEXT, CODEC_SIZE);
+	if (given(body.guidance))
+		job.guidance = objects(body.guidance, 'guidance', MAX_SPANS, (o) => ({
+			from: num(o, 'from'),
+			cfgScale: num(o, 'cfgScale'),
+			cfgLyrics: o.cfgLyrics === null ? null : num(o, 'cfgLyrics')
+		}));
+	if (given(body.emphasis))
+		job.emphasis = objects(body.emphasis, 'emphasis', MAX_EMPHASIS, (o) => ({
+			kind: str(o, 'kind', 16) as Emphasis['kind'],
+			text: str(o, 'text', MAX_STYLE),
+			weight: num(o, 'weight')
+		}));
+	return job;
+}
+
+function renderJob(body: Obj, sel: Selection): RenderJob {
+	const tokens = ints(body.tokens, 'tokens', CONTEXT, CODEC_SIZE);
+	const job: RenderJob = { selection: sel, request: request(body.request), tokens };
+	delete job.request.semanticTokens;
+	if (given(body.window)) job.window = renderWindow(body.window, tokens.length);
+	return job;
+}
+
+/** A window of a song of `frames` frames, its known latents unpacked. */
+function renderWindow(v: unknown, frames: number): RenderWindow {
+	if (!isObj(v)) throw new Invalid('“window” must be an object.');
+	// in range before anything is made of the size they say
+	const from = int(v, 'from', 0, frames - 1);
+	const wire = {
+		from,
+		to: int(v, 'to', from + 1, frames),
+		margin: int(v, 'margin', 0, CONTEXT),
+		...(given(v.known) && { known: str(v, 'known', Infinity) })
+	};
+	const window = unpackWindow(wire, frames);
+	if (!window) throw new Invalid('“known” must be the latents of the window’s margins.');
+	return window;
+}
+
+/** The mock engine is the app's: Blood has none. */
+export const runsMock = (cfg: Pick<Config, 'allowMock' | 'engine'>) =>
+	cfg.allowMock && cfg.engine === 'webgpu';
+
+/** The selection, if this server runs it. It names the model files, whichever engine reads them. */
 function selection(v: unknown, cfg: Config): Selection | ApiError {
 	if (!isObj(v)) throw new Invalid('“selection” must be an object.');
 	const s: Selection = {
@@ -103,13 +172,13 @@ function selection(v: unknown, cfg: Config): Selection | ApiError {
 	const own = <T>(o: Partial<Record<string, T>>, k: string): T | undefined =>
 		Object.hasOwn(o, k) ? o[k] : undefined;
 	if (s.engine === 'mock') {
-		if (!cfg.allowMock) return no('This server doesn’t run the mock engine.');
+		if (!runsMock(cfg)) return no('This server doesn’t run the mock engine.');
 		const ok =
 			own(mockEngine.models, s.model)?.some((w) => w.id === s.weights) &&
 			mockEngine.decoders.some((d) => d.id === s.decoder);
 		return ok ? s : no('Not a mock engine selection.');
 	}
-	if (s.engine !== 'webgpu-gguf') return no(`This server runs only the WebGPU · GGUF engine.`);
+	if (s.engine !== 'webgpu-gguf') return no('This server runs only the WebGPU · GGUF engine.');
 	const weights = own(cfg.models, s.model);
 	if (!weights) return no(`This server doesn’t run the model “${s.model}”.`);
 	if (!weights.includes(s.weights))
@@ -154,24 +223,50 @@ function limit(req: GenerateRequest, cfg: Config): string[] {
 	return notes;
 }
 
+const KINDS = ['plan', 'generate', 'music', 'render'] as const;
+
+/** A studio job this server would make shorter than its tokens: refused, for they are never cut. */
+function tooLong(spec: JobSpec, cfg: Config): string | null {
+	if (spec.kind === 'render' && spec.tokens.length > cfg.maxDuration * FRAME_RATE)
+		return `This server makes songs of up to ${cfg.maxDuration} s.`;
+	if (spec.kind !== 'music' || !spec.keep) return null;
+	const { duration, semanticSampling } = spec.request;
+	const room = Math.min(semanticSampling.maxTokens, Math.floor(duration * FRAME_RATE));
+	return spec.keep.length + 1 < room
+		? null
+		: `The ${spec.keep.length} kept frames leave no room for new music in a song of ${room}.`;
+}
+
 export function parseJob(body: unknown, cfg: Config): JobSpec | ApiError {
 	const bad = (error: string): ApiError => ({ error, code: 'bad-request' });
 	try {
 		if (!isObj(body)) return bad('The body must be a JSON object.');
-		const kind = body.kind;
-		if (kind !== 'plan' && kind !== 'generate') return bad('“kind” must be plan or generate.');
+		const kind = KINDS.find((k) => k === body.kind);
+		if (!kind) return bad(`“kind” must be one of ${KINDS.join(', ')}.`);
 		const sel = selection(body.selection, cfg);
 		if ('code' in sel) return sel;
-		const req = request(body.request);
-		const problem = validateRequest(req);
+		const spec: JobSpec =
+			kind === 'music'
+				? { kind, ...musicJob(body, sel) }
+				: kind === 'render'
+					? { kind, ...renderJob(body, sel) }
+					: { kind, selection: sel, request: request(body.request) };
+		if (kind !== 'plan' && given(body.abcIds))
+			spec.abcIds = ints(body.abcIds, 'abcIds', CONTEXT, VOCAB_SIZE);
+		const req = spec.request;
+		const problem =
+			spec.kind === 'music'
+				? validateMusicJob(spec)
+				: spec.kind === 'render'
+					? validateRenderJob(spec)
+					: validateRequest(req);
 		if (problem) return bad(problem);
 		if (req.abcSampling.maxTokens > CONTEXT || req.semanticSampling.maxTokens > CONTEXT)
 			return bad(`A token budget is larger than the context (${CONTEXT}).`);
 		if (kind === 'plan' && req.cot === 'off') return bad('No score is written in “off” mode.');
-		const spec: JobSpec = { kind, selection: sel, request: req, notes: limit(req, cfg) };
-		if (kind === 'generate' && body.abcIds !== undefined && body.abcIds !== null)
-			spec.abcIds = ints(body.abcIds, 'abcIds', CONTEXT, VOCAB_SIZE);
-		return spec;
+		spec.notes = limit(req, cfg);
+		const long = tooLong(spec, cfg);
+		return long ? bad(long) : spec;
 	} catch (e) {
 		if (e instanceof Invalid) return bad(e.message);
 		throw e;

@@ -6,6 +6,8 @@
 // rule and the bounded queue, a flood of requests is slow and gains nothing. Shared by the page
 // (solvePow) and the server (backend/src/pow.ts checks it).
 
+import { sha256 } from './sha256';
+
 /** The text whose hash must begin with the zero bits. */
 export function powInput(challenge: string, nonce: string): string {
 	return `${challenge}:${nonce}`;
@@ -26,10 +28,12 @@ export function leadingZeroBits(hash: Uint8Array): number {
 
 /** Hashes in flight at once: crypto.subtle is asynchronous, one at a time would mostly wait. */
 const BATCH = 512;
+/** Hashes made here in one go: a few milliseconds, then the page has its turn. */
+const OWN_BATCH = 4096;
 
 /**
- * Find a nonce for `challenge` (crypto.subtle, in batches, so the page stays responsive).
- * Expected work: 2^bits hashes.
+ * Find a nonce for `challenge` (in batches, so the page stays responsive). Expected work: 2^bits
+ * hashes.
  */
 export async function solvePow(
 	challenge: string,
@@ -37,14 +41,23 @@ export async function solvePow(
 	signal?: AbortSignal
 ): Promise<string> {
 	const enc = new TextEncoder();
-	for (let base = 0; ; base += BATCH) {
+	// absent from a page that came over plain http from another machine (no secure context): a
+	// person's own server on the local network
+	const subtle = globalThis.crypto?.subtle as SubtleCrypto | undefined;
+	const batch = subtle ? BATCH : OWN_BATCH;
+	for (let base = 0; ; base += batch) {
 		signal?.throwIfAborted();
-		const hashes = await Promise.all(
-			Array.from({ length: BATCH }, (_, i) =>
-				crypto.subtle.digest('SHA-256', enc.encode(powInput(challenge, String(base + i))))
-			)
+		const inputs = Array.from({ length: batch }, (_, i) =>
+			enc.encode(powInput(challenge, String(base + i)))
 		);
-		const hit = hashes.findIndex((h) => leadingZeroBits(new Uint8Array(h)) >= bits);
+		let hit: number;
+		if (subtle) {
+			const hashes = await Promise.all(inputs.map((x) => subtle.digest('SHA-256', x)));
+			hit = hashes.findIndex((h) => leadingZeroBits(new Uint8Array(h)) >= bits);
+		} else {
+			hit = inputs.findIndex((x) => leadingZeroBits(sha256(x)) >= bits);
+			await new Promise((resolve) => setTimeout(resolve));
+		}
 		if (hit >= 0) return String(base + hit);
 	}
 }

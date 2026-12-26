@@ -3,7 +3,7 @@ namespace app
 
 /// What a key pressed in an area asks for.
 @derive(Copy, Eq)
-pub enum Stroke { Go { step: Move }, Erase { step: Move }, NewLine, All, Copy, Cut, Paste, Undo, Redo }
+pub enum Stroke { Go { step: Move }, Erase { step: Move }, NewLine, Space, All, Copy, Cut, Paste, Undo, Redo }
 
 /// The usual keys of a Mac text field; none for a key that is not the area's.
 pub fn stroke_of(key: ui.KeyIn, m: ui.Mods) -> Option<Stroke> {
@@ -19,6 +19,8 @@ pub fn stroke_of(key: ui.KeyIn, m: ui.Mods) -> Option<Stroke> {
         .Backspace => .Some(.Erase { step: if m.cmd { .LineStart } else if m.opt { .WordLeft } else { .Left } })
         .Delete => .Some(.Erase { step: if m.opt { .WordRight } else { .Right } })
         .Enter => if m.cmd || m.ctrl { .None } else { .Some(.NewLine) }
+        // the space bar comes as a key, not as text
+        .Space => if m.cmd || m.ctrl { .None } else { .Some(.Space) }
         .Char { ch } => {
             if !m.cmd || m.ctrl || m.opt { return .None }
             let c: u32 = if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }
@@ -33,7 +35,7 @@ pub fn wants(a: Area, e: ui.InputEvent, g: Grid) -> bool {
     match e.kind {
         .Down { button, .. } => button is .Left
         .Move | .Up { .. } | .Cancel => a.dragging
-        .Wheel { dy, .. } => (dy < 0.0 && a.top > 0.0) || (dy > 0.0 && a.top < a.most_top(g))
+        .Wheel { dy, .. } => (dy < 0.0 && a.shown_top(g) > 0.0) || (dy > 0.0 && a.shown_top(g) < a.most_top(g))
         .Key { key, .. } => stroke_of(key, e.mods).is_some()
         .Text { .. } | .Composing { .. } | .Focus | .Blur => true
         _ => false
@@ -58,7 +60,7 @@ pub fn area_event(mut a: Area, e: ui.InputEvent, g: Grid, read_only: bool) -> bo
             follow = false
         }
         .Wheel { dy, .. } => {
-            a.top = std.num.clamp(a.top + dy, 0.0, a.most_top(g))
+            a.wheel(dy, g)
             follow = false
         }
         .Focus => {
@@ -102,6 +104,7 @@ priv fn edit(mut a: Area, stroke: Stroke, g: Grid) needs { Clipboard } {
     match stroke {
         .Erase { step } => a.erase(step, g)
         .NewLine => a.insert("\n")
+        .Space => a.insert(" ")
         .Cut => {
             if a.caret != a.anchor {
                 Clipboard.copy(a.selected())
@@ -151,7 +154,7 @@ priv fn State.gather(mut s: State) {
 priv fn me() -> str needs { std.sys.Process } { std.sys.Process.self_path() ?? "yue2-app" }
 
 /// The stages a run goes through, as far as is known before it.
-priv fn stages_of(r: yue.Request, plan: bool) -> Vec<Stage> {
+priv fn stages_of(r: yue.Request, plan: bool) -> Vec<worker.Stage> {
     if plan { return [.Open, .LoadMusic, .Score] }
     if r.tokens.len() > 0 { return [.Open, .LoadMusic, .Music, .LoadSound, .Sound, .LoadDecoder, .Decode] }
     if r.mode == .Off || r.abc.len() > 0 { return [.Open, .LoadMusic, .Music, .LoadSound, .Sound, .LoadDecoder, .Decode] }
@@ -160,14 +163,14 @@ priv fn stages_of(r: yue.Request, plan: bool) -> Vec<Stage> {
 
 /// Sends a request to the engine, which is started if it is not there.
 priv fn State.launch(mut s: State, r: yue.Request, plan: bool, move draft: Take, files: [u64; 2]) needs { Children, std.sys.Process, std.sys.Env } {
-    let job = Job { model: s.path_of(files[0]), decoder: s.path_of(files[1]), request: r.replay_json(b"", r.tokens), fast: draft.fast, plan, folder: std.path.join(takes_dir(), draft.id) }
+    let job = worker.Job { model: s.path_of(files[0]), decoder: s.path_of(files[1]), request: r.replay_json(b"", r.tokens), fast: draft.fast, plan, folder: std.path.join(takes_dir(), draft.id) }
     let now = std.perf.now_ns()
     s.now = now
     s.notice = ""
     s.engine_output.clear()
-    let line = std.json.encode(Order.Make { job: Job { model: job.model.clone(), decoder: job.decoder.clone(), request: job.request.clone(), folder: job.folder.clone(), ..job } })
+    let line = std.json.encode(worker.Order.Make { job: worker.Job { model: job.model.clone(), decoder: job.decoder.clone(), request: job.request.clone(), folder: job.folder.clone(), abc_ids: .None, ..job } })
     let stages: Vec<StageRun> = [StageRun { stage, phase: .Pending, done: 0, total: 0, began: 0, ended: 0 } for stage in stages_of(r, plan)]
-    s.run = .Some(Run { stages, began: now, ended: now, ending: .Live, score: "", notes: [], job: move job, draft: move draft })
+    s.run = .Some(Run { stages, began: now, ended: now, ending: .Live, score: Area { top: LATEST }, notes: [], job: move job, draft: move draft })
     s.idle = 0
     if Children.send(.Engine, line) { return }
     let started = try Children.start(.Engine, [me(), "engine"])
@@ -293,7 +296,7 @@ priv fn State.vary(mut s: State, id: str) needs { Children, std.sys.Process, std
 }
 
 /// Goes on to a stage. Stages before it that never began are not part of this run.
-priv fn Run.begin(mut r: Run, stage: Stage, now: u64) {
+priv fn Run.begin(mut r: Run, stage: worker.Stage, now: u64) {
     let stages: Vec<StageRun> = []
     let known = false
     for g in r.stages {
@@ -314,7 +317,7 @@ priv fn Run.begin(mut r: Run, stage: Stage, now: u64) {
 }
 
 /// Takes in what the engine says.
-pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
+pub fn State.hear(mut s: State, r: worker.Report) needs { std.sys.Env, std.sys.Fs } {
     let now = std.perf.now_ns()
     match r {
         .Begin { stage } => {
@@ -331,11 +334,11 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
             }
         }
         .Score { text, fresh } => s.with_run() { mut run =>
-            if fresh { run.score = "" }
-            run.score.push(text)
+            if fresh { run.score = Area { top: LATEST } }
+            run.score.text.push(text)
         }
         .Note { text } => s.with_run() { mut run => run.notes.push(text.clone()) }
-        .Planned { score, truncated } => {
+        .Planned { score, truncated, .. } => {
             let unwanted = if s.run is .Some(run) { run.unwanted } else { false }
             if unwanted {
                 s.finish(.Stopped)
@@ -345,7 +348,7 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
             s.score.replace_all(score)
             s.set.planned = score.clone()
             s.with_run() { mut run =>
-                run.score = score.clone()
+                run.score.text = score.clone()
                 if truncated { run.notes.push("The score was cut at its token limit.") }
             }
             s.touch()
@@ -355,7 +358,7 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
             s.finish(.Done)
             let fresh: Vec<Take> = []
             s.with_run() { mut run =>
-                run.score = made.score.clone()
+                run.score.text = made.score.clone()
                 run.draft.took = (run.ended - run.began).to_f64() / 1000000000.0
                 run.draft.seconds = made.seconds
                 run.draft.truncated = made.truncated
@@ -369,6 +372,8 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
             for t in s.takes { fresh.push(t.clone()) }
             s.takes = move fresh
         }
+        // answers to orders that the window does not give
+        .Wrote { .. } | .Painted { .. } => {}
         .Failed { why } => s.finish(.Failed { why: why.clone() })
         .Stopped => s.finish(.Stopped)
     }
@@ -378,8 +383,8 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
 priv fn State.poll_engine(mut s: State) needs { Children, std.sys.Env, std.sys.Fs } {
     if !s.busy() { return }
     let health = Children.read(.Engine, mut s.engine_output)
-    for line in take_lines(mut s.engine_output) {
-        let r = std.json.decode<Report>(line) catch { std.json.Bad { .. } => continue }
+    for line in worker.take_lines(mut s.engine_output) {
+        let r = std.json.decode<worker.Report>(line ?? "") catch { std.json.Bad { .. } => continue }
         s.hear(r)
     }
     if health != .Running && s.busy() { s.finish(.Failed { why: "The engine stopped unexpectedly. If this Mac is short of memory, close other apps and try again." }) }
@@ -497,8 +502,9 @@ priv fn State.poll_fetch(mut s: State) needs { Children, std.sys.Env, std.sys.Fs
     s.fetch_next()
 }
 
-/// Gets the full list of style tags, quietly: the starter words do until then.
-priv fn State.fetch_words(mut s: State) needs { Children, std.sys.Env, std.sys.Fs } {
+/// Gets the full list of style tags, quietly: the starter words do until then. The window asks when it
+/// opens, and the browser of tags again if it did not come.
+pub fn State.fetch_words(mut s: State) needs { Children, std.sys.Env, std.sys.Fs } {
     // it may have come while the browser was closed
     s.poll_words()
     let output = std.bytes.Bytes.new()
@@ -517,6 +523,8 @@ priv fn State.poll_words(mut s: State) needs { Children, std.sys.Env, std.sys.Fs
         let _ = try std.sys.Fs.rename("${words_path()}.part", words_path())
         s.load_words()
         s.group = ""
+        // a tag may be half typed
+        s.suggest_again()
     }
 }
 
@@ -562,9 +570,10 @@ priv fn State.poll_encoding(mut s: State) needs { Children } {
     if move held is .Some(was) {
         let e = move was
         ended = Children.read(.Mp3, mut e.output)
-        for line in take_lines(mut e.output) {
-            let n = std.num.parse_u64(line) catch { std.Malformed { .. } | std.Overflow { .. } => {
-                said = line.clone()
+        for line in worker.take_lines(mut e.output) {
+            let text = line ?? ""
+            let n = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => {
+                said = text.clone()
                 continue
             } }
             e.percent = n
@@ -598,8 +607,8 @@ priv fn State.locate(mut s: State, i: u64) needs { ui.desktop.Host, std.sys.Env,
     let .Some(paths) = picked else { return }
     if paths.is_empty() { return }
     let f = model_file(i)
-    if size_of(paths[0]) != .Some(f.size) {
-        s.notice = "That file is not ${f.name}: it has another size."
+    if !is_file(f, paths[0]) {
+        s.notice = "That file is not ${f.name}."
         return
     }
     s.set.located.retain { l => l.file != i }
@@ -655,6 +664,16 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Child
                 .Style => { s.style.grid = .Some(grid) }
                 .Lyrics => { s.lyrics.grid = .Some(grid) }
                 .Score => { s.score.grid = .Some(grid) }
+                .Live => {
+                    if event.kind is .Wheel { dy, .. } {
+                        s.with_run() { mut run =>
+                            run.score.wheel(dy, grid)
+                            // back at the end, it goes on with what is written
+                            if run.score.top >= run.score.most_top(grid) { run.score.top = LATEST }
+                        }
+                    }
+                    return
+                }
             }
             if event.kind is .Focus && area != .Style { s.suggestions = [] }
             let changed = match area {
@@ -670,6 +689,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Child
                 }
                 .Lyrics => area_event(mut s.lyrics, event, grid, false)
                 .Score => area_event(mut s.score, event, grid, s.busy())
+                .Live => false
             }
             if changed { s.touch() }
         }
@@ -775,7 +795,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Child
                 // a score that is being written is for the words that go now
                 if s.planning() {
                     s.with_run() { mut run => run.unwanted = true }
-                    let _ = Children.send(.Engine, std.json.encode(Order.Cancel))
+                    let _ = Children.send(.Engine, std.json.encode(worker.Order.Cancel))
                 }
                 s.chord = ""
                 s.style.replace_all(s.songs[i].style)
@@ -792,7 +812,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Child
         }
         .WriteScore => s.start(true)
         .MakeSong => s.start(false)
-        .Cancel => { if s.busy() && !Children.send(.Engine, std.json.encode(Order.Cancel)) { s.finish(.Stopped) } }
+        .Cancel => { if s.busy() && !Children.send(.Engine, std.json.encode(worker.Order.Cancel)) { s.finish(.Stopped) } }
         .Retry => {
             let again: Option<(yue.Request, bool, Take)> = if s.run is .Some(r) && r.ending != .Live {
                 let q = try yue.Request.parse(std.bytes.of_str(r.job.request))

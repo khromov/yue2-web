@@ -14,11 +14,26 @@ describe('redact (what the page reads of a server failure)', () => {
 		);
 	});
 
+	test('hides paths of a Windows machine', () => {
+		expect(redact('cannot read C:\\Users\\Ann Lee\\models\\x y\\YuE2-Q6_K.gguf')).toBe(
+			'cannot read [a server path]'
+		);
+		expect(redact("EBUSY: busy, open 'd:/models/x.gguf' (again)")).toBe(
+			"EBUSY: busy, open '[a server path]' (again)"
+		);
+		expect(redact('no shader a.spv in \\\\nas\\songs\\kernels')).toBe(
+			'no shader a.spv in [a server path]'
+		);
+		// a folder's name may go on after a comma: rather too much is hidden than a piece left
+		expect(redact('cannot read C:\\a, b\\c.wav')).toBe('cannot read [a server path]');
+	});
+
 	test('leaves the pipeline’s own words alone', () => {
 		for (const m of [
 			'The score guard stopped the run: the score has no key (K:).',
 			'The prompt (812 tokens) plus the budget (24000) exceeds the context of 24576.',
-			'Stage 5/9 and/or 3/4 time'
+			'Stage 5/9 and/or 3/4 time',
+			'K:C, then a: \\n is no path'
 		])
 			expect(redact(m)).toBe(m);
 	});

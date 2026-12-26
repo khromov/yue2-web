@@ -151,7 +151,7 @@ async function fakeServer(page: Page, postStatus = 201) {
 
 /** A page whose site offers the stand-in server: it is the default, nothing to choose. */
 async function chooseRemote(page: Page) {
-	await page.goto(`/?remote=${encodeURIComponent(SERVER)}`);
+	await page.goto(`/quick?remote=${encodeURIComponent(SERVER)}`);
 	await started(page);
 	const model = page.getByRole('region', { name: 'Model' });
 	await expect(model.getByRole('radio', { name: 'Remote server' })).toBeChecked();
