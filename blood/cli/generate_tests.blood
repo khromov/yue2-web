@@ -1,0 +1,17 @@
+namespace cli2
+
+test "the replay goes beside the song, in the song's folder" {
+    assert beside_in(.Posix, "song.wav") == "song.json" && beside_in(.Posix, ".song") == ".song.json"
+    assert beside_in(.Posix, "v1.2/song") == "v1.2/song.json"
+    assert beside_in(.Windows, "C:\\v1.2\\song") == "C:\\v1.2\\song.json"
+    assert beside_in(.Windows, "C:/v1.2/song.wav") == "C:/v1.2/song.json"
+}
+
+test "a request is known by any way to write its name" {
+    let request = plain_name(.Windows, "songs/Song.json")
+    for path in ["songs\\song.json", ".\\songs\\song.json", "songs/./song.json", "SONGS\\x\\..\\song.JSON"] { assert plain_name(.Windows, path) == request }
+    assert plain_name(.Windows, "songs\\song2.json") != request
+    // elsewhere capitals count, and a backslash is a letter like others
+    assert plain_name(.Posix, "Song.json") != plain_name(.Posix, "song.json")
+    assert plain_name(.Posix, "./song.json") == plain_name(.Posix, "song.json")
+}

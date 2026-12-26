@@ -44,6 +44,10 @@ layout(constant_id = 10) const uint NAME = 0;
 // subgroups one below the other, which share the rows around theirs
 layout(constant_id = 11) const uint DOWN = 1;
 
+// steps (see below) that weights are asked for before they are needed: 0, 1 or 2. KERNEL 7 wants at least 1, and 2
+// want an even number of steps
+layout(constant_id = 12) const uint AHEAD = 2;
+
 layout(local_size_x_id = 7) in;
 
 layout(push_constant) uniform Args {
@@ -64,6 +68,7 @@ layout(binding = 3) readonly buffer S { vec2 snake[]; };
 layout(binding = 4) writeonly buffer Y { vec4 y[]; };
 layout(binding = 4) writeonly buffer YPlain { float plain[]; };
 layout(binding = 5) readonly buffer R { vec4 residual[]; };
+layout(binding = 5) readonly buffer RPlain { float residual_plain[]; };
 layout(binding = 6) writeonly buffer Z { vec4 raw[]; };
 layout(binding = 6) writeonly buffer ZPlain { float raw_plain[]; };
 
@@ -76,6 +81,16 @@ const uint BEFORE = (KERNEL - 1) / 2 * DILATION;
 const uint SKEW = (4 - BEFORE % 4) % 4;
 const uint HIGH = (SKEW + ROWS + 2 * BEFORE + 3) / 4;
 shared float a[CHUNK * HIGH * 4];
+#endif
+
+// LANES products at a time are a step. The weights of a step are asked for AHEAD steps before it, while there is
+// other work: the compilers do not look past a loop's end for that. The loop's body has BODY steps, so that no weights
+// have to change registers, and no more, or AMD's compiler runs out of them.
+const uint STEPS = CHUNK * KERNEL / LANES;
+#ifdef DIRECT
+const uint BODY = AHEAD == 0 ? 1 : AHEAD;
+#else
+const uint BODY = AHEAD < 2 ? 1 : STEPS % 4 == 0 ? 4 : STEPS % 2 == 0 ? 2 : STEPS;
 #endif
 
 uint weight_at(uint product) { return product / 16 * 32 + product % 16; }
@@ -94,13 +109,32 @@ vec4 snaked(vec4 v, uint channel) {
 	return flushed(v + s * s * k.y);
 }
 
-// Finishes four samples of a channel, `at` the first, which lie together.
-void put(uint at, vec4 v, uint channel) {
-	const uint i = (at / 8 * p.to + channel) * 2 + at / 4 % 2;
+// Finishes four samples of a channel that lie together, or only the first of them; `at` is where, in samples.
+void put(uint at, vec4 v, uint channel, bool four) {
 	if (BIAS) v = flushed(flushed(v) + bias[channel]);
-	if (RESIDUAL) v = flushed(residual[i] + v);
-	if (TWICE) raw[i] = v;
-	y[i] = SNAKE ? snaked(v, channel) : v;
+	if (RESIDUAL) v = flushed((four ? residual[at / 4] : vec4(residual_plain[at])) + v);
+	if (TWICE) {
+		if (four) raw[at / 4] = v; else raw_plain[at] = v.x;
+	}
+	if (SNAKE) v = snaked(v, channel);
+	if (four) y[at / 4] = v; else plain[at] = v.x;
+}
+
+// The sums of a block, by number: column by column, or for a step up by channel, row and which of the two products.
+// All indices are constants once the loops are unrolled, and must be: with AMD's own compiler an array that is indexed
+// by what differs between invocations lies in memory, and goes there after every product.
+precise float sum[64];
+
+// Adds up the sums of the invocations whose numbers differ in BIT. Both would get the same, so each takes one half
+// of the N sums that are left: the one with the bit set the upper half. In the end the sums of an invocation follow
+// on those of the one before it, and lie together in the output.
+#define FOLD(N, BIT) { \
+	const bool set = (gl_SubgroupInvocationID & BIT) != 0; \
+	[[unroll]] for (uint i = 0; i < N / 2; i++) { \
+		const float mine = set ? sum[i + N / 2] : sum[i]; \
+		const float other = set ? sum[i] : sum[i + N / 2]; \
+		sum[i] = mine + subgroupShuffleXor(other, BIT); \
+	} \
 }
 
 void main() {
@@ -116,54 +150,63 @@ void main() {
 	const uint block = gl_SubgroupID % DOWN * BLOCKS + gl_SubgroupInvocationID / LANES;
 	const uint row0 = tile_r * ROWS + block * 8;
 	const uint col8 = tile_c * (THREADS / 64 / DOWN) + gl_SubgroupID / DOWN;
-	const uint wc = col8 * p.from * KERNEL * 2;
+	const uint w1st = col8 * p.from * KERNEL * 2 + weight_at(lane);
 
-	precise vec4 sum[16];
-	[[unroll]] for (uint i = 0; i < 16; i++) sum[i] = vec4(0);
+	[[unroll]] for (uint i = 0; i < 64; i++) sum[i] = 0.0;
 
 #ifdef DIRECT
-	const uint x0 = row0 / 8 * p.from * 2;
+	// what is read past either end counts for nothing: it is left out where the sums are used
+	const uint x1st = (min(row0, p.rows - 1) / 8 * p.from + lane) * 2;
+	const uint xbefore = (max(min(row0, p.rows + 7), 8) / 8 - 1) * p.from * 2 + lane * 2 + 1;
+#define LOAD(S, J) { \
+	const uint j = (J); \
+	weights[(S) * 2] = w[w1st + weight_at(j)]; \
+	weights[(S) * 2 + 1] = w[w1st + weight_at(j) + 16]; \
+	samples[(S) * 2] = x[x1st + j * 2]; \
+	samples[(S) * 2 + 1] = x[x1st + j * 2 + 1]; \
+	STEP_UP_LOAD(S) \
+}
 #ifdef STEP_UP
-	const bool first = row0 == 0;
-	const bool upper = row0 < p.rows;
-	const bool lower = row0 + 4 < p.rows;
-#endif
-	for (uint j = lane; j < p.from; j += LANES) {
-		const vec4 w0 = w[wc + weight_at(j)];
-		const vec4 w1 = w[wc + weight_at(j) + 16];
-#ifdef STEP_UP
-		// a sample is the sum of two products: one of the input before it and one of the input after
-		vec4 v0 = vec4(0);
-		vec4 v1 = vec4(0);
-		float v = 0.0;
-		if (upper) v0 = within(x[x0 + j * 2], row0);
-		if (lower) v1 = within(x[x0 + j * 2 + 1], row0 + 4);
-		if (!first && row0 <= p.rows) v = x[x0 - p.from * 2 + j * 2 + 1].w;
-		const float r[9] = float[9](v, v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w);
-		[[unroll]] for (uint i = 0; i < 8; i++) {
-			sum[i * 2] = fma(vec4(r[i]), w0, sum[i * 2]);
-			sum[i * 2 + 1] = fma(vec4(r[i + 1]), w1, sum[i * 2 + 1]);
-		}
+	float before[BODY + AHEAD];
+#define STEP_UP_LOAD(S) before[S] = x[xbefore + j * 2].w;
 #else
-		vec4 v0 = vec4(0);
-		vec4 v1 = vec4(0);
-		if (row0 < p.rows) {
-			v0 = x[x0 + j * 2];
-			v1 = x[x0 + j * 2 + 1];
-		}
-		[[unroll]] for (uint i = 0; i < 4; i++) {
-			sum[i * 2] = fma(vec4(v0[i]), w0, sum[i * 2]);
-			sum[i * 2 + 1] = fma(vec4(v0[i]), w1, sum[i * 2 + 1]);
-		}
-		[[unroll]] for (uint i = 0; i < 4; i++) {
-			sum[i * 2 + 8] = fma(vec4(v1[i]), w0, sum[i * 2 + 8]);
-			sum[i * 2 + 9] = fma(vec4(v1[i]), w1, sum[i * 2 + 9]);
-		}
+#define STEP_UP_LOAD(S)
 #endif
+	vec4 weights[(BODY + AHEAD) * 2];
+	vec4 samples[(BODY + AHEAD) * 2];
+	[[unroll]] for (uint s = 0; s < AHEAD; s++) LOAD(s, min(s * LANES, p.from - LANES))
+	[[dont_unroll]] for (uint j0 = 0; j0 < p.from; j0 += LANES * BODY) {
+		[[unroll]] for (uint s = 0; s < BODY; s++) {
+			if (AHEAD == 0) LOAD(s, j0 + s * LANES)
+			[[unroll]] for (uint r = 0; r < 8; r++) {
+				const float value = samples[s * 2 + r / 4][r % 4];
+#ifdef STEP_UP
+				// a sample is the sum of two products: one of the input before it and one of the input after
+				const float last = r == 0 ? before[s] : r <= 4 ? samples[s * 2][r - 1] : samples[s * 2 + 1][r - 5];
+				[[unroll]] for (uint c = 0; c < 4; c++) {
+					sum[c * 16 + r * 2] = fma(last, weights[s * 2][c], sum[c * 16 + r * 2]);
+					sum[c * 16 + r * 2 + 1] = fma(value, weights[s * 2 + 1][c], sum[c * 16 + r * 2 + 1]);
+				}
+#else
+				[[unroll]] for (uint c = 0; c < 8; c++) sum[c * 8 + r] = fma(value, weights[s * 2 + c / 4][c % 4], sum[c * 8 + r]);
+#endif
+			}
+			if (AHEAD > 0) LOAD(s + AHEAD, min(j0 + (s + AHEAD) * LANES, p.from - LANES))
+		}
+		[[unroll]] for (uint i = 0; i < AHEAD * 2; i++) {
+			weights[i] = weights[BODY * 2 + i];
+			samples[i] = samples[BODY * 2 + i];
+#ifdef STEP_UP
+			if (i < AHEAD) before[i] = before[BODY + i];
+#endif
+		}
 	}
 #else
-	const uint w1st = wc + weight_at(lane);
+	vec4 weights[(BODY + AHEAD) * 2];
 	const int top = int(tile_r * ROWS) - int(BEFORE + SKEW);
+	[[unroll]] for (uint s = 0; s < AHEAD; s++) {
+		[[unroll]] for (uint i = 0; i < 2; i++) weights[s * 2 + i] = w[w1st + weight_at(s * LANES) + i * 16];
+	}
 	for (uint c0 = 0; c0 < p.from; c0 += CHUNK) {
 		barrier();
 		for (uint i = gl_LocalInvocationIndex; i < CHUNK * HIGH; i += THREADS) {
@@ -177,71 +220,75 @@ void main() {
 		// product j is of channel j / KERNEL and place j % KERNEL in the window: followed without divisions
 		uint place = lane % KERNEL;
 		uint at = lane / KERNEL * HIGH * 4 + place * DILATION + SKEW + block * 8;
-		const uint w0th = w1st + c0 * KERNEL * 2;
-		[[unroll]] for (uint j0 = 0; j0 < CHUNK * KERNEL; j0 += LANES) {
-			const vec4 w0 = w[w0th + weight_at(j0)];
-			const vec4 w1 = w[w0th + weight_at(j0) + 16];
-			[[unroll]] for (uint r = 0; r < 8; r++) {
-				const vec4 v = vec4(a[at + r]);
-				sum[r * 2] = fma(v, w0, sum[r * 2]);
-				sum[r * 2 + 1] = fma(v, w1, sum[r * 2 + 1]);
+		[[dont_unroll]] for (uint j1 = 0; j1 < STEPS; j1 += BODY) {
+			[[unroll]] for (uint s = 0; s < BODY; s++) {
+				const uint next = weight_at(min(c0 * KERNEL + (j1 + s + AHEAD) * LANES, p.from * KERNEL - LANES));
+				float v[8];
+				[[unroll]] for (uint r = 0; r < 8; r++) v[r] = a[at + r];
+				[[unroll]] for (uint r = 0; r < 8; r++) {
+					[[unroll]] for (uint c = 0; c < 8; c++) sum[c * 8 + r] = fma(v[r], weights[s * 2 + c / 4][c % 4], sum[c * 8 + r]);
+				}
+				[[unroll]] for (uint i = 0; i < 2; i++) weights[(s + AHEAD) * 2 + i] = w[w1st + next + i * 16];
+				place += LANES % KERNEL;
+				at += LANES / KERNEL * HIGH * 4 + LANES % KERNEL * DILATION;
+				if (place >= KERNEL) {
+					place -= KERNEL;
+					at += HIGH * 4 - KERNEL * DILATION;
+				}
 			}
-			place += LANES % KERNEL;
-			at += LANES / KERNEL * HIGH * 4 + LANES % KERNEL * DILATION;
-			if (place >= KERNEL) {
-				place -= KERNEL;
-				at += HIGH * 4 - KERNEL * DILATION;
-			}
+			[[unroll]] for (uint i = 0; i < AHEAD * 2; i++) weights[i] = weights[BODY * 2 + i];
 		}
 	}
 #endif
 
-	[[unroll]] for (uint i = 0; i < 16; i++) {
-		precise vec4 v = sum[i];
-		if (LANES > 32) v += subgroupShuffleXor(v, 32);
-		if (LANES > 16) v += subgroupShuffleXor(v, 16);
-		if (LANES > 8) v += subgroupShuffleXor(v, 8);
-		v += subgroupShuffleXor(v, 4);
-		if (LANES == 32) v += subgroupShuffleXor(v, 1);
-		v += subgroupShuffleXor(v, 2);
-		if (LANES != 32) v += subgroupShuffleXor(v, 1);
-		sum[i] = v;
+	// the processor's order of folds
+	if (LANES == 64) {
+		FOLD(64, 32) FOLD(32, 16) FOLD(16, 8) FOLD(8, 4) FOLD(4, 2)
+#ifdef STEP_UP
+		[[unroll]] for (uint i = 0; i < 2; i++) sum[i] += subgroupShuffleXor(sum[i], 1);
+#else
+		FOLD(2, 1)
+#endif
+	} else if (LANES == 32) {
+		FOLD(64, 16) FOLD(32, 8) FOLD(16, 4) FOLD(8, 1) FOLD(4, 2)
+	} else if (LANES == 16) {
+		FOLD(64, 8) FOLD(32, 4) FOLD(16, 2) FOLD(8, 1)
+	} else {
+		FOLD(64, 4) FOLD(32, 2) FOLD(16, 1)
 	}
+	// the invocation's place among those of its block after these folds, and how many sums it has kept
+	const uint rank = LANES == 32 ? lane / 4 * 4 + lane % 2 * 2 + lane / 2 % 2 : lane;
 
 #ifdef STEP_UP
 	// the subgroups are the phases, and each has 4 channels
-	const uint channel = tile_c * 4 + lane % 4;
-	const uint r = lane / 4;
-	if (lane < 32) {
-		[[unroll]] for (uint q = 0; q < 8 && r + q < 8; q += LANES / 4) {
-			const uint i = r + q;
-			const int t = int((row0 + i) * p.stride + gl_SubgroupID) - int((p.stride + 1) / 2);
-			if (row0 + i > p.rows || t < 0 || t >= int(p.out_rows)) continue;
-			// the first sum starts from zero, which turns a negative zero into a positive one
-			precise float v = sum[i * 2][lane % 4];
-			if (v == 0.0) v = 0.0;
-			v += sum[i * 2 + 1][lane % 4];
-			const uint at = (uint(t) / 8 * p.to + channel) * 8 + uint(t) % 8;
-			const vec4 done = flushed(flushed(vec4(v)) + bias[channel]);
-			if (TWICE) raw_plain[at] = done.x;
-			plain[at] = SNAKE ? snaked(done, channel).x : done.x;
-		}
+	const uint kept = LANES == 64 ? 2 : 64 / LANES;
+	const uint first = LANES == 64 ? rank / 2 * 2 : rank * kept;
+	if (LANES == 64 && lane % 2 == 1) return;
+	const uint channel = tile_c * 4 + first / 16;
+	[[unroll]] for (uint q = 0; q < kept / 2; q++) {
+		const uint row = row0 + first / 2 % 8 + q;
+		const int t = int(row * p.stride + gl_SubgroupID) - int((p.stride + 1) / 2);
+		if (row > p.rows || t < 0 || t >= int(p.out_rows)) continue;
+		// the first sum starts from zero, which turns a negative zero into a positive one
+		precise float both = row == 0 || sum[q * 2] == 0.0 ? 0.0 : sum[q * 2];
+		both += row == p.rows ? 0.0 : sum[q * 2 + 1];
+		put((uint(t) / 8 * p.to + channel) * 8 + uint(t) % 8, vec4(both), channel, false);
 	}
 #else
-	// they share the writing: four rows of a column each
-	if (lane < 16) {
-		const uint channel = col8 * 8 + lane % 8;
-		[[unroll]] for (uint q = lane / 8; q < 2; q += LANES / 8) {
-			vec4 v;
-			[[unroll]] for (uint i = 0; i < 4; i++) v[i] = sum[(q * 4 + i) * 2 + lane % 8 / 4][lane % 4];
-			const uint at = row0 + q * 4;
-			if (at >= p.out_rows || channel >= p.to) continue;
-			if (PLAIN) {
-				[[unroll]] for (uint i = 0; i < 4; i++) if (at + i < p.out_rows) plain[(at + i) * p.to + channel] = v[i];
-			} else {
-				put(at, v, channel);
-			}
-		}
+	const uint kept = 64 / LANES;
+	const uint first = rank * kept;
+	const uint channel = col8 * 8 + first / 8;
+	const uint row = row0 + first % 8;
+	if (channel >= p.to) return;
+	if (PLAIN) {
+		[[unroll]] for (uint i = 0; i < kept; i++) if (row + i < p.out_rows) plain[(row + i) * p.to + channel] = sum[i];
+		return;
+	}
+	const uint at = (row / 8 * p.to + channel) * 8 + row % 8;
+	if (kept >= 4) {
+		[[unroll]] for (uint q = 0; q < kept; q += 4) if (row + q < p.out_rows) put(at + q, vec4(sum[q], sum[q + 1], sum[q + 2], sum[q + 3]), channel, true);
+	} else {
+		[[unroll]] for (uint q = 0; q < kept; q++) if (row + q < p.out_rows) put(at + q, vec4(sum[q]), channel, false);
 	}
 #endif
 }

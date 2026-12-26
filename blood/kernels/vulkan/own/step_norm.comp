@@ -1,0 +1,43 @@
+//! step_norm
+#version 450
+// The norm of the 2048 values of each token in a decode step: ggml's (rms_norm.comp), number for number. That shader
+// is made for rows of any length, which makes it 80 times as long, and it asks for the weights only when it knows the
+// sum. This one asks for all it needs at once, and keeps it: after a product everything comes from RAM, the
+// instructions too.
+//
+// What decides the last bit is as in ggml's: 512 threads each add up four squares, 512 values apart, then the
+// subgroups the sums of their threads, and one more subgroupAdd theirs. Where AMD's own compiler joins a product and a
+// sum in ggml's shader, and where not, is written out.
+//
+// Based on ggml's shader, MIT License, Copyright (c) 2023-2026 The ggml authors.
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 512) in;
+
+layout(push_constant) uniform Args { float least; } p;
+
+layout(binding = 0) readonly buffer X { float x[]; };
+layout(binding = 1) readonly buffer W { float w[]; };
+layout(binding = 2) writeonly buffer Out { float o[]; };
+
+shared float sums[512];
+
+void main() {
+	const uint tid = gl_LocalInvocationIndex, from = gl_WorkGroupID.x * 2048;
+	float a[4], b[4];
+	[[unroll]] for (uint i = 0; i < 4; i++) {
+		a[i] = x[from + tid + 512 * i];
+		b[i] = w[tid + 512 * i];
+	}
+	precise const float square0 = a[0] * a[0], square2 = a[2] * a[2], square3 = a[3] * a[3];
+	precise const float squares = fma(a[1], a[1], square0) + square2 + square3;
+	float sum = subgroupAdd(squares);
+	if (subgroupElect()) sums[gl_SubgroupID] = sum;
+	barrier();
+	sum = gl_SubgroupInvocationID < gl_NumSubgroups ? sums[gl_SubgroupInvocationID] : 0;
+	sum = subgroupAdd(sum);
+	const float scale = inversesqrt(fma(sum, 1.0f / 2048.0f, p.least));
+	[[unroll]] for (uint i = 0; i < 4; i++) o[from + tid + 512 * i] = scale * a[i] * b[i];
+}

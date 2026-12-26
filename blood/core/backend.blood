@@ -64,6 +64,9 @@ pub service Backend {
     /// Whether [[Backend.ar_forward_each]] gives to the bit what [[Backend.ar_forward_batch]] gives for one
     /// token after another, also after tokens were read and dropped again.
     fn each_is_exact() -> bool;
+    /// Whether a few tokens in one forward take hardly longer than one, so that even a poor guess at the next ones
+    /// is worth reading along.
+    fn each_is_cheap() -> bool;
 
     /// The `timestep_shift` of the model's configuration.
     fn timestep_shift() -> f32;

@@ -1,0 +1,79 @@
+/// Copies and fills of buffers, by whichever side reaches them.
+namespace vulkan;
+
+/// One copy, or with no buffer to read from (0) one fill with zeros. The addresses are the processor's.
+@derive(Copy)
+priv struct Move { from: u64, from_offset: u64, to: u64, to_offset: u64, bytes: u64, from_address: u64, to_address: u64 }
+
+/// Copies and fills to be done together. None may touch what another writes.
+pub struct Moves {
+    priv list: Vec<Move>
+    // the device, once a move is there
+    priv ctx: u64
+    // the processor reaches all of them
+    priv near: bool
+}
+
+pub fn Moves.new() -> Moves { Moves { list: [], ctx: 0, near: true } }
+
+pub fn Moves.len(m: Moves) -> u64 { m.list.len() }
+
+/// Copies `n` bytes at `src_offset` of `src` to `offset` in `b`.
+pub fn Moves.carry(mut m: Moves, b: Buffer, offset: u64, src: Buffer, src_offset: u64, n: u64)
+    requires n <= b.len && offset <= b.len - n && n <= src.len && src_offset <= src.len - n
+{
+    if n == 0 { return }
+    m.ctx = b.ctx
+    m.near = m.near && b.reachable() && src.reachable()
+    m.list.push(Move { from: src.handle, from_offset: src_offset, to: b.handle, to_offset: offset, bytes: n, from_address: src.base + src_offset, to_address: b.base + offset })
+}
+
+/// Sets `n` bytes of `b` from `offset` on to zero, both multiples of 4.
+pub fn Moves.zero(mut m: Moves, b: Buffer, offset: u64, n: u64) requires n <= b.len && offset <= b.len - n && n % 4 == 0 && offset % 4 == 0 {
+    if n == 0 { return }
+    m.ctx = b.ctx
+    m.near = m.near && b.reachable()
+    m.list.push(Move { from: 0, from_offset: 0, to: b.handle, to_offset: offset, bytes: n, from_address: 0, to_address: b.base + offset })
+}
+
+/// Does them all. Where the processor reaches everything it does them at once, and no work that uses the memory
+/// may be under way. Elsewhere the GPU does them, after all work handed over before and before all that follows:
+/// only who reads the result on the processor must wait for it. After a failure the GPU takes no more work, so
+/// that who cannot fail need not tell of it.
+pub fn Moves.run(m: Moves) -> Pending needs { Sys } fails { Error } {
+    if m.near {
+        for x in m.list {
+            let _ = if x.from == 0 { Sys.fill(x.to_address, 0, x.bytes) } else { Sys.copy_raw(x.to_address, x.from_address, x.bytes) }
+        }
+        return Pending { value: 0 }
+    }
+    let flat: Vec<u64> = Vec.with_capacity(5 * m.list.len())
+    for x in m.list {
+        for v in [x.from, x.from_offset, x.to, x.to_offset, x.bytes] { flat.push(v) }
+    }
+    let value = Sys.vk_move(m.ctx, flat, m.list.len(), 1)
+    if value == 0 { fail Error { message: trouble() } }
+    Pending { value }
+}
+
+/// Copies `src` to byte `offset` of any buffer, and waits for it. For a little at a time.
+pub fn Device.upload(d: Device, b: Buffer, offset: u64, src: [u8]) needs { Sys } fails { Error } {
+    if b.reachable() { return b.write(offset, src) }
+    let through = d.buffer(src.len())?
+    defer d.free(move through)
+    through.write(0, src)
+    let m = Moves.new()
+    m.carry(b, offset, through, 0, src.len())
+    d.wait(m.run()?, 0, 0)?
+}
+
+/// Copies from byte `offset` of any buffer into all of `dst`, after all work handed over. For a little at a time.
+pub fn Device.download(d: Device, b: Buffer, offset: u64, mut dst: [u8]) needs { Sys } fails { Error } {
+    if b.reachable() { return b.read(offset, mut dst) }
+    let through = d.buffer(dst.len())?
+    defer d.free(move through)
+    let m = Moves.new()
+    m.carry(through, 0, b, offset, dst.len())
+    d.wait(m.run()?, 0, 0)?
+    through.read(0, mut dst)
+}

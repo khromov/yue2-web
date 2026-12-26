@@ -4,7 +4,8 @@
 // The attention of a decode step: ggml's (flash_attn_cm1.comp), number for number, for 1 to 8 tokens of a
 // stream at a time. ggml gives every token a workgroup of its own, which reads all keys and values again; here
 // the tokens share them, 16 rows of queries in a workgroup: two heads (those with the same keys) for each
-// token. (Asking for the next block of keys and values while this one is worked on took twice as long.)
+// token. (With Mesa's driver, asking for the next block of keys and values while this one is worked on took twice
+// as long.)
 //
 // A row's numbers do not depend on the other rows: the scores are sums over the 128 values of a head, and
 // what a row keeps from block to block is its own. A block that is hidden from a token leaves it as it was.
@@ -35,6 +36,9 @@ const uint WIDTH = 128;     // values of a head
 const uint M = 16;          // side of a matrix
 const uint ROWS_EACH = 4;   // rows a subgroup keeps
 layout(local_size_x = 256) in; // four subgroups of 64
+// Whether a block's keys and values are asked for together, before anything is done with them. One wait instead of
+// three: a fifth to a quarter faster with AMD's own driver. It takes registers, and was not tried with Mesa's.
+layout(constant_id = 0) const bool TOGETHER = false;
 
 layout(push_constant) uniform Args {
 	uint tokens;
@@ -104,8 +108,10 @@ void main() {
 	// blocks that are hidden from all tokens are left out, as ggml leaves them out
 	const uint end = (min(min(p.keys, (part + 1) * p.part), fresh + p.tokens) + BLOCK - 1) / BLOCK;
 
-	coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseA> keys;
-	coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseB> value;
+	coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseA> keys[WIDTH / M];
+	coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseB> values[2 * BLOCK / M];
+#define LOAD_KEYS(d) coopMatLoad(keys[d], k, k_at + (j * BLOCK + gl_SubgroupID * M) * (WIDTH / 4) + (d) * (M / 4), WIDTH / 4, gl_CooperativeMatrixLayoutRowMajor)
+#define LOAD_VALUES(h, c) coopMatLoad(values[2 * (c) + (h)], v, k_at + (j * BLOCK + (c) * M) * (WIDTH / 4) + ((h) * 4 + gl_SubgroupID) * (M / 4), WIDTH / 4, gl_CooperativeMatrixLayoutRowMajor)
 
 	[[dont_unroll]] for (uint j = first; j < end; j++) {
 		// a key and four rows for each invocation: two tokens
@@ -116,13 +122,16 @@ void main() {
 		if (t < p.tokens) a = float(hide[veil_at + t * p.keys]);
 		if (t + 1 < p.tokens) b = float(hide[veil_at + (t + 1) * p.keys]);
 
-
+		if (TOGETHER) {
+			[[unroll]] for (uint d = 0; d < WIDTH / M; d++) LOAD_KEYS(d);
+			[[unroll]] for (uint c = 0; c < BLOCK / M; c++) [[unroll]] for (uint h = 0; h < 2; h++) LOAD_VALUES(h, c);
+		}
 		coopmat<float, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator> s = coopmat<float, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator>(0);
 		coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseB> asked;
 		[[unroll]] for (uint d = 0; d < WIDTH / M; d++) {
 			coopMatLoad(asked, queries, d * (M / 4), Q_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
-			coopMatLoad(keys, k, k_at + (j * BLOCK + gl_SubgroupID * M) * (WIDTH / 4) + d * (M / 4), WIDTH / 4, gl_CooperativeMatrixLayoutRowMajor);
-			s = coopMatMulAdd(keys, asked, s);
+			if (!TOGETHER) LOAD_KEYS(d);
+			s = coopMatMulAdd(keys[d], asked, s);
 		}
 		coopMatStore(s, scores, gl_SubgroupID * M * S_STRIDE, S_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
 		barrier();
@@ -162,6 +171,7 @@ void main() {
 				[[unroll]] for (uint half_ = 0; half_ < 2; half_++) {
 					coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator> o = coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseAccumulator>(0);
 					coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseA> weigh;
+					coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseB> value;
 					[[unroll]] for (uint c = 0; c < BLOCK / M; c++) {
 						coopMatLoad(weigh, chances, c * M * S_STRIDE, S_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
 						coopMatLoad(value, seen, c * M * (WIDTH / 4) + (half_ * 4 + gl_SubgroupID) * (M / 4), WIDTH / 4, gl_CooperativeMatrixLayoutRowMajor);
@@ -180,8 +190,8 @@ void main() {
 			coopmat<float16_t, gl_ScopeSubgroup, M, M, gl_MatrixUseA> weigh;
 			[[unroll]] for (uint c = 0; c < BLOCK / M; c++) {
 				coopMatLoad(weigh, chances, c * M * S_STRIDE, S_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
-				coopMatLoad(value, v, k_at + (j * BLOCK + c * M) * (WIDTH / 4) + (half_ * 4 + gl_SubgroupID) * (M / 4), WIDTH / 4, gl_CooperativeMatrixLayoutRowMajor);
-				o = coopMatMulAdd(weigh, value, o);
+				if (!TOGETHER) LOAD_VALUES(half_, c);
+				o = coopMatMulAdd(weigh, values[2 * c + half_], o);
 			}
 			coopMatStore(o, sums, gl_SubgroupID * (M / 4), M, gl_CooperativeMatrixLayoutRowMajor);
 			barrier();

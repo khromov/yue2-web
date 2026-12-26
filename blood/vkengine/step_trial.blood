@@ -40,12 +40,15 @@ priv const STEP_HEADS: u64 = 16
 priv const STEP_KV_HEADS: u64 = 8
 priv const STEP_WIDTH: u64 = 128
 
-/// Runs both and fails, saying why, unless they agree in every bit.
-pub fn prove_step(mut g: Gpu) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+/// Runs both and fails, saying why, unless they agree in every bit. `types` are those of the weights.
+pub fn prove_step(mut g: Gpu, types: [engine.Type]) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let b = g.buffer(16777216)?
     let done = try {
         try_step_attention(mut g, b)?
-        try_step_products(mut g, b)?
+        for ty in types {
+            // where our own do these products ([[step_product]]), ggml's for several rows are not needed
+            if !few_exact(mut g, FewForm { ty, columns: 5, rounded: false, after: 1 }) { try_step_products(mut g, b, ty)? }
+        }
     }
     g.device.free(move b)
     done?
@@ -123,33 +126,30 @@ priv fn try_step_attention(mut g: Gpu, b: vulkan.Buffer) needs { vulkan.Sys, std
 }
 
 /// Products of several rows with a sum against each row by itself.
-priv fn try_step_products(mut g: Gpu, b: vulkan.Buffer) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+priv fn try_step_products(mut g: Gpu, b: vulkan.Buffer, ty: engine.Type) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let (columns, rows, n): (u64, u64, u64) = (2048, 64, 5)
-    let types: [engine.Type; 2] = [.Q8, .Q6]
-    for ty in types {
-        let s = StepShares { end: 0 }
-        let state: u64 = 11
-        let w = View.of(b.region(step_share(mut s, ty.row_bytes(columns) * rows)), ty, [columns, rows, 1, 1])
-        let raw: Vec<u8> = [((step_value(mut state) * 127.0).to_i64() + 128).to_u8() for _ in 0..w.span()]
-        let (_, block) = ty.block()
-        // the factors are halves: at the start of a block of Q8_0, at the end of one of Q6_K
-        for i in 0..w.span() / block { raw[i * block + if ty == .Q8 { 1 } else { block - 1 }] = (16 + i % 8).to_u8() }
-        b.write(w.at.offset, raw)
-        let x = View.floats(b.region(step_share(mut s, 4 * columns * n)), columns, n)
-        let values2: Vec<f32> = [step_value(mut state) for _ in 0..columns * n]
-        b.write_f32(x.at.offset, values2)
-        let rest = View.floats(b.region(step_share(mut s, 4 * rows * n)), rows, n)
-        let values3: Vec<f32> = [step_value(mut state) for _ in 0..rows * n]
-        b.write_f32(rest.at.offset, values3)
-        let own = View.floats(b.region(step_share(mut s, 4 * rows * n)), rows, n)
-        let ggml = View.floats(b.region(step_share(mut s, 4 * rows * n)), rows, n)
-        b.fill(own.at.offset, 4294967295, own.span())
-        b.zero(ggml.at.offset, ggml.span())
-        let scratch = b.region(step_share(mut s, product_scratch(g.device.cores, ty, rows, n, columns)))
-        let p = vulkan.Program.new()
-        mul_mat_few(mut g, mut p, w, x, own, .Some(rest), scratch, true)?
-        for i in 0..n { mul_mat_few(mut g, mut p, w, x.rows(i, 1), ggml.rows(i, 1), .Some(rest.rows(i, 1)), scratch, false)? }
-        let _ = g.device.run(p) catch { vulkan.Error { message } => fail Error { message } }
-        if !same_in_both(b, own.at.offset, ggml.at.offset, own.span()) { fail Error { message: "its products of several rows round differently on this GPU" } }
-    }
+    let s = StepShares { end: 0 }
+    let state: u64 = 11
+    let w = View.of(b.region(step_share(mut s, ty.row_bytes(columns) * rows)), ty, [columns, rows, 1, 1])
+    let raw: Vec<u8> = [((step_value(mut state) * 127.0).to_i64() + 128).to_u8() for _ in 0..w.span()]
+    let (_, block) = ty.block()
+    // the factors are halves: at the start of a block of Q8_0, at the end of one of Q6_K
+    for i in 0..w.span() / block { raw[i * block + if ty == .Q8 { 1 } else { block - 1 }] = (16 + i % 8).to_u8() }
+    b.write(w.at.offset, raw)
+    let x = View.floats(b.region(step_share(mut s, 4 * columns * n)), columns, n)
+    let values2: Vec<f32> = [step_value(mut state) for _ in 0..columns * n]
+    b.write_f32(x.at.offset, values2)
+    let rest = View.floats(b.region(step_share(mut s, 4 * rows * n)), rows, n)
+    let values3: Vec<f32> = [step_value(mut state) for _ in 0..rows * n]
+    b.write_f32(rest.at.offset, values3)
+    let own = View.floats(b.region(step_share(mut s, 4 * rows * n)), rows, n)
+    let ggml = View.floats(b.region(step_share(mut s, 4 * rows * n)), rows, n)
+    b.fill(own.at.offset, 4294967295, own.span())
+    b.zero(ggml.at.offset, ggml.span())
+    let scratch = b.region(step_share(mut s, product_scratch(g.bounds(), ty, rows, n, columns)))
+    let p = vulkan.Program.new()
+    ggml_few(mut g, mut p, w, x, own, .Some(rest), scratch, true)?
+    for i in 0..n { ggml_few(mut g, mut p, w, x.rows(i, 1), ggml.rows(i, 1), .Some(rest.rows(i, 1)), scratch, false)? }
+    let _ = g.device.run(p) catch { vulkan.Error { message } => fail Error { message } }
+    if !same_in_both(b, own.at.offset, ggml.at.offset, own.span()) { fail Error { message: "its products of several rows round differently on this GPU" } }
 }

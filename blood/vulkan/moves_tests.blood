@@ -1,0 +1,37 @@
+/// Copies and fills between memory of either kind.
+namespace vulkan;
+
+test "moves come out the same whoever does them, and in order" {
+    provide { std.sys.Host, Sys } {
+        let d = Device.open(0) catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
+        defer d.close()
+        let near = d.buffer(1024)?
+        defer d.free(move near)
+        let own = d.own_buffer(1024)?
+        defer d.free(move own)
+        assert near.reachable() && (own.reachable() || d.own_memory)
+        let bytes: Vec<u8> = [(i % 251).to_u8() for i in 0..1024]
+        d.upload(own, 0, bytes)?
+        near.write(0, bytes)
+        // more moves than there are command buffers, each of which needs the one before
+        for i in 0..9 {
+            let m = Moves.new()
+            m.carry(own, 512 + 32 * (i + 1), own, 512 + 32 * i, 32)
+            m.zero(own, 4 * i, 4)
+            let _ = m.run()?
+            near.copy_from(512 + 32 * (i + 1), near, 512 + 32 * i, 32)
+            near.zero(4 * i, 4)
+        }
+        let got = Vec.zeroed_u8(1024)
+        let want = Vec.zeroed_u8(1024)
+        d.download(own, 0, mut got)?
+        near.read(0, mut want)
+        assert got == want && got[540] == bytes[540] && got[812] == bytes[524] && got[35] == 0 && got[36] == 36
+        assert Moves.new().run()?.value == 0
+    }
+}

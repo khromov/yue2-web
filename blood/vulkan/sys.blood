@@ -1,10 +1,11 @@
-/// The C calls this package makes: those of csrc/vk.c, which wrap Vulkan's, and a few of the C library.
+/// The C calls this package makes: those of csrc/vk.c, which wrap Vulkan's, those of
+/// csrc/host.c, for what systems differ in, and a few of the C library.
 /// Handles are plain numbers, and 0 is none: [[trouble]] says why.
 namespace vulkan;
 
 pub shareable extern service Sys {
     fn vk_trouble(mut out: [u8]) = "yue_vk_trouble";
-    fn vk_open(index: u32) -> u64 = "yue_vk_open";
+    fn vk_open(index: u32, vitals: u32) -> u64 = "yue_vk_open";
     fn vk_close(ctx: u64) = "yue_vk_close";
     fn vk_name(ctx: u64, mut out: [u8]) = "yue_vk_name";
     fn vk_fact(ctx: u64, which: u32) -> u64 = "yue_vk_fact";
@@ -12,6 +13,7 @@ pub shareable extern service Sys {
     fn vk_free(ctx: u64, buffer: u64, memory: u64) = "yue_vk_free";
     fn vk_pipeline(ctx: u64, code: [u8], spec: [u32], subgroup: u32, flags: u32) -> u64 = "yue_vk_pipeline";
     fn vk_pipeline_free(ctx: u64, p: u64) = "yue_vk_pipeline_free";
+    fn vk_vitals(ctx: u64, p: u64, mut out: [u8]) = "yue_vk_vitals";
     fn vk_begin(ctx: u64, stamps: u32) -> u64 = "yue_vk_begin";
     fn vk_stamp(commands: u64, at: u32) = "yue_vk_stamp";
     fn vk_barrier(commands: u64, host: u32) = "yue_vk_barrier";
@@ -20,6 +22,7 @@ pub shareable extern service Sys {
     fn vk_forget(ctx: u64, commands: u64) = "yue_vk_forget";
     fn vk_submit(ctx: u64, commands: u64) -> u64 = "yue_vk_submit";
     fn vk_wait(ctx: u64, value: u64, spin: u64) -> u64 = "yue_vk_wait";
+    fn vk_move(ctx: u64, @ptr list: [u64], count: u64, host: u32) -> u64 = "yue_vk_move";
     fn vk_stamps(ctx: u64, commands: u64, mut out: [u64]) -> u64 = "yue_vk_stamps";
 
     fn copy_in(dst: u64, @ptr src: [u8], n: u64) -> u64 = "memcpy";
@@ -30,12 +33,12 @@ pub shareable extern service Sys {
     fn copy_out_i32(@ptr mut dst: [i32], src: u64, n: u64) -> u64 = "memcpy";
     fn copy_raw(dst: u64, src: u64, n: u64) -> u64 = "memmove";
     fn fill(dst: u64, byte: i32, n: u64) -> u64 = "memset";
-    fn fill_wide(dst: u64, word: i32, n: u64) -> u64 = "wmemset";
-    fn c_open(path: std.ffi.CStr, flags: i32) -> i32 = "open";
-    fn c_close(fd: i32) -> i32 = "close";
-    fn c_pread(fd: i32, dst: u64, n: u64, offset: i64) -> i64 = "pread";
-    fn c_pread_into(fd: i32, @ptr mut dst: [u8], n: u64, offset: i64) -> i64 = "pread";
-    fn c_usleep(us: u32) -> i32 = "usleep";
+    fn fill_words(dst: u64, word: u32, n: u64) = "yue_fill_words";
+    fn c_open(path: std.ffi.CStr) -> i32 = "yue_open";
+    fn c_close(fd: i32) -> i32 = "yue_close";
+    fn c_pread(fd: i32, dst: u64, n: u64, offset: i64) -> i64 = "yue_pread";
+    fn c_pread_into(fd: i32, @ptr mut dst: [u8], n: u64, offset: i64) -> i64 = "yue_pread";
+    fn sleep_us(us: u32) = "yue_sleep_us";
 }
 
 /// What the last call that failed on this thread had to say.

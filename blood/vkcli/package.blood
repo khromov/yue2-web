@@ -1,4 +1,4 @@
-/// The `yue2` command on Linux: the same command line as `cli2`, on the Vulkan engine.
+/// The `yue2` command on Linux and Windows: the same command line as `cli2`, on the Vulkan engine.
 Package {
     name: "vkcli"
     entry: "vkcli.main"

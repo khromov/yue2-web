@@ -1,4 +1,5 @@
 //! attention
+//! attention_held HELD_ID=3
 #version 450
 #extension GL_EXT_control_flow_attributes : enable
 #extension GL_EXT_shader_16bit_storage : require
@@ -8,26 +9,38 @@
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_cooperative_matrix : require
 
-// The attention of many queries, with the bits of ggml's (ggml/flash_attn_cm1.comp) in a sixth of the time. The
-// arithmetic of a row and its order are the same: 64 keys at a time, whose scores give a new maximum, by which
-// what was added up before is scaled down, half-precision weights, and products of these with the values.
+// The attention of many queries, with the bits of ggml's (ggml/flash_attn_cm1.comp) in a sixth to a ninth of the
+// time. The arithmetic of a row and its order are the same: 64 keys at a time, whose scores give a new maximum, by
+// which what was added up before is scaled down, half-precision weights, and products of these with the values.
 //
 // What is not the same is where things are. ggml sends scores and weights through shared memory between
 // subgroups; here one subgroup of 32 keeps the matrices of a tile in registers, element by element, which leaves
-// little beside the products. For that it has to know which elements each invocation holds. Mesa's driver, on
-// RDNA 3: of a factor, a whole row (use A) or column (use B), that of the invocation's number modulo 16; of a
-// sum, the element at (2 e + side, number modulo 16), where side is 0 for the first 16 invocations. Another
-// layout gives other values, and the trial in vkengine/attention.blood turns the shader down.
+// little beside the products. For that it has to know which elements each invocation holds. Mesa's and AMD's own
+// driver, on RDNA 3: of a factor, a whole row (use A) or column (use B), that of the invocation's number modulo
+// 16; of a sum, the element at (2 e + side, number modulo 16), where side is 0 for the first 16 invocations.
+// RDNA 4's is in held.glsl. Another layout gives other values, and the trial in vkengine/attention.blood turns the
+// shader down.
+//
+// Where the language leaves a choice, the drivers' compilers build ggml's shader differently, and the last bits of
+// a row's sum of weights tell. The constants say what theirs does; the trial finds which fit.
 //
 // One workgroup does 32 queries, so each block of keys is loaded once for two products. The groups that run at
 // the same time go through the same keys together, and so find them in the cache.
+//
+// Steps are repeated by macros, not by loops: AMD's own compiler left the longer loops as they were, and picked
+// matrices out of registers by comparing indices.
 
 layout(local_size_x = 32) in;
-// ggml's shader is built in another way when the keys are not whole blocks, and then the compiler does not fuse
-// the scaling of a running sum with the addition after it
+// The scaling of a running sum and the addition after it are rounded once. Mesa does so if the keys are whole
+// blocks: ggml's shader is built in another way when they are not.
 layout(constant_id = 0) const uint FUSED = 1;
-// for the trial: gives each row's sum of weights and maximum, over and over, instead of its result
-layout(constant_id = 1) const uint TELL = 0;
+// A sum takes a weight as rounded to half precision. AMD's own driver does; Mesa leaves the conversion there and
+// back out.
+layout(constant_id = 1) const uint ROUNDED = 0;
+// The factor by which a sum is scaled down is worked out more closely than by the GPU's instruction alone, as AMD's
+// own driver does.
+layout(constant_id = 2) const uint CLOSE = 0;
+#include "held.glsl"
 const uint TILES = 2;
 layout(push_constant) uniform Args {
 	uint queries;
@@ -37,6 +50,7 @@ layout(push_constant) uniform Args {
 	uint k_head;  // from one key head to the next, in 16 bytes
 	uint v_head;
 	uint tiles;   // workgroups a query head
+	uint tell;    // for the trial: give each row's sum of weights and maximum, over and over, instead of its result
 } p;
 layout(binding = 0) readonly buffer Q { uvec4 q[]; };  // halves [16 of a row, 16 rows, 8, tiles of rows, heads]
 layout(binding = 1) readonly buffer K { uvec4 k[]; };  // halves [128, keys, key heads]
@@ -48,10 +62,19 @@ layout(binding = 3) writeonly buffer X { vec4 x[]; };  // [128, heads, queries]
 #define MH coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
 #define LEAST uintBitsToFloat(0xFEFFFFFF)
 #define PUT(X, B, AT) { const uvec4 a_ = B[AT], b_ = B[(AT) + 1]; [[unroll]] for (int i = 0; i < 4; i++) { const f16vec2 x_ = unpackFloat2x16(a_[i]), y_ = unpackFloat2x16(b_[i]); X[2*i] = x_.x; X[2*i+1] = x_.y; X[8+2*i] = y_.x; X[9+2*i] = y_.y; } }
+#ifdef HELD_ID
+// a factor takes half as many numbers from an invocation: eight, from its half's place on
+#undef PUT
+#define FILL(X, FROM, H) [[unroll]] for (int i = 0; i < 4; i++) { const f16vec2 x_ = unpackFloat2x16(H[i]); X[(FROM)+2*i] = x_.x; X[(FROM)+2*i+1] = x_.y; }
+#define SPREAD(X, H) if (MOVED) { \
+	const uvec4 there_ = subgroupShuffleXor(H, 16), low_ = side == 0 ? H : there_, high_ = side == 0 ? there_ : H; \
+	FILL(X, 0, low_) FILL(X, 8, high_) } else FILL(X, 0, H)
+#define PUT(X, B, AT) { const uvec4 half_ = B[(AT) + (EIGHTS ? side : 0)]; SPREAD(X, half_) }
+#endif
 shared vec4 sums[TILES * 256];
 uint lane, side, col, kbase, vbase;
 uint rows_at[TILES], seen[TILES], tile_sees[TILES];
-f16vec2 of[TILES][8][4];
+f16vec2 of[8][8];  // a pair has a value of each tile, as AMD's own compiler keeps the products
 float mf[TILES];
 
 // running sums of the weights, a row's by key modulo 64: each is added up by itself until the end
@@ -59,82 +82,106 @@ void keep(uint t, uint b, float l[8]) { sums[(t * 8 + b * 2) * 32 + lane] = vec4
 
 float[8] kept(uint t, uint b) { const vec4 x = sums[(t * 8 + b * 2) * 32 + lane], y = sums[(t * 8 + b * 2 + 1) * 32 + lane]; return float[8](x.x, x.y, x.z, x.w, y.x, y.y, y.z, y.w); }
 
+// e^x for x <= 0, in the steps LLVM takes where it may not be less close: x / ln 2 in two parts, of which only a
+// small one goes through the instruction
+float close_exp(float x) {
+	const float over_ln2 = uintBitsToFloat(0x3FB8AA3B), rest = uintBitsToFloat(0x32A5705F);
+	precise const float high = x * over_ln2;
+	precise const float low = fma(rest, x, fma(over_ln2, x, -high));
+	const float whole = roundEven(high);
+	precise const float part = (high - whole) + low;
+	const float y = ldexp(exp2(part), int(whole));
+	return x < uintBitsToFloat(0xC2CE8ED0) ? 0.0 : y;
+}
+
+#define EACH_A(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
+
+// the scores of 64 keys, s<sixteen of the keys><tile>, by 16 numbers `d` of a row at a time
+#define SCORE_16(b, d) { MA km; PUT(km, k, kat + b * 256 + d * 2) s##b##0 = coopMatMulAdd(km, qt0, s##b##0); s##b##1 = coopMatMulAdd(km, qt1, s##b##1); }
+#define SCORE(d) { MB qt0, qt1; PUT(qt0, q, rows_at[0] + d * 32 + col * 2) PUT(qt1, q, rows_at[1] + d * 32 + col * 2) SCORE_16(0, d) SCORE_16(1, d) SCORE_16(2, d) SCORE_16(3, d) }
+
+// the weights of sixteen keys, of which either half has eight in `own`, as a factor of the next product
+#ifndef HELD_ID
+#define SHARE(X, own) \
+	const uvec4 far = subgroupShuffleXor(own, 16), low = side == 0 ? own : far, high = side == 0 ? far : own; \
+	[[unroll]] for (uint e = 0; e < 4; e++) { \
+		const f16vec2 y = unpackFloat2x16(low[e]), z = unpackFloat2x16(high[e]); \
+		X[2*e] = y.x; X[2*e+1] = y.y; X[8+2*e] = z.x; X[9+2*e] = z.y; \
+	}
+#else
+#define SHARE(X, own) const uvec4 far = subgroupShuffleXor(own, 16), first = EIGHTS || side == 0 ? own : far; SPREAD(X, first)
+#endif
+
+// the greatest score of each of a tile's rows, and the weights pm<sixteen of the keys><tile>
+#define SEES(b, t) (!ragged || key + b * 16 + e < seen[t])
+#define TOP(b, t) [[unroll]] for (uint e = 0; e < 8; e++) if (SEES(b, t)) top = max(top, s##b##t[e]);
+#define WEIGH_16(b, t) { \
+	float16_t mine[8]; \
+	float l[8] = kept(t, b); \
+	[[unroll]] for (uint e = 0; e < 8; e++) { \
+		float weight = SEES(b, t) ? exp(s##b##t[e] - mf[t]) : 0.0; \
+		mine[e] = float16_t(weight); \
+		if (ROUNDED != 0) weight = float(mine[e]); \
+		precise const float down = fall * l[e]; \
+		l[e] = FUSED != 0 ? fma(fall, l[e], weight) : down + weight; \
+	} \
+	keep(t, b, l); \
+	uvec4 own; [[unroll]] for (uint e = 0; e < 4; e++) own[e] = packFloat2x16(f16vec2(mine[2*e], mine[2*e+1])); \
+	SHARE(pm##b##t, own) }
+#define WEIGH(t) { \
+	float top = LEAST; \
+	TOP(0, t) TOP(1, t) TOP(2, t) TOP(3, t) \
+	top = max(top, subgroupShuffleXor(top, 16)); \
+	top += 3.0f * 0.6931f; \
+	const float was = mf[t]; \
+	mf[t] = max(top, was); \
+	const float fall = CLOSE != 0 ? close_exp(was - mf[t]) : exp(was - mf[t]); \
+	em[t] = float16_t(fall); \
+	WEIGH_16(0, t) WEIGH_16(1, t) WEIGH_16(2, t) WEIGH_16(3, t) }
+
+// 16 numbers `a` of the results. They are rounded twice, as ggml's: `precise` keeps the compiler from fusing the two.
+#define VALUE_16(b, a) { MA vm; PUT(vm, v, vat + b * 256 + a * 32) r0 = coopMatMulAdd(vm, pm##b##0, r0); r1 = coopMatMulAdd(vm, pm##b##1, r1); }
+#define VALUE(a) { \
+	MH r0 = MH(float16_t(0)), r1 = r0; \
+	VALUE_16(0, a) VALUE_16(1, a) VALUE_16(2, a) VALUE_16(3, a) \
+	MOVE(float, float16_t, r0, side) MOVE(float, float16_t, r1, side) \
+	[[unroll]] for (uint e = 0; e < 8; e++) { \
+		precise const f16vec2 down = em * of[a][e]; \
+		const f16vec2 up = down + f16vec2(r0[e], r1[e]); \
+		of[a][e] = f16vec2(sees0 ? up.x : of[a][e].x, sees1 ? up.y : of[a][e].y); \
+	} }
+
 // Block `j` of keys. `ragged`: not every query sees all of it.
 void block(uint j, const bool ragged) {
-	MF s[TILES * 4];
-	[[unroll]] for (uint i = 0; i < TILES * 4; i++) s[i] = MF(0);
+	MF s00 = MF(0), s10 = s00, s20 = s00, s30 = s00, s01 = s00, s11 = s00, s21 = s00, s31 = s00;
 	// the keys' order in a tile is such that `side` of a sum's elements has its first or its second eight
+#ifndef HELD_ID
 	const uint kat = kbase + (j * 64 + (col >> 1) + (col & 1) * 8) * 16;
-	[[unroll]] for (uint d = 0; d < 8; d++) {
-		MB qt[TILES];
-		[[unroll]] for (uint t = 0; t < TILES; t++) PUT(qt[t], q, rows_at[t] + d * 32 + col * 2)
-		[[unroll]] for (uint b = 0; b < 4; b++) {
-			MA km;
-			PUT(km, k, kat + b * 256 + d * 2)
-			[[unroll]] for (uint t = 0; t < TILES; t++) s[t * 4 + b] = coopMatMulAdd(km, qt[t], s[t * 4 + b]);
-		}
-	}
+#else
+	const uint kat = kbase + (j * 64 + (EIGHTS ? col : (col >> 1) + (col & 1) * 8)) * 16;
+#endif
+	EACH_A(SCORE)
+	MOVE(float, float, s00, side) MOVE(float, float, s10, side) MOVE(float, float, s20, side) MOVE(float, float, s30, side)
+	MOVE(float, float, s01, side) MOVE(float, float, s11, side) MOVE(float, float, s21, side) MOVE(float, float, s31, side)
 	const uint key = j * 64 + side * 8;
-	MB pm[TILES * 4];
-	float16_t em[TILES];
-	[[unroll]] for (uint t = 0; t < TILES; t++) {
-		float tops[8];
-		[[unroll]] for (uint e = 0; e < 8; e++) {
-			float a[4]; [[unroll]] for (uint b = 0; b < 4; b++) a[b] = !ragged || key + b * 16 + e < seen[t] ? s[t * 4 + b][e] : LEAST;
-			tops[e] = max(max(a[0], a[1]), max(a[2], a[3]));
-		}
-		float top = max(max(max(tops[0], tops[1]), max(tops[2], tops[3])), max(max(tops[4], tops[5]), max(tops[6], tops[7])));
-		top = max(top, LEAST);
-		top = max(top, subgroupShuffleXor(top, 16));
-		top += 3.0f * 0.6931f;
-		const float was = mf[t];
-		mf[t] = max(top, was);
-		const float fall = exp(was - mf[t]);
-		em[t] = float16_t(fall);
-		[[unroll]] for (uint b = 0; b < 4; b++) {
-			float16_t mine[8];
-			float l[8] = kept(t, b);
-			[[unroll]] for (uint e = 0; e < 8; e++) {
-				const float weight = !ragged || key + b * 16 + e < seen[t] ? exp(s[t * 4 + b][e] - mf[t]) : 0.0;
-				mine[e] = float16_t(weight);
-				// the sum takes the weight before it is rounded: Mesa leaves ggml's conversion there and back out
-				precise const float down = fall * l[e];
-				l[e] = FUSED != 0 ? fma(fall, l[e], weight) : down + weight;
-			}
-			keep(t, b, l);
-			uvec4 own; [[unroll]] for (uint e = 0; e < 4; e++) own[e] = packFloat2x16(f16vec2(mine[2*e], mine[2*e+1]));
-			const uvec4 far = subgroupShuffleXor(own, 16), low = side == 0 ? own : far, high = side == 0 ? far : own;
-			[[unroll]] for (uint e = 0; e < 4; e++) {
-				const f16vec2 y = unpackFloat2x16(low[e]), z = unpackFloat2x16(high[e]);
-				pm[t*4+b][2*e] = y.x; pm[t*4+b][2*e+1] = y.y; pm[t*4+b][8+2*e] = z.x; pm[t*4+b][9+2*e] = z.y;
-			}
-		}
-	}
+	MB pm00, pm10, pm20, pm30, pm01, pm11, pm21, pm31;
+	f16vec2 em;
+	WEIGH(0)
+	WEIGH(1)
 	const uint vat = vbase + j * 1024 + col * 2;
-	[[unroll]] for (uint a = 0; a < 8; a++) {
-		MH r[TILES];
-		[[unroll]] for (uint t = 0; t < TILES; t++) r[t] = MH(float16_t(0));
-		[[unroll]] for (uint b = 0; b < 4; b++) {
-			MA vm; PUT(vm, v, vat + b * 256 + a * 32)
-			[[unroll]] for (uint t = 0; t < TILES; t++) r[t] = coopMatMulAdd(vm, pm[t * 4 + b], r[t]);
-		}
-		[[unroll]] for (uint t = 0; t < TILES; t++) if (!ragged || j * 64 < tile_sees[t]) [[unroll]] for (uint e = 0; e < 4; e++) {
-			// rounded twice, as ggml's: `precise` keeps the compiler from fusing the two
-			precise const f16vec2 down = em[t] * of[t][a][e];
-			of[t][a][e] = down + f16vec2(r[t][2*e], r[t][2*e+1]);
-		}
-	}
+	const bool sees0 = !ragged || j * 64 < tile_sees[0], sees1 = !ragged || j * 64 < tile_sees[1];
+	EACH_A(VALUE)
 }
 void main() {
 	lane = gl_SubgroupInvocationID; side = lane >> 4; col = lane & 15;
 	const uint head = gl_WorkGroupID.x / p.tiles, first = (gl_WorkGroupID.x % p.tiles) * TILES * 16;
 	kbase = (head / 2) * p.k_head; vbase = (head / 2) * p.v_head;
+	[[unroll]] for (uint a = 0; a < 8; a++) [[unroll]] for (uint e = 0; e < 8; e++) of[a][e] = f16vec2(0);
 	[[unroll]] for (uint t = 0; t < TILES; t++) {
 		rows_at[t] = ((head * p.tiles * TILES * 16) + first + t * 16) * 16;
 		seen[t] = p.keys + p.step * (first + t * 16 + col);
 		// ggml passes over a block that none of a tile's 16 rows sees
 		tile_sees[t] = p.keys + p.step * min(first + t * 16 + 15, p.queries - 1);
-		[[unroll]] for (uint a = 0; a < 8; a++) [[unroll]] for (uint e = 0; e < 4; e++) of[t][a][e] = f16vec2(0);
 		[[unroll]] for (uint b = 0; b < 4; b++) keep(t, b, float[8](0, 0, 0, 0, 0, 0, 0, 0));
 		mf[t] = LEAST;
 	}
@@ -153,13 +200,20 @@ void main() {
 		const float16_t f = float16_t(sum == 0.0 ? 0.0 : 1.0 / sum);
 		const uint r = first + t * 16 + col, to = (r * 16 + head) * 32 + side * 2;
 		[[unroll]] for (uint a = 0; a < 8; a++) {
-			uvec4 own; [[unroll]] for (uint e = 0; e < 4; e++) own[e] = packFloat2x16(clamp(of[t][a][e] * f, -float16_t(65504.0), float16_t(65504.0)));
+			uvec4 own; [[unroll]] for (uint e = 0; e < 4; e++) own[e] = packFloat2x16(clamp(f16vec2(of[a][2*e][t], of[a][2*e+1][t]) * f, -float16_t(65504.0), float16_t(65504.0)));
 			const uvec4 far = subgroupShuffleXor(own, 16);
 			// this side has the even values of the first half, or the odd ones of the second
 			const uvec2 even = side == 0 ? own.xy : far.zw, odd = side == 0 ? far.xy : own.zw;
 			if (r < p.queries) [[unroll]] for (uint i = 0; i < 2; i++) {
+#ifdef HELD_ID
+				// eight values in a row
+				if (EIGHTS) {
+					x[to + a * 4 + i] = p.tell != 0 ? vec4(sum, mf[t], sum, mf[t]) : vec4(unpackFloat2x16(own[2 * i]), unpackFloat2x16(own[2 * i + 1]));
+					continue;
+				}
+#endif
 				const f16vec2 y = unpackFloat2x16(even[i]), z = unpackFloat2x16(odd[i]);
-				x[to + a * 4 + i] = TELL != 0 ? vec4(sum, mf[t], sum, mf[t]) : vec4(y.x, z.x, y.y, z.y);
+				x[to + a * 4 + i] = p.tell != 0 ? vec4(sum, mf[t], sum, mf[t]) : vec4(y.x, z.x, y.y, z.y);
 			}
 		}
 	}

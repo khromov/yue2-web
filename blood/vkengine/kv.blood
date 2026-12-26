@@ -4,6 +4,9 @@ namespace vkengine
 
 /// Keys and values of every layer as float16, for a few independent sequences ("sets"). Each set
 /// has its own length. A tensor is `[head_dim, rows, kv_heads, sets]`, as in the reference.
+///
+/// They lie where the GPU reads them fastest, which the processor may not reach. What it has to change there
+/// goes in [[vulkan.Moves]]: a move that fails stops the GPU, so that the next forward tells of it.
 pub linear struct Cache {
     // keys of layer `l` at `2 l`, its values at `2 l + 1`; none while the cache is empty. Each has
     // its own buffer, so that a change of shape never holds more than one of them twice
@@ -45,7 +48,7 @@ pub fn Cache.open(g: Gpu, c: engine.Config) -> Cache needs { vulkan.Sys } fails 
         rows: 0
         len: [0; 8]
         clean: [0; 8]
-        before: g.buffer(c.layers * c.kv_heads * KEPT_MOST * 2 * c.head_dim)?
+        before: g.own_buffer(c.layers * c.kv_heads * KEPT_MOST * 2 * c.head_dim)?
         kept: Kept { set: 0, from: 0, n: 0 }
         brought: [false; 8]
         version: next_version(g)
@@ -122,24 +125,40 @@ pub fn Cache.trim(mut c: Cache, set: u64, len: u64) needs { vulkan.Sys } {
     if k.set == set { c.kept.n = 0 }
     if k.n == 0 || k.set != set || len < k.from || len >= k.from + k.n { return }
     let first = len - k.from
+    let m = vulkan.Moves.new()
     for l in 0..c.layers {
         for h in 0..c.heads {
-            c.tensors.view_linear()[2 * l + 1].copy_from(c.place(set, h, k.from + first), c.before, c.kept_at(l, h) + first * c.row(), (k.n - first) * c.row())
+            m.carry(c.tensors.view_linear()[2 * l + 1], c.place(set, h, k.from + first), c.before, c.kept_at(l, h) + first * c.row(), (k.n - first) * c.row())
         }
     }
+    let _ = try m.run()
 }
-
 
 /// Keeps the values of the `n` rows of `set` from its end on, which a step of `n` tokens is about to write.
 /// The last step's are forgotten.
 pub fn Cache.remember(mut c: Cache, set: u64, n: u64) needs { vulkan.Sys } requires n <= KEPT_MOST && c.len[set] + n <= c.rows {
     let from = c.len[set]
+    let m = vulkan.Moves.new()
     for l in 0..c.layers {
         for h in 0..c.heads {
-            c.before.copy_from(c.kept_at(l, h), c.tensors.view_linear()[2 * l + 1], c.place(set, h, from), n * c.row())
+            m.carry(c.before, c.kept_at(l, h), c.tensors.view_linear()[2 * l + 1], c.place(set, h, from), n * c.row())
         }
     }
+    let _ = try m.run()
     c.kept = Kept { set, from, n }
+}
+
+/// The same where the step does it itself ([[keep_values]]), which costs it nothing.
+pub fn Cache.step_keeps(mut c: Cache, set: u64, n: u64) requires n <= KEPT_MOST && c.len[set] + n <= c.rows { c.kept = Kept { set, from: c.len[set], n } }
+
+/// Copies the values of the `n` rows of `set` from the one at `position` on to where [[Cache.trim]] finds them, for
+/// layer `l`.
+priv fn keep_values(mut g: Gpu, mut p: vulkan.Program, c: Cache, l: u64, set: u64, n: u64, position: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let v = c.values(l, set, 1, c.rows)
+    let a = vulkan.Args.new()
+    a.u32(n)
+    a.u32(v.nb[2] / 16)
+    p.dispatch(g.pipeline("keep_rows", vulkan.Build {})?, a, [reads(v), .write(c.before.region(c.kept_at(l, 0)), c.heads * KEPT_MOST * c.row()), .read(position, 4)], grid(up(n, 4), c.heads, 1))
 }
 
 /// Where the first row of head `h` of layer `l` is in `before`.
@@ -175,7 +194,7 @@ priv fn Cache.reshape(mut c: Cache, g: Gpu, sets: u64, rows: u64) needs { vulkan
     for s in 0..std.num.min(sets, c.sets) { len[s] = std.num.min(c.len[s], rows) }
     // one tensor after another: the old one goes before the next new one comes
     for t in 0..2 * c.layers {
-        let fresh = g.buffer(sets * c.stride(rows)) catch {
+        let fresh = g.own_buffer(sets * c.stride(rows)) catch {
             Error { message } => {
                 c.clear(g)
                 fail Error { message }
@@ -185,12 +204,18 @@ priv fn Cache.reshape(mut c: Cache, g: Gpu, sets: u64, rows: u64) needs { vulkan
             c.tensors.push_linear(move fresh)
             continue
         }
+        let m = vulkan.Moves.new()
         for s in 0..std.num.min(sets, c.sets) {
             for h in 0..c.heads {
                 let to = s * c.stride(rows) + h * rows * c.row()
                 let from = s * c.stride(c.rows) + h * c.rows * c.row()
-                fresh.copy_from(to, c.tensors.view_linear()[t], from, len[s] * c.row())
+                m.carry(fresh, to, c.tensors.view_linear()[t], from, len[s] * c.row())
             }
+        }
+        if (try g.move_all(m)) is .Err(e) {
+            g.device.free(move fresh)
+            c.clear(g)
+            fail Error { message: e.message.clone() }
         }
         g.device.free(move std.mem.replace(mut c.tensors[t], move fresh))
     }
@@ -208,12 +233,14 @@ pub fn Cache.copy_set(mut c: Cache, src: u64, dst: u64) needs { vulkan.Sys } req
     if src == dst { return }
     // what lies past the length is hidden, and counts all the same: see [[Cache.trim]]
     let n = c.clean[src]
+    let m = vulkan.Moves.new()
     for b in c.tensors.view_linear() {
         for h in 0..c.heads {
             let at = h * c.rows * c.row()
-            b.copy_from(dst * c.stride(c.rows) + at, b, src * c.stride(c.rows) + at, n * c.row())
+            m.carry(b, dst * c.stride(c.rows) + at, b, src * c.stride(c.rows) + at, n * c.row())
         }
     }
+    let _ = try m.run()
     if c.kept.set == dst { c.kept.n = 0 }
     c.brought[dst] = false
     c.len[dst] = c.len[src]
@@ -229,11 +256,11 @@ pub fn Cache.window(c: Cache, n: u64) -> u64 { std.num.min(pad_to(n, 256), c.row
 pub fn Cache.clear_tail(c: Cache, set: u64, n: u64, window: u64) needs { vulkan.Sys } {
     let from = std.num.max(c.clean[set], n)
     if from >= window { return }
+    let m = vulkan.Moves.new()
     for b in c.tensors.view_linear() {
-        for h in 0..c.heads {
-            b.zero(set * c.stride(c.rows) + (h * c.rows + from) * c.row(), (window - from) * c.row())
-        }
+        for h in 0..c.heads { m.zero(b, set * c.stride(c.rows) + (h * c.rows + from) * c.row(), (window - from) * c.row()) }
     }
+    let _ = try m.run()
 }
 
 /// Rows up to `window` have been zeroed by [[Cache.clear_tail]] where nothing had written them.

@@ -2,23 +2,107 @@ namespace vkengine
 
 test "our attention gives ggml's bytes, where there is a GPU for it" {
     provide { std.sys.Host, vulkan.Sys } {
-        let g = Gpu.open("kernels/vulkan/spirv", false, false, 0, false) catch { Error { .. } => return }
+        let g = test_gpu() catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
         defer Gpu.close(move g)
-        assert compare_attentions(mut g)?
         assert wide_proven(mut g) && g.attention_note().is_none()
+        // every form of it does, and the trial tells the ways to build it apart
+        let made = trial_values(g)?
+        defer g.device.free(move made)
+        for form in 0..wide_forms(g) {
+            let fit: u64 = 0
+            for manner in MANNERS { if compare_attentions(mut g, made, form, manner)? { fit += 1 } }
+            assert fit == 1
+        }
+    }
+}
+
+test "with a matrix laid out as RDNA 4 has it, its form of our attention gives ggml's bytes, and only that" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let g = test_gpu() catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
+        defer Gpu.close(move g)
+        if rdna4(g.device) {
+            std.test.skip("it has that layout by itself")
+            return
+        }
+        let made = trial_values(g)?
+        defer g.device.free(move made)
+        g.held = AS_RDNA4
+        let .Some(manner) = find_manner(mut g, made, 0)? else { fail Error { message: "no manner fits" } }
+        for held in MISTAKEN {
+            g.held = held
+            assert !compare_attentions(mut g, made, 0, manner)?
+        }
+    }
+}
+
+test "the form of our attention that is asked for is used, and one that is not there is refused" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let g = test_gpu() catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
+        defer Gpu.close(move g)
+        for i in 0..wide_forms(g) {
+            g.ask_attention(WIDE_FORMS[i])?
+            assert wide_proven(mut g)
+            let used = if g.wide is .Exact { form, .. } { form } else { WIDE_FORMS.len() }
+            assert used == i
+        }
+        let said = try g.ask_attention("attention_leanest")
+        assert said is .Err(_)
+    }
+}
+
+test "the forms of our attention are timed once, when one has passed its trial, and the fastest is tried before it is used" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let g = test_gpu() catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
+        defer Gpu.close(move g)
+        choose_attention(mut g)
+        assert g.wide is .Unknown && !g.wide_timed
+        assert wide_proven(mut g)
+        choose_attention(mut g)
+        assert g.wide_timed && g.choices.len() == (if wide_forms(g) > 1 { 1 } else { 0 })
+        let .Exact { form, manner } = g.wide else { fail Error { message: "no form is left" } }
+        let made = trial_values(g)?
+        defer g.device.free(move made)
+        assert compare_attentions(mut g, made, form, manner)?
+        choose_attention(mut g)
+        assert g.choices.len() <= 1
     }
 }
 
 test "without its shader the attention is ggml's, and says so" {
     provide { std.sys.Host, vulkan.Sys } {
-        let g = Gpu.open("nowhere", false, false, 0, false) catch { Error { .. } => return }
+        let g = Gpu.open("nowhere", false, false, 0, false) catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
         defer Gpu.close(move g)
         assert !wide_proven(mut g) && (g.attention_note() ?? "").contains("cannot read the shader")
     }
 }
 
 test "every shape of the attention's trial fits the memory made up for it" {
-    for (queries, keys, first) in WIDE_TRIALS {
+    for (queries, keys, first, _) in WIDE_TRIALS {
         assert queries <= MOST_QUERIES && pad_to(keys, WIDE_KEYS) <= MOST_KEYS
         // the last query of a causal trial sees no more keys than there are
         assert first == 0 || first + queries <= keys

@@ -10,6 +10,8 @@
 // go through ggml's rms_norm.comp and its weights first: a row is then a workgroup, as there, because the order
 // of its sum decides the bits.
 layout(constant_id = 0) const uint WIDE = 2;
+/// 1 lays the factors out for product_second.comp, as floats and those of a matrix's even rows first.
+layout(constant_id = 1) const uint SECOND = 0;
 #ifdef NORM
 layout(local_size_x = 512) in;
 #else
@@ -26,6 +28,13 @@ const uint GROUP = WIDE * 144;
 
 /// Where the 32 values from `kb` * 32 on of a row go, in words.
 uint part(uint row, uint kb) { return (row / (WIDE * 16) * (p.k / 32) + kb) * GROUP; }
+
+/// Stores the factor of row `c` of a group for the 32 values whose part starts at `at`: a half, as ggml's.
+void put_factor(uint at, uint c, float d) {
+	const float16_t factor = float16_t(d);
+	if (SECOND != 0) y[at + WIDE * 128 + c / 16 * 16 + (c % 2) * 8 + c % 16 / 2] = floatBitsToUint(float(factor));
+	else y[at + WIDE * 128 + c] = uint(float16BitsToUint16(factor));
+}
 
 #ifdef NORM
 shared float parts[512];
@@ -55,7 +64,7 @@ void main() {
 		const float d_inv = d != 0.0 ? 127.0 / most : 0.0; // as the optimizer leaves ggml's 1 / (most / 127)
 		const uint at = part(row, col / 32), j = col % 32;
 		y1[at * 4 + (c / 16) * 512 + (j / 16) * 256 + (c % 16) * 16 + j % 16] = int8_t(round(v * d_inv));
-		if (j == 0) y[at + WIDE * 128 + c] = uint(float16BitsToUint16(float16_t(d)));
+		if (j == 0) put_factor(at, c, d);
 	}
 }
 #else
@@ -71,6 +80,6 @@ void main() {
 	v = round(v * d_inv);
 	const uint at = part(row, kb);
 	y[at + (c / 16) * 128 + (i / 4) * 64 + (c % 16) * 4 + i % 4] = pack32(i8vec4(v));
-	if (i == 0) y[at + WIDE * 128 + c] = uint(float16BitsToUint16(float16_t(d)));
+	if (i == 0) put_factor(at, c, d);
 }
 #endif
