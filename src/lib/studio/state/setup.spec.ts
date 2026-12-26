@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { RemoteInfo } from '../../remote/protocol';
+import type { DownloadRequest } from './downloads-worker';
 import { SETTINGS_KEY } from './settings';
 import { Setup } from './setup.svelte';
 
@@ -56,11 +57,10 @@ async function started(facts: Partial<typeof FACTS> = {}) {
 it('makes songs on the server that served the page, within what that takes', async () => {
 	const s = await started();
 	expect([s.place, s.refusal, s.longest, s.base.steps]).toEqual(['server', null, 120, 40]);
-	// only the splitter is this browser's
-	expect(s.downloads).toEqual({ music: 0, splitter: 351215164, total: 351215164 });
 	expect(await s.suits({ ...s.selection, weights: 'Q8_0' })).toMatchObject({ weights: 'Q6_K' });
-	// without WebGPU nothing can be split
+	// the model is the server's, and without WebGPU nothing can be split
 	expect(s.canSplit).toBe(false);
+	expect(s.downloads).toEqual({ music: 0, splitter: 0, total: 0 });
 });
 
 it('says why nothing can be made where it was chosen', async () => {
@@ -108,5 +108,53 @@ it('counts the larger splitter file for a GPU without 16-bit floats', async () =
 	expect((await started()).downloads?.splitter).toBe(700419210);
 	vi.stubGlobal('navigator', { ...navigator, gpu: gpu(['shader-f16']) });
 	const s = await started();
-	expect([s.canSplit, s.downloads?.splitter]).toEqual([true, 351215164]);
+	expect([s.place, s.canSplit]).toEqual(['server', true]);
+	expect(s.downloads).toEqual({ music: 0, splitter: 351215164, total: 351215164 });
+});
+
+it('counts no splitter for a browser that can’t split', async () => {
+	const gpu = { requestAdapter: () => new Promise((done) => setTimeout(() => done(null), 5)) };
+	vi.stubGlobal('navigator', { ...navigator, gpu });
+	const s = await started();
+	expect([s.place, s.canSplit, s.downloads?.total]).toEqual(['server', false, 0]);
+});
+
+it('knows whether the place can make a tag stronger: a server only if it says so', async () => {
+	expect((await started()).strongTags).toBe(false);
+	expect((await started({ own: false })).strongTags).toBe(true);
+	info = { ...INFO, emphasis: true };
+	expect((await started()).strongTags).toBe(true);
+});
+
+it('downloads what this browser needs for a job, by the GPU it turns out to have', async () => {
+	const asked: DownloadRequest[] = [];
+	class TestWorker {
+		onmessage: ((e: { data: unknown }) => void) | null = null;
+		postMessage(msg: DownloadRequest) {
+			asked.push(msg);
+			this.onmessage!({ data: { type: 'done' } });
+		}
+	}
+	vi.stubGlobal('Worker', TestWorker);
+	const requestAdapter = () =>
+		new Promise((done) => setTimeout(() => done({ features: new Set(), info: {} }), 10));
+	vi.stubGlobal('navigator', { ...navigator, gpu: { requestAdapter } });
+	const paths = async (facts: Partial<typeof FACTS>) => {
+		asked.length = 0;
+		const s = new Setup();
+		s.start({ ...FACTS, ...facts });
+		await s.askServer();
+		const making = { selections: [s.selection], splitter: 'bs-roformer-sw' } as const;
+		await s.bring(making, new Set(), () => {}, new AbortController().signal);
+		return asked.flatMap((a) => (a.type === 'download' ? a.files.map((f) => f.path) : []));
+	};
+	const splitter = 'bs_roformer_sw_fp32.onnx';
+	expect(await paths({ own: false })).toEqual([
+		'qwen.tiktoken',
+		splitter,
+		expect.stringMatching(/vae.*\.gguf$/i),
+		expect.stringMatching(/4\.6B.*\.gguf$/)
+	]);
+	expect(await paths({})).toEqual([splitter]);
+	expect(await paths({ mock: true })).toEqual([]);
 });

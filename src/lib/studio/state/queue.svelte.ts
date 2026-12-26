@@ -104,6 +104,9 @@ export class StudioJob {
 
 	/** For the queue. */
 	work: Work = newWork();
+	/** Addresses of the files it had to wait for, over all its tries. */
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- nothing is drawn from it
+	readonly awaited = new Set<string>();
 	abort = new AbortController();
 
 	constructor(order: Order, p: Project, asked: number) {
@@ -575,6 +578,14 @@ export class Queue {
 			base: setup.base,
 			seeds: (takes) => seedsFor(setup.values, takes),
 			canSplit: setup.canSplit,
+			strongTags: setup.strongTags,
+			bring: (making) =>
+				setup.bring(
+					making,
+					job.awaited,
+					(progress) => (job.progress = progressed(job.progress, { type: 'fetch', progress })),
+					job.abort.signal
+				),
 			project: () => this.projectOf(job),
 			land: (change, how) =>
 				this.into(job, change, (doc) => {

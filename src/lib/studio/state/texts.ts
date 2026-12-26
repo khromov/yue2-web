@@ -82,6 +82,7 @@ export const stateTexts = defineTexts({
 		'job.measure': 'Find tempo and key',
 
 		// what a job does now
+		'step.fetch': 'Downloading',
 		'step.write': 'Writing the music',
 		'step.paint': 'Making the sound',
 		'step.align': 'Finding the beat',
@@ -90,6 +91,8 @@ export const stateTexts = defineTexts({
 		'step.save': 'Saving',
 		'doing.wait': 'Waiting for the server',
 		'doing.download': 'Downloading',
+		'doing.reconnect': 'No connection, trying again',
+		'doing.busy': 'Download site busy, trying again',
 		'doing.load': 'Loading',
 
 		// why it was made by itself and not in the song
@@ -152,11 +155,17 @@ export const stateTexts = defineTexts({
 			'The graphics card ran out of memory. Close other tabs and programs that use it, or choose a smaller model in Settings.',
 		'error.download':
 			'The download stopped. What has arrived is kept: try again when you are online.',
+		'error.download-refused':
+			'A file the song needs can’t be had right now. What has arrived is kept: try again later.',
+		'error.download-damaged':
+			'A file arrived damaged and was thrown away. Try again to download it once more.',
 		'error.server-down': 'The server doesn’t answer.',
 		'error.server-busy': 'The server is still busy with another song of yours.',
 		'error.server-full': 'The server has too many songs waiting. Try again in a while.',
 		'error.server-lost': 'The server lost the song. It may have been restarted.',
 		'error.server-no-model': 'The server doesn’t have this model.',
+		'error.server-no-strong-tags':
+			'This server is too old to give more of a tag. Set the tags to “As usual” and try again, or update the server.',
 		'error.server-refused': 'The server can’t make this.',
 		'error.ended-early':
 			'The music stopped before the end of the section. Another try usually helps.',
@@ -265,6 +274,7 @@ export const stateTexts = defineTexts({
 		'job.notes': 'Hitta tonerna',
 		'job.measure': 'Hitta tempo och tonart',
 
+		'step.fetch': 'Laddar ner',
 		'step.write': 'Skriver musiken',
 		'step.paint': 'Gör ljudet',
 		'step.align': 'Letar efter takten',
@@ -273,6 +283,8 @@ export const stateTexts = defineTexts({
 		'step.save': 'Sparar',
 		'doing.wait': 'Väntar på servern',
 		'doing.download': 'Laddar ner',
+		'doing.reconnect': 'Ingen anslutning, försöker igen',
+		'doing.busy': 'Nedladdningssidan upptagen, försöker igen',
 		'doing.load': 'Läser in',
 
 		'notInPlace.no-song': 'Det finns ingen låt än att sätta tillbaka den i.',
@@ -329,11 +341,17 @@ export const stateTexts = defineTexts({
 			'Grafikkortets minne tog slut. Stäng andra flikar och program som använder det, eller välj en mindre modell i Inställningar.',
 		'error.download':
 			'Nedladdningen avbröts. Det som har kommit finns kvar: försök igen när du är uppkopplad.',
+		'error.download-refused':
+			'En fil som låten behöver går inte att hämta just nu. Det som har kommit är sparat: försök igen senare.',
+		'error.download-damaged':
+			'En fil kom fram skadad och är borttagen. Försök igen så laddas den ner på nytt.',
 		'error.server-down': 'Servern svarar inte.',
 		'error.server-busy': 'Servern håller fortfarande på med en annan låt åt dig.',
 		'error.server-full': 'För många låtar väntar på servern. Försök igen om en stund.',
 		'error.server-lost': 'Servern tappade bort låten. Den kan ha startats om.',
 		'error.server-no-model': 'Servern har inte den här modellen.',
+		'error.server-no-strong-tags':
+			'Servern är för gammal för att ge mer av en tagg. Ställ taggarna på ”Som vanligt” och försök igen, eller uppdatera servern.',
 		'error.server-refused': 'Servern kan inte göra det här.',
 		'error.ended-early': 'Musiken tog slut före delens slut. Ett nytt försök brukar hjälpa.',
 		'error.no-notes':
@@ -441,6 +459,7 @@ export const stateTexts = defineTexts({
 		'job.notes': 'Пошук нот',
 		'job.measure': 'Пошук темпу й тональності',
 
+		'step.fetch': 'Завантажує',
 		'step.write': 'Пише музику',
 		'step.paint': 'Створює звук',
 		'step.align': 'Шукає долі',
@@ -449,6 +468,8 @@ export const stateTexts = defineTexts({
 		'step.save': 'Зберігає',
 		'doing.wait': 'Чекає на сервер',
 		'doing.download': 'Завантажує',
+		'doing.reconnect': 'Немає звʼязку, пробує ще раз',
+		'doing.busy': 'Сайт із файлами перевантажений, пробує ще раз',
 		'doing.load': 'Готує модель',
 
 		'notInPlace.no-song': 'Ще немає пісні, у яку її можна повернути.',
@@ -504,11 +525,17 @@ export const stateTexts = defineTexts({
 			'Відеокарті забракло памʼяті. Закрийте інші вкладки й програми, що її використовують, або виберіть меншу модель у Налаштуваннях.',
 		'error.download':
 			'Завантаження перервалося. Уже завантажене збережено: спробуйте ще раз, коли буде звʼязок.',
+		'error.download-refused':
+			'Один із потрібних пісні файлів зараз недоступний. Уже завантажене збережено: спробуйте пізніше.',
+		'error.download-damaged':
+			'Один файл надійшов пошкодженим, тому його видалено. Спробуйте ще раз, і він завантажиться наново.',
 		'error.server-down': 'Сервер не відповідає.',
 		'error.server-busy': 'Сервер ще працює над іншою вашою піснею.',
 		'error.server-full': 'На сервері забагато пісень у черзі. Спробуйте трохи згодом.',
 		'error.server-lost': 'Сервер загубив пісню. Можливо, його перезапустили.',
 		'error.server-no-model': 'На сервері немає цієї моделі.',
+		'error.server-no-strong-tags':
+			'Сервер застарий, щоб підсилювати теги. Поверніть теги на «Як звичайно» і спробуйте ще раз або оновіть сервер.',
 		'error.server-refused': 'Сервер не може цього створити.',
 		'error.ended-early': 'Музика скінчилася раніше за частину. Зазвичай допомагає ще одна спроба.',
 		'error.no-notes':

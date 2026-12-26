@@ -3,7 +3,7 @@
 // holds copies of what it was made for, and nothing of the project is touched until takes.ts puts
 // the answer into it as it is by then.
 
-import type { MusicJob } from '../../yue2/edit-types';
+import type { Emphasis, MusicJob } from '../../yue2/edit-types';
 import type { Selection } from '../../yue2/pipeline';
 import type { Cot } from '../../yue2/prompt';
 import { randomSeed } from '../../yue2/rng';
@@ -209,6 +209,8 @@ export interface NewSong {
 	chords: boolean;
 	/** How hard a section's style and words pull. */
 	strength: (s: Section) => Strength;
+	/** The tags of `style` that shall be heard more. */
+	emphasis?: Emphasis[];
 	selection: Selection;
 	/** Bars of run-up. */
 	leadBars: number;
@@ -257,6 +259,7 @@ export function newSongJobs(p: Project, run: Run, how: NewSong, seeds: Seeds): S
 			kind: how.kind,
 			music: {
 				selection: { ...how.selection },
+				...(how.emphasis && { emphasis: how.emphasis }),
 				...buildRequest({
 					style: styleLine(how.style, p.tempo, !how.sung),
 					lyrics: lyricsText(how.sung ? sections : sections.map((s) => ({ ...s, lyrics: '' }))),

@@ -32,10 +32,12 @@ import {
 	type Section,
 	type Song,
 	type Strength,
+	type TagStrength,
 	type Take,
 	type TakeOrigin,
 	type Track
 } from '../model';
+import { strongIn } from '../make/strong-tags';
 import { isId } from './assets';
 import { WAV_RATE } from './wav';
 
@@ -189,6 +191,22 @@ function readStrength(r: Reader, v: unknown, path: string): Strength {
 		style: r.number(raw.style, `${path}.style`, cfgScale, 0, 10),
 		lyrics: r.number(raw.lyrics, `${path}.lyrics`, cfgLyrics ?? cfgScale, 0, 10)
 	} satisfies Whole<Strength>;
+}
+
+/** Those of tags that are in the style line; most songs have none. */
+function readStrongTags(r: Reader, v: unknown, path: string, style: string): TagStrength[] {
+	if (v === undefined) return [];
+	const read = r.list(v, path, (raw, at) =>
+		typeof raw.tag === 'string'
+			? ({
+					tag: raw.tag,
+					weight: r.oneOf(raw.weight, `${at}.weight`, [1, 2] as const, 1)
+				} satisfies Whole<TagStrength>)
+			: null
+	);
+	const strong = strongIn(style, read);
+	if (strong.length < read.length) r.bad(path);
+	return strong;
 }
 
 function readNote(r: Reader, raw: Raw, path: string): Note | null {
@@ -437,7 +455,10 @@ export function parseProject(value: unknown, maxItems = Infinity): ParsedProject
 	const ids = () => new Set<string>();
 	const [assetIds, songIds, trackIds] = [ids(), ids(), ids()];
 	const createdAt = r.date(raw.createdAt, 'createdAt');
+	const style = r.text(raw.style, 'style');
+	const strongTags = readStrongTags(r, raw.strongTags, 'strongTags', style);
 	const project = {
+		...(strongTags.length && { strongTags }),
 		version: PROJECT_VERSION,
 		id: r.id(raw.id, 'id', ids()),
 		name: r.text(raw.name, 'name', '', 1000),
@@ -446,14 +467,14 @@ export function parseProject(value: unknown, maxItems = Infinity): ParsedProject
 		tempo: r.number(raw.tempo, 'tempo', 100, 10, 1000),
 		meter: readMeter(r, raw.meter, 'meter'),
 		key: r.text(raw.key, 'key', 'C', 40),
-		style: r.text(raw.style, 'style'),
+		style,
 		strength: readStrength(r, raw.strength, 'strength'),
 		sections: readSections(r, raw.sections, 'sections'),
 		tracks: r.list(raw.tracks, 'tracks', (t, at) => readTrack(r, t, at, trackIds), PART),
 		songs: r.list(raw.songs, 'songs', (s, at) => readSong(r, s, at, songIds), SONG),
 		assets: r.list(raw.assets, 'assets', (a, at) => readAsset(r, a, at, assetIds)),
 		masterLevel: r.number(raw.masterLevel, 'masterLevel', 0, -200, 60)
-	} satisfies Whole<Project>;
+	} satisfies Whole<Omit<Project, 'strongTags'>>;
 	return {
 		project,
 		problems: r.problems,

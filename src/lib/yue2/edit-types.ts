@@ -21,13 +21,13 @@ export interface GuidanceSpan {
 }
 
 /**
- * Experimental (the listening test of docs/STUDIO.md, not in the editor): one lyric line or style
- * tag made stronger or weaker, by a guidance stream whose prompt lacks it:
- * logits += weight * (conditional - without).
+ * One style tag or lyric line made stronger or weaker, by a guidance stream whose prompt lacks it:
+ * logits += weight * (conditional - without). The editor has it for tags, upwards only: what was
+ * heard of both is in docs/STUDIO.md.
  */
 export interface Emphasis {
 	kind: 'tag' | 'line';
-	/** The tag or the line exactly as the request has it. */
+	/** The tag or the line as the request has it. The capitals of a tag don't matter. */
 	text: string;
 	/** 0: as it is; above 0 stronger, below 0 weaker. */
 	weight: number;

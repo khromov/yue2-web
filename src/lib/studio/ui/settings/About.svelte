@@ -3,8 +3,10 @@
 	import { asset } from '$app/paths';
 	import SiteFooter from '../../../../routes/SiteFooter.svelte';
 	import Rich from '../../../i18n/Rich.svelte';
+	import { introTexts } from '../../i18n/intro';
 	import { settingsTexts } from '../../i18n/settings';
 	import { studio } from '../../state/studio.svelte';
+	import { openIntro } from '../shell/frame.svelte';
 	import { SOURCE_LINK } from './blood';
 	import Group from './Group.svelte';
 	import Out from './Out.svelte';
@@ -52,6 +54,9 @@
 {#snippet source(text: string)}<Out href={SOURCE_LINK} {text} />{/snippet}
 
 <Group id="about">
+	<Row label={t('about.intro')} text={t('about.introText')} words="introduction tour help">
+		<button type="button" class="small" onclick={openIntro}>{introTexts.t('show')}</button>
+	</Row>
 	{#if studio.setup.server?.engine === 'blood'}
 		<Row label="Blood" words="Ruach Studio AGPL" wide><RuachCredit /></Row>
 	{/if}

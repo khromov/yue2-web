@@ -10,7 +10,14 @@ import { createBrowserEngine } from '../engine/browser';
 import { runsStudio, ServerEngine } from '../engine/remote';
 import type { PlaceId, StudioEngine } from '../engine/types';
 import { LONGEST_SONG } from '../make/request';
-import { missingFiles, type Downloads } from './downloads';
+import {
+	download,
+	filesFor,
+	missingFiles,
+	type DownloadProgress,
+	type Downloads,
+	type Making
+} from './downloads';
 import type { Refusal } from './orders';
 import { store, stored, type PageFacts } from './page';
 import {
@@ -64,6 +71,8 @@ export class Setup {
 	readonly halfFloats = $derived(this.gpu?.halfFloats !== false);
 	/** A song can be split into stems: that is always done in this browser. */
 	readonly canSplit = $derived(this.mock || this.gpu?.ok !== false);
+	/** Tags of the style can be made stronger there: an older server doesn't say so. */
+	readonly strongTags = $derived(this.place !== 'server' || this.server?.emphasis === true);
 	/** With what: the stand-in under ?mock, whatever was chosen. */
 	readonly selection: Selection = $derived(
 		this.mock ? mockSelection(this.values.selection) : this.values.selection
@@ -94,6 +103,7 @@ export class Setup {
 	private serverEngine: ServerEngine | null = null;
 	private serverUrl: string | null = null;
 	private looked = 0;
+	private lookingAtGpu: Promise<void> | null = null;
 
 	/** In the browser, once: the saved settings at once, then the GPU and the server. */
 	start(facts: PageFacts) {
@@ -102,12 +112,12 @@ export class Setup {
 		this.serverOffered = facts.server !== null;
 		this.serverOwn = facts.own;
 		this.values = readSettings(stored(SETTINGS_KEY));
-		void checkWebGPU()
+		this.lookingAtGpu = checkWebGPU()
 			.catch((e: unknown): Gpu => ({ ok: false, reason: String(e) }))
 			.then((gpu) => {
 				this.gpu = gpu;
-				// a GPU without 16-bit floats takes a splitter's larger file
-				if (!this.halfFloats) void this.lookForDownloads();
+				// a GPU without 16-bit floats takes a splitter's larger file, and none takes no splitter
+				if (!this.halfFloats || !this.canSplit) void this.lookForDownloads();
 			});
 		void this.askServer();
 		void this.lookForDownloads();
@@ -153,11 +163,29 @@ export class Setup {
 		const found = await missingFiles(
 			this.place,
 			this.selection,
-			this.mock ? null : this.values.splitter,
+			this.mock || !this.canSplit ? null : this.values.splitter,
 			this.halfFloats
 		);
 		// another choice since: its own look counts
 		if (look === this.looked) this.downloads = found;
+	}
+
+	/**
+	 * Downloads all that is missing here for what a job makes, as one download (downloads.ts, also for
+	 * `awaited`). The stand-in has nothing to wait for: it fetches the little it needs by itself.
+	 */
+	async bring(
+		making: Making,
+		awaited: Set<string>,
+		onProgress: (p: DownloadProgress) => void,
+		signal: AbortSignal
+	): Promise<void> {
+		if (this.mock) return;
+		// it decides which of a splitter's files is the one
+		await this.lookingAtGpu;
+		const files = filesFor(this.place, making, this.halfFloats);
+		await download(files, awaited, { onProgress, signal });
+		void this.lookForDownloads();
 	}
 
 	/** The engine of a place, this one's when none is named. */

@@ -19,12 +19,15 @@ export const ERROR_CODES = [
 	'gpu-memory',
 	// the models' files
 	'download',
+	'download-refused',
+	'download-damaged',
 	// the server
 	'server-down',
 	'server-busy',
 	'server-full',
 	'server-lost',
 	'server-no-model',
+	'server-no-strong-tags',
 	'server-refused',
 	// the song
 	'ended-early',
@@ -79,11 +82,14 @@ const WAYS: Record<ErrorCode, readonly WayOut[]> = {
 	'gpu-lost': ['retry'],
 	'gpu-memory': ['settings', 'retry'],
 	download: ['retry'],
+	'download-refused': ['retry'],
+	'download-damaged': ['retry'],
 	'server-down': ['retry', 'settings'],
 	'server-busy': ['retry'],
 	'server-full': ['retry', 'settings'],
 	'server-lost': ['retry'],
 	'server-no-model': ['settings'],
+	'server-no-strong-tags': ['retry', 'settings'],
 	'server-refused': ['settings'],
 	'ended-early': ['retry'],
 	'no-notes': [],
@@ -162,13 +168,20 @@ const WORDS: [RegExp, ErrorCode][] = [
 	// a job's own end on a server (engine-host.ts, jobs.ts): its engine fell over, or its time was up
 	[/^The server.s .* stopped unexpectedly/i, 'server-lost'],
 	[/longer than this server allows/i, 'server-refused'],
+	// a new server with an old Blood program (blood-host.ts)
+	[/can.t make a style tag stronger/i, 'server-no-strong-tags'],
 	[/device was lost|GPU stopped working|device lost/i, 'gpu-lost'],
 	[/out of memory/i, 'gpu-memory'],
 	[/WebGPU|no GPU adapter/i, 'no-webgpu'],
 	[/stopped before the end|wrote no music/i, 'ended-early'],
 	[/out of storage|QuotaExceeded|quota/i, 'storage-full'],
 	[/no private file storage|OPFS/i, 'no-storage'],
-	[/^HTTP \d+|failed to fetch|networkerror|load failed|network error|Short read of/i, 'download'],
+	[/is damaged: it is not the file/i, 'download-damaged'],
+	// the site that has the files answers, and doesn't give one out
+	[/^HTTP \d+ /i, 'download-refused'],
+	[/failed to fetch|networkerror|load failed|network error|Short read of/i, 'download'],
+	// yue2/storage.ts
+	[/stopped sending data|The download of .* is incomplete/i, 'download'],
 	[/did not let the sound start|no Web Audio/i, 'no-sound']
 ];
 

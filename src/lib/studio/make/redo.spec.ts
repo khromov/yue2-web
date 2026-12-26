@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CancelledError } from '../../yue2/cancelled';
 import { FRAME_RATE, HOP, LATENT_DIM } from '../../yue2/constants';
+import { validateMusicJob } from '../../yue2/edit-request';
 import type { FitScore } from '../analysis/fit';
 import {
 	hashSection,
@@ -28,6 +29,7 @@ import {
 } from './sections';
 import { parseProject } from '../store/parse';
 import { beatOfTake, beatsIn, beatSeconds, cutFrame, fitAt, songOf, songStarts } from './songs';
+import { withStyle } from './strong-tags';
 import { activeTake, correctFit, placeMade, useSong } from './takes';
 import {
 	clipSample,
@@ -248,6 +250,19 @@ it('asks for an instrumental where the sections have tags only', async () => {
 	expect(readScore(abc).sections.map((s) => [s.vocal.length, s.ins.length])).toEqual(
 		Array(3).fill([0, 1])
 	);
+});
+
+it('asks for the strong tags of now, whatever the song was made with', async () => {
+	const tools = testTools();
+	const p = await withBand(tools);
+	const job = (q: Project) => redoJobs(q, planOf(q, only(1)))[0].music;
+	expect(job(p)).not.toHaveProperty('emphasis');
+	const strong = withStyle(p, p.style, [{ tag: 'piano', weight: 1 }]);
+	expect(job(strong)).toMatchObject({
+		keep: expect.any(Array) as number[],
+		emphasis: [{ kind: 'tag', text: 'piano', weight: 1 }]
+	});
+	expect(validateMusicJob(job(strong))).toBeNull();
 });
 
 describe('the last section', () => {

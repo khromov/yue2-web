@@ -18,7 +18,10 @@ it.each(['en', 'sv', 'uk'] as const)('has words for every code in %s', (locale) 
 		...ERROR_CODES.flatMap((code) => studioError(code).ways.map(wayText)),
 		...REFUSALS.map(refusalText),
 		stepText({ id: 'write', doing: 'work' }),
-		stepText({ id: 'write', doing: 'download' })
+		stepText({ id: 'write', doing: 'download' }),
+		stepText({ id: 'fetch', doing: 'work' }),
+		stepText({ id: 'fetch', doing: 'reconnect' }),
+		stepText({ id: 'fetch', doing: 'busy' })
 	];
 	// a code that has none would come out as undefined or as itself
 	expect(texts.filter((t) => !t || /^[a-z]+(\.|-)[a-z]/.test(t))).toEqual([]);

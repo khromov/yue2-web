@@ -14,7 +14,8 @@ import {
 	type Project,
 	type SectionKind,
 	type StemKind,
-	type Strength
+	type Strength,
+	type TagStrength
 } from '../model';
 import {
 	addSection,
@@ -29,6 +30,7 @@ import {
 	splitSection
 } from '../make/sections';
 import { gainFor, type SoundReader } from '../make/levels';
+import type { TagWeight } from '../make/strong-tags';
 import { addTrack, chooseTake, correctFit, newTrack, useSong } from '../make/takes';
 import type { Run } from '../make/jobs';
 import type { Progression } from '../theory/progressions';
@@ -104,6 +106,11 @@ export type EditLabel = (typeof EDIT_LABELS)[number];
 export class Editing {
 	/** For each clip what it was asked to play last. */
 	private readonly asked = new Map<string, symbol>();
+	/**
+	 * Strengths of tags that left the style line since its field was entered: a tag is gone while
+	 * it is being retyped, and has its strength again once it is there.
+	 */
+	private readonly left = new Map<string, TagStrength>();
 
 	constructor(
 		private readonly doc: StudioDocument,
@@ -116,6 +123,7 @@ export class Editing {
 
 	/** A drag has ended, a field was left: the next edit of the same thing is a step of its own. */
 	end() {
+		this.left.clear();
 		this.doc.endStep();
 	}
 
@@ -128,7 +136,14 @@ export class Editing {
 
 	/** The style line: tags in English, with commas between. */
 	setStyle(style: string) {
-		return this.do('style', (p) => edits.setSong(p, { style }), 'style');
+		for (const s of this.doc.project.strongTags ?? []) this.left.set(s.tag, s);
+		return this.do('style', (p) => edits.setStyle(p, style, [...this.left.values()]), 'style');
+	}
+
+	/** How much more one of the style's tags shall be heard; false: three others are already. */
+	setTagStrength(tag: string, weight: TagWeight) {
+		this.left.clear();
+		return this.do('strength', (p) => edits.setTagStrength(p, tag, weight));
 	}
 
 	setStrength(strength: Partial<Strength>) {

@@ -32,6 +32,7 @@ import {
 	type Ids
 } from '../make/takes';
 import type { Project } from '../model';
+import type { Making } from './downloads';
 import { findTake, isPlaced, setNotes } from './edits';
 import { asStudioError, CodedError } from './errors';
 import { onTheGrid, stretchOf } from './hearing';
@@ -74,6 +75,10 @@ export interface Bench {
 	seeds: (takes: number) => Seeds['seeds'];
 	/** Stems can be split here. Without that a song is one stem, and a stem alone is taken as it is. */
 	canSplit: boolean;
+	/** Tags can be made stronger there. */
+	strongTags: boolean;
+	/** Downloads what this browser hasn't got of all that is needed for this. */
+	bring: (making: Making) => Promise<void>;
 	/** The project as it is now, also when it isn't open any more. */
 	project: () => Project;
 	/** Into the project as the job's one step to undo; with `keep` all that is undone is its use. */
@@ -122,12 +127,15 @@ export const newWork = (): Work => ({
 export function newTry(work: Work): Work {
 	const { made, unstored } = work;
 	if (!(made.length || unstored) || !work.jobs) return newWork();
-	const done = made.length + (unstored ? 1 : 0);
+	const done = madeOf(work);
 	return {
 		...work,
 		jobs: work.jobs.map((job, i) => (i < done ? job : changed(job, { lmSeed: randomSeed() })))
 	};
 }
+
+/** How many of its songs are made, one that isn't stored too. */
+const madeOf = ({ made, unstored }: Work): number => made.length + (unstored ? 1 : 0);
 
 const changed = (job: SongJob, request: Partial<SongJob['music']['request']>): SongJob => ({
 	...job,
@@ -137,7 +145,7 @@ const changed = (job: SongJob, request: Partial<SongJob['music']['request']>): S
 /** What is still to be made, for the settings and the place as they are now. */
 async function upToDate(work: Work, bench: Bench): Promise<void> {
 	const jobs = work.jobs ?? [];
-	for (let i = work.made.length + (work.unstored ? 1 : 0); i < jobs.length; i++) {
+	for (let i = madeOf(work); i < jobs.length; i++) {
 		const job = changed(jobs[i], bench.base);
 		const selection = await bench.suits(job.music.selection);
 		jobs[i] = selection ? { ...job, music: { ...job.music, selection } } : job;
@@ -193,6 +201,15 @@ async function eachTake(
 	then: (made: Made, take: number) => Promise<void>
 ): Promise<void> {
 	const jobs = work.jobs!;
+	const missing = jobs.slice(madeOf(work)).map((job) => job.music);
+	// a server that can't would say so only when all is downloaded, or would not even do that
+	if (!bench.strongTags && missing.some((music) => music.emphasis))
+		throw new CodedError('server-no-strong-tags', 'The server’s info names no emphasis.');
+	// everything first, also what is only needed at the end
+	await bench.bring({
+		selections: missing.map((music) => music.selection),
+		splitter: bench.canSplit ? bench.tools.splitModel : null
+	});
 	let failure: Error | null = null;
 	for (let i = work.landed; i < jobs.length && !failure; i++) {
 		bench.tell({ type: 'take', take: i + 1, at: 'write' });
@@ -311,6 +328,7 @@ async function splitAgain(order: Extract<Order, { kind: 'split' }>, bench: Bench
 	const song = p.songs.find((s) => s.id === order.songId)!;
 	const made = madeBefore(p, song);
 	if (!made) throw new CodedError('sound-missing');
+	await bench.bring({ selections: [], splitter: order.splitter });
 	const tools = { ...bench.tools, splitModel: order.splitter };
 	const split = await splitStems(tools, made, handlers(bench), bench.signal);
 	await bench.land((q) => placeMade(q, split));

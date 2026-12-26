@@ -18,6 +18,13 @@ export const songTexts = defineTexts({
 			other: 'In {count} songs the model learnt from'
 		},
 		'style.unknown': 'The model never met these words and may pass over them: {tags}',
+		'tags.title': 'Ask for more of a tag',
+		'tags.what':
+			'For an instrument the song leaves out. It turns up more often, though not every time, and the balance of the band can change. It counts from the next take on.',
+		'tags.usual': 'As usual',
+		'tags.on': 'More',
+		'tags.more': 'more {tag}',
+		'tags.most': 'No more than {most} at once. Set one back to “As usual” first.',
 		tempo: 'Tempo',
 		'unit.bpm': 'BPM',
 		'unit.bars': { one: 'bar', other: 'bars' },
@@ -285,6 +292,13 @@ export const songTexts = defineTexts({
 			other: 'I {count} låtar som modellen har lärt sig av'
 		},
 		'style.unknown': 'Modellen har aldrig mött de här orden och kan strunta i dem: {tags}',
+		'tags.title': 'Be om mer av en tagg',
+		'tags.what':
+			'För ett instrument som låten hoppar över. Det kommer med oftare, men inte varje gång, och balansen i bandet kan ändras. Det gäller från nästa tagning.',
+		'tags.usual': 'Som vanligt',
+		'tags.on': 'Mer',
+		'tags.more': 'mer {tag}',
+		'tags.most': 'Högst {most} åt gången. Ställ först tillbaka en till ”Som vanligt”.',
 		tempo: 'Tempo',
 		'unit.bpm': 'BPM',
 		'unit.bars': { one: 'takt', other: 'takter' },
@@ -545,6 +559,13 @@ export const songTexts = defineTexts({
 			other: 'У {count} пісні, на яких навчалася модель'
 		},
 		'style.unknown': 'Модель не знає цих слів і може їх не врахувати: {tags}',
+		'tags.title': 'Підсилити окремий тег',
+		'tags.what':
+			'Для інструмента, якого бракує в пісні. Він звучатиме частіше, але не щоразу, а баланс гурту може змінитися. Це діє з наступного дубля.',
+		'tags.usual': 'Як звичайно',
+		'tags.on': 'Більше',
+		'tags.more': 'більше {tag}',
+		'tags.most': 'Не більше ніж {most} одночасно. Спершу поверніть один на «Як звичайно».',
 		tempo: 'Темп',
 		'unit.bpm': 'BPM',
 		'unit.bars': { one: 'такт', few: 'такти', many: 'тактів', other: 'такту' },

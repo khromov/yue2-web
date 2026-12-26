@@ -160,6 +160,43 @@ describe('the history', () => {
 	});
 });
 
+describe('a tag that is heard more', () => {
+	it('keeps its strength while it is retyped, and not when it is typed again later', async () => {
+		const { studio } = await studioTab(new TestStorage());
+		const type = (...lines: string[]) => lines.forEach((line) => studio.edits.setStyle(line));
+		const strengths = () => studio.project.strongTags?.map((s) => `${s.tag} ${s.weight}`);
+		type('pop, saxophone');
+		studio.edits.end();
+		expect(studio.edits.setTagStrength('saxophone', 2)).toBe(true);
+		expect(studio.undoLabel).toBe('strength');
+
+		type('pop, saxophon', 'pop, saxopho');
+		expect(strengths()).toBeUndefined();
+		type('pop, saxophon', 'pop, saxophone');
+		expect(strengths()).toEqual(['saxophone 2']);
+
+		// gone when the field was left, and back with undo alone
+		type('pop, sax');
+		studio.edits.end();
+		type('pop, saxophone');
+		expect(strengths()).toBeUndefined();
+		studio.edits.end();
+		studio.undo();
+		studio.undo();
+		expect([studio.project.style, strengths()]).toEqual(['pop, saxophone', ['saxophone 2']]);
+		studio.undo();
+		expect(strengths()).toBeUndefined();
+
+		// taken off by hand, it does not come back with the next letter
+		studio.redo();
+		type('pop, saxophon');
+		type('pop, saxophone');
+		studio.edits.setTagStrength('saxophone', 0);
+		type('pop, saxophone, d');
+		expect(strengths()).toBeUndefined();
+	});
+});
+
 describe('making the song', () => {
 	it('puts its stems on every section, and that they are heard is one step to undo', async () => {
 		const tab = await studioTab(new TestStorage(), { short: true });

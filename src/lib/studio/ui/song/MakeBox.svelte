@@ -74,7 +74,7 @@
 		)
 	);
 	const sings = $derived(p.sections.some(needsTune));
-	const download = $derived(setup.place === 'browser' ? (setup.downloads?.total ?? 0) : 0);
+	const download = $derived(setup.downloads?.total ?? 0);
 
 	function make() {
 		if (go.what === 'changed') for (const run of go.runs) queue.makeSections(run, { tune });

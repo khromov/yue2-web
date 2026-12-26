@@ -15,11 +15,13 @@ import {
 	type Project,
 	type Section,
 	type Strength,
+	type TagStrength,
 	type Take,
 	type Track
 } from '../model';
 import type { Run } from '../make/jobs';
 import { activeTake, correctFit, refill, takeBeats } from '../make/takes';
+import { tagKey, withStyle, type TagWeight } from '../make/strong-tags';
 import { beatOfTake, fitAt, songOf } from '../make/songs';
 import { nudge } from '../audio/recording';
 import { laterPart, refitNotes } from '../audio/take-notes';
@@ -145,7 +147,7 @@ function set<T extends object>(o: T, fields: Partial<T>): T {
 
 export const setSong = (
 	p: Project,
-	fields: Partial<Pick<Project, 'name' | 'style' | 'masterLevel'>>
+	fields: Partial<Pick<Project, 'name' | 'masterLevel'>>
 ): Project =>
 	set(p, {
 		...fields,
@@ -153,6 +155,35 @@ export const setSong = (
 			masterLevel: clampTo(fields.masterLevel, LEVEL_RANGE)
 		})
 	});
+
+/**
+ * Another style line. A tag that leaves it takes its strength along; `before` are the strengths of
+ * tags that were in it a moment ago, for one that is back.
+ */
+export const setStyle = (
+	p: Project,
+	style: string,
+	before: readonly TagStrength[] = []
+): Project => (p.style === style ? p : withStyle(p, style, [...(p.strongTags ?? []), ...before]));
+
+/**
+ * How much more a tag of the style line shall be heard. A tag that isn't in it, or one more than
+ * there may be, changes nothing.
+ */
+export function setTagStrength(p: Project, name: string, weight: TagWeight): Project {
+	const tag = tagKey(name);
+	const was = p.strongTags ?? [];
+	const at = was.findIndex((s) => s.tag === tag);
+	if ((was[at]?.weight ?? 0) === weight) return p;
+	const next =
+		weight === 0
+			? was.filter((s) => s.tag !== tag)
+			: at < 0
+				? [...was, { tag, weight }]
+				: was.with(at, { tag, weight });
+	const q = withStyle(p, p.style, next);
+	return (q.strongTags?.length ?? 0) === next.length ? q : p;
+}
 
 export const withinDials = ({ style, lyrics }: Strength): Strength => ({
 	style: clampTo(style, STRENGTH_RANGE.style),

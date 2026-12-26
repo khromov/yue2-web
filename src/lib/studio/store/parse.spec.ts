@@ -29,6 +29,34 @@ describe('parseProject', () => {
 		expect(parseProject(JSON.parse(JSON.stringify(p)))).toEqual(same);
 	});
 
+	it('reads the strong tags that are in the style line', () => {
+		const p = testProject([asset(), asset(), asset()]);
+		// a project from before there were any
+		expect(p).not.toHaveProperty('strongTags');
+		p.style = 'Pop, Saxophone, fiddle, a, b';
+		p.strongTags = [
+			{ tag: 'saxophone', weight: 2 },
+			{ tag: 'fiddle', weight: 1 }
+		];
+		expect(parseProject(structuredClone(p))).toEqual({ project: p, problems: [], newer: false });
+
+		const read = (strongTags: unknown) => {
+			const { project, problems } = damaged(p, (raw) => put(raw, 'strongTags', strongTags));
+			return [project.strongTags, problems];
+		};
+		const [sax] = p.strongTags;
+		expect(read([sax, { tag: 'cello', weight: 1 }])).toEqual([[sax], ['strongTags']]);
+		expect(read([{ tag: ' SAXOPHONE', weight: 2 }, sax])).toEqual([[sax], ['strongTags']]);
+		expect(read([{ ...sax, weight: 9 }])).toEqual([
+			[{ ...sax, weight: 1 }],
+			['strongTags[0].weight']
+		]);
+		expect(read([{ weight: 1 }, sax])).toEqual([[sax], ['strongTags[0]']]);
+		const many = ['pop', 'fiddle', 'a', 'b'].map((tag) => ({ tag, weight: 1 }));
+		expect(read(many)).toEqual([many.slice(0, 3), ['strongTags']]);
+		expect(read('all')).toEqual([undefined, ['strongTags']]);
+	});
+
 	it('keeps everything else when one field is damaged, and says which', () => {
 		const p = testProject([asset(), asset(), asset()]);
 		const { project, problems } = damaged(p, (raw) => {

@@ -47,6 +47,14 @@ export interface Strength {
 	lyrics: number;
 }
 
+/** A tag of the style line that shall be heard more than the others (make/strong-tags.ts). */
+export interface TagStrength {
+	/** In small letters: the tag of the line that reads so, in whatever capitals. */
+	tag: string;
+	/** Of MusicJob.emphasis. The studio sets 2; 1 is from songs saved while there were two steps. */
+	weight: 1 | 2;
+}
+
 export interface Section {
 	id: string;
 	kind: SectionKind;
@@ -258,6 +266,8 @@ export interface Project {
 	key: string;
 	/** The style line, in English, comma separated. */
 	style: string;
+	/** Those of its tags that shall be heard more, three at most; absent, as in most songs: none. */
+	strongTags?: TagStrength[];
 	strength: Strength;
 	sections: Section[];
 	tracks: Track[];
@@ -317,8 +327,8 @@ type Form = Pick<Project, 'tempo' | 'meter' | 'key' | 'style'>;
 
 /**
  * What of a section and its song the music depends on, as one short text: takes keep it to tell
- * whether they are out of date (isMadeFor). The id and the strength are left out (another strength
- * is another take, not a wrong one).
+ * whether they are out of date (isMadeFor). The id and the strength, a tag's too, are left out
+ * (another strength is another take, not a wrong one).
  */
 export function hashSection(p: Form, s: Section, style = styleKey(p.style)): string {
 	const text = JSON.stringify([

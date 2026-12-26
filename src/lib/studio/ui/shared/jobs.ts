@@ -8,7 +8,7 @@ import { runsAway } from '../../make/run';
 import type { Project, Section, Song, Take } from '../../model';
 import type { WayOut } from '../../state/errors';
 import type { Refusal } from '../../state/orders';
-import { fractionOf, type JobProgress, type Step } from '../../state/progress';
+import { currentStep, fractionOf, type JobProgress, type Step } from '../../state/progress';
 import type { Queue, StudioJob } from '../../state/queue.svelte';
 import { errorText, jobText, refusalText, stepText } from '../../state/texts';
 import { placeName, songName } from './names';
@@ -51,12 +51,30 @@ export function madeText(job: Named, open: Open): string {
 	return where || jobTitle(job, open);
 }
 
-/** How much of what a step does now is done: "1.2 GB of 4.3 GB", "0:12 of 1:32", "40 %"; '': unknown. */
+/** A download that is tried again. */
+const isHeld = (step: Step | null) => step?.doing === 'reconnect' || step?.doing === 'busy';
+const isDownload = (step: Step) => step.doing === 'download' || isHeld(step);
+
+const bytesText = ({ done, total }: Step): string =>
+	total > 0 ? t('job.amount', { done: formatBytes(done), total: formatBytes(total) }) : '';
+
+/** "6 min left": no finer than it can be known, and not another figure every second. */
+export function leftText(seconds: number): string {
+	const minutes = seconds / 60;
+	if (minutes >= 100) return commonTexts.t('left.hours', { count: Math.round(minutes / 60) });
+	const count = minutes < 10 ? Math.max(1, Math.ceil(minutes)) : 5 * Math.round(minutes / 5);
+	return commonTexts.t('left.minutes', { count });
+}
+
+/**
+ * How much of what a step does now is done: "1.2 GB of 4.3 GB, 6 min left", "0:12 of 1:32",
+ * "40 %"; '': unknown.
+ */
 export function amountText(step: Step): string {
 	const part = fractionOf(step);
 	if (part === null) return '';
-	if (step.doing === 'download')
-		return t('job.amount', { done: formatBytes(step.done), total: formatBytes(step.total) });
+	if (isDownload(step))
+		return [bytesText(step), step.left != null && leftText(step.left)].filter(Boolean).join(', ');
 	if (step.doing === 'work' && step.unit === 'seconds')
 		return t('job.amount', {
 			done: formatDuration(Math.min(step.done, step.total)),
@@ -83,7 +101,7 @@ export function jobLine(job: StudioJob, queue: Line): string {
 
 /** What it does now is a download, which counts by itself: the work it is for hasn't begun. */
 export const downloadOf = (job: StudioJob | null): Step | null =>
-	job?.status === 'running' && job.step?.doing === 'download' ? job.step : null;
+	job?.status === 'running' && job.step && isDownload(job.step) ? job.step : null;
 
 /** 0..1 of the download, or of the whole job. */
 export function shareOf(job: StudioJob): number {
@@ -91,18 +109,25 @@ export function shareOf(job: StudioJob): number {
 	return download ? (fractionOf(download) ?? 0) : job.progress.overall;
 }
 
-/** The same in figures: "1.2 GB of 4.3 GB", "40 %"; '' while it waits. */
+/**
+ * The same in figures: "1.2 GB of 4.3 GB", "40 %"; '' while it waits, for its turn or for a
+ * download to go on: the words that say so need the room.
+ */
 export function partText(job: StudioJob): string {
-	if (job.status !== 'running') return '';
+	if (job.status !== 'running' || isHeld(job.step)) return '';
 	const download = downloadOf(job);
 	return download
-		? amountText(download)
+		? bytesText(download)
 		: t('job.percent', { percent: Math.floor(job.progress.overall * 100) });
 }
 
-/** "Take 2 of 4"; '' for a job that makes one. */
-export const takeText = ({ progress: { take, takes } }: Pick<StudioJob, 'progress'>): string =>
-	takes > 1 ? commonTexts.t('takeOf', { n: take, count: takes }) : '';
+/** "Take 2 of 4"; '' for a job that makes one, and while what all of them need is downloaded. */
+export const takeText = ({ progress }: Pick<StudioJob, 'progress'>): string => {
+	const { take, takes } = progress;
+	return takes > 1 && currentStep(progress)?.id !== 'fetch'
+		? commonTexts.t('takeOf', { n: take, count: takes })
+		: '';
+};
 
 /** One that is over and didn't work: why. */
 export function whyText(job: Pick<StudioJob, 'error' | 'refusal'>): string {

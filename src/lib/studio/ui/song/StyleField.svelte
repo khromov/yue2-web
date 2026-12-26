@@ -18,6 +18,7 @@
 	import { songTexts } from '../../i18n/song';
 	import { studio } from '../../state/studio.svelte';
 	import { indexAfterKey } from '../kit/roving';
+	import StrongTags from './StrongTags.svelte';
 	import { othersThan, withTag } from './style-line';
 
 	const { t } = songTexts;
@@ -97,7 +98,10 @@
 </script>
 
 <div class="style" data-song="style">
-	<label for={id}>{t('style.title')}</label>
+	<div class="top">
+		<label for={id}>{t('style.title')}</label>
+		<StrongTags />
+	</div>
 	<div class="holder">
 		<textarea
 			bind:this={field}
@@ -170,6 +174,21 @@
 </div>
 
 <style>
+	/* as narrow as its column: the names of the strong tags end in dots before they widen it */
+	.style {
+		min-width: 0;
+	}
+	.top {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 24px;
+		height: 24px;
+		margin-bottom: 5px;
+	}
+	.top label {
+		margin: 0;
+	}
 	.holder {
 		position: relative;
 	}

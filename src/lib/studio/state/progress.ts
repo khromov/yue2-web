@@ -7,15 +7,20 @@ import { FRAME_RATE } from '../../yue2/constants';
 import type { PipelineEvent } from '../../yue2/pipeline';
 import type { MakeStep } from '../make/run';
 import type { SplitProgress } from '../separation/splitter';
+import type { DownloadProgress } from './downloads';
 
 /**
- * write: the model writes the music; paint: its sound is made; align: where its beats are; split:
- * into stems (for a stem made alone: how much of it is that instrument); listen: to a recording or a
- * file; save: into the browser's storage.
+ * fetch: downloading all that the job needs and this browser hasn't got; write: the model writes the
+ * music; paint: its sound is made; align: where its beats are; split: into stems (for a stem made
+ * alone: how much of it is that instrument); listen: to a recording or a file; save: into the
+ * browser's storage.
  */
-export type StepId = 'write' | 'paint' | 'align' | 'split' | 'listen' | 'save';
-/** What a step does now. wait: for its turn on the server. */
-export type Doing = 'wait' | 'download' | 'load' | 'work';
+export type StepId = 'fetch' | 'write' | 'paint' | 'align' | 'split' | 'listen' | 'save';
+/**
+ * What a step does now. wait: for its turn on the server; reconnect, busy: a download that is tried
+ * again, as the connection is lost or the site that has the files answers with an error.
+ */
+export type Doing = 'wait' | 'download' | 'reconnect' | 'busy' | 'load' | 'work';
 
 export interface Step {
 	id: StepId;
@@ -25,6 +30,8 @@ export interface Step {
 	done: number;
 	total: number;
 	unit: 'bytes' | 'seconds' | 'parts';
+	/** Seconds a download still takes, once that can be told. */
+	left?: number | null;
 }
 
 export interface JobProgress {
@@ -44,6 +51,8 @@ export interface JobProgress {
  * between, so that the bar neither races nor stalls on either.
  */
 const WEIGHT: Record<StepId, number> = {
+	// it counts by itself: nobody can tell beforehand how long it takes beside the work
+	fetch: 0,
 	write: 0.3,
 	paint: 0.45,
 	align: 0.02,
@@ -71,6 +80,8 @@ export function startProgress(steps: readonly StepId[], takes = 1): JobProgress 
 export type ProgressEvent =
 	/** The next take, from 1, begins with step `at`. */
 	| { type: 'take'; take: number; at: StepId }
+	/** Of the download before the work. */
+	| { type: 'fetch'; progress: DownloadProgress }
 	| { type: 'step'; step: MakeStep | 'listen' }
 	| { type: 'engine'; event: PipelineEvent }
 	| { type: 'split'; progress: SplitProgress }
@@ -87,6 +98,8 @@ const STEP_OF: Record<MakeStep | 'listen', StepId> = {
 	listen: 'listen'
 };
 
+const DOWNLOADING = { coming: 'download', lost: 'reconnect', busy: 'busy' } as const;
+
 export function progressed(p: JobProgress, e: ProgressEvent): JobProgress {
 	switch (e.type) {
 		case 'take': {
@@ -97,6 +110,15 @@ export function progressed(p: JobProgress, e: ProgressEvent): JobProgress {
 				return i === at ? { ...step(s.id), status: 'doing' } : step(s.id);
 			});
 			return withOverall({ ...p, take: e.take, steps });
+		}
+		case 'fetch': {
+			const { done, total, state, left } = e.progress;
+			// only a job that lacks something has this step, before all others
+			const at = p.steps[0]?.id === 'fetch' ? p : { ...p, steps: [step('fetch'), ...p.steps] };
+			return work(begin(at, 'fetch'), (s) => ({
+				...doing(s, DOWNLOADING[state], done, total, 'bytes'),
+				left
+			}));
 		}
 		case 'step':
 			return begin(p, STEP_OF[e.step]);

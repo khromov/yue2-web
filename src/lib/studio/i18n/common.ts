@@ -49,6 +49,12 @@ export const commonTexts = defineTexts({
 		rename: 'Rename',
 		done: 'Done',
 		tryAgain: 'Try again',
+
+		// how long a download still takes, after how much of it is here: "1.2 GB of 4.3 GB, 6 min left".
+		// Short, or it takes two lines in the list of jobs
+		'left.minutes': '{count} min left',
+		'left.hours': '{count} h left',
+
 		less: '{what}: less',
 		more: '{what}: more',
 
@@ -142,6 +148,10 @@ export const commonTexts = defineTexts({
 		rename: 'Byt namn',
 		done: 'Klar',
 		tryAgain: 'Försök igen',
+
+		'left.minutes': '{count} min kvar',
+		'left.hours': '{count} tim kvar',
+
 		less: '{what}: mindre',
 		more: '{what}: mer',
 
@@ -243,6 +253,10 @@ export const commonTexts = defineTexts({
 		rename: 'Перейменувати',
 		done: 'Готово',
 		tryAgain: 'Спробувати ще раз',
+
+		'left.minutes': 'ще {count} хв',
+		'left.hours': 'ще {count} год',
+
 		less: '{what}: менше',
 		more: '{what}: більше',
 

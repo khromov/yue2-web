@@ -79,6 +79,15 @@ describe('withoutEmphasis', () => {
 		});
 	});
 
+	it('takes a tag out however it is written, and a line only as it is', () => {
+		const twice = { style: 'Cello, folk, cello', lyrics: 'One line\none line' };
+		const without = (kind: Emphasis['kind'], text: string) =>
+			withoutEmphasis(twice, { kind, text });
+		expect(without('tag', 'cello')?.style).toBe('folk');
+		expect(without('tag', ' CELLO ')?.style).toBe('folk');
+		expect(without('line', 'one line')?.lyrics).toBe('One line');
+	});
+
 	it('knows whole tags and lines only', () => {
 		expect(withoutEmphasis(req, { kind: 'tag', text: 'warm' })).toBeNull();
 		expect(withoutEmphasis(req, { kind: 'line', text: 'line' })).toBeNull();
@@ -137,7 +146,8 @@ describe('validateMusicJob', () => {
 			[{ emphasis: [{ ...item, weight: 11 }] }, /weight/],
 			[{ emphasis: [{ ...item, text: 'jazz' }] }, /no tag “jazz”/],
 			[{ emphasis: [{ kind: 'line', text: 'Gone', weight: 1 }] }, /no line “Gone”/],
-			[{ emphasis: [item, { ...item, text: ' folk' }] }, /“folk” is emphasised twice/]
+			[{ emphasis: [item, { ...item, text: ' folk' }] }, /“folk” is emphasised twice/],
+			[{ emphasis: [item, { ...item, text: 'Folk' }] }, /“Folk” is emphasised twice/]
 		];
 		for (const [over, message] of cases)
 			expect(validateMusicJob(music(over)), JSON.stringify(over)).toMatch(message);

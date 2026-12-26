@@ -7,6 +7,7 @@ import { newSongJobs, wholeSong, type Made, type Run, type Seeds, type SongJob }
 import { forScore, hasWords, type BaseRequest } from './request';
 import { cutFrame, fitAt, sameMusic, songStarts } from './songs';
 import { staleAgainst } from './stale';
+import { emphasisFor } from './strong-tags';
 import { tunesFor, withTune, type TuneChoice } from './tunes';
 
 export interface BandOptions extends Seeds {
@@ -41,6 +42,7 @@ export function bandJobs(
 			},
 			chords: true,
 			strength: (s) => s.strength ?? p.strength,
+			emphasis: emphasisFor(p),
 			selection,
 			leadBars: leadIn && run.first > 0 ? 1 : 0,
 			base

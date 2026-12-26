@@ -2,9 +2,8 @@
 // uses. Runs in the splitter's worker.
 
 import { loadOrt, type OrtSession } from '../../engines/onnx/ort';
-import { hfUrl, isOverridden } from '../../yue2/models';
-import { cacheKey, deleteCached, openSource } from '../../yue2/storage';
-import { splitterFile, type SplitterFile, type SplitterModel } from './catalog';
+import { splitterFile, type SplitterModel } from './catalog';
+import { readSplitterFile } from './file';
 import type { NetInput, NetOutput, StemNet } from './separate';
 
 export interface OpenNet extends StemNet {
@@ -22,33 +21,6 @@ export interface SplitProgress {
 	total: number;
 }
 
-/** Bytes read at once: what comes from a mirror is not cached, and shows its progress by these. */
-const READ_STEP = 32 << 20;
-
-async function readFile(
-	file: SplitterFile,
-	onProgress: (p: SplitProgress) => void
-): Promise<Uint8Array<ArrayBuffer>> {
-	const url = hfUrl(file);
-	const report = (done: number) => onProgress({ stage: 'download', done, total: file.size });
-	const source = await openSource(url, { size: file.size, onProgress: report });
-	const mirrored = isOverridden(url);
-	const bytes = new Uint8Array(file.size);
-	for (let at = 0; at < file.size; at += READ_STEP) {
-		const part = await source.read(at, Math.min(READ_STEP, file.size - at));
-		bytes.set(part, at);
-		if (mirrored) report(at + part.length);
-	}
-	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-	const hex = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
-	if (hex !== file.sha256) {
-		// the next try fetches it anew
-		if (!mirrored) await deleteCached(await cacheKey(url)).catch(() => {});
-		throw new Error(`${file.path} is damaged: it is not the file that was asked for.`);
-	}
-	return bytes;
-}
-
 export async function openNet(
 	model: SplitterModel,
 	onProgress: (p: SplitProgress) => void
@@ -57,7 +29,10 @@ export async function openNet(
 	const adapter = await gpu?.requestAdapter({ powerPreference: 'high-performance' });
 	if (!adapter) throw new Error('Splitting into stems needs WebGPU, which is not available here.');
 	const f16 = adapter.features.has('shader-f16');
-	const bytes = await readFile(splitterFile(model, f16), onProgress);
+	// here already, but where the browser keeps no files or somebody has deleted it since
+	const bytes = await readSplitterFile(splitterFile(model, f16), {
+		onProgress: (done, total) => onProgress({ stage: 'download', done, total })
+	});
 
 	onProgress({ stage: 'load', done: 0, total: 1 });
 	const ort = await loadOrt();

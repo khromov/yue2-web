@@ -312,6 +312,8 @@ export const settingsTexts = defineTexts({
 		'language.text': 'Style tags and chord names stay as they are: the model reads them.',
 
 		// about
+		'about.intro': 'Introduction',
+		'about.introText': 'What the studio does, in a few steps.',
 		'about.made': 'Made with',
 		'about.madeText': 'Other people’s work in the studio, and what they allow.',
 		'about.htdemucs': 'splits into 4 stems',
@@ -621,6 +623,8 @@ export const settingsTexts = defineTexts({
 		'language.auto': 'Som webbläsaren',
 		'language.text': 'Stiltaggar och ackordnamn förblir som de är: modellen läser dem.',
 
+		'about.intro': 'Introduktion',
+		'about.introText': 'Vad studion gör, i några steg.',
 		'about.made': 'Gjord med',
 		'about.madeText': 'Andras arbete i studion, och vad de tillåter.',
 		'about.htdemucs': 'delar upp i 4 stems',
@@ -963,6 +967,8 @@ export const settingsTexts = defineTexts({
 		'language.auto': 'Як у браузері',
 		'language.text': 'Теги стилю й назви акордів не перекладаються: їх читає модель.',
 
+		'about.intro': 'Знайомство',
+		'about.introText': 'Що вміє студія, за кілька кроків.',
 		'about.made': 'Зроблено з',
 		'about.madeText': 'Чужа праця в студії та що дозволяють її автори.',
 		'about.htdemucs': 'ділить на 4 стеми',

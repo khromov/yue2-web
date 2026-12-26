@@ -101,6 +101,10 @@ export function musicStreams(
 	return { spans, guided, split, emphasis, count };
 }
 
+/** What an emphasis is known by: the model makes no difference of a tag's capitals. */
+const nameOf = ({ kind, text }: Pick<Emphasis, 'kind' | 'text'>) =>
+	kind === 'tag' ? text.trim().toLowerCase() : text.trim();
+
 /**
  * The request's style and lyrics without the tag or the line of `e` (every one of them that reads
  * so: a stream that still had one would be no "without"). null: it is not in them.
@@ -109,11 +113,11 @@ export function withoutEmphasis(
 	req: Pick<GenerateRequest, 'style' | 'lyrics'>,
 	e: Pick<Emphasis, 'kind' | 'text'>
 ): { style: string; lyrics: string } | null {
-	const text = e.text.trim();
+	const name = nameOf(e);
 	const separator = e.kind === 'tag' ? ',' : '\n';
 	const parts = (e.kind === 'tag' ? req.style : req.lyrics).split(separator);
-	const rest = parts.filter((p) => p.trim() !== text);
-	if (!text || rest.length === parts.length) return null;
+	const rest = parts.filter((text) => nameOf({ kind: e.kind, text }) !== name);
+	if (!name || rest.length === parts.length) return null;
 	// the first tag has no space before it: nor has the one that takes its place
 	const joined = rest.join(separator);
 	return e.kind === 'tag'
@@ -170,7 +174,7 @@ function validateEmphasis(list: Emphasis[] | undefined, req: GenerateRequest): s
 			return e.kind === 'tag'
 				? `The style has no tag “${e.text.trim()}”.`
 				: `The lyrics have no line “${e.text.trim()}”.`;
-		const key = `${e.kind} ${e.text.trim()}`;
+		const key = `${e.kind} ${nameOf(e)}`;
 		if (seen.has(key)) return `“${e.text.trim()}” is emphasised twice.`;
 		seen.add(key);
 	}

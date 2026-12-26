@@ -56,6 +56,7 @@ import {
 	songOf,
 	songStarts
 } from './songs';
+import { emphasisFor } from './strong-tags';
 import { activeTake } from './takes';
 import { songTunes, tunesFor, withTune, type TuneChoice } from './tunes';
 
@@ -277,6 +278,7 @@ export function redoJobs(
 		});
 	};
 	const chords = sections.some((s) => s.chords.some((c) => c.chord));
+	const emphasis = emphasisFor(p);
 	const own = sections.slice(made.first, made.last + 1);
 	const heard = sections.slice(made.first);
 	// where each section starts in the new song; only those with new tokens matter
@@ -318,6 +320,7 @@ export function redoJobs(
 				selection: { ...(selection ?? song.selection) },
 				request,
 				...(guidance && { guidance }),
+				...(emphasis && { emphasis }),
 				...(keep > 0 && { keep: song.tokens.slice(0, keep) })
 			},
 			form,

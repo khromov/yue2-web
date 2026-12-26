@@ -1,16 +1,22 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../../../i18n/i18n.svelte';
 import type { SectionKind, Track } from '../../model';
-import type { Step } from '../../state/progress';
+import { progressed, startProgress, type Step } from '../../state/progress';
+import type { StudioJob } from '../../state/queue.svelte';
 import { studioError } from '../../state/errors';
 import {
 	amountText,
 	doingText,
+	downloadOf,
 	hasNoPlace,
 	jobTitle,
+	leftText,
 	madeText,
 	newsText,
 	noPlaceText,
+	partText,
+	shareOf,
+	takeText,
 	waysOf,
 	whyText
 } from './jobs';
@@ -64,6 +70,47 @@ describe('how far a step is', () => {
 		expect(amountText(step({ done: 0.409, total: 1 }))).toBe('40 %');
 		// what a load counts in bytes is nothing to a person
 		expect(amountText(step({ doing: 'load', done: 1e9, total: 2e9, unit: 'bytes' }))).toBe('50 %');
+	});
+
+	it('says how long a download still takes, no finer than it can be known', () => {
+		const down = { doing: 'download', done: 1.2e9, total: 4.3e9, unit: 'bytes' } as const;
+		expect(amountText(step({ ...down, left: 340 }))).toBe('1.20 GB of 4.30 GB, 6 min left');
+		expect(amountText(step({ ...down, left: null }))).toBe('1.20 GB of 4.30 GB');
+		expect([20, 60, 61, 560, 720, 3000, 7000, 15000].map(leftText)).toEqual([
+			'1 min left',
+			'1 min left',
+			'2 min left',
+			'10 min left',
+			'10 min left',
+			'50 min left',
+			'2 h left',
+			'4 h left'
+		]);
+	});
+
+	it('says which take is made, but not while all of them wait for a download', () => {
+		const progress = startProgress(['write'], 3);
+		const fetch = { done: 1, total: 2, state: 'coming', left: null } as const;
+		const down = progressed(progress, { type: 'fetch', progress: fetch });
+		expect(takeText({ progress: down })).toBe('');
+		const made = progressed(down, { type: 'take', take: 2, at: 'write' });
+		expect(takeText({ progress: made })).toBe('Take 2 of 3');
+		expect(takeText({ progress: startProgress(['write'], 1) })).toBe('');
+	});
+
+	it('goes on showing a download whose connection is lost', () => {
+		const lost = step({ id: 'fetch', doing: 'reconnect', done: 1e9, total: 4e9, unit: 'bytes' });
+		const job = { status: 'running', step: lost, progress: { overall: 0 } } as StudioJob;
+		expect(downloadOf(job)).toBe(lost);
+		expect([shareOf(job), amountText(lost)]).toEqual([0.25, '1.00 GB of 4.00 GB']);
+		// beside the words there is no room for both
+		expect(partText(job)).toBe('');
+		const back = { ...job, step: { ...lost, doing: 'download' } } as StudioJob;
+		expect(partText(back)).toBe('1.00 GB of 4.00 GB');
+		expect(doingText({ ahead: null }, lost)).toBe('No connection, trying again');
+		const busy = { ...job, step: { ...lost, doing: 'busy' } } as StudioJob;
+		expect([shareOf(busy), partText(busy)]).toEqual([0.25, '']);
+		expect(doingText({ ahead: null }, busy.step)).toBe('Download site busy, trying again');
 	});
 
 	it('is not made up where nobody knows', () => {

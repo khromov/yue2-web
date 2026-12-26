@@ -19,8 +19,8 @@ By the person who asked for it, 25 December 2026:
 - A recorded lead becomes an AI stem by its notes: heard, corrected by hand, performed anew.
 - A full page per tab. Sections, chords, lyrics and style share the first one.
 - Clips snap to bars; recordings start anywhere. Exact positions are stored all the same.
-- Strength of style and lyrics for the song and for a section. Per line and per style tag only
-  after a listening test that shows it does something.
+- Strength of style and lyrics for the song and for a section. After a blind listening test, for a style
+  tag too: upwards only, in one step, three tags at most. Not for a line of the lyrics.
 - Lyrics that keep time: syllables against the other lines and against the section's bars, in
   English, Swedish and Ukrainian.
 - Add-on models may have non-commercial or unclear licences. Settings says which.
@@ -48,6 +48,13 @@ otherwise. Small samples: read them as indications.
   best in a rest of the voice.
 - **Tag order and repeats do nothing,** so neither puts a take out of date, nor do capitals. `cfgLyrics` does: words understood went from 10 % at 0 to
   81 % at 1.6 and 92 % at 4, where the band starts to vanish. The studio's dial stops at 3.
+- **A tag can be made stronger, for an instrument the song leaves out. Weight 1 is not enough in every song.**
+  Takes with a saxophone at weights 0, 1 and 2, by a program that names instruments: 1, 6 and 7 of 8 in the
+  song of the listening test; 0, 0 and 5 of 8 (7 at weight 3) in the song to begin with, "saxophone" added to
+  its style; 11, 13 and 15 of 32, which can be chance, in a soul song that has one in a third of its takes
+  anyway. A guitar that was there already did not get louder. The person who listened blind heard the balance of
+  the band change. A stronger line of the lyrics sounded worse, or made no difference. So "More" is weight 2;
+  weight 3 brought more still, but nobody has listened to it.
 - The level of a take is raw. Nothing on the studio's path normalises: a splice needs both sides at
   one level.
 
@@ -90,8 +97,11 @@ throw what is wrong in words for the person, and free the KV cache when they are
   - `guidance`: the scales change at the span's frame. There are as many streams as the spans with
     new tokens need, within the budget that holds in the end, and each span is mixed from its own of
     them: a span with the request's guidance writes what the request alone would.
-  - `emphasis`: a stream for each item with a weight, its prompt without that tag, or without every
-    line that reads so. At most 8 streams in all (`MAX_STREAMS`), so 5 items beside dual guidance.
+  - `emphasis`: a stream for each item with a weight, its prompt without every tag that reads so (in
+    whatever capitals), or without every such line: `logits += weight * (conditional - without)`, on top of the
+    guidance, in all of the new music. At most 8 streams in all (`MAX_STREAMS`), so 5 items beside dual
+    guidance. Each costs a stream's time and its rows of the KV cache. The studio asks for tags only, at
+    weight 2 (`make/strong-tags.ts`); lines and weights below 0 are there for tests like the one above.
 - `renderSound(session, job, emit, signal)`: reads prompt and codes, solves, decodes.
   - Whole song: what a replay does today, bit for bit, minus the normalising. A song too long for
     one window of the sound stage (7 to 8 minutes) is refused, where a replay cuts its end: paint it in
@@ -103,7 +113,7 @@ throw what is wrong in words for the person, and free the KV cache when they are
     every solver, so they end as they were; the decoder gets the known values themselves.
   - The sound returned goes 1 s past the window on each side, less at the song's ends and where the
     margin is shorter. The decoders hear 60 frames (RS x3): with a margin of 85 frames or more
-    (`WINDOW_MARGIN` is 150) and known latents, the samples are those of the whole song decoded with
+    (`WINDOW_MARGIN` is 300) and known latents, the samples are those of the whole song decoded with
     the new latents in it, bit for bit on the WebGPU engine. With less, the outermost second is
     decoded without all its surroundings: its last 8 frames or so are plainly wrong (1 to 13 dB
     against the whole decode, RS x3 v2), and it is right from 60 frames in.
@@ -125,6 +135,15 @@ throw what is wrong in words for the person, and free the KV cache when they are
 or `ENGINE=blood`, which drives `yue2-app engine` over JSON lines. The server on a person's own
 machine serves the built site too, so that the page and it share an origin: no permission prompt in
 Chrome, no mixed content in Safari.
+
+Both take all that is above. Blood has an emphasis in an order of its own (`Emphasised`), with the prompts
+the server makes for it: a program from before it can't read that, so the job fails and says so, where a field
+more would have been passed over in silence. A server from before that says no `emphasis` in its info: with
+one of those the job is refused before anything is downloaded or sent (`server-no-strong-tags`).
+
+With a strong tag the two engines write the same music as far as rounding lets them: a song of 21 s, two seeds
+at weights 1 and 2, exact and fast, had equal tokens in 7 of 8. In the last they part at token 44, where the
+mixed logits differ by 0.002 (rms, of a spread of 3.6) and two tokens are as good as tied.
 
 ### From the band to clips
 
@@ -189,6 +208,14 @@ parts. The rules that keep it simple:
 - A job that fails keeps what it has made; a sound there was no room for waits in it, and a second try only
   stores it. One whose sections were deleted meanwhile says so, with a key that brings them back together
   with the new takes (`studio.lastWith()`, `edits.bringBack()`).
+- Everything a job needs is downloaded before any of it is made (`state/downloads.ts`): one download of all
+  files that are missing for the whole job, the smallest first, in a worker of its own
+  (`downloads-worker.ts`), as only there a file is written in place. `setup.bring()` knows which files: with
+  a server only the splitter's, and none where nothing can be split. It is the step `fetch`, there only when
+  something is missing. A mirror's files, and those of a browser that keeps none, are read by the engines as
+  before, and `?mock` skips it. Whether there is room is found out by taking it for a moment
+  (`checkRoomFor()` in `yue2/storage.ts`): Chrome's `storage.estimate()` names a round figure whatever its
+  limit is, so what the make key says of the room is a first look only.
 - One job on the GPU at a time, shared with Quick song (`ui/engine-client.ts`); one that only listens runs
   beside it.
 - What is heard may differ from the project, and only there: another take listened to, the app's own band
@@ -245,10 +272,18 @@ where the page shows a failure itself. A take that is only listened to says so i
 Stems in the panel. Under 1024 px only the song can be heard,
 and Quick song is one press away.
 
+A first visit is met by the introduction (`ui/intro/`), loaded only then: `shell/first-visit.ts` decides, and
+`yue2.studio.intro` in localStorage remembers. The list of shortcuts and Settings, About open it again. Tests
+go past it with `pastIntro()` (`e2e/studio.ts`).
+
 - **Song**: a card for each section with its chords over its tune over its words, the panel with chords
   that could come next and progressions, and the key that makes the song or what has changed in it. Once
   nothing has changed the key follows the selection. A stem the person chose themselves is left alone when
-  its section is made again (`renewable()` in `make/stale.ts`), so it is asked about by itself.
+  its section is made again (`renewable()` in `make/stale.ts`), so it is asked about by itself. Beside the
+  name of the style field, "Ask for more of a tag" (`StrongTags.svelte`) says which tags are asked for harder
+  (`Project.strongTags`). That holds for the whole song and for sections made again. An instrument alone has
+  its own words and gets none. A tag that leaves the line takes its strength along, unless it is only being
+  retyped. Like the other strengths it puts nothing out of date: it makes another take, not a wrong one.
 - **Stems**: a lane for each stem, a clip for each section, the takes of a clip under it, silence as the last
   of them. The panel is about the stem or the whole band in the sections selected, and the clip goes along
   with them. A stem's take can be used in the whole song at once. A take of the band that is for some of the sections says for which. Clips on the same bars are shown one below

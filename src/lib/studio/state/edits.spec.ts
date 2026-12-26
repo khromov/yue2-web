@@ -44,6 +44,44 @@ function heardAt(p: Project, clipId: string, beat: number): number {
 	return t.from + (beat - clipStart(p, c)!) * 0.6;
 }
 
+describe('a tag that is heard more', () => {
+	const { p } = rig();
+	const styled = (style: string) => edits.setStyle(p, style);
+	const strengths = (q: Project) => q.strongTags?.map((s) => `${s.tag} ${s.weight}`);
+
+	it('has two strengths and none, and nothing changes where there is nothing to', () => {
+		const q = styled('Pop, Saxophone, drums');
+		const more = edits.setTagStrength(q, 'Saxophone', 1);
+		expect(strengths(more)).toEqual(['saxophone 1']);
+		expect(edits.setTagStrength(more, 'saxophone ', 1)).toBe(more);
+		const two = edits.setTagStrength(edits.setTagStrength(more, 'drums', 1), 'SAXOPHONE', 2);
+		expect(strengths(two)).toEqual(['saxophone 2', 'drums 1']);
+		expect(strengths(edits.setTagStrength(two, 'saxophone', 0))).toEqual(['drums 1']);
+		expect(edits.setTagStrength(q, 'drums', 0)).toBe(q);
+		expect(edits.setTagStrength(q, 'fiddle', 1)).toBe(q);
+	});
+
+	it('is one of three at most', () => {
+		const three = ['a', 'b', 'c'].reduce(
+			(q, t) => edits.setTagStrength(q, t, 1),
+			styled('a, b, c, d')
+		);
+		expect(edits.setTagStrength(three, 'd', 1)).toBe(three);
+		expect(strengths(edits.setTagStrength(three, 'c', 2))).toEqual(['a 1', 'b 1', 'c 2']);
+		const other = edits.setTagStrength(edits.setTagStrength(three, 'a', 0), 'd', 2);
+		expect(strengths(other)).toEqual(['b 1', 'c 1', 'd 2']);
+	});
+
+	it('takes its strength along when it leaves the line', () => {
+		const q = edits.setTagStrength(styled('pop, saxophone'), 'saxophone', 2);
+		expect(strengths(edits.setStyle(q, 'SAXOPHONE, jazz'))).toEqual(['saxophone 2']);
+		const gone = edits.setStyle(q, 'pop, sax');
+		expect(gone).not.toHaveProperty('strongTags');
+		expect(edits.setStyle(gone, 'pop, saxophone')).not.toHaveProperty('strongTags');
+		expect(edits.setStyle(q, q.style)).toBe(q);
+	});
+});
+
 describe('the song in another key', () => {
 	it('moves chords, tunes and MIDI the short way, and nothing that has a sound', () => {
 		const { p, verse, line } = rig();

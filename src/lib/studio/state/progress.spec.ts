@@ -106,6 +106,31 @@ describe('the progress of a job', () => {
 		expect([sent.ahead, currentStep(sent)!.doing]).toEqual([null, 'work']);
 	});
 
+	it('has the download before the work as a step of its own, which counts for itself', () => {
+		const fetch = (done: number, more = {}): ProgressEvent => ({
+			type: 'fetch',
+			progress: { done, total: 5e9, state: 'coming', left: null, ...more }
+		});
+		const seen = run(startProgress(steps), [
+			fetch(0),
+			fetch(2e9, { left: 90 }),
+			fetch(2e9, { state: 'lost' }),
+			fetch(5e9),
+			...take(1)
+		]);
+		expect(seen[1].steps.map((s) => s.status)).toEqual(['doing', 'todo', 'todo', 'todo', 'todo']);
+		expect(currentStep(seen[2])).toMatchObject({ doing: 'download', done: 2e9, left: 90 });
+		expect(currentStep(seen[3])).toMatchObject({ doing: 'reconnect', done: 2e9, unit: 'bytes' });
+		expect(seen[4].overall).toBe(0);
+		const busy = progressed(seen[1], fetch(2e9, { state: 'busy' }));
+		expect(currentStep(busy)).toMatchObject({ doing: 'busy', done: 2e9, unit: 'bytes' });
+		expect(currentStep(seen[5])).toMatchObject({ id: 'write', doing: 'work' });
+		const without = last(run(startProgress(steps), take(1)));
+		expect(last(seen).overall).toBe(without.overall);
+		expect(last(seen).steps[0]).toMatchObject({ id: 'fetch', status: 'done' });
+		expect(failedProgress(seen[3]).steps[0].status).toBe('failed');
+	});
+
 	it('keeps the step it failed at', () => {
 		const p = failedProgress(last(run(startProgress(steps), take(1).slice(0, 8))));
 		expect(p.steps.map((s) => s.status)).toEqual(['done', 'failed', 'todo', 'todo']);
