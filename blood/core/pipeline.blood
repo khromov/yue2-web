@@ -480,7 +480,7 @@ priv fn Writer.write_ahead(
     let budget: u64 = s.max_tokens.to_u64()
     let window = phase.window()
     let start = Backend.kv_len(0)
-    let guesser = Guesser.new()
+    let guesser = Guesser.new(Backend.each_is_cheap())
     // What the last forward read: the last token, then the guess. The prompt's read no guess
     let ahead: [i32; 8] = [0; 8]
     let guessed: u64 = 0

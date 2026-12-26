@@ -40,6 +40,8 @@ pub linear struct Device {
     pub max_groups: u64
     /// The driver knows floats of 8 bits. Among AMD's GPUs those of RDNA 4 have them first.
     pub small_float_formats: bool
+    /// The shaders go through AMD's own compiler, as in its drivers for Windows, and not through Mesa's.
+    pub amd_compiler: bool
     /// The GPU has memory of its own that it reads faster than any the processor reaches: [[Device.own_buffer]]
     /// gives it.
     pub own_memory: bool
@@ -99,6 +101,8 @@ pub fn Device.open(index: u64) -> Device needs { Sys } fails { Error } {
         cores: fact[16]
         max_groups: fact[17]
         small_float_formats: fact[18] != 0
+        // VK_DRIVER_ID_AMD_PROPRIETARY and VK_DRIVER_ID_AMD_OPEN_SOURCE
+        amd_compiler: fact[15] == 1 || fact[15] == 2
         own_memory: fact[19] != 0
         apart: fact[1] == 2
     }

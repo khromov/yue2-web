@@ -313,6 +313,8 @@ pub layer OnGpu(move state: State): yue.Backend needs { metal.Sys, CMath, TimeMa
     }
     // the kernels for a few rows are others than those for one
     fn each_is_exact() -> bool { false }
+    // not measured
+    fn each_is_cheap() -> bool { false }
     fn timestep_shift() -> f32 {
         let s = lift(cell)
         let shift = s.config.timestep_shift

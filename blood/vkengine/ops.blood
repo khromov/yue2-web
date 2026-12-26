@@ -22,6 +22,12 @@ pub linear struct Gpu {
     pub panels: Proof
     /// Whether many queries may go through the attention of our own (attention.blood).
     pub wide: WideProof
+    // products of our own for a few columns, by [[FewForm.place]]: 0 not tried yet, 1 gives ggml's bits, 2 does not
+    priv few: [u8; 72]
+    /// Whether the short shaders of a decode step give ggml's bits (step_parts.blood).
+    pub step_parts: Proof
+    // the forward being recorded is to have ggml's shaders for its products of a few columns and its norms
+    priv plain: bool
 }
 
 /// AMD's generation RDNA 4, told as ggml tells it: from the subgroups it can have and 8-bit floats.
@@ -73,6 +79,9 @@ pub fn Gpu.open(dir: str, trace: bool, timing: bool, index: u64, untested: bool)
         times: Map.new()
         panels: .Unknown
         wide: .Unknown
+        few: [0; 72]
+        step_parts: .Unknown
+        plain: false
     }
 }
 
@@ -393,6 +402,7 @@ pub fn mul_mat_add(
     scratch: vulkan.Region,
 ) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     if x.ne[1] == 1 { return mul_mat_few(mut g, mut p, w, x, out, .Some(residual), scratch, false)? }
+    if step_product(mut g, mut p, w, x, out, .Add { residual }, scratch, false)? { return }
     mul_mat(mut g, mut p, w, x, product, scratch)?
     add(mut g, mut p, residual, product, out)?
 }
@@ -418,6 +428,22 @@ pub fn few_pipeline(mut g: Gpu, ty: engine.Type, n: u64, alike: bool) -> vulkan.
 /// Up to [[FEW]] rows of `x`: every weight is read once. ggml's choice for several rows of `x` and 8-bit
 /// weights is to round `x` to 8 bits too, unless `alike`: then each row is rounded as if it were alone.
 pub fn mul_mat_few(
+    mut g: Gpu,
+    mut p: vulkan.Program,
+    w: View,
+    x: View,
+    out: View,
+    residual: Option<View>,
+    scratch: vulkan.Region,
+    alike: bool,
+) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let then: AfterFew = if residual is .Some(r) { .Add { residual: r } } else { .Store }
+    if step_product(mut g, mut p, w, x, out, then, scratch, alike)? { return }
+    ggml_few(mut g, mut p, w, x, out, residual, scratch, alike)?
+}
+
+/// [[mul_mat_few]] with ggml's shaders.
+priv fn ggml_few(
     mut g: Gpu,
     mut p: vulkan.Program,
     w: View,
@@ -684,7 +710,7 @@ pub fn step_attention(mut g: Gpu, mut p: vulkan.Program, a: Attention, scale: f3
     let args = vulkan.Args.new()
     for v in [tokens, keys, part, parts, a.k.nb[2] / 2, a.k.nb[3] / 2, heads, streams] { args.u32(v) }
     args.f32(scale)
-    let pipe = g.pipeline("step_attention", vulkan.Build { subgroup: 64, full: true, unchecked: true })?
+    let pipe = g.pipeline("step_attention", vulkan.Build { constants: [if g.device.amd_compiler { 1 } else { 0 }], subgroup: 64, full: true, unchecked: true })?
     let answer: vulkan.Arg = .write(out, 4 * a.v.ne[0] * tokens * heads * streams)
     p.dispatch(pipe, args, [reads(a.q), reads(a.k), reads(a.v), reads(a.mask), if parts > 1 { split } else { answer }, .read(positions, 4 * streams), before], grid(parts, a.k.ne[2], streams))
     if parts == 1 { return }

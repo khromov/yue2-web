@@ -51,8 +51,10 @@ and cosine).
   processor's part is done with copies on the GPU (`vulkan/moves.blood`). Whether there is such memory is read from
   the driver's list of heaps (`own_memory` in `vk.c`). Where the processor reaches the GPU's largest heap, as with Mesa
   on this GPU, everything stays in memory both see.
+- **Decode steps are bound by memory there too.** A step of the 3B model after 1100 tokens reads 1.34 GB in 19.5 ms, which
+  is 69 GB/s: as much as a plain read. The processor and the way to the GPU and back add 0.3 ms.
 - **The first run after an install is slower.** The driver compiles each shader once for every path of the executable:
-  up to a second for most, 3 to 8 s for the products of 7 and 8 tokens. Pipelines are built side by side, each on a
+  up to a second each, so that a first short run took 7.7 s instead of 2.8. Pipelines are built side by side, each on a
   thread of its own, and those of all decode steps are begun before the weights are read.
 - **Exact is not promised.** `core/platform.blood` gives Windows the arithmetic and the sort order of Linux. The C
   library's functions and the driver's compiler are others, so a song may differ from the one Linux makes. The parity
@@ -72,13 +74,17 @@ has no shader for what it does there. Its trial covers the snake activation, and
 | `attention`, `attention_inputs`     | the sound stage's and prompts' attention                  | 32 queries a subgroup, everything in registers; no mask in memory         |
 | `product`, `product_pack`, `_tiles` | products of many rows, with norm, sum and gating          | weights repacked as the matrix units load them; what comes after is fused |
 | `step_attention`                    | attention of a decode step                                | up to 8 tokens share one read of the keys                                 |
+| `step_product`                      | products of 1 to 8 tokens or streams, with sum and gating | the activations are read once for several rows of weights, not for each   |
+| `step_norm`, `step_heads`           | norms, turn of the heads, storing of keys and values      | an eightieth of ggml's code, one dispatch instead of four                 |
 | `keep_rows`                         | copies of cache rows before a step of several tokens      | part of the step's own commands                                           |
 | `decoder_conv`, `_point`, `_up`     | the CPU's products, and unfolding and folding around them | runs on the GPU, reads its input where it is                              |
 
 ## Scores are guessed ahead in exact mode too
 
 On Metal, checking several guessed tokens in one forward rounds differently, so only `--fast-math` does it.
-Here a forward of up to 8 tokens gives the bits of one after another:
+Here a forward of up to 8 tokens gives the bits of one after another. With AMD's Windows driver 2 to 4 tokens take 3 to 8%
+longer than one, and 7 take 40% longer with Q6_K weights and 13% with Q8_0, so that even a poor guess is worth reading
+along (`each_is_cheap`):
 
 - the shader for a few columns does the same arithmetic for each (ggml's own choice for several rows, 8-bit
   activations, is left out);
@@ -100,6 +106,15 @@ Here a forward of up to 8 tokens gives the bits of one after another:
 - AMD's Windows compiler leaves long loops marked `[[unroll]]` as they are, and then picks matrices out of registers
   by comparing indices: repeat such steps by macros. It builds ggml's `coopMatLoad` as reads of 16 bits each; ours
   read 16 bytes at a time and fill the matrices by element.
+- AMD's compiler orders a shader's instructions for as many subgroups side by side as its shared memory leaves room for.
+  With little of it, it saves registers for 16, and sums wait for themselves. `step_product` therefore declares more
+  shared memory than it needs: for four columns that alone was 67 GB/s instead of 44. What fits is found by trying it in
+  the engine: the best size differs with every number of columns.
+- The modes that `vulkan/shader.blood` adds to every shader (how halves are rounded) also change the order in which AMD's
+  compiler adds up a `dot`. To compare its output with ggml's, add them first. Where the order matters, write it out.
+- A trial needs numbers of like size, and enough results: one row's norm hides half of all differences in its sum.
+- Long shaders cost time between the products: weights push them out of the caches, and they come back from RAM. ggml's
+  norm took 6 us, ours takes 2.4.
 - Time a shader in the engine too (`YUE2_GPU_TIMES`), not only by itself: touching memory ahead of its use made the
   attention 4% faster alone, and 13% slower between the products.
 - A shader marked `unchecked` that touches memory outside its bindings hangs the GPU for the length of that

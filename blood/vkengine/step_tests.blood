@@ -10,6 +10,47 @@ test "the step shaders of our own give ggml's bits here" {
             }
         }
         defer Gpu.close(move g)
-        prove_step(mut g)?
+        prove_step(mut g, [.Q8, .Q6])?
+    }
+}
+
+test "every form of the few-column products gives ggml's bits here" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let g = Gpu.open("kernels/vulkan/spirv", false, false, 0, false) catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
+        defer Gpu.close(move g)
+        let wrong: Vec<str> = []
+        for (ty, rounded) in [(engine.Type.Q8, false), (engine.Type.Q6, false), (engine.Type.Q8, true)] {
+            let least: u64 = if rounded { 2 } else { 1 }
+            for after in 0..3 {
+                for columns in least..FEW + 1 {
+                    if !try_few(mut g, FewForm { ty, columns, rounded, after })? { wrong.push("${ty.name()} x $columns, rounded: $rounded, then $after") }
+                }
+            }
+        }
+        // named in the failure
+        if wrong.len() > 0 { let _ = dbg(std.text.join(wrong, "; ")) }
+        assert wrong.is_empty()
+    }
+}
+
+test "the short shaders of a decode step give ggml's bits here" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let g = Gpu.open("kernels/vulkan/spirv", false, false, 0, false) catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
+        defer Gpu.close(move g)
+        if !g.device.amd_compiler {
+            std.test.skip("they are only used with AMD's own compiler")
+            return
+        }
+        prove_parts(mut g)?
     }
 }

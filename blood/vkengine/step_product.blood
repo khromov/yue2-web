@@ -1,0 +1,154 @@
+/// Products of a decode step, 1 to 8 columns of activations, with a shader of our own (`own/step_product.comp`): it
+/// reads the columns once for several rows of weights, where ggml's reads them again for each, and does what comes
+/// after the product too. Each of its forms is tried against ggml's shaders on the GPU at hand when it is first
+/// needed, and ggml's do the work where a bit differs.
+namespace vkengine
+
+/// What happens to the product.
+@derive(Copy)
+priv enum AfterFew {
+    Store
+    /// It is added to this.
+    Add { residual: View }
+    /// Its first half gates its second: [[swiglu]].
+    Gate
+}
+
+priv fn AfterFew.number(a: AfterFew) -> u64 { match a { .Store => 0, .Add { .. } => 1, .Gate => 2 } }
+
+/// A form of the shader: weights, columns, whether these are rounded to 8 bits first, and what comes after.
+@derive(Copy)
+priv struct FewForm { ty: engine.Type, columns: u64, rounded: bool, after: u64 }
+
+/// Its place among those tried.
+priv fn FewForm.place(f: FewForm) -> u64 {
+    let kind: u64 = if f.ty == .Q6 { 1 } else if f.rounded { 2 } else { 0 }
+    (kind * 3 + f.after) * FEW + f.columns - 1
+}
+
+/// Rows of weights in a workgroup, and floats it shares: the fastest of a few dozen pairs tried in decode steps on a
+/// Radeon 760M. Only AMD's own compiler needs to be told how many subgroups there is room for: 1366 floats make it 6,
+/// 2048 4, 2731 3 and 4096 2, the fewer the more registers each has.
+/// A gate takes an even number of rows.
+priv fn FewForm.shape(f: FewForm, d: vulkan.Device) -> (u64, u64) ensures { r => f.after != 2 || r.0 % 2 == 0 } {
+    if !d.amd_compiler { return (4, 256) }
+    if f.rounded { return (8, 2048) }
+    if f.ty == .Q8 { return (4, if f.columns < 8 { 2048 } else { 2731 }) }
+    if f.after == 2 && f.columns > 1 { return (if f.columns < 7 { 4 } else { 6 }, 4096) }
+    match f.columns {
+        1 => (4, 2048)
+        2 => (2, 1366)
+        3 => (2, 2048)
+        4 => (4, 4096)
+        5 => (5, 4096)
+        6 => (4, 4096)
+        _ => (3, 4096)
+    }
+}
+
+/// Whether the shader is meant for it.
+priv fn FewForm.suits(f: FewForm, g: Gpu) -> bool {
+    // for one column ggml's is as good, unless AMD's compiler has it wait for its own sums
+    (f.ty == .Q8 || f.ty == .Q6) && (f.columns > 1 || g.device.amd_compiler)
+}
+
+/// Its shader. It is built on the side, so that asking ahead costs nothing.
+priv fn FewForm.pipeline(f: FewForm, mut g: Gpu) -> vulkan.Pipeline needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let (rows, shared) = f.shape(g.device)
+    g.pipeline("step_product_${shader_name(f.ty)}${if f.rounded { "_q8_1" } else { "" }}", vulkan.Build {
+        constants: [rows.to_u32(), f.columns.to_u32(), f.after.to_u32(), shared.to_u32(), if g.device.amd_compiler { 1 } else { 0 }]
+        subgroup: 64
+        full: true
+        unchecked: true
+    })?
+}
+
+/// The product `w · x` and what comes after it, if the shader does it and gives ggml's bits: false if not, and then
+/// nothing is recorded. `alike` and `scratch` are as for [[mul_mat_few]].
+priv fn step_product(mut g: Gpu, mut p: vulkan.Program, w: View, x: View, out: View, after: AfterFew, scratch: vulkan.Region, alike: bool) -> bool needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let n = x.ne[1]
+    if n > FEW || g.plain { return false }
+    let f = FewForm { ty: w.ty, columns: n, rounded: rounds_input(w.ty, n, alike), after: after.number() }
+    if !f.suits(g) || w.ne[0] % 1024 != 0 || !few_exact(mut g, f) { return false }
+    dispatch_few(mut g, mut p, f, w, x, out, after, scratch)?
+    true
+}
+
+/// Whether the form gives ggml's bits: found out once, when it is first asked.
+priv fn few_exact(mut g: Gpu, f: FewForm) -> bool needs { vulkan.Sys, std.sys.Fs } {
+    if g.few[f.place()] == 0 {
+        // a form that does not build is no failure either
+        g.few[f.place()] = if (try try_few(mut g, f)).ok() ?? false { 1 } else { 2 }
+    }
+    g.few[f.place()] == 1
+}
+
+/// Has the shaders of all decode steps with weights of type `ty` built on the side, and those they are tried
+/// against: a driver that has not seen them before would else stop the first steps for each.
+pub fn ask_few(mut g: Gpu, ty: engine.Type) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let _ = few_pipeline(mut g, ty, 1, true)?
+    // guided songs have two streams
+    if rounds_input(ty, 2, false) { let _ = few_pipeline(mut g, ty, 2, false)? }
+    for after in 0..3 {
+        for columns in 1..=FEW {
+            let f = FewForm { ty, columns, rounded: false, after }
+            if f.suits(g) { let _ = f.pipeline(mut g)? }
+        }
+        if rounds_input(ty, 2, false) { let _ = FewForm { ty, columns: 2, rounded: true, after }.pipeline(mut g)? }
+    }
+}
+
+/// What people should know about how these products run, if anything.
+pub fn Gpu.few_note(g: Gpu) -> Option<str> {
+    for state in g.few {
+        if state == 2 { return .Some("some products of the score and the music fall back on ggml's shaders (ours round differently on this GPU): they are the same, but take longer") }
+    }
+    .None
+}
+
+priv fn dispatch_few(mut g: Gpu, mut p: vulkan.Program, f: FewForm, w: View, x: View, out: View, after: AfterFew, scratch: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let input = if f.rounded { quantize(mut g, mut p, x, scratch)? } else { reads(x) }
+    let pipe = f.pipeline(mut g)?
+    let a = vulkan.Args.new()
+    a.u32(w.ne[0])
+    a.u32(w.ne[1])
+    let (rows, _) = f.shape(g.device)
+    let groups = up(w.ne[1], rows)
+    p.dispatch(pipe, a, [reads(w), input, writes(out), if after is .Add { residual } { reads(residual) } else { reads(out) }],
+        if groups > g.device.max_groups { grid(up(groups, 64), 1, 64) } else { grid(groups, 1, 1) })
+}
+
+/// Whether a form gives the bits of ggml's shaders on made-up values: for each column by itself, or for all together
+/// where ggml rounds them for that.
+priv fn try_few(mut g: Gpu, f: FewForm) -> bool needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    // rows that leave a workgroup half empty
+    let (columns, rows, n): (u64, u64, u64) = (2048, 76, f.columns)
+    let results = if f.after == 2 { rows / 2 } else { rows }
+    let b = g.buffer(1048576)?
+    defer g.device.free(move b)
+    let s = StepShares { end: 0 }
+    let state: u32 = 29
+    let w = View.of(b.region(step_share(mut s, f.ty.row_bytes(columns) * rows)), f.ty, [columns, rows, 1, 1])
+    b.write(w.at.offset, trial_weights(f.ty, columns, rows, mut state))
+    let x = View.floats(b.region(step_share(mut s, 4 * columns * n)), columns, n)
+    b.write_f32(x.at.offset, trial_floats(columns * n, mut state))
+    let rest = View.floats(b.region(step_share(mut s, 4 * rows * n)), rows, n)
+    b.write_f32(rest.at.offset, trial_floats(rows * n, mut state))
+    let own = View.floats(b.region(step_share(mut s, 4 * results * n)), results, n)
+    let ggml = View.floats(b.region(step_share(mut s, 4 * results * n)), results, n)
+    let product = View.floats(b.region(step_share(mut s, 4 * rows * n)), rows, n)
+    let scratch = b.region(step_share(mut s, product_scratch(g.bounds(), f.ty, rows, n, columns)))
+    b.fill(own.at.offset, 4294967295, own.span())
+    b.zero(ggml.at.offset, ggml.span())
+    let p = vulkan.Program.new()
+    let after: AfterFew = match f.after { 0 => .Store, 1 => .Add { residual: rest }, _ => .Gate }
+    dispatch_few(mut g, mut p, f, w, x, own, after, scratch)?
+    let to = if f.after == 0 { ggml } else { product }
+    if f.rounded { ggml_few(mut g, mut p, w, x, to, .None, scratch, false)? } else {
+        for i in 0..n { ggml_few(mut g, mut p, w, x.rows(i, 1), to.rows(i, 1), .None, scratch, true)? }
+    }
+    if f.after == 1 { add(mut g, mut p, rest, product, ggml)? }
+    if f.after == 2 { swiglu(mut g, mut p, product, ggml)? }
+    let _ = g.device.run(p) catch { vulkan.Error { message } => fail Error { message } }
+    same_in_both(b, own.at.offset, ggml.at.offset, own.span())
+}
