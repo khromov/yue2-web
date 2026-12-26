@@ -218,12 +218,18 @@ priv fn turn_heads(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, turn: Tu
     Projected { q, k, v }
 }
 
-/// With `into`, the keys and values are also stored there.
-priv fn project(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, turn: Turn, ly: Layer, b: Block, n: u64, positions: vulkan.Region, alike: bool, panels: Option<PanelLayer>, into: Option<CacheRows> = .None) -> Projected needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+/// The projection alone: a row holds its queries, its keys and its values, by heads.
+priv fn project_only(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, ly: Layer, b: Block, n: u64, alike: bool, panels: Option<PanelLayer>) -> View needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let norm = View.floats(b.norm, c.hidden, n)
     if panels.is_none() { norm_of(mut g, mut p, c, View.floats(b.hidden, c.hidden, n), ly.input_norm, norm)? }
     let qkv = View.floats(b.qkv, ly.qkv.ne[1], n)
     if panels is .Some(w) { panel_heads(mut g, mut p, c, ly, w, b, n, qkv)? } else if alike { mul_mat_few(mut g, mut p, ly.qkv, norm, qkv, .None, b.scratch, true)? } else { mul_mat(mut g, mut p, ly.qkv, norm, qkv, b.scratch)? }
+    qkv
+}
+
+/// With `into`, the keys and values are also stored there.
+priv fn project(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, turn: Turn, ly: Layer, b: Block, n: u64, positions: vulkan.Region, alike: bool, panels: Option<PanelLayer>, into: Option<CacheRows> = .None) -> Projected needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let qkv = project_only(mut g, mut p, c, ly, b, n, alike, panels)?
     // the heads are read where the fused projection wrote them
     let q = View.of(b.q, .F32, [c.head_dim, c.heads, n, 1])
     let k = View.of(b.k, .F32, [c.head_dim, c.kv_heads, n, 1])
@@ -290,6 +296,8 @@ priv struct Shape {
     own: bool = false
     /// The attention is our own for many queries, which takes no mask: how many keys the first token sees.
     wide: Option<u64> = .None
+    /// And what it reads is made by our own shader too.
+    heads: bool = false
 }
 
 /// The most tokens a step reads, over all its streams.
@@ -358,6 +366,8 @@ pub fn Ar.load(mut g: Gpu, w: Weights) -> Ar needs { vulkan.Sys, Math, std.sys.F
     // built on the side from here on, and not one by one in the middle of the score
     ask_few(mut g, plans[0].qkv.ty)?
     ask_parts(mut g)?
+    // and those of prompts
+    ask_wide(mut g)?
     let weights = p.load(g, w)?
     errdefer weights.free(g)
     let step_memory = g.buffer(16)?
@@ -468,15 +478,23 @@ priv fn Ar.record_forward(a: Ar, mut g: Gpu, kv: Cache, s: Shape, memory: vulkan
     let since: u64 = 0
     for l in 0..c.layers {
         let ly: view Layer = a.layers[l]
-        let panels: Option<PanelLayer> = if s.paneled { .Some(pack_layer(mut g, mut p, ly, work.region(at.panels))?) } else { .None }
+        let panels: Option<PanelLayer> = if s.paneled { .Some(pack_layer(mut g, mut p, ly, second_of(g), work.region(at.panels))?) } else { .None }
         if s.own && s.tokens > 1 { keep_values(mut g, mut p, kv, l, s.first, s.tokens, positions)? }
         let (keys, values) = (kv.keys(l, s.first, s.streams, kv.rows), kv.values(l, s.first, s.streams, kv.rows))
-        let into: Option<CacheRows> = if s.own && short_parts(mut g, c, n) { .Some(CacheRows { keys, values, streams: s.streams > 1 }) } else { .None }
-        let x = project(mut g, mut p, c, a.turn, ly, b, n, positions, s.alike, panels, into)?
-        if into.is_none() { store_rows(mut g, mut p, x, rows, s.tokens, s.streams, keys, values)? }
-        let asked = attention_of(c, kv, s, l, x.q, mask)
+        let q = if s.wide is .Some(first) && s.heads {
+            // the tokens' rows are those from the last one the first token sees on: its own
+            let qkv = project_only(mut g, mut p, c, ly, b, n, false, panels)?
+            own_heads(mut g, mut p, c, a.turn, HeadNorms { q: ly.q_norm, k: ly.k_norm }, qkv, positions, b.scratch, keys.rows(first - 1, n), values.rows(first - 1, n))?
+            View.of(b.q, .F32, [c.head_dim, c.heads, n, 1])
+        } else {
+            let into: Option<CacheRows> = if s.own && short_parts(mut g, c, n) { .Some(CacheRows { keys, values, streams: s.streams > 1 }) } else { .None }
+            let x = project(mut g, mut p, c, a.turn, ly, b, n, positions, s.alike, panels, into)?
+            if into.is_none() { store_rows(mut g, mut p, x, rows, s.tokens, s.streams, keys, values)? }
+            x.q
+        }
+        let asked = attention_of(c, kv, s, l, q, mask)
         if s.wide is .Some(first) {
-            own_attention(mut g, mut p, asked, .Causal { first }, c.scale(), b.scratch, b.attended)?
+            own_attention(mut g, mut p, asked, .Causal { first }, c.scale(), s.heads, b.scratch, b.attended)?
         } else if s.own { step_attention(mut g, mut p, asked, c.scale(), positions, kv.kept_values(l), b.scratch, b.attended)? } else { flash_attention(mut g, mut p, asked, c.scale(), b.scratch, b.attended)? }
         finish_layer(mut g, mut p, c, ly, b, n, s.alike, panels)?
         since += n
@@ -558,7 +576,8 @@ pub fn Ar.forward(mut a: Ar, mut g: Gpu, mut kv: Cache, set: u64, tokens: [i32],
         let _ = try a.program(mut g, kv, short, a.prefill_memory, a.prefill_work)
     }
     if wide.is_some() && !wide_proven(mut g) { s.wide = .None }
-    if paneled && !proven(mut g) { s.paneled = false }
+    s.heads = s.wide.is_some() && heads_proven(mut g)
+    if paneled && proven(mut g).is_none() { s.paneled = false }
     let spent = a.run_prefill(mut g, kv, s, tokens, mut out) catch {
         Error { message } => {
             kv.spoiled(set)

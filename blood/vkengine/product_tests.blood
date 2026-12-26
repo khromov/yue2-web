@@ -9,7 +9,8 @@ test "products in panels give ggml's bytes" {
             }
         }
         defer Gpu.close(move g)
-        assert prove_products(mut g) == .None
+        assert prove_products(mut g, false) == .None
+        assert prove_products(mut g, true) == .None
     }
 }
 
@@ -22,8 +23,10 @@ test "so do those as wide as the models" {
             }
         }
         defer Gpu.close(move g)
-        assert try_products(mut g, .Q8, 48, 2048)?
-        assert try_products(mut g, .Q6, 130, 2048)?
+        for second in [false, true] {
+            assert try_products(mut g, .Q8, 48, 2048, second)?
+            assert try_products(mut g, .Q6, 130, 2048, second)?
+        }
     }
 }
 

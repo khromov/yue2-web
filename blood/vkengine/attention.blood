@@ -41,6 +41,30 @@ priv const MANNERS: [Manner; 6] = [
     Manner { fused: .Never, rounded: false, close: false }
 ]
 
+/// Our shader built so, for keys that are whole blocks or not.
+priv fn Manner.pipeline(manner: Manner, mut g: Gpu, whole: bool) -> vulkan.Pipeline needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let fused = match manner.fused {
+        .Never => false
+        .Whole => whole
+        .Always => true
+    }
+    g.pipeline("attention", vulkan.Build {
+        constants: [if yes { 1 } else { 0 } for yes in [fused, manner.rounded, manner.close]]
+        subgroup: 32
+        full: true
+        unchecked: true
+    })?
+}
+
+/// Has the shaders of the trial built on the side, up to the first two manners: with a driver that had not seen them
+/// before, the first prompt waited two seconds longer for them.
+priv fn ask_wide(mut g: Gpu) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    for whole in [false, true] {
+        for scans in [false, true] { let _ = flash_pipeline(mut g, whole, scans)? }
+        for i in 0..2 { let _ = MANNERS[i].pipeline(mut g, whole)? }
+    }
+}
+
 /// The outcome of the trial of our attention.
 pub enum WideProof { Unknown, Exact { manner: Manner }, Wanting { why: str } }
 
@@ -71,29 +95,42 @@ pub fn Attention.own_scratch(a: Attention) -> u64 {
 
 /// [[flash_attention]] for what [[Attention.is_wide]] allows, with a mask that says what `sight` does: the
 /// mask itself is not read. The rows of the keys up to a whole block must be memory of the cache; what they
-/// hold does not matter.
+/// hold does not matter. With `ready`, [[own_heads]] has put the queries at `scratch`, and of `a.q` only the shape
+/// counts.
 pub fn own_attention(
     mut g: Gpu,
     mut p: vulkan.Program,
     a: Attention,
     sight: Sight,
     scale: f32,
+    ready: bool,
     scratch: vulkan.Region,
     out: vulkan.Region,
 ) needs { vulkan.Sys, std.sys.Fs } fails { Error }
     requires a.is_wide()
 {
     let manner = if g.wide is .Exact { manner } { manner } else { fail Error { message: "the attention was not tried on this GPU" } }
-    wide_attention(mut g, mut p, a, sight, scale, scratch, out, manner, false)?
+    if !ready { halve_queries(mut g, mut p, a.q, scale, scratch)? }
+    wide_attention(mut g, mut p, a, sight, scratch, out, manner, false)?
 }
 
-/// [[own_attention]] as `manner` says, or with `tell` each row's sum of weights and maximum, in turns, in place of its result.
+/// Writes the queries `q`, `[head_dim, queries, heads]`, times `scale` to `to` as the shader reads them.
+priv fn halve_queries(mut g: Gpu, mut p: vulkan.Program, q: View, scale: f32, to: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let rows = pad_to(q.ne[1], WIDE_ROWS)
+    let a = vulkan.Args.new()
+    a.u32(q.ne[1])
+    a.u32(rows)
+    a.f32(scale)
+    p.dispatch(g.pipeline("attention_queries", vulkan.Build { unchecked: true })?, a, [reads(q), .write(to, rows * q.ne[2] * 256)], grid(rows / 8, q.ne[2], 1))
+}
+
+/// [[own_attention]] with the queries at `scratch`, as `manner` says, or with `tell` each row's sum of weights and
+/// maximum, in turns, in place of its result.
 priv fn wide_attention(
     mut g: Gpu,
     mut p: vulkan.Program,
     a: Attention,
     sight: Sight,
-    scale: f32,
     scratch: vulkan.Region,
     out: vulkan.Region,
     manner: Manner,
@@ -106,11 +143,6 @@ priv fn wide_attention(
     let halves = scratch
     let turned = scratch.at(query_bytes)
 
-    let q = vulkan.Args.new()
-    q.u32(queries)
-    q.u32(rows)
-    q.f32(scale)
-    p.dispatch(g.pipeline("attention_queries", vulkan.Build { unchecked: true })?, q, [reads(a.q), .write(halves, query_bytes)], grid(rows / 8, heads, 1))
     let v = vulkan.Args.new()
     v.u32(keys)
     v.u32(a.v.nb[2] / 2)
@@ -123,17 +155,7 @@ priv fn wide_attention(
     }
     let args = vulkan.Args.new()
     for n in [queries, first, step, blocks, a.k.nb[2] / 16, blocks * WIDE_KEYS * 16, rows / WIDE_ROWS, if tell { 1 } else { 0 }] { args.u32(n) }
-    let fused = match manner.fused {
-        .Never => false
-        .Whole => keys % WIDE_KEYS == 0
-        .Always => true
-    }
-    let pipe = g.pipeline("attention", vulkan.Build {
-        constants: [if yes { 1 } else { 0 } for yes in [fused, manner.rounded, manner.close]]
-        subgroup: 32
-        full: true
-        unchecked: true
-    })?
+    let pipe = manner.pipeline(mut g, keys % WIDE_KEYS == 0)?
     p.dispatch(pipe, args, [
         vulkan.Arg.read(halves, query_bytes)
         vulkan.Arg.read(a.k.at, (key_heads - 1) * a.k.nb[2] + blocks * WIDE_KEYS * 256)
@@ -267,8 +289,10 @@ priv fn compare_attentions(mut g: Gpu, made: vulkan.Buffer, manner: Manner) -> b
         // queries as few as these, it would take the keys in parts on a GPU of many cores
         flash_attention_in(mut g, mut p, asked, scale, 1, work.region(scratch), work.region(theirs_at))?
         flash_parts(mut g, mut p, asked, scale, part, work.region(scratch), .write(work.region(split_at), split))?
-        wide_attention(mut g, mut p, asked, sight, scale, work.region(own_scratch), work.region(ours_at), manner, false)?
-        wide_attention(mut g, mut p, asked, sight, scale, work.region(own_scratch + a.own_scratch()), work.region(sums_at), manner, true)?
+        for (tell, at, to) in [(false, own_scratch, ours_at), (true, own_scratch + a.own_scratch(), sums_at)] {
+            halve_queries(mut g, mut p, asked.q, scale, work.region(at))?
+            wide_attention(mut g, mut p, asked, sight, work.region(at), work.region(to), manner, tell)?
+        }
         let _ = g.device.run(p) catch { vulkan.Error { message } => fail Error { message } }
         let theirs = std.Vec.zeroed_u8(answer)
         let ours = std.Vec.zeroed_u8(answer)
@@ -294,12 +318,7 @@ priv fn compare_attentions(mut g: Gpu, made: vulkan.Buffer, manner: Manner) -> b
 priv fn flash_parts(mut g: Gpu, mut p: vulkan.Program, a: Attention, scale: f32, part: u64, scanned: vulkan.Region, to: vulkan.Arg) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let (keys, rows) = (a.mask.ne[0], a.mask.ne[1])
     let scans = rows >= 32 && keys * rows > 32768 && keys >= 1024
-    let pipe = g.pipeline("flash_attn_f32_f16_cm1", vulkan.Build {
-        constants: [256, 16, 64, 128, 128, if keys % 64 != 0 { 1 } else { 0 }, 8, 4, 64, 0, if scans { 3 } else { 2 }, 0, 1, 1, 2, 2]
-        subgroup: 64
-        full: true
-        unchecked: true
-    })?
+    let pipe = flash_pipeline(mut g, keys % 64 == 0, scans)?
     let first: vulkan.Arg = if scans { .read(scanned, a.scratch(g.device.cores)) } else { reads(a.q) }
     p.dispatch(pipe, attention_args(a, scale, 1, part, 2), [reads(a.q), reads(a.k), reads(a.v), reads(a.mask), reads(a.q), to, first, reads(a.q)], grid(2 * up(a.q.ne[1], 16), a.q.ne[2], 1))
 }

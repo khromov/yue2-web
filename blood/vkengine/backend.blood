@@ -22,9 +22,9 @@ pub linear struct State {
     priv nar: Option<Nar>
     priv decoder: Option<Decoder>
     priv fast: bool
-    // whether what there was to say of the products, of the attention, and of the products and the norms of a decode
-    // step has been said
-    priv told: [bool; 4]
+    // whether what there was to say of the products, of the attention, of the products and the norms of a decode step,
+    // and of the queries and keys of many rows has been said
+    priv told: [bool; 5]
 }
 
 /// Opens the GPU and the model file, and checks that it has all of both towers and that the decoder's
@@ -39,7 +39,7 @@ pub fn State.open(kernels: str, model: str, decoder: Option<str>, index: u64, un
     let config = read_config(weights)?
     check_model(weights, config)?
     let cache = Cache.open(gpu, config)?
-    State { gpu, weights, config, decoder_path: decoder.clone(), cache, ar: .None, nar: .None, decoder: .None, fast: false, told: [false; 4] }
+    State { gpu, weights, config, decoder_path: decoder.clone(), cache, ar: .None, nar: .None, decoder: .None, fast: false, told: [false; 5] }
 }
 
 /// See [[Gpu.warning]].
@@ -139,10 +139,10 @@ priv fn State.each(mut s: State, set: u64, tokens: [i32], row0: u64, mut logits:
     if done is .Err(e) { fail Error { message: e.message.clone() } }
 }
 
-/// Says what there is to say of the products, of the attention and of a decode step's shaders, once each. They are
-/// tried when they are first needed.
+/// Says what there is to say of the products, of the attention and what it reads, and of a decode step's shaders, once
+/// each. They are tried when they are first needed.
 priv fn State.tell(mut s: State) needs { yue.Monitor } {
-    for (i, note) in [(0u64, s.gpu.products_note()), (1u64, s.gpu.attention_note()), (2u64, s.gpu.few_note()), (3u64, s.gpu.parts_note())] {
+    for (i, note) in [(0u64, s.gpu.products_note()), (1u64, s.gpu.attention_note()), (2u64, s.gpu.few_note()), (3u64, s.gpu.parts_note()), (4u64, s.gpu.heads_note())] {
         if !s.told[i] && note is .Some(text) {
             s.told[i] = true
             yue.Monitor.event(.Note { text: text.clone() })

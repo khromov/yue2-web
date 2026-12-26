@@ -19,9 +19,11 @@ pub linear struct Gpu {
     priv timing: bool
     priv times: Map<str, (u64, u64)>
     /// Whether products may run in panels (product.blood).
-    pub panels: Proof
+    pub panels: PanelProof
     /// Whether many queries may go through the attention of our own (attention.blood).
     pub wide: WideProof
+    /// Whether what it reads may be made by our own shader too (heads.blood).
+    pub heads: Proof
     // products of our own for a few columns, by [[FewForm.place]]: 0 not tried yet, 1 gives ggml's bits, 2 does not
     priv few: [u8; 72]
     /// Whether the short shaders of a decode step give ggml's bits (step_parts.blood).
@@ -79,6 +81,7 @@ pub fn Gpu.open(dir: str, trace: bool, timing: bool, index: u64, untested: bool)
         times: Map.new()
         panels: .Unknown
         wide: .Unknown
+        heads: .Unknown
         few: [0; 72]
         step_parts: .Unknown
         plain: false
@@ -645,6 +648,17 @@ pub fn flash_attention(mut g: Gpu, mut p: vulkan.Program, a: Attention, scale: f
     flash_attention_in(mut g, mut p, a, scale, a.parts(g.device.cores), scratch, out)?
 }
 
+/// ggml's attention shader, for keys that are whole blocks of [[KEYS]] or not, and with the mask looked through first
+/// or not.
+priv fn flash_pipeline(mut g: Gpu, whole: bool, scans: bool) -> vulkan.Pipeline needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    g.pipeline("flash_attn_f32_f16_cm1", vulkan.Build {
+        constants: [256, QUERIES.to_u32(), KEYS.to_u32(), 128, 128, if whole { 0 } else { 1 }, 8, 4, 64, 0, if scans { 3 } else { 2 }, 0, 1, 1, 2, 2]
+        subgroup: 64
+        full: true
+        unchecked: true
+    })?
+}
+
 /// [[flash_attention]] with the keys in `wanted` parts: [[Attention.parts]] is ggml's count on this GPU, and 1
 /// is what ggml does wherever the queries are many enough for it. `scratch` must do for the greater of these.
 priv fn flash_attention_in(mut g: Gpu, mut p: vulkan.Program, a: Attention, scale: f32, wanted: u64, scratch: vulkan.Region, out: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
@@ -665,12 +679,7 @@ priv fn flash_attention_in(mut g: Gpu, mut p: vulkan.Program, a: Attention, scal
         let scan = g.pipeline("fa_mask_opt", vulkan.Build { constants: [128, 2, QUERIES.to_u32(), KEYS.to_u32()], subgroup: 64, full: true, unchecked: true })?
         p.dispatch(scan, s, [reads(a.mask), .write(scratch, 4 * words * tiles * a.mask.ne[2] * a.mask.ne[3])], grid(words, tiles, a.mask.ne[2] * a.mask.ne[3]))
     }
-    let pipe = g.pipeline("flash_attn_f32_f16_cm1", vulkan.Build {
-        constants: [256, QUERIES.to_u32(), KEYS.to_u32(), 128, 128, if keys % KEYS != 0 { 1 } else { 0 }, 8, 4, 64, 0, if scans { 3 } else { 2 }, 0, 1, 1, 2, 2]
-        subgroup: 64
-        full: true
-        unchecked: true
-    })?
+    let pipe = flash_pipeline(mut g, keys % KEYS == 0, scans)?
     let args = attention_args(a, scale, group, part, parts)
     let answer: vulkan.Arg = .write(out, 4 * a.v.ne[0] * queries * heads * streams)
     let split: vulkan.Arg = .write(scratch.at(a.scanned_bytes()), (4 * a.v.ne[0] + 8) * heads * parts * queries * streams)

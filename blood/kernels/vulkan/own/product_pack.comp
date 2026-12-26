@@ -5,6 +5,8 @@
 #extension GL_EXT_shader_explicit_arithmetic_types : require
 // ggml's Q8_0 and Q6_K weights as the panels of product.comp. A workgroup makes 32 columns of a panel.
 layout(local_size_x = 64) in;
+/// 1 lays the factors out for product_second.comp.
+layout(constant_id = 0) const uint SECOND = 0;
 layout(push_constant) uniform Args { uint k, apart; } p;
 layout(binding = 0) readonly buffer W { uint16_t w[]; };
 layout(binding = 1) writeonly buffer Y { uvec4 y[]; };
@@ -39,8 +41,8 @@ void main() {
 #endif
 	const uint to = (panel * (p.k / 32) + kb) * words;
 	[[unroll]] for (uint h = 0; h < 2; h++) y[to / 4 + (r / 16) * 32 + h * 16 + r % 16] = q[h];
-	// a thread of product.comp needs every other row's
-	const uint place = (r / 16) * 16 + (r % 2) * 8 + (r % 16) / 2;
+	// a thread of product.comp needs every other row's of a matrix, one of product_second.comp one row's of all four
+	const uint place = SECOND != 0 ? (r % 16) * 4 + r / 16 : (r / 16) * 16 + (r % 2) * 8 + (r % 16) / 2;
 	yf[to + 512 + place] = f[0];
 #ifdef Q6
 	yf[to + 576 + place] = f[1];

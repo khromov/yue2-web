@@ -40,7 +40,7 @@ priv fn close_bench(move b: Bench) needs { vulkan.Sys, std.sys.Fs, std.sys.Env, 
     }
     if std.sys.Env.var("YUE2_GPU_TIMES").is_some() { std.sys.Stdio.eprintln(gpu.take_times()) }
     // whether ggml's shaders stood in for ours, as a song says it
-    for note in [gpu.products_note(), gpu.attention_note()] {
+    for note in [gpu.products_note(), gpu.attention_note(), gpu.heads_note(), gpu.few_note(), gpu.parts_note()] {
         if note is .Some(text) { std.sys.Stdio.eprintln("Note: $text") }
     }
     ar.free(gpu)

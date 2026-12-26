@@ -2,6 +2,9 @@
 /// takes every operand through memory the threads share; these read both where they lie, in the order the
 /// matrix units load them (`own/product.comp`), and what comes before and after a product is done with it: the
 /// norm and the rounding to 8 bits, the residual, the gate. [[prove_products]] tries them on the GPU at hand.
+///
+/// There are two shaders for the product itself, with the same bits: AMD's own compiler makes more of
+/// `own/product_second.comp`, where the weights are the second factor ([[wants_second]]).
 namespace vkengine
 
 /// Rows of activations a subgroup takes together, in 16s.
@@ -14,15 +17,16 @@ priv const CACHED: u64 = 1179648
 /// The panels of `k` columns that take turns over the same activations.
 priv fn turns(k: u64) -> u64 { std.num.clamp(CACHED / (64 * k), 1, 8) }
 
-/// Subgroups in a workgroup.
+/// Subgroups in a workgroup, and with the weights as second factor.
 priv const TOGETHER: u64 = 4
+priv const TOGETHER_SECOND: u64 = 2
 
 /// The fewest rows worth it: ggml has other shaders, and other rounding, for up to [[FEW]].
 priv const LEAST_ROWS: u64 = 9
 
-/// Weights in panels of 64 rows.
+/// Weights in panels of 64 rows. With `second` they are laid out as a product's second factor.
 @derive(Copy)
-pub struct Panels { at: vulkan.Region, rows: u64, columns: u64, factors: u64, gated: bool }
+pub struct Panels { at: vulkan.Region, rows: u64, columns: u64, factors: u64, gated: bool, second: bool }
 
 /// The matrices of one layer, in panels.
 pub struct PanelLayer { qkv: Panels, out: Panels, gate_up: Panels, down: Panels }
@@ -38,14 +42,17 @@ priv fn fits_panels(w: View) -> bool { w.ne[0] % 256 == 0 && w.ne[1] % 64 == 0 &
 
 /// Lays the weights `w` out in panels from `to` on. With `gated` a panel holds 32 rows of the first half and
 /// the 32 of the second that they gate.
-priv fn pack(mut g: Gpu, mut p: vulkan.Program, w: View, gated: bool, to: vulkan.Region) -> Panels needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+priv fn pack(mut g: Gpu, mut p: vulkan.Program, w: View, gated: bool, second: bool, to: vulkan.Region) -> Panels needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let a = vulkan.Args.new()
     a.u32(w.ne[0])
     a.u32(if gated { w.ne[1] / 2 } else { 0 })
-    let pipe = g.pipeline("product_pack_${shader_name(w.ty)}", vulkan.Build { unchecked: true })?
+    let pipe = g.pipeline("product_pack_${shader_name(w.ty)}", vulkan.Build { constants: [side(second)], unchecked: true })?
     p.dispatch(pipe, a, [reads(w), .write(to, panel_bytes(w))], grid(w.ne[0] / 32, w.ne[1] / 64, 1))
-    Panels { at: to, rows: w.ne[1], columns: w.ne[0], factors: if w.ty == .Q6 { 2 } else { 1 }, gated }
+    Panels { at: to, rows: w.ne[1], columns: w.ne[0], factors: if w.ty == .Q6 { 2 } else { 1 }, gated, second }
 }
+
+/// The shaders' constant for the layout.
+priv fn side(second: bool) -> u32 { if second { 1 } else { 0 } }
 
 /// Bytes of a layer in panels.
 priv fn layer_panel_bytes(ly: Layer) -> u64 {
@@ -55,35 +62,35 @@ priv fn layer_panel_bytes(ly: Layer) -> u64 {
 }
 
 /// Lays a layer out in panels from `to` on.
-priv fn pack_layer(mut g: Gpu, mut p: vulkan.Program, ly: Layer, to: vulkan.Region) -> PanelLayer needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+priv fn pack_layer(mut g: Gpu, mut p: vulkan.Program, ly: Layer, second: bool, to: vulkan.Region) -> PanelLayer needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let at = to
     let made: Vec<Panels> = []
     for (w, gated) in [(ly.qkv, false), (ly.out, false), (ly.gate_up, true), (ly.down, false)] {
-        made.push(pack(mut g, mut p, w, gated, at)?)
+        made.push(pack(mut g, mut p, w, gated, second, at)?)
         at = at.at(pad_to(panel_bytes(w), 256))
     }
     PanelLayer { qkv: made[0], out: made[1], gate_up: made[2], down: made[3] }
 }
 
-/// The rows of `x` in 8 bits, as tiles at `to`.
-priv fn tiles(mut g: Gpu, mut p: vulkan.Program, x: View, to: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+/// The rows of `x` in 8 bits, as tiles at `to` for weights laid out as `second` says.
+priv fn tiles(mut g: Gpu, mut p: vulkan.Program, x: View, second: bool, to: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let (k, n) = (x.ne[0], x.ne[1])
     let a = vulkan.Args.new()
     a.u32(n)
     a.u32(k)
     a.f32(0.0)
-    let pipe = g.pipeline("product_tiles", vulkan.Build { constants: [WIDE.to_u32()], subgroup: 64, full: true, unchecked: true })?
+    let pipe = g.pipeline("product_tiles", vulkan.Build { constants: [WIDE.to_u32(), side(second)], subgroup: 64, full: true, unchecked: true })?
     p.dispatch(pipe, a, [reads(x), .write(to, tile_bytes(k, n))], grid(up(k, 256), pad_to(n, 16 * WIDE), 1))
 }
 
-/// [[rms_norm]], and its result as tiles at `to`.
-priv fn norm_tiles(mut g: Gpu, mut p: vulkan.Program, x: View, weight: vulkan.Region, eps: f32, to: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+/// [[rms_norm]], and its result as [[tiles]] at `to`.
+priv fn norm_tiles(mut g: Gpu, mut p: vulkan.Program, x: View, weight: vulkan.Region, eps: f32, second: bool, to: vulkan.Region) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let (k, n) = (x.ne[0], x.ne[1])
     let a = vulkan.Args.new()
     a.u32(n)
     a.u32(k)
     a.f32(eps)
-    let pipe = g.pipeline("product_norm", vulkan.Build { constants: [WIDE.to_u32()], full: true, unchecked: true })?
+    let pipe = g.pipeline("product_norm", vulkan.Build { constants: [WIDE.to_u32(), side(second)], full: true, unchecked: true })?
     p.dispatch(pipe, a, [reads(x), .write(to, tile_bytes(k, n)), .read(weight, 4 * k)], grid(pad_to(n, 16 * WIDE), 1, 1))
 }
 
@@ -104,13 +111,15 @@ priv fn product(mut g: Gpu, mut p: vulkan.Program, w: Panels, x: vulkan.Region, 
     a.u32(w.rows)
     a.u32(n)
     a.u32(w.columns)
+    if w.second { a.u32(std.u32.MAX.to_u64()) }
+    let together = if w.second { TOGETHER_SECOND } else { TOGETHER }
     let (end, out, residual): (u32, vulkan.Arg, vulkan.Arg) = match then {
         .Store { out } => (0, writes(out), .read(x, 4))
         .Add { sum } => (1, writes(sum), reads(sum))
         .Gate { to } => (2, .write(to, tile_bytes(w.rows / 2, n)), .read(x, 4))
     }
-    let pipe = g.pipeline("product", vulkan.Build {
-        constants: [(32 * TOGETHER).to_u32(), WIDE.to_u32(), w.factors.to_u32(), end, turns(w.columns).to_u32()]
+    let pipe = g.pipeline(if w.second { "product_second" } else { "product" }, vulkan.Build {
+        constants: [(32 * together).to_u32(), WIDE.to_u32(), w.factors.to_u32(), end, turns(w.columns).to_u32()]
         subgroup: 32
         full: true
         unchecked: true
@@ -120,21 +129,21 @@ priv fn product(mut g: Gpu, mut p: vulkan.Program, w: Panels, x: vulkan.Region, 
         vulkan.Arg.read(x, tile_bytes(w.columns, n))
         out
         residual
-    ], grid(up(w.rows / 64 * up(n, 16 * WIDE), TOGETHER), 1, 1))
+    ], grid(up(w.rows / 64 * up(n, 16 * WIDE), together), 1, 1))
 }
 
 /// The queries, keys and values of the hidden states: [[rms_norm]] and [[mul_mat]].
 priv fn panel_heads(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, ly: Layer, w: PanelLayer, b: Block, n: u64, qkv: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
-    norm_tiles(mut g, mut p, View.floats(b.hidden, c.hidden, n), ly.input_norm, c.eps, b.norm)?
+    norm_tiles(mut g, mut p, View.floats(b.hidden, c.hidden, n), ly.input_norm, c.eps, w.qkv.second, b.norm)?
     product(mut g, mut p, w.qkv, b.norm, n, .Store { out: qkv })?
 }
 
 /// What [[finish_layer]] does.
 priv fn panel_finish(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, ly: Layer, w: PanelLayer, b: Block, n: u64) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let hidden = View.floats(b.hidden, c.hidden, n)
-    tiles(mut g, mut p, View.floats(b.attended, w.out.columns, n), b.norm)?
+    tiles(mut g, mut p, View.floats(b.attended, w.out.columns, n), w.out.second, b.norm)?
     product(mut g, mut p, w.out, b.norm, n, .Add { sum: hidden })?
-    norm_tiles(mut g, mut p, hidden, ly.post_norm, c.eps, b.norm)?
+    norm_tiles(mut g, mut p, hidden, ly.post_norm, c.eps, w.gate_up.second, b.norm)?
     product(mut g, mut p, w.gate_up, b.norm, n, .Gate { to: b.gate_up })?
     product(mut g, mut p, w.down, b.gate_up, n, .Add { sum: hidden })?
 }
@@ -152,18 +161,34 @@ priv fn suits_panels(b: Bounds, c: engine.Config, ly: Layer, n: u64) -> bool {
     true
 }
 
-/// Whether this GPU gives ggml's bytes in panels: found out once, when it is first asked.
+/// Whether this GPU gives ggml's bytes in panels, and with the weights as which factor: found out once, when it is
+/// first asked.
+pub enum PanelProof { Unknown, Exact { second: bool }, Wanting { why: str } }
+
+/// The outcome of a trial that has nothing to choose.
 pub enum Proof { Unknown, Exact, Wanting { why: str } }
 
-priv fn proven(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } {
+/// Whether the weights should be the products' second factor. On a Radeon 760M AMD's own compiler does the products of
+/// Q6_K in 62 to 68% of the time that way, and those of Q8_0 in 69 to 85%. With Mesa's, for which `product.comp` was
+/// tuned, nobody has tried.
+priv fn wants_second(g: Gpu) -> bool { g.device.amd_compiler }
+
+/// How the weights are to be laid out: `Some(second)`, or None if ggml's shaders have to do the products.
+priv fn proven(mut g: Gpu) -> Option<bool> needs { vulkan.Sys, std.sys.Fs } {
     if g.panels is .Unknown {
-        g.panels = match prove_products(mut g) {
-            .None => .Exact
-            .Some(why) => .Wanting { why }
+        let second = wants_second(g)
+        let trouble = prove_products(mut g, second)
+        if second && trouble.is_some() {
+            second = false
+            trouble = prove_products(mut g, second)
         }
+        g.panels = if move trouble is .Some(why) { .Wanting { why } } else { .Exact { second } }
     }
-    g.panels is .Exact
+    if g.panels is .Exact { second } { .Some(second) } else { .None }
 }
+
+/// The layout [[proven]] gave, or before it was asked, the one it will try first.
+priv fn second_of(g: Gpu) -> bool { if g.panels is .Exact { second } { second } else { wants_second(g) } }
 
 /// What people should know about how products run, if anything.
 pub fn Gpu.products_note(g: Gpu) -> Option<str> {
@@ -182,14 +207,14 @@ priv fn open_panels(mut g: Gpu, c: engine.Config, layers: Vec<Layer>, n: u64) ->
         if !suits_panels(g.bounds(), c, ly, n) || layer_panel_bytes(ly) > places.most { return .None }
         starts.push(places.take(layer_panel_bytes(ly)))
     }
-    if !proven(mut g) { return .None }
+    let .Some(second) = proven(mut g) else { return .None }
     let store = Store.open(g, places) catch { Error { .. } => return .None }
     errdefer store.free(g)
     let made: Vec<PanelLayer> = []
     let p = vulkan.Program.new()
     for i in 0..layers.len() {
         let ly: view Layer = layers[i]
-        made.push(pack_layer(mut g, mut p, ly, store.region(starts[i]))?)
+        made.push(pack_layer(mut g, mut p, ly, second, store.region(starts[i]))?)
         if made.len() % 8 == 0 { p.cut() }
     }
     let r = g.record(p)?
@@ -217,7 +242,8 @@ priv fn next_trial(mut state: u32) -> u32 {
     x ^ (x >> 13)
 }
 
-/// Made-up weights of type `ty`: all bytes occur, and factors from nothing to large ones of either sign.
+/// Made-up weights of type `ty`: all bytes occur, and factors from nothing to large ones of either sign. Some blocks
+/// have the greatest weights throughout, for the greatest sums.
 priv fn trial_weights(ty: engine.Type, width: u64, rows: u64, mut state: u32) -> Vec<u8> {
     let (values, unit) = ty.block()
     let out = std.bytes.Bytes.new()
@@ -228,30 +254,36 @@ priv fn trial_weights(ty: engine.Type, width: u64, rows: u64, mut state: u32) ->
         if i % 17 == 0 { half = 0 }
         let bytes = unit - 2
         if ty == .Q8 { out.push_u16_le(half.to_u16()) }
-        for _ in 0..bytes / 2 { out.push_u16_le((next_trial(mut state) >> 9 & 65535).to_u16()) }
+        for j in 0..bytes / 2 {
+            let two = next_trial(mut state) >> 9 & 65535
+            // -128 for Q8_0, -32 for Q6_K, whose last 16 bytes are factors
+            if i % 23 == 5 && (ty == .Q8 || j < 96) { two = if ty == .Q8 { 32896 } else { 0 } }
+            out.push_u16_le(two.to_u16())
+        }
         if ty != .Q8 { out.push_u16_le(half.to_u16()) }
     }
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// Made-up floats from 2^-20 to 2^4, some zero, in blocks of like size.
+/// Made-up floats from 2^-20 to 2^4, some zero, in blocks of like size. Some blocks have the same one throughout.
 priv fn trial_floats(n: u64, mut state: u32) -> Vec<f32> {
     [
         {
             let bits = next_trial(mut state)
             let size: u32 = 107 + (i / 32 % 25).to_u32()
-            if i / 32 % 11 == 0 || bits % 13 == 0 { 0.0f32 } else { std.f32.from_bits((bits & 2155872255) | (size << 23)) }
+            if i / 32 % 11 == 0 { 0.0f32 } else if i / 32 % 7 == 2 { std.f32.from_bits(size << 23) } else if bits % 13 == 0 { 0.0f32 } else { std.f32.from_bits((bits & 2155872255) | (size << 23)) }
         } for i in 0..n
     ]
 }
 
 /// Runs what is left of a layer after its norms' inputs both ways on made-up values, for both types of
-/// weights. Says what is wrong if a result differs, or if the shaders do not build.
-pub fn prove_products(mut g: Gpu) -> Option<str> needs { vulkan.Sys, std.sys.Fs } {
+/// weights, which are the products' second factor if `second` says so. Says what is wrong if a result differs, or if
+/// the shaders do not build.
+pub fn prove_products(mut g: Gpu, second: bool) -> Option<str> needs { vulkan.Sys, std.sys.Fs } {
     let done = try {
         for ty in [engine.Type.Q8, engine.Type.Q6] {
             for n in TRIAL_ROWS {
-                if !try_products(mut g, ty, n, TRIAL_WIDTH)? { fail Error { message: "they round differently on this GPU" } }
+                if !try_products(mut g, ty, n, TRIAL_WIDTH, second)? { fail Error { message: "they round differently on this GPU" } }
             }
         }
     }
@@ -259,7 +291,7 @@ pub fn prove_products(mut g: Gpu) -> Option<str> needs { vulkan.Sys, std.sys.Fs 
 }
 
 /// `d` values wide, in every matrix.
-priv fn try_products(mut g: Gpu, ty: engine.Type, n: u64, d: u64) -> bool needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+priv fn try_products(mut g: Gpu, ty: engine.Type, n: u64, d: u64, second: bool) -> bool needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let c = engine.Config.parse("{\"hidden_size\":$d,\"intermediate_size\":$d}") catch { engine.Error { message } => fail Error { message } }
     let state: u32 = n.to_u32()
     let row = ty.row_bytes(d)
@@ -294,7 +326,7 @@ priv fn try_products(mut g: Gpu, ty: engine.Type, n: u64, d: u64) -> bool needs 
         down: View { at: b.region(down_at), ..square }
     }
     let p = vulkan.Program.new()
-    let w = pack_layer(mut g, mut p, ly, b.region(panels))?
+    let w = pack_layer(mut g, mut p, ly, second, b.region(panels))?
     for way in 0..2 {
         let block = Block { hidden: b.region(states + way * 4 * d * n), attended: b.region(attended), ..new_block(c, b.region(blocks + way * size), n) }
         let state_view = View.floats(block.hidden, d, n)

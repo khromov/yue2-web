@@ -51,6 +51,8 @@ priv struct NarShape {
     version: u64
     /// The attention is our own, which takes no mask: a long song's is over a gigabyte.
     wide: bool
+    /// And what it reads is made by our own shader too.
+    heads: bool
 }
 
 /// Where an evaluation's inputs and result lie, and what only the GPU works with in another buffer.
@@ -226,11 +228,18 @@ priv fn Nar.program(a: Nar, mut g: Gpu, kv: Cache, s: NarShape) -> vulkan.Progra
     for l in 0..c.layers {
         let ly: view Layer = a.layers[l]
         let panels: Option<PanelLayer> = if a.panels is .Some(store) && suits_panels(g.bounds(), c, ly, n) { .Some(store.layers[l].clone()) } else { .None }
-        let x = project(mut g, mut p, c, a.turn, ly, b, n, positions, false, panels)?
-        copy_halves(mut g, mut p, x.k.swap12(), after(kv.keys(l, s.set, 1, s.prefix + n), s.prefix))?
-        copy_halves(mut g, mut p, x.v.swap12(), after(kv.values(l, s.set, 1, s.prefix + n), s.prefix))?
-        let asked = nar_attention(kv, s, l, x.q, mask)
-        if s.wide { own_attention(mut g, mut p, asked, .All, c.scale(), b.scratch, b.attended)? } else { flash_attention(mut g, mut p, asked, c.scale(), b.scratch, b.attended)? }
+        let keys = after(kv.keys(l, s.set, 1, s.prefix + n), s.prefix)
+        let values = after(kv.values(l, s.set, 1, s.prefix + n), s.prefix)
+        if s.heads {
+            let qkv = project_only(mut g, mut p, c, ly, b, n, false, panels)?
+            own_heads(mut g, mut p, c, a.turn, HeadNorms { q: ly.q_norm, k: ly.k_norm }, qkv, positions, b.scratch, keys, values)?
+        } else {
+            let x = project(mut g, mut p, c, a.turn, ly, b, n, positions, false, panels)?
+            copy_halves(mut g, mut p, x.k.swap12(), keys)?
+            copy_halves(mut g, mut p, x.v.swap12(), values)?
+        }
+        let asked = nar_attention(kv, s, l, View.of(b.q, .F32, [c.head_dim, c.heads, n, 1]), mask)
+        if s.wide { own_attention(mut g, mut p, asked, .All, c.scale(), s.heads, b.scratch, b.attended)? } else { flash_attention(mut g, mut p, asked, c.scale(), b.scratch, b.attended)? }
         finish_layer(mut g, mut p, c, ly, b, n, false, panels)?
         // each layer is handed over by itself: a long song's take a third of a second
         p.cut()
@@ -283,7 +292,8 @@ pub fn Nar.velocity(mut a: Nar, mut g: Gpu, mut kv: Cache, x: [f32], frames: u64
         fail Error { message: "$prefix rows of music and $frames frames of sound exceed the context of ${engine.CONTEXT}" }
     }
     if prefix + frames + 2 > kv.rows { kv.configure(g, kv.sets, prefix + frames + 2)? }
-    let s = NarShape { frames, prefix, set, version: kv.version, wide: suits_wide(g.device.cores, a.config, frames + 2) && wide_proven(mut g) }
+    let wide = suits_wide(g.device.cores, a.config, frames + 2) && wide_proven(mut g)
+    let s = NarShape { frames, prefix, set, version: kv.version, wide, heads: wide && heads_proven(mut g) }
     let at = nar_slots(g, a.config, kv, s)
     let ready = std.mem.replace(mut a.evaluation, .None)
     let fits = if ready is .Some(was) { was.shape == s } else { false }

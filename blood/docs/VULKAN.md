@@ -54,8 +54,8 @@ and cosine).
 - **Decode steps are bound by memory there too.** A step of the 3B model after 1100 tokens reads 1.34 GB in 19.5 ms, which
   is 69 GB/s: as much as a plain read. The processor and the way to the GPU and back add 0.3 ms.
 - **The first run after an install is slower.** The driver compiles each shader once for every path of the executable:
-  up to a second each, so that a first short run took 7.7 s instead of 2.8. Pipelines are built side by side, each on a
-  thread of its own, and those of all decode steps are begun before the weights are read.
+  up to a second each, so that a first short run takes 5.5 s instead of 2.8. Pipelines are built side by side, each on a
+  thread of its own, and those of all decode steps and of the attention's trial are begun before the weights are read.
 - **Exact is not promised.** `core/platform.blood` gives Windows the arithmetic and the sort order of Linux. The C
   library's functions and the driver's compiler are others, so a song may differ from the one Linux makes. The parity
   suite does not run there.
@@ -73,6 +73,8 @@ has no shader for what it does there. Its trial covers the snake activation, and
 | ----------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------- |
 | `attention`, `attention_inputs`     | the sound stage's and prompts' attention                  | 32 queries a subgroup, everything in registers; no mask in memory         |
 | `product`, `product_pack`, `_tiles` | products of many rows, with norm, sum and gating          | weights repacked as the matrix units load them; what comes after is fused |
+| `product_second`                    | the same, with AMD's own compiler                         | sums are scaled in half the instructions                                  |
+| `heads_queries`, `_keys`, `_values` | norm, rotation and halving before that attention          | three dispatches for five, no floats through memory in between            |
 | `step_attention`                    | attention of a decode step                                | up to 8 tokens share one read of the keys                                 |
 | `step_product`                      | products of 1 to 8 tokens or streams, with sum and gating | the activations are read once for several rows of weights, not for each   |
 | `step_norm`, `step_heads`           | norms, turn of the heads, storing of keys and values      | an eightieth of ggml's code, one dispatch instead of four                 |
@@ -106,6 +108,16 @@ along (`each_is_cheap`):
 - AMD's Windows compiler leaves long loops marked `[[unroll]]` as they are, and then picks matrices out of registers
   by comparing indices: repeat such steps by macros. It builds ggml's `coopMatLoad` as reads of 16 bits each; ours
   read 16 bytes at a time and fill the matrices by element.
+- A product of 8-bit integers costs the matrix units about 35 clocks (4096 multiply-adds; measured on the Radeon 760M,
+  2.6 GHz), and scaling its 256 sums as ggml does cost 32 threads 32 more, until sums that start at the bits of
+  1.5 * 2^23 saved the conversion and the compiler found pairs for the rest (`product_second.comp`). AMD's compiler
+  pairs instructions when it has many alike at a time, whose factors lie in different registers: write a step for all
+  values, then the next. `dotPacked4x8` is no way around the matrix units: it runs at half their rate.
+- How many subgroups wait for each other's memory depends on the registers of one: RDNA 3 has room for 6 with up to
+  160 registers on this GPU, for 5 with up to 192. One step more made products 4% faster.
+- AMD's compiler moves reads down to their first use, where the threads then wait for each. It does not move them past
+  a branch, not even one that is never taken.
+- A sign of zero may change when the compiler turns `(a - b) * c` around. The trials compare bytes and find it.
 - AMD's compiler orders a shader's instructions for as many subgroups side by side as its shared memory leaves room for.
   With little of it, it saves registers for 16, and sums wait for themselves. `step_product` therefore declares more
   shared memory than it needs: for four columns that alone was 67 GB/s instead of 44. What fits is found by trying it in
@@ -146,3 +158,24 @@ on an idle machine (`bun blood/parity/bench.ts`). Seconds, C++ on ggml-Vulkan / 
 - **Decode** ran on the processor in the C++ engine.
 - **Memory:** the sound tower keeps a second copy of its weights, laid out for the matrix units: 2.3 GB for the
   4.6B. Without room for it, ggml's shaders do the products.
+
+### On Windows
+
+The same songs on the same kind of GPU and processor with AMD's driver 26.9.2, 26 December 2026. Seconds, the first version
+that made songs there / now, one run each. A second run of the 3B song took 331.1 and 123.2 s: the first one of the old
+version also had the driver build its shaders for the first time, which is most of the difference in its score.
+
+| Stage  | 3B Q6_K               | 4.6B Q8_0             |
+| ------ | --------------------- | --------------------- |
+| score  | 41.6 / 21.3           | 54.2 / 26.7           |
+| music  | 44.4 / 34.3           | 72.7 / 53.5           |
+| sound  | 231.8 / 63.8          | 282.6 / 78.2          |
+| decode | 18.2 / 2.5            | 37.0 / 5.2            |
+| total  | 338.6 / 123.0 (2.75x) | 448.6 / 165.4 (2.71x) |
+
+Six songs of 30 to 150 s, four of them guided, have the same bytes in both versions. Nothing of this was run with Mesa since.
+
+- **Music:** a step of one token reads 70 to 71 GB/s, as much as a plain read gets there: 91 to 93% of what the RAM has in
+  theory. Only fewer bytes, or more tokens a step, would make it faster.
+- **Sound:** products reach 6.0 (Q6_K) and 6.6 TOPS (Q8_0); a bare loop of the matrix units reaches 9.9. The rest goes into
+  scaling the sums.
