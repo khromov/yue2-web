@@ -509,7 +509,7 @@ priv fn Writer.write(
     let rows = window.rows
     let n = streams.prompts.len()
     // Scores repeat themselves, music codes do not
-    let guessing = options.fast_math && phase == .Score && n == 1
+    let guessing = phase == .Score && n == 1 && (options.fast_math || Backend.each_is_exact())
     Backend.kv_configure(n, longest + budget + 1)?
     let answers: u64 = if guessing { EACH_MOST } else { n }
     if w.logits.len() < answers * rows { w.logits = Vec.filled(answers * rows, 0.0) }
@@ -609,7 +609,7 @@ priv fn Writer.write_ahead(
     let budget: u64 = s.max_tokens.to_u64()
     let window = phase.window()
     let start = Backend.kv_len(0)
-    let guesser = Guesser.new()
+    let guesser = Guesser.new(Backend.each_is_cheap())
     // What the last forward read: the last token, then the guess. The prompt's read no guess
     let ahead: [i32; 8] = [0; 8]
     let guessed: u64 = 0

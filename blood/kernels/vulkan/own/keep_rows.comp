@@ -1,0 +1,23 @@
+//! keep_rows
+#version 450
+// Copies the values of the rows that a step of several tokens is about to write, for step_attention.comp and for
+// Cache.trim: 8 rows a head in the copy, of which the first `tokens` are written.
+layout(local_size_x = 64) in; // four rows of 128 halves
+
+layout(push_constant) uniform Args {
+	uint tokens;
+	uint head; // 16 bytes each, from one head's rows to the next one's
+} p;
+
+layout(binding = 0) readonly buffer V { uvec4 v[]; };
+layout(binding = 1) writeonly buffer Kept { uvec4 kept[]; };
+// the row of the first token
+layout(binding = 2) readonly buffer Position { int position[]; };
+
+const uint ROW = 16;
+
+void main() {
+	const uint i = gl_GlobalInvocationID.x;
+	const uint head = gl_WorkGroupID.y;
+	if (i < p.tokens * ROW) kept[head * 8 * ROW + i] = v[head * p.head + uint(position[0]) * ROW + i];
+}

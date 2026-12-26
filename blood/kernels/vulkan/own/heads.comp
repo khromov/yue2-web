@@ -1,0 +1,89 @@
+//! heads_queries QUERIES
+//! heads_keys KEYS
+//! heads_values VALUES
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_quad : require
+
+// From the projected hidden states to what the attention reads, for many rows: queries and keys go through ggml's
+// rms_norm.comp with its rotation by position (RMS_NORM_ROPE_FUSION, NEOX), and all three to half precision, the
+// queries as attention_inputs.comp lays them out. ggml's way writes the floats to memory in between and reads them
+// again, which took longer than the arithmetic. This is ggml's arithmetic, expression by expression: a workgroup is
+// a head of a row, because the order of its sum decides the bits.
+
+layout(push_constant) uniform Args {
+	uint rows;    // that there are
+	uint padded;  // that the queries' tiles have room for: the others get zeros
+	uint step;    // from a row of x to the next, in floats
+	uint head;    // from a head of the keys or values to the next, in 8 bytes
+	float eps;
+	float turn;   // the base of the rotation to the power of -2 / 128
+	float scale;  // of the queries
+} p;
+layout(binding = 1) writeonly buffer Y { uvec2 y[]; }; // halves
+
+/// Where 4 numbers `d` of a head's row go.
+uint place(uint row, uint head, uint d) {
+#ifdef QUERIES
+	return (head * p.padded + (row & ~15)) * 32 + (d >> 2) * 64 + (row & 15) * 4 + (d & 3);
+#else
+	return head * p.head + row * 32 + d;
+#endif
+}
+
+uvec2 halves(vec4 v) { return uvec2(packFloat2x16(f16vec2(v.xy)), packFloat2x16(f16vec2(v.zw))); }
+
+#ifdef VALUES
+layout(local_size_x = 256) in;
+layout(binding = 0) readonly buffer X { vec4 x[]; };
+void main() {
+	const uint head = gl_LocalInvocationID.x / 32, row = gl_WorkGroupID.x, d = gl_LocalInvocationID.x % 32;
+	y[place(row, head, d)] = halves(x[row * (p.step / 4) + head * 32 + d]);
+}
+#else
+layout(local_size_x = 128) in;
+layout(binding = 0) readonly buffer X { float x[]; };
+layout(binding = 2) readonly buffer W { float w[]; };
+layout(binding = 3) readonly buffer P { int position[]; };
+shared float parts[128];
+shared float normed[128];
+
+void main() {
+	const uint head = gl_WorkGroupID.x, row = gl_WorkGroupID.y, t = gl_LocalInvocationID.x;
+	if (row >= p.rows) {
+		if (t < 32) y[place(row, head, t)] = uvec2(0);
+		return;
+	}
+	const float xi = x[row * p.step + head * 128 + t];
+	float sum = 0.0f;
+	sum += xi * xi;
+	sum = subgroupAdd(sum);
+	if (subgroupElect()) parts[gl_SubgroupID] = sum;
+	barrier();
+	sum = 0.0f;
+	[[unroll]] for (uint i = 0; i < gl_NumSubgroups; i++) sum += parts[i];
+	const float mean = sum / 128.0f;
+	const float scale = inversesqrt(mean + p.eps);
+	normed[t] = scale * xi * w[t];
+	barrier();
+	if (t >= 64) return;
+	const float theta = position[row] * pow(p.turn, (2 * t) / 2.0f);
+	const float cos_theta = cos(theta), sin_theta = sin(theta);
+	const float x0 = normed[t], x1 = normed[t + 64];
+	const float a = x0 * cos_theta - x1 * sin_theta;
+	const float b = x0 * sin_theta + x1 * cos_theta;
+	// Four threads side by side have what is written together. The scaling waits until it is: next to the difference
+	// above, AMD's compiler turned both around, and zeros got the other sign.
+	vec4 low = vec4(subgroupQuadBroadcast(a, 0), subgroupQuadBroadcast(a, 1), subgroupQuadBroadcast(a, 2), subgroupQuadBroadcast(a, 3));
+	vec4 high = vec4(subgroupQuadBroadcast(b, 0), subgroupQuadBroadcast(b, 1), subgroupQuadBroadcast(b, 2), subgroupQuadBroadcast(b, 3));
+#ifdef QUERIES
+	low *= p.scale;
+	high *= p.scale;
+#endif
+	if (t % 4 == 0) y[place(row, head, t / 4)] = halves(low);
+	if (t % 4 == 1) y[place(row, head, 16 + t / 4)] = halves(high);
+}
+#endif

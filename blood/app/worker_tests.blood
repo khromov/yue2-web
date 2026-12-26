@@ -41,6 +41,8 @@ priv layer Toy: yue.Backend {
         if logits.len() > 0 { count_on(tokens[0], row0, mut logits) }
     }
     fn ar_forward_each(_set: u64, _tokens: [i32], _row0: u64, mut _logits: [f32]) {}
+    fn each_is_exact() -> bool { false }
+    fn each_is_cheap() -> bool { false }
     fn timestep_shift() -> f32 { 1.0 }
     fn nar_velocity(_x: [f32], _ar_len: u64, _set: u64, _t: f32, mut v: [f32]) { for y in mut v { y = 100.0 } }
     fn vae_samples(frames: u64) -> u64 { frames * yue.HOP - 64 }

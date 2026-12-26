@@ -2,7 +2,7 @@ namespace yue
 
 priv fn guess_after(text: [i32], most: u64) -> Vec<i32> {
     let out: Vec<i32> = Vec.filled(most, -1i32)
-    let n = Guesser.new().guess(text, mut out.view_of_mut())
+    let n = Guesser.new(false).guess(text, mut out.view_of_mut())
     out.truncate(n)
     out
 }
@@ -62,7 +62,7 @@ test "a guess is what the simple search finds" (seed: u64) {
 test "guessing stops for a while when it does not pay, and longer each time" {
     let text: [i32] = [1, 2, 3, 1, 2]
     let out: [i32; 7] = [0; 7]
-    let g = Guesser.new()
+    let g = Guesser.new(false)
     let wasted: u64 = 0
     let forwards: u64 = 0
     // every guess is wrong
@@ -74,7 +74,7 @@ test "guessing stops for a while when it does not pay, and longer each time" {
     }
     assert wasted > 0 && wasted < forwards / 8
     // a right guess wins the trust back
-    let h = Guesser.new()
+    let h = Guesser.new(false)
     for _ in 0..9 { h.learn(2, 0, 1) }
     assert h.guess(text, mut out) == 0
     h.learn(0, 0, 15)
@@ -89,7 +89,7 @@ test "guessing stops for a while when it does not pay, and longer each time" {
 test "a guess allocates nothing" {
     let text: Vec<i32> = [((i * i) % 17).to_i32() for i in 0u64..3000u64]
     let out: [i32; 7] = [0; 7]
-    let g = Guesser.new()
+    let g = Guesser.new(false)
     let before = std.perf.heap_allocs()
     let n = g.guess(text, mut out)
     g.learn(n, 1, 2)
@@ -97,7 +97,7 @@ test "a guess allocates nothing" {
 }
 
 test "a guess with one right token in seven does not keep the rests short" {
-    let g = Guesser.new()
+    let g = Guesser.new(false)
     let tokens: u64 = 0
     let forwards: u64 = 0
     let rows: u64 = 0
@@ -115,4 +115,18 @@ test "a guess with one right token in seven does not keep the rests short" {
     }
     // far fewer than the 2.3 rows a token that short rests would cost
     assert rows * 10 < tokens * 13
+}
+
+test "a cheap guess rests on one token, and goes one further than what it rests on" {
+    let g = Guesser.new(true)
+    let out: [i32; 7] = [0; 7]
+    assert g.guess([1, 2, 3, 1], mut out) == 2 && out[0..2] == [2, 3]
+    assert g.guess([1, 2, 3], mut out) == 0
+    // but not to where it costs more
+    let long: Vec<i32> = [(i % 9).to_i32() for i in 0u64..40u64]
+    assert g.guess(long, mut out) == 6
+    // it goes round past the end of the text
+    assert g.guess([5, 5], mut out) == 2 && out[0..2] == [5, 5]
+    for _ in 0..100 { g.learn(2, 0, 1) }
+    assert g.guess([1, 2, 3, 1], mut out) == 2
 }

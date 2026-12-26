@@ -2,7 +2,7 @@
 /// `yue2 probe lm|nar|vae|script ...` runs one stage of the engine for the parity suite.
 namespace cli2
 
-priv const USAGE: str = """
+pub const USAGE: str = """
 usage:
   yue2 generate --model FILE --vae FILE --request FILE [--out song.wav] [--fast-math]
                 [--duration S] [--steps N] [--seed N] [--lm-seed N]

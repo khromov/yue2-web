@@ -1,0 +1,142 @@
+/// What a decode step does between its products and its attention, with short shaders of our own: the norms
+/// (`own/step_norm.comp`), and all that happens to queries, keys and values (`own/step_heads.comp`). ggml's do any
+/// shape, which makes them long, and after a product a GPU without memory of its own has to read them from RAM again.
+/// Ours say how AMD's own compiler rounds ggml's: with another compiler they are not used.
+namespace vkengine
+
+priv const PART_WIDTH: u64 = 2048
+priv const PART_HEAD: u64 = 128
+
+/// Whether they are made for a tower of such sizes, and give ggml's bits: tried when it is first asked.
+priv fn short_parts(mut g: Gpu, c: engine.Config, n: u64) -> bool needs { vulkan.Sys, std.sys.Fs } {
+    if g.plain || !g.device.amd_compiler || n > FEW || c.hidden != PART_WIDTH || c.head_dim != PART_HEAD { return false }
+    if g.step_parts is .Unknown {
+        g.step_parts = match (try prove_parts(mut g)).err() {
+            .None => .Exact
+            .Some(e) => .Wanting { why: e.message.clone() }
+        }
+    }
+    g.step_parts is .Exact
+}
+
+/// What people should know about how they run, if anything.
+pub fn Gpu.parts_note(g: Gpu) -> Option<str> {
+    if g.step_parts is .Wanting { why } { .Some("the norms of the score and the music fall back on ggml's shaders ($why): they are the same, but take longer") } else { .None }
+}
+
+/// [[rms_norm]] of `n` rows of [[PART_WIDTH]] values.
+priv fn step_norm(mut g: Gpu, mut p: vulkan.Program, x: View, weight: vulkan.Region, eps: f32, out: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let a = vulkan.Args.new()
+    a.f32(eps)
+    p.dispatch(g.pipeline("step_norm", vulkan.Build { full: true, unchecked: true })?, a, [reads(x), .read(weight, 4 * PART_WIDTH), writes(out)], grid(x.ne[1], 1, 1))
+}
+
+/// A norm of a decode step or of a prompt, whichever way is ours.
+priv fn norm_of(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, x: View, weight: vulkan.Region, out: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    if short_parts(mut g, c, x.ne[1]) { step_norm(mut g, mut p, x, weight, c.eps, out)? } else { rms_norm(mut g, mut p, x, weight, c.eps, out)? }
+}
+
+/// The weights of the norms of a layer's queries and keys.
+@derive(Copy)
+priv struct HeadNorms { q: vulkan.Region, k: vulkan.Region }
+
+/// The heads of `n` tokens, from `qkv` on, as [[turn_heads]] and [[store_rows]] leave them: the queries normed and turned
+/// in `q`, and the keys, treated likewise, and the values in the rows of `keys` and `values` at the `positions` of the
+/// tokens. These are of one stream, or with `streams` one of each.
+priv fn step_heads(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, turn: Turn, norms: HeadNorms, qkv: View, n: u64, streams: bool, positions: vulkan.Region, q: vulkan.Region, keys: View, values: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let a = vulkan.Args.new()
+    for v in [c.heads, c.kv_heads, keys.nb[2] / 2, if streams { keys.nb[3] / 2 } else { 0 }] { a.u32(v) }
+    a.f32(c.eps)
+    a.f32(turn.step)
+    p.dispatch(g.pipeline("step_heads", vulkan.Build { full: true, unchecked: true })?, a, [
+        reads(qkv)
+        vulkan.Arg.read(norms.q, 4 * c.head_dim)
+        vulkan.Arg.read(norms.k, 4 * c.head_dim)
+        vulkan.Arg.read(positions, 4 * n)
+        vulkan.Arg.write(q, 4 * c.head_dim * c.heads * n)
+        writes(keys)
+        writes(values)
+    ], grid(c.heads + c.kv_heads, n, 1))
+}
+
+/// Has them built on the side.
+pub fn ask_parts(mut g: Gpu) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    if !g.device.amd_compiler { return }
+    for name in ["step_norm", "step_heads"] { let _ = g.pipeline(name, vulkan.Build { full: true, unchecked: true })? }
+}
+
+/// Runs both ways on made-up values, and fails, saying why, unless they agree in every bit.
+priv fn prove_parts(mut g: Gpu) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let b = g.buffer(33554432)?
+    let done = try {
+        for streams in [false, true] { try_parts(mut g, b, streams)? }
+    }
+    g.device.free(move b)
+    done?
+}
+
+/// Made-up values of one size in each `row` of them: every one of these counts for the last bit of a sum.
+priv fn even_floats(n: u64, row: u64, mut state: u32) -> Vec<f32> {
+    [(next_trial(mut state).cast_signed().to_f32() / 2147483648.0f32) * (1u64 << (i / row % 7)).to_f32() for i in 0..n]
+}
+
+/// Rows whose norms are compared: a sum that is rounded otherwise in one place leaves about half of them as they are.
+priv const TRIAL_NORMS: u64 = 48
+
+/// Three tokens of one stream, or two streams.
+priv fn try_parts(mut g: Gpu, b: vulkan.Buffer, streams: bool) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let c = engine.Config.parse("{\"hidden_size\":$PART_WIDTH}") catch { engine.Error { message } => fail Error { message } }
+    let turn = Turn { base: c.rope_base, step: 0.80584222f32 }
+    let n: u64 = if streams { 2 } else { 3 }
+    let places: [i32; 3] = if streams { [9, 4, 0] } else { [2901, 2902, 2903] }
+    let rows: u64 = if streams { 16 } else { 2904 }
+    let sets: u64 = if streams { n } else { 1 }
+    let s = StepShares { end: 0 }
+    let state: u32 = 37
+    let width = (c.heads + 2 * c.kv_heads) * c.head_dim
+    let x = View.floats(b.region(step_share(mut s, 4 * PART_WIDTH * TRIAL_NORMS)), PART_WIDTH, TRIAL_NORMS)
+    b.write_f32(x.at.offset, even_floats(PART_WIDTH * TRIAL_NORMS, PART_WIDTH, mut state))
+    let qkv = View.floats(b.region(step_share(mut s, 4 * width * n)), width, n)
+    b.write_f32(qkv.at.offset, even_floats(width * n, c.head_dim, mut state))
+    // for the rows, and for the queries' and the keys' heads
+    let weights = b.region(step_share(mut s, 4 * PART_WIDTH))
+    b.write_f32(weights.offset, even_floats(PART_WIDTH, PART_WIDTH, mut state))
+    let positions = b.region(step_share(mut s, 4 * n))
+    let picks = b.region(step_share(mut s, 8 * n))
+    for i in 0..n {
+        b.write_i32(positions.offset + 4 * i, [places[i]])
+        b.write_i32(picks.offset + 8 * i, [places[i], 0])
+    }
+    let q_bytes = 4 * c.head_dim * c.heads * n
+    let kv_bytes = 2 * c.head_dim * rows * c.kv_heads * sets
+    // ours first, then ggml's: the norm, the queries, the keys and the values
+    let sizes = [4 * PART_WIDTH * TRIAL_NORMS, q_bytes, kv_bytes, kv_bytes]
+    let at: [[u64; 4]; 2] = [[0; 4]; 2]
+    for way in 0..2 {
+        for i in 0..4 {
+            at[way][i] = step_share(mut s, sizes[i])
+            b.zero(at[way][i], sizes[i])
+        }
+    }
+    let k = View.of(b.region(step_share(mut s, 4 * c.head_dim * c.kv_heads * n)), .F32, [c.head_dim, c.kv_heads, n, 1])
+    let p = vulkan.Program.new()
+    for way in 0..2 {
+        let cache: [u64; 4] = [c.head_dim, rows, c.kv_heads, sets]
+        let keys = View.of(b.region(at[way][2]), .F16, cache)
+        let values = View.of(b.region(at[way][3]), .F16, cache)
+        let out = View.floats(b.region(at[way][0]), PART_WIDTH, TRIAL_NORMS)
+        let heads = HeadNorms { q: weights, k: weights.at(4 * c.head_dim) }
+        if way == 0 {
+            step_norm(mut g, mut p, x, weights, c.eps, out)?
+            step_heads(mut g, mut p, c, turn, heads, qkv, n, streams, positions, b.region(at[way][1]), keys, values)?
+        } else {
+            rms_norm(mut g, mut p, x, weights, c.eps, out)?
+            let made = turn_heads(mut g, mut p, c, turn, heads, qkv, n, positions, View.of(b.region(at[way][1]), .F32, [c.head_dim, c.heads, n, 1]), k)?
+            store_rows(mut g, mut p, made, picks, if streams { 1 } else { n }, if streams { n } else { 1 }, keys, values)?
+        }
+    }
+    let _ = g.device.run(p) catch { vulkan.Error { message } => fail Error { message } }
+    for i in 0..4 {
+        if !same_in_both(b, at[0][i], at[1][i], sizes[i]) { fail Error { message: "ours round differently on this GPU" } }
+    }
+}
