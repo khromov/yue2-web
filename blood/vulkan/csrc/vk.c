@@ -45,6 +45,8 @@ typedef struct {
 	VkCommandBuffer movers[MOVERS];
 	uint64_t moves[MOVERS], moved;
 	int unmoved;
+	/* the driver is asked what it made of each shader */
+	int vitals;
 } Ctx;
 
 enum { F_VENDOR, F_TYPE, F_MAX_BUFFER, F_SHARED, F_INT8_MATRIX, F_F16_MATRIX, F_DOT8, F_SUBGROUP, F_SUB_MIN, F_SUB_MAX, F_RTE16, F_DENORM16, F_DENORM32, F_ALIGN, F_ROBUST, F_DRIVER, F_CORES, F_GROUPS, F_FLOAT8, F_OWN };
@@ -99,8 +101,9 @@ static uint32_t own_memory(const VkPhysicalDeviceMemoryProperties *m) {
 	return best;
 }
 
-/* Opens GPU number `index` of those that are not a processor. */
-uint64_t yue_vk_open(uint32_t index) {
+/* Opens GPU number `index` of those that are not a processor. With `vitals` the driver keeps what yue_vk_vitals tells,
+   if it can. That may change what else it does, so it is for looking into things only. */
+uint64_t yue_vk_open(uint32_t index, uint32_t vitals) {
 	Ctx *c = calloc(1, sizeof *c);
 	VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "yue2", 1, "yue2", 1, VK_API_VERSION_1_3 };
 	VkInstanceCreateInfo ici = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, 0, NULL, 0, NULL };
@@ -134,6 +137,7 @@ uint64_t yue_vk_open(uint32_t index) {
 	/* by its name: headers older than the extension have no word for it */
 	int float8 = has(ext, ne, "VK_EXT_shader_float8");
 	int amd = has(ext, ne, VK_AMD_SHADER_CORE_PROPERTIES_2_EXTENSION_NAME);
+	c->vitals = vitals && has(ext, ne, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
 	free(ext);
 	if (!push) { vkDestroyInstance(c->instance, NULL); free(c); return failed("the GPU's driver has no push descriptors", 0); }
 
@@ -167,6 +171,7 @@ uint64_t yue_vk_open(uint32_t index) {
 	VkPhysicalDeviceShaderBfloat16FeaturesKHR fbf = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_BFLOAT16_FEATURES_KHR };
 #endif
 	VkPhysicalDeviceCooperativeMatrixFeaturesKHR fcm = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR };
+	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR fvit = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR };
 	VkPhysicalDevicePipelineRobustnessFeaturesEXT frob = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_ROBUSTNESS_FEATURES_EXT };
 	VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
 	VkPhysicalDeviceVulkan12Features f12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13 };
@@ -181,7 +186,9 @@ uint64_t yue_vk_open(uint32_t index) {
 #ifdef VK_KHR_shader_bfloat16
 	if (bf) { *end = &fbf; end = &fbf.pNext; want[nw++] = VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME; }
 #endif
+	if (c->vitals) { *end = &fvit; end = &fvit.pNext; want[nw++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME; }
 	vkGetPhysicalDeviceFeatures2(c->physical, &f2);
+	if (!fvit.pipelineExecutableInfo) c->vitals = 0;
 	fcm.cooperativeMatrixRobustBufferAccess = 0;
 	c->facts[F_ROBUST] = frob.pipelineRobustness;
 	if (!f12.timelineSemaphore || !f12.shaderFloat16 || !f12.shaderInt8 || !f11.storageBuffer16BitAccess || !f12.storageBuffer8BitAccess || !f13.computeFullSubgroups || !f13.subgroupSizeControl || !f12.bufferDeviceAddress || !f2.features.shaderInt64 || !f2.features.shaderInt16) {
@@ -352,7 +359,7 @@ static void build(Pipeline *b) {
 	VkSpecializationInfo si = { b->nspec, e, b->nspec * 4, b->spec };
 	VkPipelineShaderStageRequiredSubgroupSizeCreateInfo sub = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, NULL, b->subgroup };
 	VkPipelineRobustnessCreateInfoEXT rob = { VK_STRUCTURE_TYPE_PIPELINE_ROBUSTNESS_CREATE_INFO_EXT, NULL, VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT, VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT, VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DEVICE_DEFAULT_EXT, VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DEVICE_DEFAULT_EXT };
-	VkComputePipelineCreateInfo pci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, (b->flags & 2) && c->facts[F_ROBUST] ? &rob : NULL, 0,
+	VkComputePipelineCreateInfo pci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, (b->flags & 2) && c->facts[F_ROBUST] ? &rob : NULL, c->vitals ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0,
 		{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, b->subgroup ? &sub : NULL, b->flags & 1 ? VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT : 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", &si },
 		c->layout, VK_NULL_HANDLE, 0 };
 	b->result = vkCreateComputePipelines(c->device, c->cache, 1, &pci, NULL, &b->made);
@@ -416,6 +423,56 @@ void yue_vk_pipeline_free(uint64_t ctx, uint64_t p) {
 	Pipeline *b = ready(p);
 	vkDestroyPipeline(((Ctx *) (uintptr_t) ctx)->device, b->made, NULL);
 	free(b);
+}
+
+/* Whether `name` has `part` in it, which is in small letters. */
+static int speaks_of(const char *name, const char *part) {
+	for (; *name; name++) {
+		size_t i = 0;
+		while (part[i] && (name[i] | (name[i] >= 'A' && name[i] <= 'Z' ? 32 : 0)) == part[i]) i++;
+		if (!part[i]) return 1;
+	}
+	return 0;
+}
+
+/* The registers the driver's compiler gave the shader, and the memory it keeps in place of more, in the driver's own
+   words: "SPILLS scratchMemUsageInBytes 384, numUsedVgprs 256". Nothing if it does not tell, or was not asked to
+   when the GPU was opened. */
+void yue_vk_vitals(uint64_t ctx, uint64_t p, uint8_t *out, uint64_t n) {
+	Ctx *c = (Ctx *) (uintptr_t) ctx;
+	char *text = (char *) out;
+	if (!n) return;
+	text[0] = 0;
+	const Pipeline *b = ready(p);
+	if (!c->vitals || b->result) return;
+	PFN_vkGetPipelineExecutablePropertiesKHR parts = (PFN_vkGetPipelineExecutablePropertiesKHR) vkGetDeviceProcAddr(c->device, "vkGetPipelineExecutablePropertiesKHR");
+	PFN_vkGetPipelineExecutableStatisticsKHR tell = (PFN_vkGetPipelineExecutableStatisticsKHR) vkGetDeviceProcAddr(c->device, "vkGetPipelineExecutableStatisticsKHR");
+	VkPipelineInfoKHR pi = { VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, NULL, b->made };
+	uint32_t np = 0;
+	if (!parts || !tell || parts(c->device, &pi, &np, NULL)) return;
+	char told[400] = "";
+	size_t at = 0;
+	int spills = 0;
+	for (uint32_t i = 0; i < np; i++) {
+		VkPipelineExecutableInfoKHR xi = { VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, NULL, b->made, i };
+		uint32_t ns = 0;
+		if (tell(c->device, &xi, &ns, NULL)) continue;
+		VkPipelineExecutableStatisticKHR *s = calloc(ns + 1, sizeof *s);
+		if (!s) return;
+		for (uint32_t j = 0; j < ns; j++) s[j].sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR;
+		if (tell(c->device, &xi, &ns, s)) ns = 0;
+		for (uint32_t j = 0; j < ns && at < sizeof told - 1; j++) {
+			/* AMD's driver also tells how many registers there are, which is the same for all */
+			const int memory = speaks_of(s[j].name, "scratch") || speaks_of(s[j].name, "spill");
+			if (!memory && (!speaks_of(s[j].name, "gpr") || speaks_of(s[j].name, "physical") || speaks_of(s[j].name, "available"))) continue;
+			if (s[j].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR) continue;
+			const unsigned long long v = s[j].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR ? s[j].value.b32 : s[j].value.u64;
+			if (memory && v) spills = 1;
+			at += (size_t) snprintf(told + at, sizeof told - at, "%s%s %llu", at ? ", " : "", s[j].name, v);
+		}
+		free(s);
+	}
+	if (at) snprintf(text, n, "%s%s", spills ? "SPILLS " : "", told);
 }
 
 /* Commands recorded once, to run as often as wanted. */
@@ -585,7 +642,7 @@ uint64_t yue_vk_stamps(uint64_t ctx, uint64_t commands, uint64_t *out, uint64_t 
 #include <stdint.h>
 #include <string.h>
 void yue_vk_trouble(uint8_t *out, uint64_t n) { strncpy((char *) out, "the Vulkan engine is for Linux and Windows", n); }
-uint64_t yue_vk_open(uint32_t index) { (void) index; return 0; }
+uint64_t yue_vk_open(uint32_t index, uint32_t vitals) { (void) index; (void) vitals; return 0; }
 #define NOTHING(name, ...) uint64_t name(__VA_ARGS__) { return 0; }
 NOTHING(yue_vk_close, uint64_t a)
 NOTHING(yue_vk_name, uint64_t a, uint8_t *b, uint64_t c)
@@ -594,6 +651,7 @@ NOTHING(yue_vk_buffer, uint64_t a, uint64_t b, uint32_t c, uint64_t *d)
 NOTHING(yue_vk_free, uint64_t a, uint64_t b, uint64_t c)
 NOTHING(yue_vk_pipeline, uint64_t a, const uint8_t *b, uint64_t c, const uint32_t *d, uint64_t e, uint32_t f, uint32_t g)
 NOTHING(yue_vk_pipeline_free, uint64_t a, uint64_t b)
+NOTHING(yue_vk_vitals, uint64_t a, uint64_t b, uint8_t *c, uint64_t d)
 NOTHING(yue_vk_begin, uint64_t a, uint32_t b)
 NOTHING(yue_vk_stamp, uint64_t a, uint32_t b)
 NOTHING(yue_vk_barrier, uint64_t a, uint32_t b)

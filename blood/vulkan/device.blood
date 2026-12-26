@@ -75,9 +75,10 @@ pub fn Region.at(r: Region, bytes: u64) -> Region { Region { offset: r.offset + 
 /// Where the GPU sees it, for shaders that take addresses. Two regions overlap only if these do.
 pub fn Region.gpu_address(r: Region) -> u64 { r.gpu + r.offset }
 
-/// Opens GPU number `index` of this machine's.
-pub fn Device.open(index: u64) -> Device needs { Sys } fails { Error } {
-    let ctx = Sys.vk_open(index.to_u32())
+/// Opens GPU number `index` of this machine's. With `vitals` it tells what its driver made of each shader, if it can:
+/// see [[Shaders.vitals]]. For looking into things only, since asking may change what the driver does.
+pub fn Device.open(index: u64, vitals: bool = false) -> Device needs { Sys } fails { Error } {
+    let ctx = Sys.vk_open(index.to_u32(), if vitals { 1 } else { 0 })
     if ctx == 0 { fail Error { message: trouble() } }
     let name: Vec<u8> = Vec.filled(256, 0u8)
     Sys.vk_name(ctx, mut name)

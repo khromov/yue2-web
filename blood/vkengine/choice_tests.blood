@@ -1,0 +1,46 @@
+namespace vkengine
+
+test "the first form stays unless another is clearly faster" {
+    assert order_of([1.0]) == [0u64]
+    // a little faster is not enough
+    assert order_of([1.0, 0.97, 1.2]) == [0u64, 1, 2]
+    assert order_of([1.0, 0.8, 0.7]) == [2u64, 1, 0]
+    // of two that are clearly faster and alike, the one that is first in the list
+    assert order_of([1.0, 0.7, 0.69]) == [1u64, 2, 0]
+    // a GPU that tells no times
+    assert order_of([1.0, 1.0, 1.0]) == [0u64, 1, 2]
+}
+
+test "one round that something else held up does not count" {
+    assert middle([0.8, 3.0, 0.81]) == 0.81
+    assert agreed([[1.0, 0.8], [1.0, 0.82], [1.0, 0.79]]) && !agreed([[1.0, 0.8], [1.0, 1.3], [1.0, 0.79]])
+}
+
+/// The product of `m` rows of made-up weights with as many activations as the choice takes.
+priv fn some_product(mut g: Gpu, b: vulkan.Buffer, m: u64) -> vulkan.Program needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let p = vulkan.Program.new()
+    let w = Panels { at: b.region(0), rows: m, columns: 2048, factors: 1, gated: false, form: .First }
+    product(mut g, mut p, w, b.region(4194304), LOAD_ROWS, .Add { sum: View.floats(b.region(8388608), m, LOAD_ROWS) })?
+    p
+}
+
+test "the form with less to do is chosen, wherever it is in the list, and a single one is not timed" {
+    provide { std.sys.Host, vulkan.Sys } {
+        let g = test_gpu() catch {
+            Error { message } => {
+                std.test.skip(message)
+                return
+            }
+        }
+        defer Gpu.close(move g)
+        let b = g.own_buffer(16777216)?
+        defer g.device.free(move b)
+        let (much, little) = (some_product(mut g, b, 1024)?, some_product(mut g, b, 512)?)
+        assert g.choose("trial", [Form { name: "only", load: some_product(mut g, b, 512)? }])? == [0u64]
+        assert !g.is_warm() && g.choices.len() == 0
+        assert g.choose("trial", [Form { name: "much", load: move much }, Form { name: "little", load: move little }])? == [1u64, 0]
+        assert g.busy >= WARM && g.take_times().contains("chosen for trial: little")
+        let (again, half) = (some_product(mut g, b, 1024)?, some_product(mut g, b, 512)?)
+        assert g.choose("trial", [Form { name: "little", load: move half }, Form { name: "much", load: move again }])? == [0u64, 1]
+    }
+}

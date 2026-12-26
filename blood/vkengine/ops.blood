@@ -20,10 +20,13 @@ pub linear struct Gpu {
     priv times: Map<str, (u64, u64)>
     // what a thread holds of a matrix: 0 what it does on RDNA 3, or else the constant of `own/held.glsl`
     priv held: u32
-    /// Whether products may run in panels (product.blood).
-    pub panels: PanelProof
+    /// How products of Q8_0 and of Q6_K weights may run in panels (product.blood).
+    pub products: [ProductTrials; 2]
     /// Whether many queries may go through the attention of our own (attention.blood).
     pub wide: WideProof
+    // the form of it to try first, when one was asked for, and whether they were timed
+    priv wide_asked: Option<u64>
+    priv wide_timed: bool
     /// Whether what it reads may be made by our own shader too (heads.blood).
     pub heads: Proof
     // products of our own for a few columns, by [[FewForm.place]]: 0 not tried yet, 1 gives ggml's bits, 2 does not
@@ -32,6 +35,11 @@ pub linear struct Gpu {
     pub step_parts: Proof
     // the forward being recorded is to have ggml's shaders for its products of a few columns and its norms
     priv plain: bool
+    // what was chosen by trying, for those who look into things (choice.blood)
+    priv choices: Vec<str>
+    // the seconds the GPU has worked without a pause to speak of, and when it was last done
+    priv busy: f64
+    priv done_at: u64
 }
 
 /// AMD's generation RDNA 4, told as ggml tells it: from the subgroups it can have and 8-bit floats.
@@ -64,11 +72,12 @@ priv fn check_device(d: vulkan.Device, untested: bool) fails { Error } {
 }
 
 /// The GPU and the shader folder `dir`. With `trace` on, the dispatches of every run are also written down
-/// as the traced reference writes them; with `timing`, each is timed by itself, which takes longer. `index`
+/// as the traced reference writes them; with `timing`, each is timed by itself, which takes longer, and the driver is
+/// asked what it made of the shaders. `index`
 /// counts this machine's GPUs from 0 as Vulkan lists them, those that are a processor left out. `untested`
 /// admits GPUs that [[Gpu.warning]] has something to say of.
 pub fn Gpu.open(dir: str, trace: bool, timing: bool, index: u64, untested: bool) -> Gpu needs { vulkan.Sys } fails { Error } {
-    let device = vulkan.Device.open(index) catch {
+    let device = vulkan.Device.open(index, timing) catch {
         vulkan.Error { message } => fail Error { message: if index > 0 && message.contains("no such Vulkan GPU") { "this machine has no GPU number $index: YUE2_GPU counts them from 0, in the order of vulkaninfo --summary" } else { message } }
     }
     errdefer vulkan.Device.close(move device)
@@ -82,12 +91,17 @@ pub fn Gpu.open(dir: str, trace: bool, timing: bool, index: u64, untested: bool)
         timing
         times: Map.new()
         held: if rdna4(device) { 1 } else { 0 }
-        panels: .Unknown
+        products: [ProductTrials.new(), ProductTrials.new()]
         wide: .Unknown
+        wide_asked: .None
+        wide_timed: false
         heads: .Unknown
         few: [0; 72]
         step_parts: .Unknown
         plain: false
+        choices: []
+        busy: 0.0
+        done_at: 0
     }
 }
 
@@ -149,13 +163,26 @@ pub fn Gpu.record(g: Gpu, p: vulkan.Program) -> vulkan.Recorded needs { vulkan.S
 pub fn Gpu.run(mut g: Gpu, r: vulkan.Recorded) -> f64 needs { vulkan.Sys } fails { Error } {
     try {
         g.device.wait(g.device.submit(r)?, 0, 0)?
-        g.add_times(r)
-        g.device.seconds(r)
+        g.finish(r)
     } catch { vulkan.Error { message } => fail Error { message } }
 }
 
+/// Pauses of the GPU after which its clocks are still up, in nanoseconds.
+priv const PAUSE: u64 = 10000000
+
+/// Takes down what a program that has just run took, and gives the seconds the GPU spent.
+pub fn Gpu.finish(mut g: Gpu, r: vulkan.Recorded) -> f64 needs { vulkan.Sys } {
+    let spent = g.device.seconds(r)
+    let now = std.perf.now_ns()
+    let paused = now.saturating_sub(g.done_at).to_f64() > PAUSE.to_f64() + spent * 1.0e9
+    g.busy = if paused { spent } else { g.busy + spent }
+    g.done_at = now
+    g.add_times(r)
+    spent
+}
+
 /// Adds the times of a program that has just run.
-pub fn Gpu.add_times(mut g: Gpu, r: vulkan.Recorded) needs { vulkan.Sys } {
+priv fn Gpu.add_times(mut g: Gpu, r: vulkan.Recorded) needs { vulkan.Sys } {
     if !g.timing { return }
     let fresh = g.device.times(r, g.shaders)
     for name in fresh.keys_view() {
@@ -165,8 +192,9 @@ pub fn Gpu.add_times(mut g: Gpu, r: vulkan.Recorded) needs { vulkan.Sys } {
     }
 }
 
-/// The time each pipeline took since the last call, the longest first, a line each.
-pub fn Gpu.take_times(mut g: Gpu) -> str {
+/// What was chosen by trying since the last call, and the time each pipeline took, the longest first, a line each. With
+/// it stands what the driver's compiler made of the shader ([[vulkan.Shaders.vitals]]).
+pub fn Gpu.take_times(mut g: Gpu) -> str needs { vulkan.Sys } {
     let all: Vec<(u64, u64, str)> = []
     let total: u64 = 0
     for name in g.times.keys_view() {
@@ -175,10 +203,20 @@ pub fn Gpu.take_times(mut g: Gpu) -> str {
         total += ns
     }
     all.sort_by { a, b => b.0.cmp(a.0) }
-    let out = "total ${total / 1000} us\n"
-    for (ns, runs, name) in all { out.push("${ns / 1000} us, $runs x ${ns / 1000 / std.num.max(runs, 1)} us: $name\n") }
+    let out = ""
+    for line in g.choices { out.push("$line\n") }
+    g.choices = []
+    out.push("total ${total / 1000} us\n")
+    for (ns, runs, name) in all { out.push("${time_line(ns, runs, name, g.shaders.vitals(g.device, name))}\n") }
     g.times = Map.new()
     out
+}
+
+/// What a pipeline took, and what the driver told of it.
+pub fn time_line(ns: u64, runs: u64, name: str, vitals: str) -> str {
+    let line = "${ns / 1000} us, $runs x ${ns / 1000 / std.num.max(runs, 1)} us: $name"
+    if !vitals.is_empty() { line.push(" [$vitals]") }
+    line
 }
 
 pub fn Gpu.pipeline(mut g: Gpu, shader: str, b: vulkan.Build) -> vulkan.Pipeline needs { vulkan.Sys, std.sys.Fs } fails { Error } {

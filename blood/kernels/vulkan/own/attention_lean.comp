@@ -1,0 +1,237 @@
+//! attention_lean
+//! attention_leaner LEANER=1
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_cooperative_matrix : require
+
+// attention.comp once more: the same bits from the same inputs and arguments, with registers to spare. That one lives on
+// all of them, and with AMD's driver 26.12.1 it no longer fits and takes three times as long. The engine times all forms
+// and takes the fastest (vkengine/choice.blood).
+//
+// What fills the registers is less what the shader needs than what the compiler moves. It put off the additions to the
+// running results of a block until the next one, and began all eight products of a block at once. Here it cannot:
+//
+// - Whatever would be put off is written to the output on a way that is never taken, so it must be there by then (SETTLE).
+// - The steps over a row's numbers for the scores are a loop, whose matrices have names and are not picked by an index.
+// - The running results are kept packed, two halves in a number.
+// - A block is there once, not once more for keys that only some rows see: their scores are set so low instead that
+//   nothing comes of them.
+//
+// `attention_lean` has two tiles of 16 rows in a subgroup, as attention.comp. At most the scores or weights of a block
+// (64 registers), the running results (64) and one step's factors and sums (48) are alive: with 26.12.1 it takes 211 of
+// 256. `attention_leaner` has one tile in a subgroup and two of these in a group: half of all that (140), but it loads
+// keys and values twice as often.
+
+#ifdef LEANER
+const uint TILES = 1;  // of a subgroup
+layout(local_size_x = 64) in;
+#define BOTH(F) F(0)
+#define SECOND(X)
+#else
+const uint TILES = 2;
+layout(local_size_x = 32) in;
+#define BOTH(F) F(0) F(1)
+#define SECOND(X) X
+#endif
+// How the driver's compiler builds ggml's shader: attention.comp explains it.
+layout(constant_id = 0) const uint FUSED = 1;
+layout(constant_id = 1) const uint ROUNDED = 0;
+layout(constant_id = 2) const uint CLOSE = 0;
+layout(push_constant) uniform Args {
+	uint queries;
+	uint keys;    // how many keys the first query sees
+	uint step;    // and how many more each next one
+	uint blocks;  // of 64 keys, the last of which may be partly there
+	uint k_head;  // from one key head to the next, in 16 bytes
+	uint v_head;
+	uint tiles;   // workgroups a query head
+	uint tell;    // for the trial: give each row's sum of weights and maximum, over and over, instead of its result
+} p;
+layout(binding = 0) readonly buffer Q { uvec4 q[]; };  // halves [16 of a row, 16 rows, 8, tiles of rows, heads]
+layout(binding = 1) readonly buffer K { uvec4 k[]; };  // halves [128, keys, key heads]
+layout(binding = 2) readonly buffer V { uvec4 v[]; };  // halves [16 keys, 16 of a row, 8, tiles of keys, key heads]
+layout(binding = 3) writeonly buffer X { vec4 x[]; };  // [128, heads, queries]
+#define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define MF coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define MH coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define LEAST uintBitsToFloat(0xFEFFFFFF)
+
+shared vec4 sums[512];
+uint lane, side, col, own, head, first, whole;
+uint rows_at[TILES], seen[TILES], tile_sees[TILES];
+uvec4 so_far[8][TILES];  // the running results. Of two tiles, a number has a value of each: so AMD's matrix units give them
+float most[TILES];       // the greatest score so far, and a bit
+
+// Never so, which no compiler knows.
+#define NEVER (p.tell > 1)
+#define SETTLE(a) if (NEVER) x[lane] = uintBitsToFloat(so_far[a][0]) + uintBitsToFloat(so_far[a][TILES - 1]);
+
+#define FILL(X, A, B) [[unroll]] for (int i = 0; i < 4; i++) { \
+	const f16vec2 a_ = unpackFloat2x16(A[i]), b_ = unpackFloat2x16(B[i]); \
+	X[2*i] = a_.x; X[2*i+1] = a_.y; X[8+2*i] = b_.x; X[9+2*i] = b_.y; }
+#define LOAD(X, B, AT) { const uvec4 low_ = B[AT], high_ = B[(AT) + 1]; FILL(X, low_, high_) }
+
+// running sums of the weights, a row's by key modulo 64: each is added up by itself until the end
+void keep(uint t, uint b, float l[8]) {
+	const uint at = own + (t * 8 + b * 2) * 32 + lane;
+	sums[at] = vec4(l[0], l[1], l[2], l[3]); sums[at + 32] = vec4(l[4], l[5], l[6], l[7]);
+}
+
+float[8] kept(uint t, uint b) {
+	const uint at = own + (t * 8 + b * 2) * 32 + lane;
+	const vec4 x = sums[at], y = sums[at + 32];
+	return float[8](x.x, x.y, x.z, x.w, y.x, y.y, y.z, y.w);
+}
+
+// e^x for x <= 0, in the steps LLVM takes where it may not be less close
+float close_exp(float x) {
+	const float over_ln2 = uintBitsToFloat(0x3FB8AA3B), rest = uintBitsToFloat(0x32A5705F);
+	precise const float high = x * over_ln2;
+	precise const float low = fma(rest, x, fma(over_ln2, x, -high));
+	const float near = roundEven(high);
+	precise const float part = (high - near) + low;
+	const float y = ldexp(exp2(part), int(near));
+	return x < uintBitsToFloat(0xC2CE8ED0) ? 0.0 : y;
+}
+
+#define SIXTEENS(F, t) F(0, t) F(1, t) F(2, t) F(3, t)
+
+// the scores of 64 keys, s<sixteen of the keys><tile>, by the factors of one step
+#define SCORE(b, t) s##b##t = coopMatMulAdd(k##b, q##t, s##b##t);
+
+#define HIDE(b, t) [[unroll]] for (uint e = 0; e < 8; e++) if (key + b * 16 + e >= seen[t]) s##b##t[e] = LEAST;
+#define HIDE_ALL(t) SIXTEENS(HIDE, t)
+
+// the greatest score of each of a tile's rows, and the weights w<sixteen of the keys><tile>
+#define TOP(b, t) [[unroll]] for (uint e = 0; e < 8; e++) top = max(top, s##b##t[e]);
+#define WEIGH_16(b, t) { \
+	float16_t mine[8]; \
+	float l[8] = kept(t, b); \
+	[[unroll]] for (uint e = 0; e < 8; e++) { \
+		float weight = exp(s##b##t[e] - most[t]); \
+		mine[e] = float16_t(weight); \
+		if (ROUNDED != 0) weight = float(mine[e]); \
+		precise const float down = fall * l[e]; \
+		l[e] = FUSED != 0 ? fma(fall, l[e], weight) : down + weight; \
+	} \
+	keep(t, b, l); \
+	uvec4 near; [[unroll]] for (uint e = 0; e < 4; e++) near[e] = packFloat2x16(f16vec2(mine[2*e], mine[2*e+1])); \
+	const uvec4 far = subgroupShuffleXor(near, 16), low = side == 0 ? near : far, high = side == 0 ? far : near; \
+	FILL(w##b##t, low, high) }
+#define WEIGH(t) { \
+	float top = LEAST; \
+	SIXTEENS(TOP, t) \
+	top = max(top, subgroupShuffleXor(top, 16)); \
+	top += 3.0f * 0.6931f; \
+	const float was = most[t]; \
+	most[t] = max(top, was); \
+	const float fall = CLOSE != 0 ? close_exp(was - most[t]) : exp(was - most[t]); \
+	falls[t] = float16_t(fall); \
+	SIXTEENS(WEIGH_16, t) \
+	if (NEVER) x[lane] = vec4(most[0]); }
+
+// 16 numbers `a` of the results. They are rounded twice, as ggml's: `precise` keeps the compiler from fusing the two.
+#define VALUE_16(b, a) { \
+	MA vb; LOAD(vb, v, vat + b * 256 + a * 32) \
+	r0 = coopMatMulAdd(vb, w##b##0, r0); SECOND(r1 = coopMatMulAdd(vb, w##b##1, r1);) }
+#define LATER(X, R) { precise const f16vec2 down = fallen * unpackFloat2x16(X); X = packFloat2x16(down + R); }
+#ifdef LEANER
+#define LATER_ALL(X) LATER(X[0][e], f16vec2(r0[2*e], r0[2*e+1]))
+#else
+#define LATER_ALL(X) LATER(X[0][e], f16vec2(r0[e], r1[e])) LATER(X[1][e], f16vec2(r0[4+e], r1[4+e]))
+#endif
+#define VALUE(a) { \
+	MH r0 = MH(float16_t(0)); SECOND(MH r1 = r0;) \
+	VALUE_16(0, a) VALUE_16(1, a) VALUE_16(2, a) VALUE_16(3, a) \
+	[[unroll]] for (uint e = 0; e < 4; e++) { LATER_ALL(so_far[a]) } \
+	SETTLE(a) }
+
+// block `j` of keys
+void block(uint j) {
+	MF s00 = MF(0), s10 = s00, s20 = s00, s30 = s00;
+	SECOND(MF s01 = s00; MF s11 = s00; MF s21 = s00; MF s31 = s00;)
+	// the keys' order in a tile is such that `side` of a sum's elements has its first or its second eight
+	const uint kat = (head / 2) * p.k_head + (j * 64 + (col >> 1) + (col & 1) * 8) * 16;
+	[[dont_unroll]] for (uint d = 0; d < 8; d++) {
+		MA k0, k1, k2, k3;
+		LOAD(k0, k, kat + d * 2) LOAD(k1, k, kat + 256 + d * 2) LOAD(k2, k, kat + 512 + d * 2) LOAD(k3, k, kat + 768 + d * 2)
+		MB q0; LOAD(q0, q, rows_at[0] + d * 32 + col * 2)
+		SECOND(MB q1; LOAD(q1, q, rows_at[1] + d * 32 + col * 2))
+		SIXTEENS(SCORE, 0) SECOND(SIXTEENS(SCORE, 1))
+	}
+	if (j >= whole) {
+		const uint key = j * 64 + side * 8;
+		BOTH(HIDE_ALL)
+	}
+	MB w00, w10, w20, w30; SECOND(MB w01; MB w11; MB w21; MB w31;)
+	float16_t falls[TILES];
+	BOTH(WEIGH)
+	const f16vec2 fallen = f16vec2(falls[0], falls[TILES - 1]);
+	const uint vat = (head / 2) * p.v_head + j * 1024 + col * 2;
+	VALUE(0) VALUE(1) VALUE(2) VALUE(3) VALUE(4) VALUE(5) VALUE(6) VALUE(7)
+}
+
+// Writes the results of tile `t`.
+void finish(const uint t) {
+	// the order in which a subgroup of 64 adds up: neighbours, then pairs of these, and so on
+	precise float part[4];
+	[[unroll]] for (uint b = 0; b < 4; b++) {
+		const float l[8] = kept(t, b);
+		precise const float n = ((l[0] + l[1]) + (l[2] + l[3])) + ((l[4] + l[5]) + (l[6] + l[7]));
+		part[b] = n + subgroupShuffleXor(n, 16);
+	}
+	precise const float sum = (part[0] + part[1]) + (part[2] + part[3]);
+	const float16_t f = float16_t(sum == 0.0 ? 0.0 : 1.0 / sum);
+	const uint r = first + t * 16 + col, to = (r * 16 + head) * 32 + side * 2;
+	[[unroll]] for (uint a = 0; a < 8; a++) {
+		uvec4 near;
+		[[unroll]] for (uint e = 0; e < 4; e++) {
+#ifdef LEANER
+			const f16vec2 y = unpackFloat2x16(so_far[a][0][e]);
+#else
+			const f16vec2 y = f16vec2(unpackFloat2x16(so_far[a][e / 2][2 * (e % 2)])[t], unpackFloat2x16(so_far[a][e / 2][2 * (e % 2) + 1])[t]);
+#endif
+			near[e] = packFloat2x16(clamp(y * f, -float16_t(65504.0), float16_t(65504.0)));
+		}
+		const uvec4 far = subgroupShuffleXor(near, 16);
+		// this side has the even values of the first half, or the odd ones of the second
+		const uvec2 even = side == 0 ? near.xy : far.zw, odd = side == 0 ? far.xy : near.zw;
+		if (r < p.queries) [[unroll]] for (uint i = 0; i < 2; i++) {
+			const f16vec2 y = unpackFloat2x16(even[i]), z = unpackFloat2x16(odd[i]);
+			x[to + a * 4 + i] = p.tell != 0 ? vec4(sum, most[t], sum, most[t]) : vec4(y.x, z.x, y.y, z.y);
+		}
+	}
+}
+
+void main() {
+	lane = gl_SubgroupInvocationID; side = lane >> 4; col = lane & 15;
+	head = gl_WorkGroupID.x / p.tiles; first = (gl_WorkGroupID.x % p.tiles) * 32;
+	own = 0;
+#ifdef LEANER
+	own = gl_SubgroupID * 256; first += gl_SubgroupID * 16;
+#endif
+	[[unroll]] for (uint t = 0; t < TILES; t++) {
+		[[unroll]] for (uint a = 0; a < 8; a++) so_far[a][t] = uvec4(0);
+		rows_at[t] = (head * p.tiles * 32 + first + t * 16) * 16;
+		seen[t] = p.keys + p.step * (first + t * 16 + col);
+		// ggml passes over a block that none of a tile's 16 rows sees
+		tile_sees[t] = p.keys + p.step * min(first + t * 16 + 15, p.queries - 1);
+		[[unroll]] for (uint b = 0; b < 4; b++) keep(t, b, float[8](0, 0, 0, 0, 0, 0, 0, 0));
+		most[t] = LEAST;
+	}
+	whole = (p.keys + p.step * first) / 64;
+	const uint some = min((tile_sees[TILES - 1] + 63) / 64, p.blocks);
+	// so does the first tile of two, as what it gives is written before that block
+	const uint ends = min((tile_sees[0] + 63) / 64, p.blocks);
+	[[dont_unroll]] for (uint j = 0; j < some; j++) {
+		block(j);
+		if (TILES == 2 && j + 1 == ends) finish(0);
+	}
+	finish(TILES - 1);
+}

@@ -12,7 +12,8 @@ priv linear struct Bench {
 /// Opens `model`. For debugging, `$YUE2_TRACE_FILE` names a file for the dispatches (in the format of the
 /// reference's traces), `$YUE2_KV_ROWS` the rows the cache gets, and with `$YUE2_GPU_TIMES` every dispatch is
 /// timed by itself and the times are told at the end.
-/// `$YUE2_GGML_STEP` has ggml's shaders alone do the decode steps.
+/// `$YUE2_GGML_STEP` has ggml's shaders alone do the decode steps, and `$YUE2_ATTENTION` names the form of our
+/// attention to use (`attention`, `attention_lean`, `attention_leaner`).
 pub fn open_bench(model: str) -> Bench needs { vulkan.Sys, vkengine.Math, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
     let trace = std.sys.Env.var("YUE2_TRACE_FILE").is_some()
     let timing = std.sys.Env.var("YUE2_GPU_TIMES").is_some()
@@ -21,6 +22,7 @@ pub fn open_bench(model: str) -> Bench needs { vulkan.Sys, vkengine.Math, std.sy
         let gpu = vkengine.Gpu.open(kernels_dir(), trace, timing, index, untested_gpus())?
         errdefer vkengine.Gpu.close(move gpu)
         warn(gpu.warning())
+        if std.sys.Env.var("YUE2_ATTENTION") is .Some(form) { gpu.ask_attention(form)? }
         let weights = vkengine.Weights.open(model)?
         errdefer vkengine.Weights.close(move weights)
         let config = vkengine.read_config(weights)?

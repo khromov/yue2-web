@@ -12,9 +12,10 @@ pub fn probe_vae(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, s
     let path = f.text("--vae")?
     let out = f.text("--out")?
     let trace = std.sys.Env.var("YUE2_TRACE_FILE")
+    let timing = std.sys.Env.var("YUE2_GPU_TIMES").is_some()
     let index = gpu_index()?
     try {
-        let g = vkengine.Gpu.open(kernels_dir(), false, false, index, untested_gpus())?
+        let g = vkengine.Gpu.open(kernels_dir(), false, timing, index, untested_gpus())?
         defer vkengine.Gpu.close(move g)
         warn(g.warning())
         let began = std.perf.now_ns()
@@ -22,14 +23,14 @@ pub fn probe_vae(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, s
         defer vkengine.Decoder.close(move v, g.device)
         if v.note() is .Some(text) { std.sys.Stdio.eprintln("Note: $text") }
         if trace.is_some() { v.start_trace() }
-        if std.sys.Env.var("YUE2_GPU_TIMES").is_some() { v.time_dispatches() }
+        if timing { v.time_dispatches() }
         let loaded = std.perf.now_ns()
         let song = v.decode(g.device, mut g.shaders, latents, frames, core) { _, _ => true }?
         let decoded = std.perf.now_ns()
         if song is .Some(audio) { cli2.write_floats(out, audio)? }
         if trace is .Some(file) { std.sys.write_text(file, v.traced()) catch { std.sys.IoError { .. } => fail cli2.Error { message: "cannot write $file" } } }
         std.sys.Stdio.eprintln("[vae] load ${cli2.milliseconds(loaded - began)}, decode ${cli2.milliseconds(decoded - loaded)}, of which the GPU worked ${(v.gpu_seconds * 1000.0).to_u64()} ms: $frames frames")
-        tell_times(v.shader_times())
+        tell_times(g, v.shader_times())
     } catch {
         cli2.Error { message } => fail cli2.Error { message }
         vkengine.Error { message } => fail cli2.Error { message }
@@ -37,9 +38,9 @@ pub fn probe_vae(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, s
 }
 
 /// The time each shader took, the longest first, a line each.
-priv fn tell_times(times: Map<str, (u64, u64)>) needs { std.sys.Stdio } {
+priv fn tell_times(g: vkengine.Gpu, times: Map<str, (u64, u64)>) needs { vulkan.Sys, std.sys.Stdio } {
     let all: Vec<(u64, u64, str)> = []
     times.for_each { name, t => all.push((t.0, t.1, name.clone())) }
     all.sort_by { a, b => b.0.cmp(a.0) }
-    for (ns, runs, name) in all { std.sys.Stdio.eprintln("${ns / 1000} us, $runs x ${ns / 1000 / std.num.max(runs, 1)} us: $name") }
+    for (ns, runs, name) in all { std.sys.Stdio.eprintln(vkengine.time_line(ns, runs, name, g.shaders.vitals(g.device, name))) }
 }

@@ -1,5 +1,7 @@
 namespace vkengine
 
+priv const EVERY_FORM: [ProductForm; 2] = [.First, .Second]
+
 test "products in panels give ggml's bytes" {
     provide { std.sys.Host, vulkan.Sys } {
         let g = test_gpu() catch {
@@ -9,8 +11,9 @@ test "products in panels give ggml's bytes" {
             }
         }
         defer Gpu.close(move g)
-        assert prove_products(mut g, false) == .None
-        assert prove_products(mut g, true) == .None
+        for form in EVERY_FORM {
+            for ty in [engine.Type.Q8, engine.Type.Q6] { assert prove_products(mut g, ty, form) == .None }
+        }
     }
 }
 
@@ -33,12 +36,12 @@ test "with a matrix laid out as RDNA 4 has it, its form of the products gives gg
             std.test.skip("it has that layout by itself")
             return
         }
-        for second in [false, true] {
+        for form in EVERY_FORM {
             g.held = AS_RDNA4
-            assert prove_products(mut g, second) == .None
+            for ty in [engine.Type.Q8, engine.Type.Q6] { assert prove_products(mut g, ty, form) == .None }
             for held in MISTAKEN {
                 g.held = held
-                for ty in [engine.Type.Q8, engine.Type.Q6] { assert !try_products(mut g, ty, 32, TRIAL_WIDTH, second)? }
+                for ty in [engine.Type.Q8, engine.Type.Q6] { assert !try_products(mut g, ty, 32, TRIAL_WIDTH, form)? }
             }
         }
     }
@@ -53,9 +56,9 @@ test "so do those as wide as the models" {
             }
         }
         defer Gpu.close(move g)
-        for second in [false, true] {
-            assert try_products(mut g, .Q8, 48, 2048, second)?
-            assert try_products(mut g, .Q6, 130, 2048, second)?
+        for form in EVERY_FORM {
+            assert try_products(mut g, .Q8, 48, 2048, form)?
+            assert try_products(mut g, .Q6, 130, 2048, form)?
         }
     }
 }

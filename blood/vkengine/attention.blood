@@ -1,6 +1,6 @@
 /// The attention of many queries, for the sound stage and for prompts, with a shader of our own that gives the
-/// bits of ggml's: `kernels/vulkan/own/attention.comp`. [[wide_proven]] tries it on the GPU at hand
-/// before it is used.
+/// bits of ggml's: `kernels/vulkan/own/attention.comp`, or `attention_lean.comp` where a compiler does badly by that
+/// one. [[wide_proven]] tries it on the GPU at hand before it is used.
 namespace vkengine
 
 /// Which keys a query sees.
@@ -41,27 +41,43 @@ priv const MANNERS: [Manner; 6] = [
     Manner { fused: .Never, rounded: false, close: false }
 ]
 
-/// Our shader built so, for keys that are whole blocks or not.
-priv fn Manner.pipeline(manner: Manner, mut g: Gpu, whole: bool) -> vulkan.Pipeline needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+/// The forms of our shader, by the names of their files. All give the same bits for the same buffers, arguments and
+/// number of groups, and differ in how many registers they need and how often they load the keys:
+///
+/// - `attention` wants all registers there are. It was the fastest with AMD's driver 26.9.2, and with 26.12.1 it
+///   overflows them and takes three times as long.
+/// - `attention_lean` does the same work with a fifth of them to spare.
+/// - `attention_leaner` needs about half, and loads keys and values twice as often.
+///
+/// The one to use where nothing speaks against it comes first.
+priv const WIDE_FORMS: [str; 3] = ["attention", "attention_lean", "attention_leaner"]
+
+/// How many of [[WIDE_FORMS]] there are for this GPU: only the first has a build for RDNA 4's layout of matrices.
+priv fn wide_forms(g: Gpu) -> u64 { if g.held == 0 { WIDE_FORMS.len() } else { 1 } }
+
+/// Our shader in the form `form` built so, for keys that are whole blocks or not.
+priv fn Manner.pipeline(manner: Manner, mut g: Gpu, form: u64, whole: bool) -> vulkan.Pipeline needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let fused = match manner.fused {
         .Never => false
         .Whole => whole
         .Always => true
     }
-    matrix_pipeline(mut g, "attention", [if yes { 1 } else { 0 } for yes in [fused, manner.rounded, manner.close]])?
+    matrix_pipeline(mut g, WIDE_FORMS[form], [if yes { 1 } else { 0 } for yes in [fused, manner.rounded, manner.close]])?
 }
 
-/// Has the shaders of the trial built on the side, up to the first two manners: with a driver that had not seen them
-/// before, the first prompt waited two seconds longer for them.
+/// Has the shaders of the trial and of the choice built on the side, up to the first two manners: with a driver that had
+/// not seen them before, the first prompt waited two seconds longer for them.
 priv fn ask_wide(mut g: Gpu) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     for whole in [false, true] {
         for scans in [false, true] { let _ = flash_pipeline(mut g, whole, scans)? }
-        for i in 0..2 { let _ = MANNERS[i].pipeline(mut g, whole)? }
+        for form in wide_order(g) {
+            for i in 0..2 { let _ = MANNERS[i].pipeline(mut g, form, whole)? }
+        }
     }
 }
 
 /// The outcome of the trial of our attention.
-pub enum WideProof { Unknown, Exact { manner: Manner }, Wanting { why: str } }
+pub enum WideProof { Unknown, Exact { form: u64, manner: Manner }, Wanting { why: str } }
 
 /// Queries a workgroup does together, and keys in a block.
 priv const WIDE_ROWS: u64 = 32
@@ -104,9 +120,9 @@ pub fn own_attention(
 ) needs { vulkan.Sys, std.sys.Fs } fails { Error }
     requires a.is_wide()
 {
-    let manner = if g.wide is .Exact { manner } { manner } else { fail Error { message: "the attention was not tried on this GPU" } }
+    let (form, manner) = if g.wide is .Exact { form, manner } { (form, manner) } else { fail Error { message: "the attention was not tried on this GPU" } }
     if !ready { halve_queries(mut g, mut p, a.q, scale, scratch)? }
-    wide_attention(mut g, mut p, a, sight, scratch, out, manner, false)?
+    wide_attention(mut g, mut p, a, sight, scratch, out, form, manner, false)?
 }
 
 /// Writes the queries `q`, `[head_dim, queries, heads]`, times `scale` to `to` as the shader reads them.
@@ -119,7 +135,7 @@ priv fn halve_queries(mut g: Gpu, mut p: vulkan.Program, q: View, scale: f32, to
     p.dispatch(g.pipeline("attention_queries", vulkan.Build { unchecked: true })?, a, [reads(q), .write(to, rows * q.ne[2] * 256)], grid(rows / 8, q.ne[2], 1))
 }
 
-/// [[own_attention]] with the queries at `scratch`, as `manner` says, or with `tell` each row's sum of weights and
+/// [[own_attention]] with the queries at `scratch`, in the form `form` as `manner` says, or with `tell` each row's sum of weights and
 /// maximum, in turns, in place of its result.
 priv fn wide_attention(
     mut g: Gpu,
@@ -128,11 +144,11 @@ priv fn wide_attention(
     sight: Sight,
     scratch: vulkan.Region,
     out: vulkan.Region,
+    form: u64,
     manner: Manner,
     tell: bool,
 ) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let (queries, heads, keys, key_heads) = (a.q.ne[1], a.q.ne[2], a.k.ne[1], a.k.ne[2])
-    let rows = pad_to(queries, WIDE_ROWS)
     let blocks = up(keys, WIDE_KEYS)
     let (query_bytes, value_bytes) = a.copies()
     let halves = scratch
@@ -148,15 +164,45 @@ priv fn wide_attention(
         .All => (keys, 0)
         .Causal { first } => (first, 1)
     }
+    let pipe = manner.pipeline(mut g, form, keys % WIDE_KEYS == 0)?
+    let sizes = WideSizes { queries, heads, keys, first, step, key_heads, key_stride: a.k.nb[2] }
+    sizes.dispatch(mut p, pipe, halves, a.k.at, turned, out, tell)
+}
+
+/// The shape of what the shader does, whichever form of it. Bytes from one head's keys to the next are `key_stride`.
+@derive(Copy)
+priv struct WideSizes { queries: u64, heads: u64, keys: u64, first: u64, step: u64, key_heads: u64, key_stride: u64 }
+
+priv fn WideSizes.dispatch(z: WideSizes, mut p: vulkan.Program, pipe: vulkan.Pipeline, queries: vulkan.Region, keys: vulkan.Region, values: vulkan.Region, out: vulkan.Region, tell: bool) {
+    let groups = up(z.queries, WIDE_ROWS)
+    let blocks = up(z.keys, WIDE_KEYS)
     let args = vulkan.Args.new()
-    for n in [queries, first, step, blocks, a.k.nb[2] / 16, blocks * WIDE_KEYS * 16, rows / WIDE_ROWS, if tell { 1 } else { 0 }] { args.u32(n) }
-    let pipe = manner.pipeline(mut g, keys % WIDE_KEYS == 0)?
+    for n in [z.queries, z.first, z.step, blocks, z.key_stride / 16, blocks * WIDE_KEYS * 16, groups, if tell { 1 } else { 0 }] { args.u32(n) }
     p.dispatch(pipe, args, [
-        vulkan.Arg.read(halves, query_bytes)
-        vulkan.Arg.read(a.k.at, (key_heads - 1) * a.k.nb[2] + blocks * WIDE_KEYS * 256)
-        vulkan.Arg.read(turned, value_bytes)
-        vulkan.Arg.write(out, 512 * queries * heads)
-    ], grid(rows / WIDE_ROWS * heads, 1, 1))
+        vulkan.Arg.read(queries, groups * WIDE_ROWS * z.heads * 256)
+        vulkan.Arg.read(keys, (z.key_heads - 1) * z.key_stride + blocks * WIDE_KEYS * 256)
+        vulkan.Arg.read(values, blocks * WIDE_KEYS * z.key_heads * 256)
+        vulkan.Arg.write(out, 512 * z.queries * z.heads)
+    ], grid(groups * z.heads, 1, 1))
+}
+
+/// What the forms are timed with: the smallest shape found that puts them in the order that the sound stage and prompts do.
+/// It has 512 workgroups, so that the GPU is full as it is in the engine. With 128 queries or fewer the GPU's times are
+/// not those of the work.
+priv const WIDE_LOAD: WideSizes = WideSizes { queries: 1024, heads: 16, keys: 256, first: 256, step: 0, key_heads: 8, key_stride: 65536 }
+
+/// Bytes of memory for [[wide_load]].
+priv fn load_bytes(z: WideSizes) -> u64 { (pad_to(z.queries, WIDE_ROWS) * 3) * z.heads * 256 + 2 * z.key_heads * z.key_stride }
+
+/// The shader's work of the shape `z` in the form `form`, to time it with. What `memory` holds does not matter, and the
+/// forms may share it.
+priv fn wide_load(mut g: Gpu, z: WideSizes, form: u64, manner: Manner, memory: vulkan.Region) -> vulkan.Program needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let pipe = manner.pipeline(mut g, form, z.keys % WIDE_KEYS == 0)?
+    let keys = pad_to(z.queries, WIDE_ROWS) * z.heads * 256
+    let values = keys + z.key_heads * z.key_stride
+    let p = vulkan.Program.new()
+    z.dispatch(mut p, pipe, memory, memory.at(keys), memory.at(values), memory.at(values + z.key_heads * z.key_stride), false)
+    p
 }
 
 // ---------------------------------------------------------------- the trial
@@ -183,9 +229,9 @@ priv fn next_noise(mut state: u32) -> u32 {
 /// Whether the shader may be used on this GPU: tried when first asked.
 pub fn wide_proven(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } {
     if g.wide is .Unknown {
-        let fit = try find_manner(mut g)
+        let fit = try find_form(mut g)
         g.wide = match fit {
-            .Ok(.Some(manner)) => .Exact { manner }
+            .Ok(.Some((form, manner))) => .Exact { form, manner }
             .Ok(.None) => .Wanting { why: "its own rounds differently on this GPU" }
             .Err(e) => .Wanting { why: e.message.clone() }
         }
@@ -193,14 +239,87 @@ pub fn wide_proven(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } {
     g.wide is .Exact
 }
 
-/// The first of [[MANNERS]] that passes the trial.
-priv fn find_manner(mut g: Gpu) -> Option<Manner> needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+/// The first form in [[wide_order]] that passes the trial, and how it must be built for that.
+priv fn find_form(mut g: Gpu) -> Option<(u64, Manner)> needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let made = trial_values(g)?
     defer g.device.free(move made)
+    // a form that this driver cannot build is no reason to do without the others
+    let trouble: Option<str> = .None
+    for form in wide_order(g) {
+        match try find_manner(mut g, made, form) {
+            .Ok(.Some(manner)) => return .Some((form, manner))
+            .Ok(.None) => {}
+            .Err(e) => { trouble = .Some(e.message.clone()) }
+        }
+    }
+    if trouble is .Some(message) { fail Error { message } }
+    .None
+}
+
+/// The first of [[MANNERS]] with which a form passes the trial.
+priv fn find_manner(mut g: Gpu, made: vulkan.Buffer, form: u64) -> Option<Manner> needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     for manner in MANNERS {
-        if compare_attentions(mut g, made, manner)? { return .Some(manner) }
+        if compare_attentions(mut g, made, form, manner)? { return .Some(manner) }
     }
     .None
+}
+
+/// The numbers of the forms in the order to try them in before they are timed: the one asked for, or else as they are
+/// listed.
+priv fn wide_order(g: Gpu) -> Vec<u64> {
+    let all: Vec<u64> = [i for i in 0..wide_forms(g)]
+    let asked = g.wide_asked ?? 0
+    let order: Vec<u64> = if asked < all.len() { [asked] } else { [] }
+    for i in all { if i != asked { order.push(i) } }
+    order
+}
+
+/// Times the forms of our attention, once, and has the fastest used from then on. It waits until one has passed its trial:
+/// then this GPU makes such attentions, and how our shader must be built is known.
+priv fn choose_attention(mut g: Gpu) needs { vulkan.Sys, std.sys.Fs } {
+    let (now, manner) = if g.wide is .Exact { form, manner } { (form, manner) } else { return }
+    if g.wide_timed { return }
+    g.wide_timed = true
+    // without memory for it, or if anything else goes wrong, what is used now will do
+    let better = try better_form(mut g, now, manner)
+    if better is .Ok(.Some((form, fit))) { g.wide = .Exact { form, manner: fit } }
+}
+
+/// The fastest form that passes its trial, and how to build it, if that is another than `now`, which is built as
+/// `manner` says.
+priv fn better_form(mut g: Gpu, now: u64, manner: Manner) -> Option<(u64, Manner)> needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let order = fastest_forms(mut g, manner)?
+    if order[0] == now { return .None }
+    let made = trial_values(g)?
+    defer g.device.free(move made)
+    for form in order {
+        if form == now { return .None }
+        if find_manner(mut g, made, form)? is .Some(fit) { return .Some((form, fit)) }
+    }
+    .None
+}
+
+/// The order in which to use the forms: see [[Gpu.choose]].
+priv fn fastest_forms(mut g: Gpu, manner: Manner) -> Vec<u64> needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let n = wide_forms(g)
+    if n < 2 { return [0] }
+    let memory = g.own_buffer(load_bytes(WIDE_LOAD))?
+    defer g.device.free(move memory)
+    let loads: Vec<Form> = [Form { name: WIDE_FORMS[i], load: wide_load(mut g, WIDE_LOAD, i, manner, memory.region(0))? } for i in 0..n]
+    g.choose("the attention of many queries", loads)?
+}
+
+/// Has the attention of many queries take the form named `name`, if it passes its trial: for measuring.
+pub fn Gpu.ask_attention(mut g: Gpu, name: str) fails { Error } {
+    for i in 0..wide_forms(g) {
+        if WIDE_FORMS[i] == name {
+            g.wide_asked = .Some(i)
+            g.wide_timed = true
+            g.wide = .Unknown
+            return
+        }
+    }
+    fail Error { message: "there is no form \"$name\" of the attention for this GPU" }
 }
 
 /// What people should know about how the attention runs, once it was tried.
@@ -234,9 +353,9 @@ priv fn trial_values(g: Gpu) -> vulkan.Buffer needs { vulkan.Sys } fails { Error
     made
 }
 
-/// Whether both shaders give the same bytes for [[WIDE_TRIALS]] with the values `made`, ours built as `manner`
-/// says. The first difference ends it.
-priv fn compare_attentions(mut g: Gpu, made: vulkan.Buffer, manner: Manner) -> bool needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+/// Whether both shaders give the same bytes for [[WIDE_TRIALS]] with the values `made`, ours in the form `form` built
+/// as `manner` says. The first difference ends it.
+priv fn compare_attentions(mut g: Gpu, made: vulkan.Buffer, form: u64, manner: Manner) -> bool needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let key_bytes = MOST_KEYS * 8 * 256
     for (queries, keys, first, times) in WIDE_TRIALS {
         let part = pad_to(keys, WIDE_KEYS)
@@ -286,7 +405,7 @@ priv fn compare_attentions(mut g: Gpu, made: vulkan.Buffer, manner: Manner) -> b
         flash_parts(mut g, mut p, asked, scale, part, work.region(scratch), .write(work.region(split_at), split))?
         for (tell, at, to) in [(false, own_scratch, ours_at), (true, own_scratch + a.own_scratch(), sums_at)] {
             halve_queries(mut g, mut p, asked.q, scale, work.region(at))?
-            wide_attention(mut g, mut p, asked, sight, work.region(at), work.region(to), manner, tell)?
+            wide_attention(mut g, mut p, asked, sight, work.region(at), work.region(to), form, manner, tell)?
         }
         let _ = g.device.run(p) catch { vulkan.Error { message } => fail Error { message } }
         let theirs = std.Vec.zeroed_u8(answer)

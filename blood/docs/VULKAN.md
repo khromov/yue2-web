@@ -98,14 +98,36 @@ has no shader for what it does there. Its trial covers the snake activation, and
 | Shader                              | Instead of                                                | Why it is faster                                                          |
 | ----------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------- |
 | `attention`, `attention_inputs`     | the sound stage's and prompts' attention                  | 32 queries a subgroup, everything in registers; no mask in memory         |
+| `attention_lean`, `_leaner`         | the same, where they are faster than `attention`          | the same work with registers to spare, or with half of them               |
 | `product`, `product_pack`, `_tiles` | products of many rows, with norm, sum and gating          | weights repacked as the matrix units load them; what comes after is fused |
-| `product_second`                    | the same, with AMD's own compiler                         | sums are scaled in half the instructions                                  |
+| `product_second`                    | the same, where it is the faster of the two               | sums are scaled in half the instructions                                  |
 | `heads_queries`, `_keys`, `_values` | norm, rotation and halving before that attention          | three dispatches for five, no floats through memory in between            |
 | `step_attention`                    | attention of a decode step                                | up to 8 tokens share one read of the keys                                 |
 | `step_product`                      | products of 1 to 8 tokens or streams, with sum and gating | the activations are read once for several rows of weights, not for each   |
 | `step_norm`, `step_heads`           | norms, turn of the heads, storing of keys and values      | an eightieth of ggml's code, one dispatch instead of four                 |
 | `keep_rows`                         | copies of cache rows before a step of several tokens      | part of the step's own commands                                           |
 | `decoder_conv`, `_point`, `_up`     | the CPU's products, and unfolding and folding around them | runs on the GPU, reads its input where it is                              |
+
+### Several forms of a shader
+
+What a compiler makes of a shader changes with every driver: with AMD's 26.12.1 for Windows two of ours took up to three
+times as long as with 26.9.2. So the engine asks neither for a driver's name nor for its version. Where much time is
+spent, a shader has a few forms with the same bits, and `vkengine/choice.blood` times them on the GPU at hand, once in
+every run: about 10 ms for the products, and for the attention 12 ms and the trial of the form that wins.
+
+- **The first form of a list stays unless another takes 5% less.** The same choice came out in every start tried.
+- **It is timed on a warm GPU,** after the first prompt or before the music's. From idle the Radeon 760M runs at 1 GHz for
+  40 ms and reaches 2.6 GHz after 150 to 200. At 1 GHz memory is fast for the shaders: a form that took 87% of
+  another's time in full flight took 95 to 98% there.
+- **Each form still has to give ggml's bits** in its trial before it is used.
+- **A new form should need few registers by the way it is written.** AMD's compiler moves work within a block of code
+  without a branch as it likes. In the attention it began eight products at once and put off their sums until the next
+  block of keys, which took 256 registers and 672 bytes of scratch memory a thread. Loops whose values have names, and
+  a branch that is never taken but would write out what must be done by then (`SETTLE` in `attention_lean.comp`), hold
+  it to 211 and none: without that branch the same shader took 28 ms, with it 8.
+- `YUE2_ATTENTION=attention_lean` with `yue2 probe script` has the attention take that form without timing it.
+- `YUE2_GPU_TIMES=1` tells what was chosen, and the registers and scratch memory of every shader. A line with `SPILLS` is
+  the first thing to look at with a new driver.
 
 ## Scores are guessed ahead in exact mode too
 
@@ -126,7 +148,7 @@ along (`each_is_cheap`):
 
 ## Working on it
 
-- `YUE2_GPU_TIMES=1` with `yue2 probe script` or `yue2 probe vae` times every shader; `YUE2_TRACE_FILE` writes the
+- `YUE2_GPU_TIMES=1` with `yue2 probe script` or `yue2 probe vae` times every shader and tells its registers; `YUE2_TRACE_FILE` writes the
   dispatches; `YUE2_GGML_STEP=1` has ggml's shaders do the decode steps.
 - `bun blood/parity/trace.ts diff` pairs the dispatches of such a file with the traced reference's by the hash
   of each shader's file: ggml calls the same file by other names.

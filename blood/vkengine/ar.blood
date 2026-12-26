@@ -478,7 +478,7 @@ priv fn Ar.record_forward(a: Ar, mut g: Gpu, kv: Cache, s: Shape, memory: vulkan
     let since: u64 = 0
     for l in 0..c.layers {
         let ly: view Layer = a.layers[l]
-        let panels: Option<PanelLayer> = if s.paneled { .Some(pack_layer(mut g, mut p, ly, second_of(g), work.region(at.panels))?) } else { .None }
+        let panels: Option<PanelLayer> = if s.paneled { .Some(pack_layer(mut g, mut p, ly, forms_of(g), work.region(at.panels))?) } else { .None }
         if s.own && s.tokens > 1 { keep_values(mut g, mut p, kv, l, s.first, s.tokens, positions)? }
         let (keys, values) = (kv.keys(l, s.first, s.streams, kv.rows), kv.values(l, s.first, s.streams, kv.rows))
         let q = if s.wide is .Some(first) && s.heads {
@@ -562,10 +562,12 @@ pub fn Ar.forward(mut a: Ar, mut g: Gpu, mut kv: Cache, set: u64, tokens: [i32],
     a.check(kv, set, 1, tokens, row0, rows, out.len())?
     let n = tokens.len()
     let window = make_room(g, mut kv, kv.length(set) + n)?
+    // the music's prompt comes after a score of many steps, and else the prompt itself warms the GPU
+    choose_forms(mut g, a.layers, false)
     let wide: Option<u64> = if suits_wide(g.device.cores, a.config, n) { .Some(kv.length(set) + 1) } else { .None }
     let paneled = n >= PANELED && (a.layers.all { ly => suits_panels(g.bounds(), a.config, ly, n) })
     let s = Shape { tokens: n, streams: 1, first: set, window, row0, rows, answers: 1, version: kv.version, paneled, wide }
-    if (g.panels is .Unknown && paneled) || (g.wide is .Unknown && wide.is_some()) {
+    if (paneled && products_unknown(g, a.layers)) || (g.wide is .Unknown && wide.is_some()) {
         // the shaders it will need are built on the side while the trials wait for theirs. Nothing runs this program:
         // it is a short one, with the attention that needs no trial
         let few = std.num.min(n, PANELED)
@@ -577,7 +579,7 @@ pub fn Ar.forward(mut a: Ar, mut g: Gpu, mut kv: Cache, set: u64, tokens: [i32],
     }
     if wide.is_some() && !wide_proven(mut g) { s.wide = .None }
     s.heads = s.wide.is_some() && heads_proven(mut g)
-    if paneled && proven(mut g).is_none() { s.paneled = false }
+    if paneled && proven_for(mut g, a.layers).is_none() { s.paneled = false }
     let spent = a.run_prefill(mut g, kv, s, tokens, mut out) catch {
         Error { message } => {
             kv.spoiled(set)
@@ -585,6 +587,7 @@ pub fn Ar.forward(mut a: Ar, mut g: Gpu, mut kv: Cache, set: u64, tokens: [i32],
         }
     }
     kv.wrote(set, n, window)
+    choose_forms(mut g, a.layers, false)
     spent
 }
 
@@ -760,17 +763,17 @@ priv fn Ar.run_step(mut a: Ar, mut g: Gpu, kv: Cache, s: Shape, tokens: [i32], m
     for i in 0..s.streams { kv.clear_tail(s.first + i, kv.length(s.first + i) + s.tokens, s.window) }
     g.note(a.steps.view_linear()[step].words)
     let began = std.perf.now_ns()
-    try {
+    let spent: f64 = try {
         let r: view vulkan.Recorded = a.steps.view_linear()[step].recorded
         // sleep for most of the step, then listen for its end
         g.device.wait(g.device.submit(r)?, a.nap, 20000)?
-        g.add_times(r)
+        g.finish(r)
     } catch { vulkan.Error { message } => fail Error { message } }
     let took = (std.perf.now_ns() - began) / 1000
     // the nap grows slowly: after a step that something held up, the processor must not sleep through the next
     a.nap = std.num.min(took * 2 / 3, a.nap + 500)
     a.step_memory.read_f32(at.logits, mut out[0..s.rows * s.answers])
-    g.device.seconds(a.steps.view_linear()[step].recorded)
+    spent
 }
 
 /// What people should know about how this tower runs, if anything.

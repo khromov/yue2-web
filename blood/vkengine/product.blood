@@ -3,8 +3,8 @@
 /// matrix units load them (`own/product.comp`), and what comes before and after a product is done with it: the
 /// norm and the rounding to 8 bits, the residual, the gate. [[prove_products]] tries them on the GPU at hand.
 ///
-/// There are two shaders for the product itself, with the same bits: AMD's own compiler makes more of
-/// `own/product_second.comp`, where the weights are the second factor ([[wants_second]]).
+/// The product itself has several shaders with the same bits ([[ProductForm]]), of which each GPU and driver gets the one
+/// that is fastest there.
 namespace vkengine
 
 /// Rows of activations a subgroup takes together, in 16s.
@@ -17,16 +17,45 @@ priv const CACHED: u64 = 1179648
 /// The panels of `k` columns that take turns over the same activations.
 priv fn turns(k: u64) -> u64 { std.num.clamp(CACHED / (64 * k), 1, 8) }
 
-/// Subgroups in a workgroup, and with the weights as second factor.
-priv const TOGETHER: u64 = 4
-priv const TOGETHER_SECOND: u64 = 2
+/// A shader for the products. All give the same bits, and differ in what the drivers' compilers make of them.
+@derive(Copy, Eq)
+pub enum ProductForm {
+    /// `own/product.comp`: weights times activations, tuned for Mesa's compiler.
+    First
+    /// `own/product_second.comp`: activations times weights, tuned for AMD's of 2026's autumn (26.9).
+    Second
+}
+
+priv fn ProductForm.shader(f: ProductForm) -> str {
+    match f {
+        .First => "product"
+        .Second => "product_second"
+    }
+}
+
+/// Its place in lists of all.
+priv fn ProductForm.place(f: ProductForm) -> u64 {
+    match f {
+        .First => 0
+        .Second => 1
+    }
+}
+
+/// Subgroups in a workgroup.
+priv fn ProductForm.together(f: ProductForm) -> u64 { if f == .First { 4 } else { 2 } }
+
+/// Whether the weights are the second factor. It decides how they and the activations are laid out.
+priv fn ProductForm.second(f: ProductForm) -> bool { f != .First }
+
+/// The forms for this GPU, the one to take unless another is clearly faster first.
+priv fn product_forms(g: Gpu) -> Vec<ProductForm> { if g.device.amd_compiler { [.Second, .First] } else { [.First, .Second] } }
 
 /// The fewest rows worth it: ggml has other shaders, and other rounding, for up to [[FEW]].
 priv const LEAST_ROWS: u64 = 9
 
-/// Weights in panels of 64 rows. With `second` they are laid out as a product's second factor.
+/// Weights in panels of 64 rows, laid out for the shader `form`.
 @derive(Copy)
-pub struct Panels { at: vulkan.Region, rows: u64, columns: u64, factors: u64, gated: bool, second: bool }
+pub struct Panels { at: vulkan.Region, rows: u64, columns: u64, factors: u64, gated: bool, form: ProductForm }
 
 /// The matrices of one layer, in panels.
 pub struct PanelLayer { qkv: Panels, out: Panels, gate_up: Panels, down: Panels }
@@ -42,14 +71,17 @@ priv fn fits_panels(w: View) -> bool { w.ne[0] % 256 == 0 && w.ne[1] % 64 == 0 &
 
 /// Lays the weights `w` out in panels from `to` on. With `gated` a panel holds 32 rows of the first half and
 /// the 32 of the second that they gate.
-priv fn pack(mut g: Gpu, mut p: vulkan.Program, w: View, gated: bool, second: bool, to: vulkan.Region) -> Panels needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+priv fn pack(mut g: Gpu, mut p: vulkan.Program, w: View, gated: bool, form: ProductForm, to: vulkan.Region) -> Panels needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let a = vulkan.Args.new()
     a.u32(w.ne[0])
     a.u32(if gated { w.ne[1] / 2 } else { 0 })
-    let pipe = g.pipeline("product_pack_${shader_name(w.ty)}", vulkan.Build { constants: [side(second)], unchecked: true })?
+    let pipe = g.pipeline("product_pack_${shader_name(w.ty)}", vulkan.Build { constants: [side(form.second())], unchecked: true })?
     p.dispatch(pipe, a, [reads(w), .write(to, panel_bytes(w))], grid(w.ne[0] / 32, w.ne[1] / 64, 1))
-    Panels { at: to, rows: w.ne[1], columns: w.ne[0], factors: if w.ty == .Q6 { 2 } else { 1 }, gated, second }
+    Panels { at: to, rows: w.ne[1], columns: w.ne[0], factors: factors_of(w.ty), gated, form }
 }
+
+/// Factors a row of weights has for 32 columns.
+priv fn factors_of(ty: engine.Type) -> u64 { if ty == .Q6 { 2 } else { 1 } }
 
 /// The shaders' constant for the layout.
 priv fn side(second: bool) -> u32 { if second { 1 } else { 0 } }
@@ -61,12 +93,12 @@ priv fn layer_panel_bytes(ly: Layer) -> u64 {
     n
 }
 
-/// Lays a layer out in panels from `to` on.
-priv fn pack_layer(mut g: Gpu, mut p: vulkan.Program, ly: Layer, second: bool, to: vulkan.Region) -> PanelLayer needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+/// Lays a layer out in panels from `to` on, each matrix for the form that `forms` has for its type.
+priv fn pack_layer(mut g: Gpu, mut p: vulkan.Program, ly: Layer, forms: ProductForms, to: vulkan.Region) -> PanelLayer needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let at = to
     let made: Vec<Panels> = []
     for (w, gated) in [(ly.qkv, false), (ly.out, false), (ly.gate_up, true), (ly.down, false)] {
-        made.push(pack(mut g, mut p, w, gated, second, at)?)
+        made.push(pack(mut g, mut p, w, gated, forms.of(w.ty), at)?)
         at = at.at(pad_to(panel_bytes(w), 256))
     }
     PanelLayer { qkv: made[0], out: made[1], gate_up: made[2], down: made[3] }
@@ -111,15 +143,15 @@ priv fn product(mut g: Gpu, mut p: vulkan.Program, w: Panels, x: vulkan.Region, 
     a.u32(w.rows)
     a.u32(n)
     a.u32(w.columns)
-    if w.second { a.u32(std.u32.MAX.to_u64()) }
-    let together = if w.second { TOGETHER_SECOND } else { TOGETHER }
+    if w.form == .Second { a.u32(std.u32.MAX.to_u64()) }
+    let together = w.form.together()
     let (end, out, residual): (u32, vulkan.Arg, vulkan.Arg) = match then {
         .Store { out } => (0, writes(out), .read(x, 4))
         .Add { sum } => (1, writes(sum), reads(sum))
         .Gate { to } => (2, .write(to, tile_bytes(w.rows / 2, n)), .read(x, 4))
     }
     let constants: Vec<u32> = [(32 * together).to_u32(), WIDE.to_u32(), w.factors.to_u32(), end, turns(w.columns).to_u32()]
-    let pipe = matrix_pipeline(mut g, if w.second { "product_second" } else { "product" }, constants)?
+    let pipe = matrix_pipeline(mut g, w.form.shader(), constants)?
     p.dispatch(pipe, a, [
         vulkan.Arg.read(w.at, w.rows * (w.columns / 32) * (32 + 4 * w.factors))
         vulkan.Arg.read(x, tile_bytes(w.columns, n))
@@ -130,16 +162,16 @@ priv fn product(mut g: Gpu, mut p: vulkan.Program, w: Panels, x: vulkan.Region, 
 
 /// The queries, keys and values of the hidden states: [[rms_norm]] and [[mul_mat]].
 priv fn panel_heads(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, ly: Layer, w: PanelLayer, b: Block, n: u64, qkv: View) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
-    norm_tiles(mut g, mut p, View.floats(b.hidden, c.hidden, n), ly.input_norm, c.eps, w.qkv.second, b.norm)?
+    norm_tiles(mut g, mut p, View.floats(b.hidden, c.hidden, n), ly.input_norm, c.eps, w.qkv.form.second(), b.norm)?
     product(mut g, mut p, w.qkv, b.norm, n, .Store { out: qkv })?
 }
 
 /// What [[finish_layer]] does.
 priv fn panel_finish(mut g: Gpu, mut p: vulkan.Program, c: engine.Config, ly: Layer, w: PanelLayer, b: Block, n: u64) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let hidden = View.floats(b.hidden, c.hidden, n)
-    tiles(mut g, mut p, View.floats(b.attended, w.out.columns, n), w.out.second, b.norm)?
+    tiles(mut g, mut p, View.floats(b.attended, w.out.columns, n), w.out.form.second(), b.norm)?
     product(mut g, mut p, w.out, b.norm, n, .Add { sum: hidden })?
-    norm_tiles(mut g, mut p, hidden, ly.post_norm, c.eps, w.gate_up.second, b.norm)?
+    norm_tiles(mut g, mut p, hidden, ly.post_norm, c.eps, w.gate_up.form.second(), b.norm)?
     product(mut g, mut p, w.gate_up, b.norm, n, .Gate { to: b.gate_up })?
     product(mut g, mut p, w.down, b.gate_up, n, .Add { sum: hidden })?
 }
@@ -157,38 +189,152 @@ priv fn suits_panels(b: Bounds, c: engine.Config, ly: Layer, n: u64) -> bool {
     true
 }
 
-/// Whether this GPU gives ggml's bytes in panels, and with the weights as which factor: found out once, when it is
-/// first asked.
-pub enum PanelProof { Unknown, Exact { second: bool }, Wanting { why: str } }
-
-/// The outcome of a trial that has nothing to choose.
+/// The outcome of a trial.
 pub enum Proof { Unknown, Exact, Wanting { why: str } }
 
-/// Whether the weights should be the products' second factor. On a Radeon 760M AMD's own compiler does the products of
-/// Q6_K in 62 to 68% of the time that way, and those of Q8_0 in 69 to 85%. With Mesa's, for which `product.comp` was
-/// tuned, nobody has tried.
-priv fn wants_second(g: Gpu) -> bool { g.device.amd_compiler }
-
-/// How the weights are to be laid out: `Some(second)`, or None if ggml's shaders have to do the products.
-priv fn proven(mut g: Gpu) -> Option<bool> needs { vulkan.Sys, std.sys.Fs } {
-    if g.panels is .Unknown {
-        let second = wants_second(g)
-        let trouble = prove_products(mut g, second)
-        if second && trouble.is_some() {
-            second = false
-            trouble = prove_products(mut g, second)
-        }
-        g.panels = if move trouble is .Some(why) { .Wanting { why } } else { .Exact { second } }
-    }
-    if g.panels is .Exact { second } { .Some(second) } else { .None }
+/// What has been found out about the products' forms for one type of weights.
+pub struct ProductTrials {
+    /// The forms in the order to use them, once there is one.
+    order: Vec<ProductForm>
+    timed: bool
+    /// Whether each gives ggml's bytes on this GPU: found out when it is about to be used.
+    proofs: [Proof; 2]
 }
 
-/// The layout [[proven]] gave, or before it was asked, the one it will try first.
-priv fn second_of(g: Gpu) -> bool { if g.panels is .Exact { second } { second } else { wants_second(g) } }
+pub fn ProductTrials.new() -> ProductTrials { ProductTrials { order: [], timed: false, proofs: [.Unknown, .Unknown] } }
+
+/// Where the trials of a type of weights are.
+priv fn trials_place(ty: engine.Type) -> u64 { if ty == .Q6 { 1 } else { 0 } }
+
+/// The form for each type of weights.
+@derive(Copy)
+priv struct ProductForms { q8: ProductForm, q6: ProductForm }
+
+priv fn ProductForms.of(f: ProductForms, ty: engine.Type) -> ProductForm { if ty == .Q6 { f.q6 } else { f.q8 } }
+
+priv fn ProductForms.all(form: ProductForm) -> ProductForms { ProductForms { q8: form, q6: form } }
+
+/// The forms for weights of type `ty` in the order to use them.
+priv fn order_for(g: Gpu, ty: engine.Type) -> Vec<ProductForm> {
+    let known: view ProductTrials = g.products[trials_place(ty)]
+    if known.order.len() > 0 { known.order.clone() } else { product_forms(g) }
+}
+
+/// The form for products of weights of type `ty`, the first in their order that gives ggml's bytes, or None if ggml's
+/// shaders have to do them.
+priv fn proven(mut g: Gpu, ty: engine.Type) -> Option<ProductForm> needs { vulkan.Sys, std.sys.Fs } {
+    let at = trials_place(ty)
+    for form in order_for(g, ty) {
+        if g.products[at].proofs[form.place()] is .Unknown {
+            g.products[at].proofs[form.place()] = match prove_products(mut g, ty, form) {
+                .None => .Exact
+                .Some(why) => .Wanting { why }
+            }
+        }
+        if g.products[at].proofs[form.place()] is .Exact { return .Some(form) }
+    }
+    .None
+}
+
+/// The types of weights in `layers`.
+priv fn types_in(layers: Vec<Layer>) -> Vec<engine.Type> {
+    let found: Vec<engine.Type> = []
+    for ly in layers {
+        for w in [ly.qkv, ly.out, ly.gate_up, ly.down] {
+            if !found.contains(w.ty) { found.push(w.ty) }
+        }
+    }
+    found
+}
+
+/// Whether [[proven]] has yet to try the form it will give for one of the types in `layers`.
+priv fn products_unknown(g: Gpu, layers: Vec<Layer>) -> bool {
+    types_in(layers).any { ty => g.products[trials_place(ty)].proofs[order_for(g, ty)[0].place()] is .Unknown }
+}
+
+/// The forms for all types of weights in `layers`, or None if ggml's shaders have to do any of their products.
+priv fn proven_for(mut g: Gpu, layers: Vec<Layer>) -> Option<ProductForms> needs { vulkan.Sys, std.sys.Fs } {
+    let forms = forms_of(g)
+    for ty in types_in(layers) {
+        let .Some(form) = proven(mut g, ty) else { return .None }
+        if ty == .Q6 { forms.q6 = form } else { forms.q8 = form }
+    }
+    .Some(forms)
+}
+
+/// The forms [[proven]] gave, or before it was asked, the ones it is most likely to give.
+priv fn forms_of(g: Gpu) -> ProductForms {
+    let of = [
+        {
+            let order = order_for(g, ty)
+            let likely = order[0]
+            for form in order {
+                if g.products[trials_place(ty)].proofs[form.place()] is .Exact {
+                    likely = form
+                    break
+                }
+                if g.products[trials_place(ty)].proofs[form.place()] is .Unknown { break }
+            }
+            likely
+        } for ty in [engine.Type.Q8, engine.Type.Q6]
+    ]
+    ProductForms { q8: of[0], q6: of[1] }
+}
 
 /// What people should know about how products run, if anything.
 pub fn Gpu.products_note(g: Gpu) -> Option<str> {
-    if g.panels is .Wanting { why } { .Some("the towers fall back on ggml's products ($why): the song is the same, but it takes longer") } else { .None }
+    for ty in [engine.Type.Q8, engine.Type.Q6] {
+        let trouble = ""
+        for form in order_for(g, ty) {
+            if g.products[trials_place(ty)].proofs[form.place()] is .Wanting { why } { trouble = why.clone() } else {
+                trouble = ""
+                break
+            }
+        }
+        if !trouble.is_empty() { return .Some("the towers fall back on ggml's products ($trouble): the song is the same, but it takes longer") }
+    }
+    .None
+}
+
+/// Times the forms for the types of weights in `layers`, once, and has the fastest used from then on. Panels already laid
+/// out keep theirs.
+priv fn choose_products(mut g: Gpu, layers: Vec<Layer>) needs { vulkan.Sys, std.sys.Fs } {
+    for ty in types_in(layers) {
+        let at = trials_place(ty)
+        if g.products[at].timed || (ty != .Q8 && ty != .Q6) { continue }
+        g.products[at].timed = true
+        let forms = product_forms(g)
+        // without memory for it the first will do
+        let order = fastest(mut g, ty, forms) catch { Error { .. } => return }
+        g.products[at].order = [forms[i] for i in order]
+    }
+}
+
+/// What the forms are timed with: a gated product and one that is added to a sum, as wide as the 3B's, by [[LOAD_ROWS]]
+/// rows of activations. In a layer the first is three fifths of the work.
+priv const LOAD_ROWS: u64 = 512
+priv const LOAD_PRODUCTS: [(u64, u64); 2] = [(512, 2048), (256, 6144)]
+
+/// The order in which to use the `forms` for weights of type `ty`: see [[Gpu.choose]].
+priv fn fastest(mut g: Gpu, ty: engine.Type, forms: Vec<ProductForm>) -> Vec<u64> needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    if forms.len() < 2 { return [0] }
+    let n = LOAD_ROWS
+    let area: u64 = 0
+    for (m, k) in LOAD_PRODUCTS { area = std.num.max(area, std.num.max(m * (k / 32) * 40, tile_bytes(k, n))) }
+    area = pad_to(std.num.max(area, 4 * LOAD_PRODUCTS[1].0 * n), 256)
+    let b = g.own_buffer(3 * area)?
+    defer g.device.free(move b)
+    let loads: Vec<Form> = []
+    for form in forms {
+        let p = vulkan.Program.new()
+        for i in 0..2 {
+            let (m, k) = LOAD_PRODUCTS[i]
+            let w = Panels { at: b.region(0), rows: m, columns: k, factors: factors_of(ty), gated: i == 0, form }
+            product(mut g, mut p, w, b.region(area), n, if i == 0 { .Gate { to: b.region(2 * area) } } else { .Add { sum: View.floats(b.region(2 * area), m, n) } })?
+        }
+        loads.push(Form { name: form.shader(), load: p })
+    }
+    g.choose("products of ${ty.name()} weights", loads)?
 }
 
 /// A tower's layers in panels, in memory of their own.
@@ -203,14 +349,14 @@ priv fn open_panels(mut g: Gpu, c: engine.Config, layers: Vec<Layer>, n: u64) ->
         if !suits_panels(g.bounds(), c, ly, n) || layer_panel_bytes(ly) > places.most { return .None }
         starts.push(places.take(layer_panel_bytes(ly)))
     }
-    let .Some(second) = proven(mut g) else { return .None }
+    let .Some(forms) = proven_for(mut g, layers) else { return .None }
     let store = Store.open(g, places) catch { Error { .. } => return .None }
     errdefer store.free(g)
     let made: Vec<PanelLayer> = []
     let p = vulkan.Program.new()
     for i in 0..layers.len() {
         let ly: view Layer = layers[i]
-        made.push(pack_layer(mut g, mut p, ly, second, store.region(starts[i]))?)
+        made.push(pack_layer(mut g, mut p, ly, forms, store.region(starts[i]))?)
         if made.len() % 8 == 0 { p.cut() }
     }
     let r = g.record(p)?
@@ -272,22 +418,19 @@ priv fn trial_floats(n: u64, mut state: u32) -> Vec<f32> {
     ]
 }
 
-/// Runs what is left of a layer after its norms' inputs both ways on made-up values, for both types of
-/// weights, which are the products' second factor if `second` says so. Says what is wrong if a result differs, or if
-/// the shaders do not build.
-pub fn prove_products(mut g: Gpu, second: bool) -> Option<str> needs { vulkan.Sys, std.sys.Fs } {
+/// Runs what is left of a layer after its norms' inputs both ways on made-up values, for weights of type `ty` and with
+/// the shader `form`. Says what is wrong if a result differs, or if the shaders do not build.
+pub fn prove_products(mut g: Gpu, ty: engine.Type, form: ProductForm) -> Option<str> needs { vulkan.Sys, std.sys.Fs } {
     let done = try {
-        for ty in [engine.Type.Q8, engine.Type.Q6] {
-            for n in TRIAL_ROWS {
-                if !try_products(mut g, ty, n, TRIAL_WIDTH, second)? { fail Error { message: "they round differently on this GPU" } }
-            }
+        for n in TRIAL_ROWS {
+            if !try_products(mut g, ty, n, TRIAL_WIDTH, form)? { fail Error { message: "they round differently on this GPU" } }
         }
     }
     done.err().map { move e => e.message }
 }
 
 /// `d` values wide, in every matrix.
-priv fn try_products(mut g: Gpu, ty: engine.Type, n: u64, d: u64, second: bool) -> bool needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+priv fn try_products(mut g: Gpu, ty: engine.Type, n: u64, d: u64, form: ProductForm) -> bool needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let c = engine.Config.parse("{\"hidden_size\":$d,\"intermediate_size\":$d}") catch { engine.Error { message } => fail Error { message } }
     let state: u32 = n.to_u32()
     let row = ty.row_bytes(d)
@@ -322,7 +465,7 @@ priv fn try_products(mut g: Gpu, ty: engine.Type, n: u64, d: u64, second: bool) 
         down: View { at: b.region(down_at), ..square }
     }
     let p = vulkan.Program.new()
-    let w = pack_layer(mut g, mut p, ly, second, b.region(panels))?
+    let w = pack_layer(mut g, mut p, ly, .all(form), b.region(panels))?
     for way in 0..2 {
         let block = Block { hidden: b.region(states + way * 4 * d * n), attended: b.region(attended), ..new_block(c, b.region(blocks + way * size), n) }
         let state_view = View.floats(block.hidden, d, n)

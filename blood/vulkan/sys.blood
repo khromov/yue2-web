@@ -5,7 +5,7 @@ namespace vulkan;
 
 pub shareable extern service Sys {
     fn vk_trouble(mut out: [u8]) = "yue_vk_trouble";
-    fn vk_open(index: u32) -> u64 = "yue_vk_open";
+    fn vk_open(index: u32, vitals: u32) -> u64 = "yue_vk_open";
     fn vk_close(ctx: u64) = "yue_vk_close";
     fn vk_name(ctx: u64, mut out: [u8]) = "yue_vk_name";
     fn vk_fact(ctx: u64, which: u32) -> u64 = "yue_vk_fact";
@@ -13,6 +13,7 @@ pub shareable extern service Sys {
     fn vk_free(ctx: u64, buffer: u64, memory: u64) = "yue_vk_free";
     fn vk_pipeline(ctx: u64, code: [u8], spec: [u32], subgroup: u32, flags: u32) -> u64 = "yue_vk_pipeline";
     fn vk_pipeline_free(ctx: u64, p: u64) = "yue_vk_pipeline_free";
+    fn vk_vitals(ctx: u64, p: u64, mut out: [u8]) = "yue_vk_vitals";
     fn vk_begin(ctx: u64, stamps: u32) -> u64 = "yue_vk_begin";
     fn vk_stamp(commands: u64, at: u32) = "yue_vk_stamp";
     fn vk_barrier(commands: u64, host: u32) = "yue_vk_barrier";

@@ -47,6 +47,27 @@ test "a trace names a shader's file by the hash the reference gives it" {
     assert trace_name_of("snake_f32", 255, Build {}) == "snake_f32 spv=00000000000000ff spec= subgroup=0"
 }
 
+test "a device tells of its shaders only when it was opened to" {
+    provide { std.sys.Host, Sys } {
+        for asked in [false, true] {
+            let d = Device.open(0, asked) catch {
+                Error { message } => {
+                    std.test.skip(message)
+                    return
+                }
+            }
+            defer d.close()
+            let s = Shaders.open(SHADERS)
+            defer s.close(d)
+            let p = s.get(d, "silu_f32", Build {})?
+            let told = s.vitals(d, s.name(p))
+            // a driver need not have anything to tell, but if it has, registers are part of it
+            assert if asked { told.is_empty() || told.contains("gpr") || told.contains("GPR") } else { told.is_empty() }
+            assert !told.starts_with("SPILLS") && s.vitals(d, "no such shader").is_empty()
+        }
+    }
+}
+
 test "a shader runs, keeps small numbers on request, and is timed" {
     provide { std.sys.Host, Sys } {
         let d = Device.open(0) catch {

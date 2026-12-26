@@ -1,0 +1,137 @@
+/// The choice between forms of a shader, by trying them on the GPU at hand.
+///
+/// What a compiler makes of a shader changes from one driver to the next: AMD's 26.12 made code for two of ours that takes
+/// up to three times as long as 26.9's did. So a shader that much time goes into has a few forms, each with
+/// the same results to the bit, and the engine times them once in every run. A wrong choice costs time and changes
+/// nothing else.
+///
+/// To add a choice: list the forms, the one to take where nothing speaks against it first, use that one until
+/// they are timed, and have [[choose_forms]] call [[Gpu.choose]] with a load for each.
+namespace vkengine
+
+/// One form of a shader, and what to time it with.
+pub struct Form {
+    /// What to call it before people who look into things.
+    pub name: str
+    /// A piece of the shader's usual work, the same for all forms. It should keep the whole GPU busy for half a
+    /// millisecond to one, in a hundred subgroups or more, and with memory laid out as in the engine: a shader
+    /// that is alone on the GPU, or whose memory all lies in the cache, may win here and lose there. What is in the
+    /// memory does not matter, so it need not be filled.
+    pub load: vulkan.Program
+}
+
+/// Makes the choices that are still open for a tower with these `layers`, if the GPU's clocks are up from other work, or
+/// `now` in any case: it then takes a tenth of a second longer to get them there.
+pub fn choose_forms(mut g: Gpu, layers: Vec<Layer>, now: bool) needs { vulkan.Sys, std.sys.Fs } {
+    if !now && !g.is_warm() { return }
+    choose_products(mut g, layers)
+    choose_attention(mut g)
+}
+
+/// What a form must take at most of the time of one before it in the list to go before it. Two starts with nothing
+/// changed find shares that differ by less.
+priv const CLEARLY: f64 = 0.95
+
+/// The forms run one after the other and then once more the other way round, and what a form took both times counts as a
+/// share of what the first one did. If the clocks still rise a little, every form gets as much of that this way, where the
+/// least time of each would favour whichever runs last. There are at least [[FEWEST]] such rounds, and up to [[MOST]]
+/// while they do not agree on the best form. The middle one of a form's shares counts, so that what else the machine
+/// does in between does not.
+priv const FEWEST: u64 = 3
+priv const MOST: u64 = 7
+
+/// The seconds of work it takes until a GPU that had nothing to do runs at full speed, or close to it: before that
+/// memory is fast for its clocks, and the forms are nearer to each other than they are in a song. On a Radeon 760M the
+/// clocks stay at 1 GHz for the first 40 ms, and reach 2.6 GHz after 150 to 200.
+priv const WARM: f64 = 0.15
+
+/// Whether the GPU has worked long enough without a pause for its clocks to be up.
+pub fn Gpu.is_warm(g: Gpu) -> bool { g.busy >= WARM && std.perf.now_ns().saturating_sub(g.done_at) < PAUSE }
+
+/// The numbers of the `forms`, the one to use first and the others after it in the order to fall back on them. The
+/// first in the list stays first unless another is clearly faster. A single form is not timed. `what` they are is
+/// written down with their times for [[Gpu.take_times]].
+///
+/// It takes some 10 ms for two forms if the GPU [[Gpu.is_warm]], and else has it work until it is.
+pub fn Gpu.choose(mut g: Gpu, what: str, forms: [Form]) -> Vec<u64> needs { vulkan.Sys } fails { Error } {
+    if forms.len() < 2 { return [i for i in 0..forms.len()] }
+    let found = time_forms(mut g, forms) catch { vulkan.Error { message } => fail Error { message } }
+    let order = order_of(found.shares)
+    let line = "chosen for $what: ${forms[order[0]].name} (${forms[0].name} took ${found.first / 1000} us"
+    for i in 1..forms.len() { line.push(", ${forms[i].name} ${(found.shares[i] * 100.0 + 0.5).to_u64()}% of that") }
+    g.choices.push("$line; ${found.rounds} rounds)")
+    order
+}
+
+/// Each form's share of the first one's time, the nanoseconds that one took, and how many rounds they ran.
+priv struct Timing { shares: Vec<f64>, first: u64, rounds: u64 }
+
+priv fn time_forms(mut g: Gpu, forms: [Form]) -> Timing needs { vulkan.Sys } fails { vulkan.Error } {
+    // there and back: commands cannot be handed over twice at once
+    let made: Vec<vulkan.Recorded> = Vec.new_linear()
+    let done = try {
+        for _ in 0..2 {
+            for f in forms { made.push_linear(g.device.record(f.load, false)?) }
+        }
+        for _ in 0..1000 {
+            if g.is_warm() { break }
+            let r: view vulkan.Recorded = made.view_linear()[0]
+            g.device.wait(g.device.submit(r)?, 0, 20000)?
+            let _ = g.finish(r)
+        }
+        let found = run_rounds(g.device, made.view_linear())?
+        // the next choice need not warm it up again
+        g.done_at = std.perf.now_ns()
+        found
+    }
+    made.drain_with { move r => r.forget() }
+    match move done {
+        .Ok(found) => found
+        .Err(e) => fail e
+    }
+}
+
+/// Runs the rounds. `made` has each form's work, and then all of them again.
+priv fn run_rounds(d: vulkan.Device, made: [vulkan.Recorded]) -> Timing needs { vulkan.Sys } fails { vulkan.Error } {
+    let n = made.len() / 2
+    // the shares of all forms, round after round
+    let rounds: Vec<Vec<f64>> = []
+    let first: Vec<f64> = []
+    while rounds.len() < FEWEST || (rounds.len() < MOST && !agreed(rounds)) {
+        // all are handed over at once, so that the GPU does not rest in between
+        let last = vulkan.Pending.none()
+        for i in 0..n { last = d.submit(made[i])? }
+        for i in 0..n { last = d.submit(made[2 * n - 1 - i])? }
+        d.wait(last, 0, 20000)?
+        let took = [d.seconds(made[i]) + d.seconds(made[n + i]) for i in 0..n]
+        // a GPU that does not tell times: the first form is as good as any
+        if took[0] <= 0.0 { return Timing { shares: Vec.filled(n, 1.0), first: 0, rounds: 0 } }
+        rounds.push([t / took[0] for t in took])
+        first.push(took[0] / 2.0)
+    }
+    Timing { shares: [middle([r[i] for r in rounds]) for i in 0..n], first: (middle(first) * 1.0e9).to_u64(), rounds: rounds.len() }
+}
+
+/// Whether every round has the same best form.
+priv fn agreed(rounds: Vec<Vec<f64>>) -> bool { rounds.all { r => order_of(r)[0] == order_of(rounds[0])[0] } }
+
+priv fn middle(v: Vec<f64>) -> f64 requires v.len() > 0 {
+    let all = v.clone()
+    all.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    all[all.len() / 2]
+}
+
+/// The numbers of the shares, the best first: one goes before those ahead of it in the list only if it is clearly less.
+priv fn order_of(shares: [f64]) -> Vec<u64> {
+    let left: Vec<u64> = [i for i in 0..shares.len()]
+    let out: Vec<u64> = []
+    while left.len() > 0 {
+        let best: u64 = 0
+        for i in 1..left.len() {
+            if shares[left[i]] < shares[left[best]] * CLEARLY { best = i }
+        }
+        out.push(left[best])
+        left = [left[i] for i in 0..left.len() if i != best]
+    }
+    out
+}

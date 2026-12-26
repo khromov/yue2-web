@@ -303,6 +303,7 @@ pub fn Nar.velocity(mut a: Nar, mut g: Gpu, mut kv: Cache, x: [f32], frames: u64
     }
     let e = if move kept is .Some(was) { was } else {
         if a.panels.is_none() {
+            choose_forms(mut g, a.layers, true)
             let made = open_panels(mut g, a.config, a.layers, frames + 2)?
             if std.mem.replace(mut a.panels, move made) is .Some(other) { free_panels(move other, g) }
         }
