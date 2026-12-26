@@ -333,5 +333,7 @@ pub fn Nar.velocity(mut a: Nar, mut g: Gpu, mut kv: Cache, x: [f32], frames: u64
     if std.mem.replace(mut a.evaluation, .Some(move e)) is .Some(other) { other.forget() }
     if done is .Err(e) { fail Error { message: e.message.clone() } }
     if !good { fail Error { message: "the sound's velocity is not finite" } }
+    // the decoder comes next, and the GPU is warm now
+    choose_ahead(mut g)
     spent
 }

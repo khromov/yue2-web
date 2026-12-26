@@ -24,12 +24,16 @@ pub enum ProductForm {
     First
     /// `own/product_second.comp`: activations times weights, tuned for AMD's of 2026's autumn (26.9).
     Second
+    /// `own/product_light.comp`: the same with half the work and half the registers a subgroup, so that less depends on
+    /// what a compiler makes of it.
+    Light
 }
 
 priv fn ProductForm.shader(f: ProductForm) -> str {
     match f {
         .First => "product"
         .Second => "product_second"
+        .Light => "product_light"
     }
 }
 
@@ -38,17 +42,30 @@ priv fn ProductForm.place(f: ProductForm) -> u64 {
     match f {
         .First => 0
         .Second => 1
+        .Light => 2
     }
 }
 
-/// Subgroups in a workgroup.
-priv fn ProductForm.together(f: ProductForm) -> u64 { if f == .First { 4 } else { 2 } }
+/// How many subgroups share a panel by a group of activations.
+priv fn ProductForm.halves(f: ProductForm) -> u64 { if f == .Light { 2 } else { 1 } }
+
+/// Subgroups in a workgroup, for `all` of a dispatch: as many as is fastest, or more where the GPU would not take so many
+/// workgroups, `most`. A song of over seven minutes comes to that with Mesa.
+priv fn subgroups_together(f: ProductForm, all: u64, most: u64) -> u64 {
+    let n: u64 = if f == .First { 4 } else { 2 }
+    while up(all, n) > most && n < 16 { n *= 2 }
+    n
+}
 
 /// Whether the weights are the second factor. It decides how they and the activations are laid out.
 priv fn ProductForm.second(f: ProductForm) -> bool { f != .First }
 
-/// The forms for this GPU, the one to take unless another is clearly faster first.
-priv fn product_forms(g: Gpu) -> Vec<ProductForm> { if g.device.amd_compiler { [.Second, .First] } else { [.First, .Second] } }
+/// The forms for this GPU, the one to take unless another is clearly faster first. The light one has no build for the
+/// matrix layout of RDNA 4.
+priv fn product_forms(g: Gpu) -> Vec<ProductForm> {
+    let forms: Vec<ProductForm> = if g.device.amd_compiler { [.Second, .Light, .First] } else { [.First, .Second, .Light] }
+    if g.held == 0 { forms } else { [f for f in forms if f != .Light] }
+}
 
 /// The fewest rows worth it: ggml has other shaders, and other rounding, for up to [[FEW]].
 priv const LEAST_ROWS: u64 = 9
@@ -144,20 +161,23 @@ priv fn product(mut g: Gpu, mut p: vulkan.Program, w: Panels, x: vulkan.Region, 
     a.u32(n)
     a.u32(w.columns)
     if w.form == .Second { a.u32(std.u32.MAX.to_u64()) }
-    let together = w.form.together()
+    let subgroups = w.rows / 64 * up(n, 16 * WIDE) * w.form.halves()
+    let together = subgroups_together(w.form, subgroups, g.device.max_groups)
     let (end, out, residual): (u32, vulkan.Arg, vulkan.Arg) = match then {
         .Store { out } => (0, writes(out), .read(x, 4))
         .Add { sum } => (1, writes(sum), reads(sum))
         .Gate { to } => (2, .write(to, tile_bytes(w.rows / 2, n)), .read(x, 4))
     }
     let constants: Vec<u32> = [(32 * together).to_u32(), WIDE.to_u32(), w.factors.to_u32(), end, turns(w.columns).to_u32()]
+    // of weights with two factors a product that is not gated takes 3 to 7% less with two matrices of either side
+    if w.form == .Light { constants.push(if w.factors == 2 && end != 2 { 2 } else { 4 }) }
     let pipe = matrix_pipeline(mut g, w.form.shader(), constants)?
     p.dispatch(pipe, a, [
         vulkan.Arg.read(w.at, w.rows * (w.columns / 32) * (32 + 4 * w.factors))
         vulkan.Arg.read(x, tile_bytes(w.columns, n))
         out
         residual
-    ], grid(up(w.rows / 64 * up(n, 16 * WIDE), together), 1, 1))
+    ], grid(up(subgroups, together), 1, 1))
 }
 
 /// The queries, keys and values of the hidden states: [[rms_norm]] and [[mul_mat]].
@@ -198,10 +218,10 @@ pub struct ProductTrials {
     order: Vec<ProductForm>
     timed: bool
     /// Whether each gives ggml's bytes on this GPU: found out when it is about to be used.
-    proofs: [Proof; 2]
+    proofs: [Proof; 3]
 }
 
-pub fn ProductTrials.new() -> ProductTrials { ProductTrials { order: [], timed: false, proofs: [.Unknown, .Unknown] } }
+pub fn ProductTrials.new() -> ProductTrials { ProductTrials { order: [], timed: false, proofs: [.Unknown, .Unknown, .Unknown] } }
 
 /// Where the trials of a type of weights are.
 priv fn trials_place(ty: engine.Type) -> u64 { if ty == .Q6 { 1 } else { 0 } }

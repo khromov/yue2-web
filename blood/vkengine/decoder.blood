@@ -54,6 +54,8 @@ pub linear struct Decoder {
     pub halo: u64
     /// Floats in the processor's widest register, as [[register_floats]] finds it.
     pub register: u64
+    // steps ahead that wide convolutions ask for their weights: see [[choose_ahead]]
+    priv ahead: u64
     priv work: Option<Work>
     /// Seconds the GPU spent on the last decode.
     pub gpu_seconds: f64
@@ -314,7 +316,7 @@ priv fn Decoder.try_snake(v: Decoder, d: vulkan.Device, mut s: vulkan.Shaders) -
     b.write_f32(3 * area, a)
     b.write_f32(3 * area + 1024, inverse)
     b.write_f32(3 * area + 2048, pairs)
-    let pen = Pen { weights: b.region(0), register: v.register, p: vulkan.Program.new(), work: 0, timed: false }
+    let pen = Pen { weights: b.region(0), register: v.register, ahead: v.ahead, p: vulkan.Program.new(), work: 0, timed: false }
     // no bias: the zeros at the end of the area
     let c = Conv { w: 0, bias: .Some(3 * area + 4096), from: TRIAL, to: TRIAL, kernel: 1, dilation: 1 }
     convolve(mut pen, d, mut s, c, TRIAL, b.region(area), b.region(4 * area), Finish { residual: .Some(b.region(7 * area)), snake: .Some(3 * area + 2048), raw: .Some(b.region(6 * area)) })?
@@ -403,7 +405,7 @@ priv fn load(d: vulkan.Device, file: [u8], path: str) -> Decoder needs { vulkan.
         run_job(file, weights, j, scales)
         true
     }
-    Decoder { weights, head, stages, last, tail, halo, register: register_floats(), work: .None, gpu_seconds: 0.0, differs: false, tracing: false, trace: "", timed: false, times: Map.new() }
+    Decoder { weights, head, stages, last, tail, halo, register: register_floats(), ahead: AHEAD[0], work: .None, gpu_seconds: 0.0, differs: false, tracing: false, trace: "", timed: false, times: Map.new() }
 }
 
 pub fn Decoder.close(move v: Decoder, d: vulkan.Device) needs { vulkan.Sys } {
@@ -459,7 +461,7 @@ priv const NEAR_BYTES: u64 = 1048576
 priv const CUT_WORK: u64 = 100000000000
 
 /// What every step needs to record itself.
-priv struct Pen { weights: vulkan.Region, register: u64, p: vulkan.Program, work: u64, timed: bool }
+priv struct Pen { weights: vulkan.Region, register: u64, ahead: u64, p: vulkan.Program, work: u64, timed: bool }
 
 /// Sums the processor keeps for one value of a product with `rows` rows and `columns` columns: a register's
 /// worth in llamafile's product, four registers in ggml_vec_dot_f32.
@@ -493,8 +495,45 @@ priv fn ceil_div(a: u64, b: u64) -> u64 { (a + b - 1) / b }
 
 /// How many steps of the shader's loop the weights are asked for before they are needed, as found fastest. The
 /// convolutions of one sample and the steps up do well without it until their weights, those of 1024 channels, come
-/// from beyond the nearest caches. With 64 sums a value there are registers for one step only.
-priv fn steps_ahead(t: Dispatch) -> u64 { if t.kernel == 1 { if t.from >= 1024 { 2 } else { 0 } } else if t.lanes == 64 { 1 } else { 2 } }
+/// from beyond the nearest caches. With 64 sums a value there are registers for one step only, and for the others it
+/// is `ahead`, one of [[AHEAD]].
+priv fn steps_ahead(t: Dispatch, ahead: u64) -> u64 { if t.kernel == 1 { if t.from >= 1024 { 2 } else { 0 } } else if t.lanes == 64 { 1 } else { ahead } }
+
+/// The values to choose from, the one to use where neither is clearly faster first. Which is depends on the registers a
+/// compiler makes do with: with AMD's of driver 26.9.2 it was 2. That of 26.12.1 needs 129 for it, one more than leaves room
+/// for four subgroups on a Radeon 760M, and 90 for 1: the convolutions then take a sixth less.
+priv const AHEAD: [u64; 2] = [2, 1]
+
+/// Channels and samples of the convolution that [[choose_ahead]] times.
+priv const LOAD_CHANNELS: u64 = 256
+priv const LOAD_SAMPLES: u64 = 2048
+
+/// Finds out how far ahead the decoder's convolutions should ask for their weights on this GPU, once: see
+/// [[Gpu.choose]]. Before that, or without memory for it, it is the first of [[AHEAD]].
+pub fn choose_ahead(mut g: Gpu) needs { vulkan.Sys, Math, std.sys.Fs } {
+    if g.ahead is .Some(_) { return }
+    g.ahead = .Some(AHEAD[0])
+    if !fits_decoder(g.device) { return }
+    let order = try time_ahead(mut g)
+    if order is .Ok(best) { g.ahead = .Some(AHEAD[best[0]]) }
+}
+
+priv fn time_ahead(mut g: Gpu) -> Vec<u64> needs { vulkan.Sys, Math, std.sys.Fs } fails { Error } {
+    let (n, rows) = (LOAD_CHANNELS, LOAD_SAMPLES)
+    let area = rows * n * 4
+    // what follows the weights stands for the bias and the snake
+    let after = ceil_div(n, MOST_COLUMNS) * MOST_COLUMNS * 7 * n * 4
+    let b = g.own_buffer(2 * area + after + n * 8)?
+    defer g.device.free(move b)
+    let loads: Vec<Form> = []
+    for ahead in AHEAD {
+        let pen = Pen { weights: b.region(2 * area), register: register_floats(), ahead, p: vulkan.Program.new(), work: 0, timed: false }
+        let c = Conv { w: 0, bias: .Some(after), from: n, to: n, kernel: 7, dilation: 3 }
+        convolve(mut pen, g.device, mut g.shaders, c, rows, b.region(0), b.region(area), Finish { residual: .None, snake: .Some(after), raw: .None }) catch { vulkan.Error { message } => fail Error { message } }
+        loads.push(Form { name: if ahead == 1 { "1 step" } else { "$ahead steps" }, load: pen.p })
+    }
+    g.choose("how far ahead the decoder reads its weights", loads)?
+}
 
 priv fn Pen.put(
     mut pen: Pen,
@@ -520,7 +559,7 @@ priv fn Pen.put(
             if t.to == 2 { 1 } else { 0 }
             if pen.timed { t.from.to_u32() } else { 0 }
             g.down.to_u32()
-            steps_ahead(t).to_u32()
+            steps_ahead(t, pen.ahead).to_u32()
         ]
         subgroup: 64
         full: true
@@ -639,7 +678,7 @@ priv fn Decoder.record(
     frames: u64,
     side: u64,
 ) -> Recording needs { vulkan.Sys, std.sys.Fs } fails { vulkan.Error } {
-    let pen = Pen { weights: v.weights.region(0), register: v.register, p: vulkan.Program.new(), work: 0, timed: v.timed }
+    let pen = Pen { weights: v.weights.region(0), register: v.register, ahead: v.ahead, p: vulkan.Program.new(), work: 0, timed: v.timed }
     let x = areas.region(at.areas[0])
     let bent = areas.region(at.areas[1])
     let spare = areas.region(at.areas[2])
@@ -769,6 +808,9 @@ priv fn is_sound(samples: [f32]) -> bool {
 pub fn Decoder.note(v: Decoder) -> Option<str> {
     if v.differs { .Some("the driver's compiler rounds the decoder's snakes otherwise than ggml's: the sound is as good, but may differ from the C++ engine's in the last bits") } else { .None }
 }
+
+/// Has the convolutions ask for their weights as [[choose_ahead]] found best. Call it before the first decode.
+pub fn Decoder.look_ahead(mut v: Decoder, g: Gpu) { v.ahead = g.ahead ?? AHEAD[0] }
 
 /// From here on, writes down the dispatches of every tile, as the reference's traces do.
 pub fn Decoder.start_trace(mut v: Decoder) { v.tracing = true }

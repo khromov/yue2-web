@@ -1,6 +1,9 @@
 namespace vkengine
 
-priv const EVERY_FORM: [ProductForm; 2] = [.First, .Second]
+priv const EVERY_FORM: [ProductForm; 3] = [.First, .Second, .Light]
+
+/// Those with a build for RDNA 4's layout.
+priv const HELD_FORMS: [ProductForm; 2] = [.First, .Second]
 
 test "products in panels give ggml's bytes" {
     provide { std.sys.Host, vulkan.Sys } {
@@ -36,7 +39,7 @@ test "with a matrix laid out as RDNA 4 has it, its form of the products gives gg
             std.test.skip("it has that layout by itself")
             return
         }
-        for form in EVERY_FORM {
+        for form in HELD_FORMS {
             g.held = AS_RDNA4
             for ty in [engine.Type.Q8, engine.Type.Q6] { assert prove_products(mut g, ty, form) == .None }
             for held in MISTAKEN {
@@ -65,4 +68,12 @@ test "so do those as wide as the models" {
 
 test "tiles hold whole groups of rows" {
     assert tile_bytes(2048, 1502) == 1504 * 2304 && tile_bytes(6144, 33) == 64 * 6912
+}
+
+test "a long song's products fit the workgroups a GPU takes" {
+    // the gate of 60 s, and of as many rows as the towers can have
+    let (short, long): (u64, u64) = (192 * 47 * 2, 192 * 768 * 2)
+    assert subgroups_together(.Light, short, 65535) == 2 && subgroups_together(.First, short / 2, 65535) == 4
+    assert subgroups_together(.Light, long, 65535) == 8 && up(long, 8) <= 65535
+    assert subgroups_together(.Light, long, 4294967295) == 2
 }

@@ -110,24 +110,27 @@ test "convolutions add up in the processor's order" {
             b.write_f32(0, packed)
             b.write_f32(524288, bias)
             b.write_f32(INPUT, in_eights(x, rows, m))
-            let pen = Pen { weights: b.region(0), register, p: vulkan.Program.new(), work: 0, timed: false }
-            let c = Conv { w: 0, bias: .Some(524288), from: m, to: n, kernel, dilation }
-            convolve(mut pen, d, mut s, c, rows, b.region(INPUT), b.region(OUTPUT), Finish { residual: .None, snake: .None, raw: .None })?
-            let _ = d.run(pen.p)?
-            let out: Vec<f32> = std.Vec.filled(lines(rows) * n, 0.0f32)
-            b.read_f32(OUTPUT, mut out)
-            let lanes = sums(register, rows, n)
-            for t in 0..rows {
-                for to in [0u64, 9, 63] {
-                    let row: Vec<f32> = []
-                    for from in 0..m {
-                        for k in 0..kernel {
-                            let at = (t + k * dilation).to_i64() - ((kernel - 1) / 2 * dilation).to_i64()
-                            row.push(if at < 0 || at >= rows.to_i64() { 0.0f32 } else { x[at.to_u64() * m + from] })
+            // however far ahead the weights are read
+            for ahead in AHEAD {
+                let pen = Pen { weights: b.region(0), register, ahead, p: vulkan.Program.new(), work: 0, timed: false }
+                let c = Conv { w: 0, bias: .Some(524288), from: m, to: n, kernel, dilation }
+                convolve(mut pen, d, mut s, c, rows, b.region(INPUT), b.region(OUTPUT), Finish { residual: .None, snake: .None, raw: .None })?
+                let _ = d.run(pen.p)?
+                let out: Vec<f32> = std.Vec.filled(lines(rows) * n, 0.0f32)
+                b.read_f32(OUTPUT, mut out)
+                let lanes = sums(register, rows, n)
+                for t in 0..rows {
+                    for to in [0u64, 9, 63] {
+                        let row: Vec<f32> = []
+                        for from in 0..m {
+                            for k in 0..kernel {
+                                let at = (t + k * dilation).to_i64() - ((kernel - 1) / 2 * dilation).to_i64()
+                                row.push(if at < 0 || at >= rows.to_i64() { 0.0f32 } else { x[at.to_u64() * m + from] })
+                            }
                         }
+                        let want = processor_sum(row, w[to * kernel * m..(to + 1) * kernel * m].to_vec(), lanes) + bias[to]
+                        assert out[t / 8 * 8 * n + to * 8 + t % 8].to_bits() == want.to_bits()
                     }
-                    let want = processor_sum(row, w[to * kernel * m..(to + 1) * kernel * m].to_vec(), lanes) + bias[to]
-                    assert out[t / 8 * 8 * n + to * 8 + t % 8].to_bits() == want.to_bits()
                 }
             }
         }
@@ -164,7 +167,7 @@ test "steps up add up in the processor's order" {
             b.write_f32(0, packed)
             b.write_f32(524288, bias)
             b.write_f32(INPUT, in_eights(x, rows, m))
-            let pen = Pen { weights: b.region(0), register, p: vulkan.Program.new(), work: 0, timed: false }
+            let pen = Pen { weights: b.region(0), register, ahead: AHEAD[0], p: vulkan.Program.new(), work: 0, timed: false }
             let u = Upsample { snake: 0, w: 0, bias: 524288, from: m, to: n, stride }
             step_up(mut pen, d, mut s, u, rows, b.region(INPUT), b.region(OUTPUT), Finish { residual: .None, snake: .None, raw: .None })?
             let _ = d.run(pen.p)?

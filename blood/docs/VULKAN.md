@@ -63,7 +63,7 @@ The engine builds and opens the GPU there, with the same shaders and choices. Wh
 `vulkan/csrc/host.c` (files, sleep, fills), `vulkan/csrc/vk.c` (the clock) and `vkengine/csrc/math.c` (AVX-512, sine
 and cosine).
 
-- **Tested on one machine:** Radeon 760M (RDNA 3), AMD's driver 26.9.2, Ryzen 5 7640HS. Both models make songs
+- **Tested on one machine:** Radeon 760M (RDNA 3), AMD's drivers 26.9.2 and 26.12.1, Ryzen 5 7640HS. Both models make songs
   there, and Vulkan's validation layer finds nothing wrong. An Intel N100, whose GPU has no matrix units and no
   subgroups of 64, is refused with a message.
 - **All of our shaders pass their trials there.** With AMD's compiler ggml's attention rounds the sums of weights in
@@ -100,7 +100,8 @@ has no shader for what it does there. Its trial covers the snake activation, and
 | `attention`, `attention_inputs`     | the sound stage's and prompts' attention                  | 32 queries a subgroup, everything in registers; no mask in memory         |
 | `attention_lean`, `_leaner`         | the same, where they are faster than `attention`          | the same work with registers to spare, or with half of them               |
 | `product`, `product_pack`, `_tiles` | products of many rows, with norm, sum and gating          | weights repacked as the matrix units load them; what comes after is fused |
-| `product_second`                    | the same, where it is the faster of the two               | sums are scaled in half the instructions                                  |
+| `product_second`                    | the same, where it is the fastest                         | sums are scaled in half the instructions                                  |
+| `product_light`                     | the same, where it is the fastest                         | half the registers: more subgroups take turns, so that waits are filled   |
 | `heads_queries`, `_keys`, `_values` | norm, rotation and halving before that attention          | three dispatches for five, no floats through memory in between            |
 | `step_attention`                    | attention of a decode step                                | up to 8 tokens share one read of the keys                                 |
 | `step_product`                      | products of 1 to 8 tokens or streams, with sum and gating | the activations are read once for several rows of weights, not for each   |
@@ -126,6 +127,8 @@ every run: about 10 ms for the products, and for the attention 12 ms and the tri
   a branch that is never taken but would write out what must be done by then (`SETTLE` in `attention_lean.comp`), hold
   it to 211 and none: without that branch the same shader took 28 ms, with it 8.
 - `YUE2_ATTENTION=attention_lean` with `yue2 probe script` has the attention take that form without timing it.
+- **The decoder's shader has one form, and a constant to choose:** how many steps ahead its wide convolutions read their
+  weights. With 26.12.1 two steps take 129 registers, one more than leaves room for four subgroups, and one step takes 90.
 - `YUE2_GPU_TIMES=1` tells what was chosen, and the registers and scratch memory of every shader. A line with `SPILLS` is
   the first thing to look at with a new driver.
 
@@ -163,8 +166,10 @@ along (`each_is_cheap`):
   values, then the next. `dotPacked4x8` is no way around the matrix units: it runs at half their rate.
 - How many subgroups wait for each other's memory depends on the registers of one: RDNA 3 has room for 6 with up to
   160 registers on this GPU, for 5 with up to 192. One step more made products 4% faster.
-- AMD's compiler moves reads down to their first use, where the threads then wait for each. It does not move them past
-  a branch, not even one that is never taken.
+- AMD's compiler moves reads down to their first use, where the threads then wait for each. 26.9.2 did not move them past
+  a branch, not even one that is never taken; 26.12.1 does. What holds with both is a shader that needs few registers and
+  uses what it reads soon: `product_light` has 95 to 130 where `product_second` has 163 to 216, and takes 72% of its
+  time with Q6_K weights and 82% with Q8_0 (26.12.1).
 - A sign of zero may change when the compiler turns `(a - b) * c` around. The trials compare bytes and find it.
 - AMD's compiler orders a shader's instructions for as many subgroups side by side as its shared memory leaves room for.
   With little of it, it saves registers for 16, and sums wait for themselves. `step_product` therefore declares more
@@ -209,21 +214,21 @@ on an idle machine (`bun blood/parity/bench.ts`). Seconds, C++ on ggml-Vulkan / 
 
 ### On Windows
 
-The same songs on the same kind of GPU and processor with AMD's driver 26.9.2, 26 December 2026. Seconds, the first version
-that made songs there / now, one run each. A second run of the 3B song took 331.1 and 123.2 s: the first one of the old
-version also had the driver build its shaders for the first time, which is most of the difference in its score.
+The same songs on the same kind of GPU and processor, 26 December 2026. Seconds, one run each: the first version that made
+songs there with AMD's driver 26.9.2 / the version tuned for that driver / now, with driver 26.12.1.
 
 | Stage  | 3B Q6_K               | 4.6B Q8_0             |
 | ------ | --------------------- | --------------------- |
-| score  | 41.6 / 21.3           | 54.2 / 26.7           |
-| music  | 44.4 / 34.3           | 72.7 / 53.5           |
-| sound  | 231.8 / 63.8          | 282.6 / 78.2          |
-| decode | 18.2 / 2.5            | 37.0 / 5.2            |
-| total  | 338.6 / 123.0 (2.75x) | 448.6 / 165.4 (2.71x) |
+| score  | 41.6 / 21.3 / 22.0    | 54.2 / 26.7 / 27.2    |
+| music  | 44.4 / 34.3 / 35.0    | 72.7 / 53.5 / 54.8    |
+| sound  | 231.8 / 63.8 / 65.2   | 282.6 / 78.2 / 77.1   |
+| decode | 18.2 / 2.5 / 2.7      | 37.0 / 5.2 / 5.7      |
+| total  | 338.6 / 123.0 / 126.0 | 448.6 / 165.4 / 166.3 |
 
-Six songs of 30 to 150 s, four of them guided, have the same bytes in both versions. Nothing of this was run with Mesa since.
+The version tuned for 26.9.2 took 184.4 and 229.0 s with 26.12.1, before the engine chose between forms of its shaders. Six
+songs of 30 to 150 s, four of them guided, have the same bytes in all of these. None of it was run with Mesa since.
 
 - **Music:** a step of one token reads 70 to 71 GB/s, as much as a plain read gets there: 91 to 93% of what the RAM has in
   theory. Only fewer bytes, or more tokens a step, would make it faster.
-- **Sound:** products reach 6.0 (Q6_K) and 6.6 TOPS (Q8_0); a bare loop of the matrix units reaches 9.9. The rest goes into
+- **Sound:** with 26.9.2 products reached 6.0 (Q6_K) and 6.6 TOPS (Q8_0); a bare loop of the matrix units reaches 9.9. The rest goes into
   scaling the sums.

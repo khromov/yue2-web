@@ -101,7 +101,10 @@ priv fn State.load_decoder(mut s: State) needs { vulkan.Sys, Math, std.sys.Fs, s
     if s.decoder.is_some() { return }
     s.drop_towers()
     let .Some(path) = s.decoder_path.clone() else { fail Error { message: "no decoder was named" } }
+    // found out after the first evaluation of the sound, if there was one
+    choose_ahead(mut s.gpu)
     let v = Decoder.open(s.gpu.device, mut s.gpu.shaders, path)?
+    v.look_ahead(s.gpu)
     if v.note() is .Some(text) { yue.Monitor.event(.Note { text }) }
     s.keep_decoder(move v)
 }

@@ -40,6 +40,8 @@ pub linear struct Gpu {
     // the seconds the GPU has worked without a pause to speak of, and when it was last done
     priv busy: f64
     priv done_at: u64
+    // how far ahead the decoder asks for weights, once that is chosen (decoder.blood)
+    priv ahead: Option<u64>
 }
 
 /// AMD's generation RDNA 4, told as ggml tells it: from the subgroups it can have and 8-bit floats.
@@ -102,6 +104,7 @@ pub fn Gpu.open(dir: str, trace: bool, timing: bool, index: u64, untested: bool)
         choices: []
         busy: 0.0
         done_at: 0
+        ahead: .None
     }
 }
 
@@ -192,6 +195,14 @@ priv fn Gpu.add_times(mut g: Gpu, r: vulkan.Recorded) needs { vulkan.Sys } {
     }
 }
 
+/// What was chosen by trying since the last call, a line each.
+pub fn Gpu.take_choices(mut g: Gpu) -> str {
+    let out = ""
+    for line in g.choices { out.push("$line\n") }
+    g.choices = []
+    out
+}
+
 /// What was chosen by trying since the last call, and the time each pipeline took, the longest first, a line each. With
 /// it stands what the driver's compiler made of the shader ([[vulkan.Shaders.vitals]]).
 pub fn Gpu.take_times(mut g: Gpu) -> str needs { vulkan.Sys } {
@@ -203,9 +214,7 @@ pub fn Gpu.take_times(mut g: Gpu) -> str needs { vulkan.Sys } {
         total += ns
     }
     all.sort_by { a, b => b.0.cmp(a.0) }
-    let out = ""
-    for line in g.choices { out.push("$line\n") }
-    g.choices = []
+    let out = g.take_choices()
     out.push("total ${total / 1000} us\n")
     for (ns, runs, name) in all { out.push("${time_line(ns, runs, name, g.shaders.vitals(g.device, name))}\n") }
     g.times = Map.new()

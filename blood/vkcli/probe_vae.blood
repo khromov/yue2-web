@@ -18,9 +18,11 @@ pub fn probe_vae(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, s
         let g = vkengine.Gpu.open(kernels_dir(), false, timing, index, untested_gpus())?
         defer vkengine.Gpu.close(move g)
         warn(g.warning())
+        vkengine.choose_ahead(mut g)
         let began = std.perf.now_ns()
         let v = vkengine.Decoder.open(g.device, mut g.shaders, path)?
         defer vkengine.Decoder.close(move v, g.device)
+        v.look_ahead(g)
         if v.note() is .Some(text) { std.sys.Stdio.eprintln("Note: $text") }
         if trace.is_some() { v.start_trace() }
         if timing { v.time_dispatches() }
@@ -30,6 +32,7 @@ pub fn probe_vae(f: cli2.Flags) needs { vulkan.Sys, vkengine.Math, std.sys.Fs, s
         if song is .Some(audio) { cli2.write_floats(out, audio)? }
         if trace is .Some(file) { std.sys.write_text(file, v.traced()) catch { std.sys.IoError { .. } => fail cli2.Error { message: "cannot write $file" } } }
         std.sys.Stdio.eprintln("[vae] load ${cli2.milliseconds(loaded - began)}, decode ${cli2.milliseconds(decoded - loaded)}, of which the GPU worked ${(v.gpu_seconds * 1000.0).to_u64()} ms: $frames frames")
+        if timing { std.sys.Stdio.eprintln(g.take_choices()) }
         tell_times(g, v.shader_times())
     } catch {
         cli2.Error { message } => fail cli2.Error { message }
