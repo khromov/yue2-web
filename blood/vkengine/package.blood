@@ -1,0 +1,22 @@
+/// The GPU engine on Vulkan: weights, KV cache, the AR and NAR towers and the decoder. The Linux
+/// counterpart of `engine`, whose config and file format it shares.
+Package {
+    name: "vkengine"
+    caps: [.Fs, .Clock]
+    test_caps: [.Fs, .Env, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "vulkan", caps: [.Fs], allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Clock], allow_ffi: true }
+        Dep { name: "yue" }
+        Dep { name: "gguf", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["*"]
+        common: Link { c_sources: ["csrc/math.c"] }
+        linux: Link { libs: ["m"] }
+    }
+    batches: [
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["vkengine/*_tests.blood"] }
+        Batch { name: "vkengine", include: ["vkengine/*.blood"] }
+    ]
+}

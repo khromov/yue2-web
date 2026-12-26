@@ -1,0 +1,80 @@
+//! step_heads
+#version 450
+// The queries, keys and values of a decode step, once they are projected: the norm of each head's 128 queries or keys
+// and their turn by the token's position, and the keys and values as halves in their rows of the cache. ggml does it in
+// four dispatches (rms_norm.comp with rope_funcs.glsl for queries and for keys, copy_to_quant.comp for keys and for
+// values), with a barrier between. The numbers are the same: where AMD's own compiler joins a product and a sum in those,
+// and where not, is written out.
+//
+// Based on ggml's shaders, MIT License, Copyright (c) 2023-2026 The ggml authors.
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+const uint WIDTH = 128; // values of a head
+layout(local_size_x = WIDTH) in;
+
+layout(push_constant) uniform Args {
+	uint heads;
+	uint kv_heads;
+	uint key_head;   // halves from one head's rows of the cache to the next one's
+	uint key_stream; // and from one stream's to the next one's, or 0 where all tokens are of one stream
+	float least;
+	float turn;
+} p;
+
+// a token's queries, keys and values, head by head
+layout(binding = 0) readonly buffer X { float x[]; };
+layout(binding = 1) readonly buffer NormQ { float norm_q[]; };
+layout(binding = 2) readonly buffer NormK { float norm_k[]; };
+layout(binding = 3) readonly buffer Position { int position[]; };
+layout(binding = 4) writeonly buffer Q { float q[]; };
+layout(binding = 5) writeonly buffer K { float16_t k[]; };
+layout(binding = 6) writeonly buffer V { float16_t v[]; };
+
+shared float values[WIDTH];
+shared float sums[WIDTH];
+
+void main() {
+	const uint tid = gl_LocalInvocationIndex, token = gl_WorkGroupID.y;
+	const uint head = gl_WorkGroupID.x;
+	const bool key = head >= p.heads;
+	const uint from = token * (p.heads + 2 * p.kv_heads) * WIDTH;
+	const float a = x[from + head * WIDTH + tid];
+	const float b = key ? norm_k[tid] : norm_q[tid];
+	const float value = key ? x[from + (head + p.kv_heads) * WIDTH + tid] : 0;
+	const uint row = uint(position[token]);
+
+	precise const float square = a * a;
+	const float some = subgroupAdd(square);
+	if (subgroupElect()) sums[gl_SubgroupID] = some;
+	barrier();
+	float sum = 0;
+	for (uint i = 0; i < gl_NumSubgroups; i++) sum += sums[i];
+	const float scale = inversesqrt(fma(sum, 1.0f / float(WIDTH), p.least));
+	values[tid] = scale * a * b;
+	barrier();
+
+	if (tid < WIDTH / 2) {
+		precise const float theta = float(position[token]) * pow(p.turn, float(2 * tid) / 2.0f);
+		const float c = cos(theta), s = sin(theta);
+		const float x0 = values[tid], x1 = values[tid + WIDTH / 2];
+		precise const float x1s = x1 * s, x1c = x1 * c;
+		const float y0 = fma(x0, c, -x1s), y1 = fma(x0, s, x1c);
+		if (!key) {
+			const uint to = (token * p.heads + head) * WIDTH + tid;
+			q[to] = y0;
+			q[to + WIDTH / 2] = y1;
+		} else {
+			values[tid] = y0;
+			values[tid + WIDTH / 2] = y1;
+		}
+	}
+	if (!key) return;
+	// through shared memory, so that nothing is rounded to a half before it was to a float
+	barrier();
+	const uint to = token * p.key_stream + (head - p.heads) * p.key_head + row * WIDTH + tid;
+	k[to] = float16_t(values[tid]);
+	v[to] = float16_t(value);
+}

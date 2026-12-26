@@ -1,6 +1,6 @@
 /// The order the reference leaves equal scores in.
 ///
-/// It sorts candidates with libc++'s `std::partial_sort` and `std::sort`, which are not stable, so
+/// On macOS it sorts candidates with libc++'s `std::partial_sort` and `std::sort`, which are not stable, so
 /// which of two equal scores comes first follows from their exact steps (Apple's libc++ of LLVM 22).
 /// These are those steps, for "higher score first". [[Sampler.distribution]] only needs them when
 /// two candidates tie.

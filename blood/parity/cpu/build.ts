@@ -23,9 +23,16 @@ const VENDOR_SRC = join(REFERENCE_SOURCE, 'src');
 
 /**
  * The flags the engine itself is built with. They matter: at -O3 clang fuses `a + b * c` into one
- * rounding, and merges sinf and cosf of one number into a function that rounds by itself.
+ * rounding, and merges sinf and cosf of one number into a function that rounds by itself. On x86-64 nothing
+ * is fused: the engine's own code (unlike ggml's) is built for any such processor.
  */
-const FLAGS = ['-O3', '-DNDEBUG', '-std=gnu++17', '-arch', 'arm64', '-w'];
+const FLAGS = [
+	...['-O3', '-DNDEBUG', '-std=gnu++17', '-w'],
+	...(process.platform === 'darwin' ? ['-arch', 'arm64'] : [])
+];
+
+/** The compiler of the port. Several versions can be there, and package.lock holds for one. */
+const BLOOD = process.env.YUE2_BLOOD ?? 'blood';
 
 interface Program {
 	/** Folders to look for headers in, before the engine's own. */
@@ -139,10 +146,10 @@ export async function buildReferencePrograms(): Promise<(name: string) => string
 	const libraries = await buildReference({ traced: false });
 	const bin = join(WORK, 'bin');
 	mkdirSync(bin, { recursive: true });
-	const clang = execFileSync('c++', ['--version'], { encoding: 'utf8' });
+	const compiler = execFileSync('c++', ['--version'], { encoding: 'utf8' });
 	const everything = [
 		referenceCommit(),
-		clang,
+		compiler,
 		FLAGS.join(' '),
 		libraries,
 		JSON.stringify(STAND_INS)
@@ -236,6 +243,6 @@ export async function buildCandidate(mistake?: Mistake): Promise<string> {
 		);
 	}
 	const program = join(dir, 'exact');
-	await compile(['blood', 'build', 'exact.main', '-o', program], 'The Blood side', workspace);
+	await compile([BLOOD, 'build', 'exact.main', '-o', program], 'The Blood side', workspace);
 	return program;
 }

@@ -1,0 +1,249 @@
+/// A GGUF file whose tensors are read into GPU memory when a tower needs them.
+namespace vkengine
+
+/// One tensor of the file. `dims` runs from the fastest-varying extent, as ggml's `ne`.
+@derive(Copy)
+pub struct Tensor {
+    pub ty: engine.Type
+    pub dims: [u64; 4]
+    pub bytes: u64
+    /// Where it starts in the file.
+    pub offset: u64
+}
+
+pub linear struct Weights {
+    priv fd: i32
+    priv path: str
+    priv header: engine.Header
+}
+
+/// Opens the model file at `path` and reads its header. A file that is damaged or cut short is refused here,
+/// so that no work is done for nothing.
+pub fn Weights.open(path: str) -> Weights needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let size = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => fail Error { message: "cannot open $path" } }
+    let fd = vulkan.open_file(path) catch { vulkan.Error { message } => fail Error { message } }
+    errdefer vulkan.close_file(fd)
+    let most = std.num.min(size.len, engine.LONGEST_HEADER)
+    let n = std.num.min(most, 8 * 1048576)
+    loop {
+        let start: Vec<u8> = Vec.filled(n, 0u8)
+        if !vulkan.read_file(fd, 0, mut start) { fail Error { message: "cannot read $path" } }
+        let got = engine.read_header(start, size.len) catch { engine.Error { message } => fail Error { message: "the model file $path cannot be used: $message" } }
+        if move got is .Some(header) { return Weights { fd, path: path.clone(), header } }
+        if n == most { fail Error { message: "the model file $path cannot be used: its header is longer than ${engine.LONGEST_HEADER / 1048576} MB" } }
+        n = std.num.min(most, n * 4)
+    }
+}
+
+pub fn Weights.close(move w: Weights) needs { vulkan.Sys } {
+    let Weights { fd, .. } = w
+    vulkan.close_file(fd)
+}
+
+/// The tensor called `name`, if the file has it.
+pub fn Weights.find(w: Weights, name: str) -> Option<Tensor> {
+    let .Some(p) = w.header.tensors.lookup(name) else { return .None }
+    .Some(Tensor { ty: p.ty, dims: p.dims, bytes: p.bytes, offset: p.offset })
+}
+
+/// The tensor called `name`, which the model must have.
+pub fn Weights.tensor(w: Weights, name: str) -> Tensor fails { Error } {
+    if w.find(name) is .Some(t) { return t }
+    if w.header.foreign.lookup(name) is .Some(raw) {
+        fail Error { message: "the model's tensor $name has a type the engine cannot use (ggml's number $raw): it needs a Q8_0 or Q6_K file" }
+    }
+    fail Error { message: "the model file has no tensor $name" }
+}
+
+/// `n` bytes of the file from `from` on.
+priv fn Weights.bytes(w: Weights, from: u64, n: u64) -> Vec<u8> needs { vulkan.Sys } fails { Error } {
+    let out: Vec<u8> = Vec.filled(n, 0u8)
+    if !vulkan.read_file(w.fd, from, mut out) { fail Error { message: "cannot read ${w.path}" } }
+    out
+}
+
+/// The metadata string called `key`, if the file has it.
+pub fn Weights.text(w: Weights, key: str) -> Option<str> { w.header.texts.lookup(key) }
+
+/// The metadata array of strings called `key`, as it lies in the file (each a little-endian u64 length and
+/// its bytes), and how many it holds.
+pub fn Weights.text_list(w: Weights, key: str) -> Option<(Vec<u8>, u64)> needs { vulkan.Sys } fails { Error } {
+    let .Some(list) = w.header.lists.lookup(key) else { return .None }
+    .Some((w.bytes(list.offset, list.bytes)?, list.count))
+}
+
+/// The backbone's config, with YuE2-3B's values for what the file leaves out.
+pub fn read_config(w: Weights) -> engine.Config fails { Error } {
+    engine.Config.parse(w.text("yue2.config_json") ?? "") catch { engine.Error { message } => fail Error { message } }
+}
+
+// ---------------------------------------------------------------- a tower's memory
+
+/// Places for things of any size in buffers of `most` bytes each, counted through all of them as if every one
+/// were that long. No thing lies in two buffers.
+@derive(Copy)
+pub struct Places { most: u64, end: u64 }
+
+pub fn Places.new(most: u64) -> Places requires most >= 256 { Places { most: most / 256 * 256, end: 0 } }
+
+/// Room for `bytes` more, which must be fewer than a buffer holds.
+pub fn Places.take(mut p: Places, bytes: u64) -> u64 requires bytes > 0 {
+    let last = (p.end + bytes - 1) / p.most
+    if p.end / p.most != last { p.end = last * p.most }
+    let at = p.end
+    p.end = pad_to(at + bytes, 256)
+    at
+}
+
+/// The buffers that go with [[Places]]: one, unless the GPU's are too small for all. AMD's driver on Windows
+/// allows 2 GB, and a tower of the 4.6B has more.
+pub linear struct Store { priv parts: Vec<vulkan.Buffer>, priv most: u64 }
+
+/// Memory for what lies at `p`, where the GPU reads it fastest: see [[vulkan.Device.own_buffer]].
+pub fn Store.open(g: Gpu, p: Places) -> Store needs { vulkan.Sys } fails { Error } {
+    let s = Store { parts: Vec.new_linear(), most: p.most }
+    errdefer s.free(g)
+    let from: u64 = 0
+    while from < p.end {
+        s.parts.push_linear(g.own_buffer(std.num.min(p.end - from, p.most))?)
+        from += p.most
+    }
+    s
+}
+
+pub fn Store.free(move s: Store, g: Gpu) needs { vulkan.Sys } {
+    let Store { parts, .. } = s
+    parts.drain_with { move b => g.device.free(move b) }
+}
+
+/// The place `at`, as [[Places.take]] gave it.
+pub fn Store.region(s: Store, at: u64) -> vulkan.Region { s.parts.view_linear()[at / s.most].region(at % s.most) }
+
+/// Tensors on their way to a store: where each piece of the file goes.
+pub struct Plan { pieces: Vec<Piece>, vectors: Vec<Piece>, places: Places }
+
+@derive(Copy)
+pub struct Piece { from: u64, to: u64, bytes: u64 }
+
+/// `most` is what a buffer of the GPU holds.
+pub fn Plan.new(most: u64) -> Plan { Plan { pieces: [], vectors: [], places: Places.new(most) } }
+
+/// The rows of `parts`, one tensor after the other, as one matrix. Gives its place in the store.
+pub fn Plan.matrix(mut p: Plan, parts: [Tensor]) -> u64 {
+    let bytes: u64 = 0
+    for t in parts { bytes += t.bytes }
+    let start = p.places.take(bytes)
+    let at = start
+    for t in parts {
+        p.pieces.push(Piece { from: t.offset, to: at, bytes: t.bytes })
+        at += t.bytes
+    }
+    start
+}
+
+/// A vector, as float32 whatever the file has it as.
+pub fn Plan.vector(mut p: Plan, t: Tensor) -> u64 {
+    let wide = t.ty != .F32
+    let start = p.places.take(if wide { 2 * t.bytes } else { t.bytes })
+    let piece = Piece { from: t.offset, to: start, bytes: t.bytes }
+    if wide { p.vectors.push(piece) } else { p.pieces.push(piece) }
+    start
+}
+
+/// Bytes read from the file in one go: small enough to share out among the processor's cores.
+priv const SHARE: u64 = 16777216
+
+/// Reads all of it into buffers.
+pub fn Plan.load(p: Plan, g: Gpu, w: Weights) -> Store needs { vulkan.Sys, std.tasks.Tasks } fails { Error } {
+    let most = p.places.most
+    for x in p.pieces { if x.bytes > most { fail Error { message: "a matrix of the model has ${x.bytes / 1048576} MB, more than the GPU allows in one piece" } } }
+    let store = Store.open(g, p.places)?
+    errdefer store.free(g)
+    let shares: Vec<Piece> = []
+    for x in p.pieces {
+        let done: u64 = 0
+        while done < x.bytes {
+            let n = std.num.min(SHARE, x.bytes - done)
+            shares.push(Piece { from: x.from + done, to: x.to + done, bytes: n })
+            done += n
+        }
+    }
+    if store.reachable() {
+        let fd = w.fd
+        let read = std.tasks.par_map_dynamic(shares, 1) { s => store.parts.view_linear()[s.to / most].load(s.to % most, fd, s.from, s.bytes) }
+        if read.contains(false) { fail Error { message: "cannot read ${w.path}" } }
+        for x in p.vectors { store.parts.view_linear()[x.to / most].write(x.to % most, w.widened(x)?) }
+    } else {
+        store.carry_in(g, w, shares)?
+        store.carry_vectors(g, w, p.vectors)?
+    }
+    store
+}
+
+/// The bfloat16 values of the piece `x`, each of which is the upper half of a float, as floats.
+priv fn Weights.widened(w: Weights, x: Piece) -> Vec<u8> needs { vulkan.Sys } fails { Error } {
+    let raw = w.bytes(x.from, x.bytes)?
+    let wide = std.bytes.Bytes.with_capacity(2 * x.bytes)
+    for i in 0..x.bytes / 2 {
+        wide.push_u16_le(0)
+        wide.push_byte(raw[2 * i])
+        wide.push_byte(raw[2 * i + 1])
+    }
+    std.bytes.Bytes.into_vec(move wide)
+}
+
+/// Whether the processor can write the store itself.
+priv fn Store.reachable(s: Store) -> bool {
+    for b in s.parts.view_linear() {
+        if !b.reachable() { return false }
+    }
+    true
+}
+
+/// Shares that are read from the file together, while the GPU carries as many read before to their places.
+priv const TOGETHER_READ: u64 = 8
+
+/// Reads `shares` into a store the processor does not reach, by way of a small buffer both do.
+priv fn Store.carry_in(s: Store, g: Gpu, w: Weights, shares: Vec<Piece>) needs { vulkan.Sys, std.tasks.Tasks } fails { Error } {
+    let half = TOGETHER_READ * SHARE
+    let through = g.buffer(2 * half)?
+    defer g.device.free(move through)
+    let fd = w.fd
+    let under_way = [vulkan.Pending.none(), vulkan.Pending.none()]
+    let (at, turn): (u64, u64) = (0, 0)
+    while at < shares.len() {
+        g.wait(under_way[turn])?
+        let some: Vec<(u64, Piece)> = []
+        while some.len() < TOGETHER_READ && at < shares.len() {
+            some.push((turn * half + some.len() * SHARE, shares[at]))
+            at += 1
+        }
+        let read = std.tasks.par_map_dynamic(some, 1) { x => through.load(x.0, fd, x.1.from, x.1.bytes) }
+        if read.contains(false) {
+            g.wait(under_way[1 - turn])?
+            fail Error { message: "cannot read ${w.path}" }
+        }
+        let moves = vulkan.Moves.new()
+        for (from, x) in some { moves.carry(s.parts.view_linear()[x.to / s.most], x.to % s.most, through, from, x.bytes) }
+        under_way[turn] = g.move_all(moves)?
+        turn = 1 - turn
+    }
+    for last in under_way { g.wait(last)? }
+}
+
+/// The same for vectors, which are widened on the way.
+priv fn Store.carry_vectors(s: Store, g: Gpu, w: Weights, vectors: Vec<Piece>) needs { vulkan.Sys } fails { Error } {
+    let bytes: u64 = 0
+    for x in vectors { bytes += 2 * x.bytes }
+    if bytes == 0 { return }
+    let through = g.buffer(bytes)?
+    defer g.device.free(move through)
+    let moves = vulkan.Moves.new()
+    let at: u64 = 0
+    for x in vectors {
+        through.write(at, w.widened(x)?)
+        moves.carry(s.parts.view_linear()[x.to / s.most], x.to % s.most, through, at, 2 * x.bytes)
+        at += 2 * x.bytes
+    }
+    g.wait(g.move_all(moves)?)?
+}

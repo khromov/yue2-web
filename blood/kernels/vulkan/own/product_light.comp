@@ -1,0 +1,141 @@
+//! product_light
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_clustered : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : enable
+// product_second.comp with half the work for a subgroup, and so half the registers: the same operands in the same
+// places, the same sums, the same bits.
+//
+// product_second.comp is fast if the compiler leaves its reads where they are and finds pairs for its instructions.
+// AMD's of driver 26.12 did neither: it moved the reads of the factors to the end of the loop, where the threads waited
+// for each of them, and with 216 registers a thread only four subgroups took turns on a core's half, too few to fill
+// the gaps. Here nothing depends on that. With 95 to 130 registers eight subgroups or more take turns, so
+// that one works while others wait; every sum is scaled and added up right after its product; and it makes little
+// difference how many subgroups a workgroup has (within 1% for 1 to 4, on that driver).
+//
+// A panel by a group of activations is shared out between two subgroups. With HIGH 4 each takes all four matrices of
+// weights and one of the two of activations, with HIGH 2 two of each.
+
+/// Subgroups of 32 that run together: each makes half a panel by a group, by itself.
+layout(constant_id = 0) const uint THREADS = 64;
+/// Matrices of activations in a group.
+layout(constant_id = 1) const uint WIDE = 2;
+/// Factors a row of weights has for 32 columns: 1 for Q8_0, 2 for Q6_K.
+layout(constant_id = 2) const uint FACTORS = 1;
+/// What happens to the product, as in product.comp. 2 takes HIGH 4: a gate lies two matrices from what it gates.
+layout(constant_id = 3) const uint END = 0;
+/// Panels that take turns over the same activations, so that these stay in the GPU's cache.
+layout(constant_id = 4) const uint TURNS = 8;
+/// Matrices of weights a subgroup takes, 4 or 2.
+layout(constant_id = 5) const uint HIGH = 4;
+layout(local_size_x_id = 0) in;
+
+layout(push_constant) uniform Args { uint m, n, k; } p;
+layout(binding = 0) readonly buffer W { uvec2 w[]; };
+layout(binding = 0) readonly buffer WF { vec4 wf[]; };
+layout(binding = 0) readonly buffer WF2 { vec2 wf2[]; };
+layout(binding = 1) readonly buffer X { uvec2 x[]; };
+layout(binding = 1) readonly buffer XF { vec4 xf[]; };
+layout(binding = 2) writeonly buffer Y { float y[]; };
+layout(binding = 2) writeonly buffer Y1 { int8_t y1[]; };
+layout(binding = 3) readonly buffer R { float residual[]; };
+
+#define MA coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MB coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define SUM coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+/// Matrices of activations a subgroup takes.
+const uint ACROSS = HIGH == 4 ? WIDE / 2 : WIDE;
+// words of a panel's and of a group's part for 32 columns
+const uint PANEL = 512 + 64 * FACTORS;
+const uint GROUP = WIDE * 144;
+/// 1.5 * 2^23, and its bits: see product_second.comp.
+const float START = 12582912.0;
+const int START_BITS = 0x4B400000;
+
+float gated(float a, float b) { return a / (1.0f + exp(-a)) * b; }
+
+void main() {
+	const uint panels = p.m / 64, groups = (p.n + WIDE * 16 - 1) / (WIDE * 16);
+	const uint number = gl_WorkGroupID.x * gl_NumSubgroups + gl_SubgroupID;
+	const uint turn = number / 2, half_ = number % 2;
+	if (turn >= panels * groups) return;
+	const uint first = turn / (TURNS * groups) * TURNS, together = min(panels - first, TURNS), at = turn - first * groups;
+	const uint panel = first + at % together, group = at / together;
+	// the first of its matrices of weights and of activations
+	const uint r0 = HIGH == 4 ? 0 : half_ * HIGH, c0 = HIGH == 4 ? half_ * ACROSS : 0;
+	// of a sum, a thread holds one column (a row of weights) and every other row (of activations)
+	const uint column = gl_SubgroupInvocationID % 16, odd = gl_SubgroupInvocationID / 16;
+
+	float sums[HIGH * ACROSS * 8];
+	[[unroll]] for (uint i = 0; i < HIGH * ACROSS * 8; i++) sums[i] = 0.0;
+	uint wa = panel * (p.k / 32) * PANEL, xa = group * (p.k / 32) * GROUP;
+	[[dont_unroll]] for (uint kb = 0; kb < p.k / 32; kb++) {
+		MA a[ACROSS * 2];
+		MB b[HIGH * 2];
+		[[unroll]] for (uint i = 0; i < ACROSS * 2; i++) coopMatLoad(a[i], x, xa / 2 + (c0 * 2 + i) * 32, 2, gl_CooperativeMatrixLayoutRowMajor);
+		[[unroll]] for (uint i = 0; i < HIGH * 2; i++) coopMatLoad(b[i], w, wa / 2 + (r0 * 2 + i) * 32, 2, gl_CooperativeMatrixLayoutColumnMajor);
+		float scale_a[ACROSS * 8];
+		[[unroll]] for (uint i = 0; i < ACROSS * 2; i++) {
+			const vec4 v = xf[(xa + WIDE * 128) / 4 + (c0 + i / 2) * 4 + odd * 2 + i % 2];
+			scale_a[i * 4] = v.x;
+			scale_a[i * 4 + 1] = v.y;
+			scale_a[i * 4 + 2] = v.z;
+			scale_a[i * 4 + 3] = v.w;
+		}
+		vec4 scale_b[FACTORS];
+		[[unroll]] for (uint f = 0; f < FACTORS; f++) {
+			const uint i = (wa + 512) / 4 + f * 16 + column;
+			scale_b[f] = HIGH == 4 ? wf[i] : vec4(wf2[i * 2 + half_], 0, 0);
+		}
+
+		[[unroll]] for (uint f = 0; f < FACTORS; f++) [[unroll]] for (uint r = 0; r < HIGH; r++) {
+			const float factor = scale_b[f][r];
+			precise const float less = factor * -START;
+			[[unroll]] for (uint c = 0; c < ACROSS; c++) {
+				SUM acc = SUM(START_BITS);
+				if (FACTORS == 1) {
+					acc = coopMatMulAdd(a[c * 2], b[r * 2], acc);
+					acc = coopMatMulAdd(a[c * 2 + 1], b[r * 2 + 1], acc);
+				} else {
+					acc = coopMatMulAdd(a[c * 2 + f], b[r * 2 + f], acc);
+				}
+				[[unroll]] for (uint e = 0; e < 8; e++) {
+					const uint i = (r * ACROSS + c) * 8 + e;
+					precise const float t = fma(intBitsToFloat(acc[e]), factor, less) * scale_a[c * 8 + e];
+					precise const float s = sums[i] + t;
+					sums[i] = s;
+				}
+			}
+		}
+		wa += PANEL;
+		xa += GROUP;
+	}
+
+	if (END < 2) {
+		[[unroll]] for (uint c = 0; c < ACROSS; c++) [[unroll]] for (uint e = 0; e < 8; e++) {
+			const uint row = (group * WIDE + c0 + c) * 16 + 2 * e + odd;
+			if (row >= p.n) continue;
+			[[unroll]] for (uint r = 0; r < HIGH; r++) {
+				const uint i = row * p.m + panel * 64 + (r0 + r) * 16 + column;
+				const float s = sums[(r * ACROSS + c) * 8 + e];
+				y[i] = END == 1 ? residual[i] + s : s;
+			}
+		}
+		return;
+	}
+	const uint out_at = (group * (p.m / 64) + panel) * GROUP;
+	[[unroll]] for (uint c = 0; c < ACROSS; c++) [[unroll]] for (uint e = 0; e < 8; e++) {
+		const uint row = 2 * e + odd;
+		float v[2];
+		[[unroll]] for (uint r = 0; r < 2; r++) v[r] = (group * WIDE + c0 + c) * 16 + row < p.n ? gated(sums[(r * ACROSS + c) * 8 + e], sums[((r + 2) * ACROSS + c) * 8 + e]) : 0.0;
+		// the row's other columns are with the 15 threads beside this one
+		const float most = subgroupClusteredMax(max(abs(v[0]), abs(v[1])), 16);
+		const float d = most / 127.0;
+		const float d_inv = d != 0.0 ? 127.0 / most : 0.0; // as the optimizer leaves ggml's 1 / (most / 127)
+		[[unroll]] for (uint r = 0; r < 2; r++) y1[out_at * 4 + ((c0 + c) * 2 + r) * 256 + row * 16 + column] = int8_t(round(v[r] * d_inv));
+		if (column == 0) y[out_at + WIDE * 128 + (c0 + c) * 16 + odd * 8 + e] = float(float16_t(d));
+	}
+}

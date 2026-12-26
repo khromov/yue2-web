@@ -26,30 +26,64 @@ const TYPES: Record<string, [size: number, read: (v: DataView, at: number) => nu
 	size_t: [8, (v, at) => v.getBigUint64(at, true)]
 };
 
-/** The ggml_metal_kargs_* structs of ggml-metal-impl.h, laid out as C lays them out. */
+const withoutComments = (header: string) =>
+	header.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+
+/** One struct, laid out as C lays it out. */
+function layOut(name: string, body: string): Struct {
+	const fields: Field[] = [];
+	let at = 0;
+	let widest = 1;
+	for (const [, type, names] of body.matchAll(/(\w+)\s+([^;]+);/g)) {
+		if (!TYPES[type]) throw new Error(`${name}: unknown type ${type}`);
+		const size = TYPES[type][0];
+		for (const one of names.split(',')) {
+			const m = /^\s*(\w+)\s*(?:\[(\d+)\])?\s*$/.exec(one);
+			if (!m) throw new Error(`${name}: cannot read "${one}"`);
+			at = Math.ceil(at / size) * size;
+			const count = Number(m[2] ?? 1);
+			fields.push({ name: m[1], type, offset: at, count });
+			at += size * count;
+			widest = Math.max(widest, size);
+		}
+	}
+	return { name, size: Math.ceil(at / widest) * widest, fields };
+}
+
+/** The ggml_metal_kargs_* structs of ggml-metal-impl.h. */
 export function parseStructs(header: string): Map<string, Struct> {
 	const out = new Map<string, Struct>();
-	const clean = header.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
-	for (const [, body, name] of clean.matchAll(
+	for (const [, body, name] of withoutComments(header).matchAll(
 		/typedef struct\s*\{([^}]*)\} ggml_metal_kargs_(\w+);/g
 	)) {
-		const fields: Field[] = [];
-		let at = 0;
-		let widest = 1;
-		for (const [, type, names] of body.matchAll(/(\w+)\s+([^;]+);/g)) {
-			if (!TYPES[type]) throw new Error(`ggml_metal_kargs_${name}: unknown type ${type}`);
-			const size = TYPES[type][0];
-			for (const one of names.split(',')) {
-				const m = /^\s*(\w+)\s*(?:\[(\d+)\])?\s*$/.exec(one);
-				if (!m) throw new Error(`ggml_metal_kargs_${name}: cannot read "${one}"`);
-				at = Math.ceil(at / size) * size;
-				const count = Number(m[2] ?? 1);
-				fields.push({ name: m[1], type, offset: at, count });
-				at += size * count;
-				widest = Math.max(widest, size);
-			}
-		}
-		out.set(name, { name, size: Math.ceil(at / widest) * widest, fields });
+		out.set(name, layOut(name, body));
+	}
+	return out;
+}
+
+const NORM_AND_ROPE = 'vk_op_rms_norm_mul_rope';
+
+/** The push constants of ggml-vulkan-push-constants.h. Their names start with "vk_", unlike Metal's. */
+export function parsePushConstants(header: string): Map<string, Struct> {
+	const out = new Map<string, Struct>();
+	const wanted = new Set(Object.values(PIPELINES));
+	wanted.delete(NORM_AND_ROPE);
+	for (const [, name, body] of withoutComments(header).matchAll(
+		/^struct (vk_\w+)_push_constants\s*\{([^}]*)\};/gm
+	)) {
+		// The others are for operations the engine has no use for, and some of them are laid out oddly
+		if (wanted.has(name)) out.set(name, layOut(name, body));
+	}
+	// This one is two others, one after the other
+	const [binary, rope] = [out.get('vk_op_binary'), out.get('vk_op_rope')];
+	if (binary && rope) {
+		const after = rope.fields.map((f) => ({
+			...f,
+			name: `rope.${f.name}`,
+			offset: f.offset + binary.size
+		}));
+		const name = NORM_AND_ROPE;
+		out.set(name, { name, size: binary.size + rope.size, fields: [...binary.fields, ...after] });
 	}
 	return out;
 }
@@ -86,14 +120,45 @@ const KERNELS: Record<string, string> = {
 	unary: 'unary'
 };
 
+/** The same for ggml's Vulkan pipelines, whose names have no "kernel_" in front. */
+const PIPELINES: Record<string, string> = {
+	add_f32: 'vk_op_binary',
+	col2im_1d: 'vk_op_col2im_1d',
+	concat: 'vk_op_binary',
+	contig_cpy: 'vk_op_unary',
+	cpy: 'vk_op_unary',
+	fa_mask_opt: 'vk_op_flash_attn_mask_opt',
+	fa_split_k_reduce: 'vk_op_flash_attn_split_k_reduce',
+	flash_attn: 'vk_flash_attn',
+	get_rows: 'vk_op_binary',
+	im2col: 'vk_op_im2col',
+	matmul: 'vk_mat_mat',
+	mul_f32: 'vk_op_binary',
+	mul_mat_vec: 'vk_mat_vec',
+	quantize_q8_1: 'vk_quantize_q8_1',
+	rms_norm: 'vk_op_binary',
+	rms_norm_mul_rope: NORM_AND_ROPE,
+	rope: 'vk_op_rope',
+	set_rows: 'vk_op_binary',
+	silu: 'vk_op_unary',
+	snake: 'vk_op_snake',
+	sum_rows: 'vk_op_sum_rows',
+	swiglu: 'vk_op_glu'
+};
+
 export function structFor(pipeline: string, size: number, structs: Map<string, Struct>) {
+	const metal = pipeline.startsWith('kernel_');
+	const table = metal ? KERNELS : PIPELINES;
 	const name = pipeline.replace(/^kernel_/, '');
-	const key = Object.keys(KERNELS)
+	const key = Object.keys(table)
 		.filter((k) => name.startsWith(k))
 		.sort((a, b) => b.length - a.length)[0];
-	const struct = key ? structs.get(KERNELS[key]) : undefined;
+	const struct = key ? structs.get(table[key]) : undefined;
 	return struct?.size === size ? struct : undefined;
 }
+
+/** Arguments that say where something lies. They mean nothing from one allocator to another. */
+const PLACES = ['o1', 'misalign_offsets', 'dst_addr'];
 
 export type Args = [name: string, value: string][];
 
@@ -128,6 +193,8 @@ export interface Binding {
 	/** Letter names in order of appearance: addresses mean nothing from one run to the next. */
 	buffer: string;
 	offset: number;
+	/** Bytes the shader may touch, where the binding says so. */
+	range?: number;
 }
 
 export interface Dispatch {
@@ -143,7 +210,7 @@ export interface Dispatch {
 	bytes: { index: number; size: number; hex: string }[];
 	buffers: Binding[];
 	threadgroupMemory: [index: number, size: number][];
-	/** "groups / threads per group" */
+	/** "groups / threads per group", or the groups alone: Vulkan's shaders know their threads. */
 	size: string;
 }
 
@@ -180,10 +247,11 @@ export function parseTrace(text: string): Dispatch[] {
 				set.bytes.push({ index: Number(rest[0]), size: Number(rest[1]), hex: rest[2] ?? '' });
 				break;
 			case 'buffer': {
-				const [address, offset] = rest[1].split('+');
+				const [address, place] = rest[1].split('+');
+				const [offset, range] = place.split(':').map(Number);
 				if (!names.has(address)) names.set(address, letters(names.size));
 				const buffer = names.get(address) as string;
-				set.buffers.push({ index: Number(rest[0]), buffer, offset: Number(offset) });
+				set.buffers.push({ index: Number(rest[0]), buffer, offset, range });
 				break;
 			}
 			case 'tgmem':
@@ -216,6 +284,22 @@ function letters(n: number): string {
 
 export const readTrace = (path: string) => parseTrace(readFileSync(path, 'utf8'));
 
+/**
+ * What makes two pipelines the same one. A Vulkan shader goes by the hash of its file, its constants,
+ * its subgroups and its flags: ggml and a port call one file by different names, and only ggml has
+ * `denoms`. A kernel without a hash goes by all that is written of it.
+ */
+export function pipelineKey(pipeline: string): string {
+	const words = pipeline.split(' ');
+	if (!words.some((w) => w.startsWith('spv='))) return pipeline;
+	return words
+		.slice(1)
+		.filter((w) => !w.startsWith('denoms='))
+		.join(' ');
+}
+
+const denomsOf = (pipeline: string) => pipeline.split(' ').find((w) => w.startsWith('denoms='));
+
 export interface DiffOptions {
 	/** Compare buffer offsets too: only of use between two runs of the same program. */
 	offsets?: boolean;
@@ -232,7 +316,10 @@ export function differences(
 	const say = (what: string, x: string, y: string) => {
 		if (x !== y) out.push(`${what}: ${x} | ${y}`);
 	};
-	say('pipeline', a.pipeline, b.pipeline);
+	if (pipelineKey(a.pipeline) !== pipelineKey(b.pipeline)) say('pipeline', a.pipeline, b.pipeline);
+	// Between two runs of ggml, what it divides the elements by counts as well
+	const [x, y] = [denomsOf(a.pipeline), denomsOf(b.pipeline)];
+	if (x && y) say('denoms', x, y);
 	for (const index of new Set([...a.bytes, ...b.bytes].map((x) => x.index))) {
 		const x = a.bytes.find((s) => s.index === index);
 		const y = b.bytes.find((s) => s.index === index);
@@ -244,8 +331,7 @@ export function differences(
 		const xs = decodeArgs(a.pipeline, x.size, x.hex, structs);
 		const ys = decodeArgs(b.pipeline, y.size, y.hex, structs);
 		xs.forEach(([name, value], i) => {
-			// The offsets of a fused operation's inputs travel in its arguments.
-			if (name === 'o1' && !options.offsets) return;
+			if (PLACES.includes(name) && !options.offsets) return;
 			say(`args.${name}`, value, ys[i]?.[1] ?? 'none');
 		});
 	}
@@ -254,7 +340,9 @@ export function differences(
 	if (options.offsets) {
 		for (const x of a.buffers) {
 			const y = b.buffers.find((s) => s.index === x.index);
-			if (y) say(`buffer ${x.index} offset`, String(x.offset), String(y.offset));
+			if (!y) continue;
+			say(`buffer ${x.index} offset`, String(x.offset), String(y.offset));
+			say(`buffer ${x.index} range`, String(x.range), String(y.range));
 		}
 	}
 	const memory = (d: Dispatch) => d.threadgroupMemory.map(([i, n]) => `${i}: ${n}`).join(', ');

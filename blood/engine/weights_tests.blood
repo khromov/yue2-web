@@ -115,78 +115,68 @@ priv fn tensor_of(dims: [u64], ty: u32, offset: u64) -> Vec<u8> {
 }
 
 /// Why the header is turned down, or "" when it is taken and "more" when more of the file is wanted.
-priv fn verdict(start: [u8], file: metal.Buffer) -> str {
+priv fn verdict(start: [u8], file: u64) -> str {
     try {
         if read_header(start, file)?.is_some() { "" } else { "more" }
     } catch { Error { message } => message }
 }
 
 test "a damaged header is an error, and is told from one that goes on" {
-    provide { metal.Sys } {
-        let g = Gpu.open("", false)?
-        defer Gpu.close(move g)
-        let file = g.buffer(4096)?
-        defer g.device.free(move file)
-        let fine = meta_of("general.alignment", 4, [32])
-        let whole = tensor_of([8, 4], 0, 0)
-        let good = header_of(fine, whole, 1)
-        assert verdict(good, file) == ""
-        for n in 0..90 { assert verdict(good.view_of()[0..n], file) == "more" }
+    let file: u64 = 4096
+    let fine = meta_of("general.alignment", 4, [32])
+    let whole = tensor_of([8, 4], 0, 0)
+    let good = header_of(fine, whole, 1)
+    assert verdict(good, file) == ""
+    for n in 0..90 { assert verdict(good.view_of()[0..n], file) == "more" }
 
-        for align in [0u64, 3u64, 48u64] {
-            assert verdict(header_of(meta_of("general.alignment", 4, [align]), whole, 1), file).contains("its alignment is $align")
-        }
-        assert verdict(header_of(meta_of("general.alignment", 10, [32, 0]), whole, 1), file).contains("alignment")
-        assert verdict(header_of(meta_of("x", 13, [0]), whole, 1), file).contains("unknown type 13")
-        // arrays: of numbers and of texts past the end of the file, of arrays, of no known type
-        assert verdict(header_of(meta_of("x", 9, [12, 0, 1073741824]), whole, 1), file).contains("counts more than it can hold")
-        assert verdict(header_of(meta_of("x", 9, [8, 4294967295, 4294967295]), whole, 1), file).contains("counts more than it can hold")
-        assert verdict(header_of(meta_of("x", 9, [9, 1, 0]), whole, 1), file).contains("array of the unknown type 9")
-        assert verdict(header_of(meta_of("x", 9, [77, 1, 0]), whole, 1), file).contains("array of the unknown type 77")
-        // tensors: too many of them, too many or impossible dimensions, places outside the file
-        assert verdict(header_of(fine, whole, std.u64.MAX), file).contains("counts more than it can hold")
-        assert verdict(header_of(fine, tensor_of([8, 1, 1, 1, 1], 0, 0), 1), file).contains("5 dimensions")
-        for dims in [[1099511627775u64, 1099511627776u64], [std.u64.MAX, 1u64], [0u64, 1u64], [8u64, 0u64]] {
-            assert verdict(header_of(fine, tensor_of(dims, 0, 0), 1), file).contains("impossible shape")
-        }
-        assert verdict(header_of(fine, tensor_of([100, 4], 8, 0), 1), file).contains("impossible shape")
-        assert verdict(header_of(fine, tensor_of([128, 4], 14, 0), 1), file).contains("impossible shape")
-        assert verdict(header_of(fine, tensor_of([8, 4], 0, std.u64.MAX - 31), 1), file).contains("cut short")
-        assert verdict(header_of(fine, tensor_of([8, 4], 0, 4096), 1), file).contains("cut short")
-        assert verdict(header_of(fine, tensor_of([1024, 1], 0, 0), 1), file).contains("cut short")
-        assert verdict(header_of(fine, tensor_of([8, 4], 0, 16), 1), file).contains("not aligned")
-        // a type the engine has no kernels for is no damage
-        assert verdict(header_of(fine, tensor_of([8, 4], 12, 0), 1), file) == ""
-
-        let old = good.clone()
-        old[4] = 1
-        assert verdict(old, file).contains("GGUF version 1")
-        old[0] = 0
-        assert verdict(old, file).contains("not a GGUF file")
+    for align in [0u64, 3u64, 48u64] {
+        assert verdict(header_of(meta_of("general.alignment", 4, [align]), whole, 1), file).contains("its alignment is $align")
     }
+    assert verdict(header_of(meta_of("general.alignment", 10, [32, 0]), whole, 1), file).contains("alignment")
+    assert verdict(header_of(meta_of("x", 13, [0]), whole, 1), file).contains("unknown type 13")
+    // arrays: of numbers and of texts past the end of the file, of arrays, of no known type
+    assert verdict(header_of(meta_of("x", 9, [12, 0, 1073741824]), whole, 1), file).contains("counts more than it can hold")
+    assert verdict(header_of(meta_of("x", 9, [8, 4294967295, 4294967295]), whole, 1), file).contains("counts more than it can hold")
+    assert verdict(header_of(meta_of("x", 9, [9, 1, 0]), whole, 1), file).contains("array of the unknown type 9")
+    assert verdict(header_of(meta_of("x", 9, [77, 1, 0]), whole, 1), file).contains("array of the unknown type 77")
+    // tensors: too many of them, too many or impossible dimensions, places outside the file
+    assert verdict(header_of(fine, whole, std.u64.MAX), file).contains("counts more than it can hold")
+    assert verdict(header_of(fine, tensor_of([8, 1, 1, 1, 1], 0, 0), 1), file).contains("5 dimensions")
+    for dims in [[1099511627775u64, 1099511627776u64], [std.u64.MAX, 1u64], [0u64, 1u64], [8u64, 0u64]] {
+        assert verdict(header_of(fine, tensor_of(dims, 0, 0), 1), file).contains("impossible shape")
+    }
+    assert verdict(header_of(fine, tensor_of([100, 4], 8, 0), 1), file).contains("impossible shape")
+    assert verdict(header_of(fine, tensor_of([128, 4], 14, 0), 1), file).contains("impossible shape")
+    assert verdict(header_of(fine, tensor_of([8, 4], 0, std.u64.MAX - 31), 1), file).contains("cut short")
+    assert verdict(header_of(fine, tensor_of([8, 4], 0, 4096), 1), file).contains("cut short")
+    assert verdict(header_of(fine, tensor_of([1024, 1], 0, 0), 1), file).contains("cut short")
+    assert verdict(header_of(fine, tensor_of([8, 4], 0, 16), 1), file).contains("not aligned")
+    // a type the engine has no kernels for is no damage
+    assert verdict(header_of(fine, tensor_of([8, 4], 12, 0), 1), file) == ""
+
+    let old = good.clone()
+    old[4] = 1
+    assert verdict(old, file).contains("GGUF version 1")
+    old[0] = 0
+    assert verdict(old, file).contains("not a GGUF file")
 }
 
 test "no damage to a header stops the reader" (seed: u64) {
-    provide { metal.Sys } {
-        let g = Gpu.open("", false)?
-        defer Gpu.close(move g)
-        let whole = build(tiny())
-        let file = g.buffer(whole.len())?
-        defer g.device.free(move file)
-        assert verdict(whole, file) == ""
-        let dice = Tiny { noise: seed + 1, ..tiny() }
-        for _ in 0..400 {
-            // the header is the first 4 KB
-            let start = whole.view_of()[0..8192].to_vec()
-            let hits: u64 = 1 + next_random(mut dice) % 3
-            for _ in 0..hits {
-                let at = next_random(mut dice) % 4096
-                start[at] = (if next_random(mut dice) % 2 == 0 { next_random(mut dice) % 256 } else { 255 }).to_u8()
-            }
-            // any answer will do, as long as there is one
-            let said = verdict(start, file)
-            assert said.len() < 400
+    let whole = build(tiny())
+    let file = whole.len()
+    assert verdict(whole, file) == ""
+    let dice = Tiny { noise: seed + 1, ..tiny() }
+    for _ in 0..400 {
+        // the header is the first 4 KB
+        let start = whole.view_of()[0..8192].to_vec()
+        let hits: u64 = 1 + next_random(mut dice) % 3
+        for _ in 0..hits {
+            let at = next_random(mut dice) % 4096
+            start[at] = (if next_random(mut dice) % 2 == 0 { next_random(mut dice) % 256 } else { 255 }).to_u8()
         }
+        // any answer will do, as long as there is one
+        let said = verdict(start, file)
+        assert said.len() < 400
     }
 }
 

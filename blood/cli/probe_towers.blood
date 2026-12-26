@@ -44,19 +44,19 @@ priv fn Bench.close(move b: Bench) needs { metal.Sys, std.sys.Fs, std.sys.Env } 
 }
 
 /// Rows the probes give the cache: `$YUE2_KV_ROWS`, or just what the ids need.
-priv fn cache_rows(need: u64) -> u64 needs { std.sys.Env } fails { Error } {
+pub fn cache_rows(need: u64) -> u64 needs { std.sys.Env } fails { Error } {
     let .Some(text) = std.sys.Env.var("YUE2_KV_ROWS") else { return need }
     std.num.parse_u64(text) catch { _ => fail Error { message: "YUE2_KV_ROWS is $text, not a number of rows" } }
 }
 
 /// Writes floats as the machine holds them.
-priv fn save_floats(path: str, values: [f32]) needs { std.sys.Fs } fails { Error } {
+pub fn save_floats(path: str, values: [f32]) needs { std.sys.Fs } fails { Error } {
     let out = std.bytes.Bytes.with_capacity(4 * values.len())
     for v in values { out.push_u32_le(v.to_bits()) }
     save(path, out)?
 }
 
-priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+pub fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
     std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Error { message: "cannot read $path" } }
 }
 
@@ -69,18 +69,18 @@ priv fn read_words(path: str) -> Vec<u32> needs { std.sys.Fs } fails { Error } {
     words
 }
 
-priv fn load_floats(path: str) -> Vec<f32> needs { std.sys.Fs } fails { Error } {
+pub fn load_floats(path: str) -> Vec<f32> needs { std.sys.Fs } fails { Error } {
     let words = read_words(path)?
     [f32.from_bits(w) for w in words]
 }
 
-priv fn load_ids(path: str) -> Vec<i32> needs { std.sys.Fs } fails { Error } {
+pub fn load_ids(path: str) -> Vec<i32> needs { std.sys.Fs } fails { Error } {
     let words = read_words(path)?
     [w.cast_signed() for w in words]
 }
 
 /// The words of a text, with any white space between them.
-priv fn words_of(text: str) -> Vec<str> {
+pub fn words_of(text: str) -> Vec<str> {
     let out: Vec<str> = []
     for w in text.replace("\n", " ").replace("\r", " ").replace("\t", " ").split(" ") {
         if !w.is_empty() { out.push(w.clone()) }
@@ -89,7 +89,7 @@ priv fn words_of(text: str) -> Vec<str> {
 }
 
 /// Token ids in a text file, sequences separated by "/".
-priv fn read_sequences(path: str) -> Vec<Vec<i32>> needs { std.sys.Fs } fails { Error } {
+pub fn read_sequences(path: str) -> Vec<Vec<i32>> needs { std.sys.Fs } fails { Error } {
     let text = std.sys.Fs.read_text(path) catch { _ => fail Error { message: "cannot read $path" } }
     let all: Vec<Vec<i32>> = []
     for part in text.split("/") {
@@ -172,9 +172,9 @@ pub fn probe_nar(f: Flags) needs { metal.Sys, engine.TimeMath, engine.SystemMath
 
 /// What `probe nar` works out: one velocity, or the whole flow from `--x`.
 @derive(Copy)
-priv enum SoundTask { Velocity { raw: f32 }, Solve { steps: u64, solver: yue.Solver } }
+pub enum SoundTask { Velocity { raw: f32 }, Solve { steps: u64, solver: yue.Solver } }
 
-priv fn SoundTask.from(f: Flags) -> SoundTask fails { Error } {
+pub fn SoundTask.from(f: Flags) -> SoundTask fails { Error } {
     if f.find("--solve").is_none() { return .Velocity { raw: f.number("--raw-t")?.to_f32() } }
     let name = f.text("--solver")?
     let .Some(solver) = yue.Solver.from_name(name) else { fail Error { message: "there is no solver \"$name\"" } }
@@ -232,29 +232,29 @@ pub fn probe_script(f: Flags) needs { metal.Sys, engine.TimeMath, std.sys.Fs, st
 }
 
 /// Nanoseconds as milliseconds with two decimals.
-priv fn as_ms(ns: u64) -> str {
+pub fn as_ms(ns: u64) -> str {
     let hundredths = (ns + 5000) / 10000
     let rest = hundredths % 100
     "${hundredths / 100}.${if rest < 10 { "0" } else { "" }}$rest"
 }
 
 /// The first, least, median and greatest of some times, the first left out of the other three.
-priv fn spread(times: [u64]) -> str {
+pub fn spread(times: [u64]) -> str {
     let rest = times[std.num.min(1, times.len() - 1)..times.len()].to_vec()
     rest.sort()
     "first ${as_ms(times[0])}, min ${as_ms(rest[0])}, median ${as_ms(rest[rest.len() / 2])}, max ${as_ms(rest[rest.len() - 1])} ms"
 }
 
 /// Wall and GPU nanoseconds of the calls one script line made.
-priv struct Times { wall: Vec<u64>, gpu: Vec<u64> }
+pub struct Times { pub wall: Vec<u64>, pub gpu: Vec<u64> }
 
-priv fn Times.note(mut t: Times, since: u64, gpu: f64) {
+pub fn Times.note(mut t: Times, since: u64, gpu: f64) {
     t.wall.push(std.perf.now_ns() - since)
     t.gpu.push((gpu * 1.0e9).to_u64())
 }
 
 /// The words of a script line, taken in turn.
-pub struct Words { all: Vec<str>, at: u64 }
+pub struct Words { pub all: Vec<str>, pub at: u64 }
 
 pub fn Words.text(mut w: Words) -> str fails { Error } {
     if w.at >= w.all.len() { fail Error { message: "the script line \"${std.text.join(w.all, " ")}\" is too short" } }
@@ -280,7 +280,7 @@ pub fn Words.end(w: Words) fails { Error } {
 }
 
 /// `n` ids of `all` from `from` on.
-priv fn some_ids(all: Vec<i32>, from: u64, n: u64) -> [i32] fails { Error } {
+pub fn some_ids(all: Vec<i32>, from: u64, n: u64) -> [i32] fails { Error } {
     if from > all.len() || n > all.len() - from { fail Error { message: "the script wants $n ids from number $from on, of ${all.len()}" } }
     all.view_of()[from..from + n]
 }
@@ -296,7 +296,7 @@ priv fn check_set(b: Bench, set: u64) fails { Error } {
     if set >= b.cache.sets { fail Error { message: "the script names set $set of ${b.cache.sets}" } }
 }
 
-priv fn push_floats(mut out: std.bytes.Bytes, values: [f32]) {
+pub fn push_floats(mut out: std.bytes.Bytes, values: [f32]) {
     for v in values { out.push_u32_le(v.to_bits()) }
 }
 

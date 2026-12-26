@@ -2,13 +2,17 @@
 // says so: neither the idle check nor `pmset -g therm`.
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { CACHE } from './config.ts';
+import { gpuBusy, gpuFolder, LINUX } from './machine.ts';
 
 const SOURCE = join(import.meta.dirname, 'gpu-clock.c');
 
-/** Clock states by number, 1 the slowest, over the time the GPU worked. An M5 Pro's highest is 13. */
+/**
+ * Clock states by number, 1 the slowest, over the time the GPU worked. An M5 Pro's highest is 13. On Linux
+ * the clock itself, in MHz.
+ */
 export interface Clock {
 	mean: number;
 	/** Of the seconds in which it worked at least half of the time. */
@@ -43,12 +47,32 @@ export function clockOf(lines: string): Clock | undefined {
 	return { mean, least: Math.min(...busy) };
 }
 
+/** The file that has the GPU's clock in Hz, on Linux. */
+function clockFile(): string | undefined {
+	const dir = gpuFolder();
+	const sensors = dir ? join(dir, 'hwmon') : '';
+	if (!dir || !existsSync(sensors)) return undefined;
+	return readdirSync(sensors)
+		.map((name) => join(sensors, name, 'freq1_input'))
+		.find((path) => existsSync(path));
+}
+
 /** Reads the clock every second until it is stopped. */
 export class ClockWatch {
 	private lines = '';
 	private child?: ChildProcess;
+	private timer?: ReturnType<typeof setInterval>;
 
 	constructor() {
+		if (LINUX) {
+			const file = clockFile();
+			if (!file) return;
+			this.timer = setInterval(() => {
+				const mhz = Number(readFileSync(file, 'utf8')) / 1e6;
+				this.lines += `${gpuBusy()} ${mhz}\n`;
+			}, 1000);
+			return;
+		}
 		const program = reader();
 		if (!program) return;
 		this.child = spawn(program, ['1'], { stdio: ['ignore', 'pipe', 'ignore'] });
@@ -57,6 +81,7 @@ export class ClockWatch {
 	}
 
 	stop(): Clock | undefined {
+		clearInterval(this.timer);
 		this.child?.kill();
 		return clockOf(this.lines);
 	}

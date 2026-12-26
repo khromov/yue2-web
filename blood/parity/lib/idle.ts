@@ -1,9 +1,11 @@
 // Whether a time measured now would mean anything: is the machine ours alone?
 
 import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
+import { join } from 'node:path';
 import { ClockWatch, type Clock } from './clock.ts';
-import { familyOf, GpuWatch, pct } from './machine.ts';
+import { familyOf, gpuBusy, GpuWatch, LINUX, pct } from './machine.ts';
 
 /** The most a quiet machine shows. The desktop is always drawn, so none of these is 0. */
 export const LIMIT = {
@@ -50,21 +52,36 @@ export function otherEngines(ours = 0): string[] {
 	return out;
 }
 
+/** In the words of `pmset`. */
+function powerSource(): string {
+	if (!LINUX) return /drawing from '([^']+)'/.exec(text('pmset', '-g', 'batt'))?.[1] ?? 'unknown';
+	const root = '/sys/class/power_supply';
+	const supplies = existsSync(root) ? readdirSync(root) : [];
+	const says = (name: string, file: string) => {
+		const path = join(root, name, file);
+		return existsSync(path) ? readFileSync(path, 'utf8').trim() : '';
+	};
+	const discharging = supplies.some(
+		(name) => says(name, 'type') === 'Battery' && says(name, 'status') === 'Discharging'
+	);
+	return discharging ? 'Battery Power' : 'AC Power';
+}
+
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
 /** Watches the machine for two seconds. Nothing of ours may be running. */
 export async function checkIdle(): Promise<IdleCheck> {
+	// The kernel's figure is a mean over the last seconds: right after a run it still shows that run.
+	if (LINUX) await new Promise((done) => setTimeout(done, 6000));
 	const samples: number[] = [];
 	const watch = new GpuWatch(10_000);
 	const from = performance.now();
 	for (let i = 0; i < 8; i++) {
 		await sleep(250);
-		const gpu = text('ioreg', '-r', '-d', '1', '-w', '0', '-c', 'IOAccelerator');
-		samples.push(Number(/"Device Utilization %"=(\d+)/.exec(gpu)?.[1] ?? NaN) / 100);
+		samples.push(gpuBusy());
 	}
 	const elapsed = performance.now() - from;
 	const use = watch.stop();
-	const power = /drawing from '([^']+)'/.exec(text('pmset', '-g', 'batt'))?.[1] ?? 'unknown';
 	const check: IdleCheck = {
 		at: new Date().toISOString(),
 		idle: false,
@@ -76,7 +93,7 @@ export async function checkIdle(): Promise<IdleCheck> {
 		by: use.by,
 		engines: otherEngines(),
 		loadAverage: loadavg()[0],
-		power
+		power: powerSource()
 	};
 	check.problems = problemsOf(check);
 	check.idle = check.problems.length === 0;
@@ -88,7 +105,7 @@ export function problemsOf(
 ): string[] {
 	const out: string[] = [];
 	if (c.engines.length) out.push(`running: ${c.engines.join(', ')}`);
-	// Not a number means that ioreg said nothing: then nobody knows that the GPU is idle.
+	// Not a number means that the system said nothing: then nobody knows that the GPU is idle.
 	if (!(c.utilization <= LIMIT.utilization)) {
 		out.push(`the GPU is ${pct(c.utilization)} busy (${c.by || 'nobody says with what'})`);
 	} else if (c.others > LIMIT.others) {

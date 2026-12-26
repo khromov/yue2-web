@@ -4,6 +4,7 @@
 import { MODELS, fileStamp, missingFiles, type Model, type ModelId } from './config.ts';
 import type { Invocation } from './contract.ts';
 import { codecValues, latents, MUSIC_END, noise, promptIds, sha256, store } from './inputs.ts';
+import { LINUX } from './machine.ts';
 import { LATENT_DIM } from './outputs.ts';
 
 export interface Case {
@@ -239,7 +240,37 @@ const REPLAY = codecValues(77, 50).join(',');
 const replay = (solver: SongRequest['solver'], steps: number) =>
 	request({ cot: 'off', semantic_tokens: REPLAY, solver, steps });
 
+/**
+ * Where ggml's Vulkan backend changes its kernel and the cases below, picked for Metal, are not on both
+ * sides already (ggml-vulkan.cpp: ggml_vk_mul_mat, the tile selector, ggml_vk_guess_split_k,
+ * ggml_vk_flash_attn). The decoder's products run on the processor there (tinyBLAS in ggml-cpu).
+ */
+const VULKAN_CASES: Case[] = (['3b', '4.6b'] as const).flatMap((m): Case[] => {
+	const at = { rawT: 0.8473 };
+	return [
+		lm('columns', m, 'full', [2, 3, 4], 'a matrix-by-vector shader for each number of rows'),
+		lm('columns-more', m, 'full', [5, 6, 7], 'the same; from 5 rows on it takes 4 weight rows'),
+		lm('tiles', m, 'full', [32, 33, 64], 'products split over their inner size, and the first not'),
+		lm('tiles-large', m, 'full', [65, 128, 129], 'the large tiles, whole and not'),
+		lm('mask', m, 'full', [768, 769], 'from 1,024 keys on the mask is summed up first'),
+		nar('rows8', m, 'full', { prefix: 57, frames: 6, at }, 'heads grouped, products by vectors'),
+		nar('rows9', m, 'full', { prefix: 57, frames: 7, at }, 'the first rows after both'),
+		nar('rows32-even', m, 'full', { prefix: 96, frames: 30, at }, 'the most rows of small tiles'),
+		nar('rows33', m, 'full', { prefix: 96, frames: 31, at }, 'one more'),
+		nar('rows64', m, 'full', { prefix: 97, frames: 62, at }, 'the most rows of medium tiles'),
+		nar('rows65', m, 'full', { prefix: 97, frames: 63, at }, 'one more'),
+		nar('keys1023', m, 'full', { prefix: 895, frames: 126, at }, 'one key short of a summed mask'),
+		nar('keys1024-even', m, 'full', { prefix: 896, frames: 126, at }, 'the fewest keys with one'),
+		nar('keys1025', m, 'full', { prefix: 897, frames: 126, at }, 'the same, and loads that clamp'),
+		// The processor's product has another way for numbers of rows that four does not divide.
+		vae('frames49', m, 'full', 49, 'one row more than a multiple of four'),
+		vae('frames51', m, 'full', 51, 'three more'),
+		vae('frames52', m, 'full', 52, 'a multiple of four')
+	];
+});
+
 export const CASES: Case[] = [
+	...(LINUX ? VULKAN_CASES : []),
 	// The kernels ggml picks change with the number of rows a forward has: one row (matrix by
 	// vector), up to 8 and up to 16 (few-row kernels), more (matrix by matrix); attention changes at
 	// 20 rows and at 97. The cache window grows in steps of 256 rows.

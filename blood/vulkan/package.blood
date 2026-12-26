@@ -1,0 +1,18 @@
+/// Vulkan for the engine: device, buffers, shaders, pipelines and recorded programs. The Linux
+/// and Windows counterpart of `metal`.
+Package {
+    name: "vulkan"
+    caps: [.Fs]
+    test_caps: [.Fs, .Env, .Clock]
+    ffi: Ffi {
+        symbols: ["*"]
+        common: Link { c_sources: ["csrc/vk.c", "csrc/host.c"] }
+        linux: Link { libs: ["vulkan"] }
+        // kernels/vulkan/build.ts puts them there: Windows has no place of its own for them
+        windows: Link { include_dirs: ["sdk/include"], lib_dirs: ["sdk/lib"], libs: ["vulkan-1"] }
+    }
+    batches: [
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["vulkan/*_tests.blood"] }
+        Batch { name: "vulkan", include: ["vulkan/*.blood"] }
+    ]
+}

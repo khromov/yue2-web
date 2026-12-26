@@ -1,0 +1,136 @@
+/// What the attention of many queries reads, made straight from the projected hidden states: a shader of our own
+/// norms and turns queries and keys as ggml's does and writes them, and the values, in half precision where they are
+/// read (`own/heads.comp`). ggml's way takes five dispatches, with floats through memory between them. [[heads_proven]]
+/// tries it on the GPU at hand.
+namespace vkengine
+
+/// The heads of queries and of keys the shaders are made for, and a head's numbers.
+priv const Q_HEADS: u64 = 16
+priv const K_HEADS: u64 = 8
+priv const HEAD: u64 = 128
+
+/// Which of the three a dispatch makes.
+@derive(Copy, Eq)
+priv enum Part { Queries, Keys, Values }
+
+/// Does what [[turn_heads]] does with the rows of `qkv`, then stores the keys and values to the rows of the cache
+/// `keys` and `values`, and the queries times the attention's scale to `queries` as [[own_attention]] lays them out.
+priv fn own_heads(
+    mut g: Gpu,
+    mut p: vulkan.Program,
+    c: engine.Config,
+    turn: Turn,
+    norms: HeadNorms,
+    qkv: View,
+    positions: vulkan.Region,
+    queries: vulkan.Region,
+    keys: View,
+    values: View,
+) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let n = qkv.ne[1]
+    let padded = pad_to(n, WIDE_ROWS)
+    let of_head = 4 * HEAD
+    for (part, from, heads, norm, to) in [
+        (Part.Queries, 0u64, Q_HEADS, norms.q, vulkan.Arg.write(queries, 256 * Q_HEADS * padded))
+        (Part.Keys, Q_HEADS, K_HEADS, norms.k, writes(keys))
+        (Part.Values, Q_HEADS + K_HEADS, K_HEADS, norms.k, writes(values))
+    ] {
+        let a = vulkan.Args.new()
+        a.u32(n)
+        a.u32(padded)
+        a.u32(qkv.nb[1] / 4)
+        a.u32(keys.nb[2] / 8)
+        a.f32(c.eps)
+        a.f32(turn.step)
+        a.f32(c.scale())
+        let x = View.strided(qkv.at.at(from * of_head), .F32, [HEAD, heads, n, 1], [4, of_head, qkv.nb[1], qkv.nb[1] * n])
+        if part == .Values {
+            p.dispatch(g.pipeline("heads_values", vulkan.Build { unchecked: true })?, a, [reads(x), to], grid(n, 1, 1))
+        } else {
+            let pipe = g.pipeline(if part == .Queries { "heads_queries" } else { "heads_keys" }, vulkan.Build { full: true, unchecked: true })?
+            p.dispatch(pipe, a, [reads(x), to, .read(norm, of_head), .read(positions, 4 * n)], grid(heads, if part == .Queries { padded } else { n }, 1))
+        }
+    }
+}
+
+/// Whether [[own_heads]] may be used on this GPU: tried when first asked.
+pub fn heads_proven(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } {
+    if g.heads is .Unknown {
+        g.heads = match try compare_heads(mut g) {
+            .Ok(true) => .Exact
+            .Ok(false) => .Wanting { why: "its own rounds differently on this GPU" }
+            .Err(e) => .Wanting { why: e.message.clone() }
+        }
+    }
+    g.heads is .Exact
+}
+
+/// What people should know about how the heads are made, once it was tried.
+pub fn Gpu.heads_note(g: Gpu) -> Option<str> {
+    if g.heads is .Wanting { why } { .Some("queries and keys fall back on ggml's shaders ($why): the song is the same, but it takes a little longer") } else { .None }
+}
+
+/// Rows tried, which leave a tile of queries partly filled, and the rows of the cache before them.
+priv const HEADS_ROWS: u64 = 77
+priv const HEADS_BEFORE: u64 = 3
+
+/// Whether [[own_heads]] gives the bytes of ggml's shaders, and of what copies their results, on made-up values.
+priv fn compare_heads(mut g: Gpu) -> bool needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    let n = HEADS_ROWS
+    let rows = HEADS_BEFORE + n
+    let row = 4 * HEAD * (Q_HEADS + 2 * K_HEADS)
+    let query_bytes = 256 * Q_HEADS * pad_to(n, WIDE_ROWS)
+    let table = pad_to(256 * rows * K_HEADS, 256)
+    // the projection, two norms, positions, ggml's queries and keys as floats, then each way's results
+    let norms = row * n
+    let positions = norms + 8 * HEAD
+    let turned = positions + pad_to(4 * n, 256)
+    let results = turned + 4 * HEAD * (Q_HEADS + K_HEADS) * n
+    let size = query_bytes + 2 * table
+    let b = g.buffer(results + 2 * size)?
+    defer g.device.free(move b)
+    let state: u32 = 77
+    b.write_f32(0, trial_floats(row / 4 * n, mut state))
+    b.write_f32(norms, trial_floats(2 * HEAD, mut state))
+    // near the start and up to the end of the longest context
+    b.write_i32(positions, [(if i % 2 == 0 { i } else { engine.CONTEXT - i }).to_i32() for i in 0..n])
+    b.fill(results, 0, 2 * size)
+    let c = engine.Config.parse("{\"hidden_size\":2048}") catch { engine.Error { message } => fail Error { message } }
+    let turn = Turn { base: c.rope_base, step: 0.80584222f32 }
+    let heads = HeadNorms { q: b.region(norms), k: b.region(norms + 4 * HEAD) }
+    let qkv = View.floats(b.region(0), row / 4, n)
+    let nb: [u64; 4] = [2, 256, 256 * rows, table]
+    let p = vulkan.Program.new()
+    for way in 0..2 {
+        let at = results + way * size
+        let keys = View.strided(b.region(at + query_bytes), .F16, [HEAD, rows, K_HEADS, 1], nb).rows(HEADS_BEFORE, n)
+        let values = View { at: keys.at.at(table), ..keys }
+        if way == 0 {
+            own_heads(mut g, mut p, c, turn, heads, qkv, b.region(positions), b.region(at), keys, values)?
+            continue
+        }
+        let x = turn_heads(
+            mut g,
+            mut p,
+            c,
+            turn,
+            heads,
+            qkv,
+            n,
+            b.region(positions),
+            View.of(b.region(turned), .F32, [HEAD, Q_HEADS, n, 1]),
+            View.of(b.region(turned + 4 * HEAD * Q_HEADS * n), .F32, [HEAD, K_HEADS, n, 1]),
+        )?
+        copy_halves(mut g, mut p, x.k.swap12(), keys)?
+        copy_halves(mut g, mut p, x.v.swap12(), values)?
+        halve_queries(mut g, mut p, x.q.swap12(), c.scale(), b.region(at))?
+    }
+    let r = g.record(p)?
+    defer r.forget()
+    let _ = g.run(r)?
+    let own = std.Vec.zeroed_u8(size)
+    let ggml = std.Vec.zeroed_u8(size)
+    b.read(results, mut own)
+    b.read(results + size, mut ggml)
+    own == ggml
+}

@@ -42,5 +42,5 @@ priv const INV_2POW32: f32 = 2.328_306_4e-10
 /// cuRAND's float of one Philox word, in (0, 1].
 @inline
 pub fn curand_uniform(word: u32) -> f32 {
-    std.f32.fma(word.to_f32(), INV_2POW32, INV_2POW32 * 0.5)
+    mul_add(word.to_f32(), INV_2POW32, INV_2POW32 * 0.5)
 }
