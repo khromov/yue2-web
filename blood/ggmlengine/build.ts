@@ -44,7 +44,7 @@ const given = args.filter((a) => a.startsWith('-D'));
 const cmake = findCmake();
 if (!cmake) {
 	console.error(
-		`CMake is missing: install it (${WINDOWS ? 'Visual Studio’s Build Tools have it, with the C++ workload' : 'Debian and Ubuntu: apt install cmake g++'})`
+		`CMake is missing: install it (${WINDOWS ? 'Visual Studio’s Build Tools have it, with the C++ workload' : 'Debian and Ubuntu: apt install cmake g++ spirv-headers'})`
 	);
 	process.exit(2);
 }

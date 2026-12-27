@@ -23,10 +23,25 @@ export const STAGES: Record<BloodStage, { stage: Stage; label: string }> = {
 /** The stages a result has timings of (yue2/pipeline.ts). */
 const TIMED = new Set<Stage>(['score', 'music', 'sound', 'decode']);
 
+const PLACE = '[a server path]';
+
+/**
+ * What was found, without paths of this machine. Where one is named, the rest of its part goes too: a folder's
+ * name may have spaces in it, and then nobody can tell where the path ends.
+ */
+const withoutPaths = (detail: string) =>
+	detail
+		.split('; ')
+		.map((part) => {
+			const said = redact(part);
+			return said === part ? part : said.slice(0, said.indexOf(PLACE) + PLACE.length);
+		})
+		.join('; ');
+
 /** A fallback as the page has it: without the place on this machine where the C++ engine isn't. */
 export const fallbackOf = (r: BloodReports['Fallback']): EngineFallback => ({
 	why: r.why === 'SelfTest' ? 'self-test' : 'gpu',
-	detail: redact(r.detail),
+	detail: withoutPaths(r.detail),
 	engine: r.missing === null ? 'cpp' : 'own'
 });
 

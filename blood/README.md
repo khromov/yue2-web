@@ -83,14 +83,17 @@ bun blood/ggmlengine/build.ts
 ```
 
 This puts it into `blood/out`, beside the program, where it is looked for; `YUE2_GGML` names another place. `--cuda` builds
-it for NVIDIA's CUDA in place of Vulkan. It takes some minutes, and is needed once.
+it for NVIDIA's CUDA in place of Vulkan. On Debian and Ubuntu that is `apt install cmake g++ spirv-headers` besides. It
+takes some minutes, and is needed once.
 
 - Songs, scores, and all that the studio asks for work on it: the networks are the C++ engine's, and the rest is the
   same code as ever.
-- **Without it** a GPU that lacks something is refused. Where only the self-test failed, ggml's shaders do the parts that
-  differ inside `yue2`, with a warning as well.
+- **Without it** a GPU that lacks something is refused. Where only the self-test failed, `yue2` goes on by itself, with
+  a warning as well: ggml's shaders do the parts that differ, but for the decoder's snakes, which have no other shader and
+  then round otherwise.
 - `YUE2_ENGINE=ggml` has the C++ engine do everything, `own` never asks it and skips the test, and `auto` is the default.
-- `YUE2_GPU` picks its GPU too. Left out, ggml takes the one it thinks best. `YUE2_GGML_LOG=1` shows what it says.
+- `YUE2_GPU` picks its GPU too, by the same number. Left out, ggml takes the one it thinks best. If it can use none, it
+  works on the processor, and `yue2` warns of that. `YUE2_GGML_LOG=1` shows what it says.
 - It has no fast mode: `--fast-math` changes nothing there.
 - To see what happens when the test fails: `YUE2_SELF_TEST=fail`.
 

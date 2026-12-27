@@ -65,7 +65,7 @@ export const settingsTexts = defineTexts({
 		'place.fallback':
 			'Its own engine doesn’t suit its graphics card: the C++ engine makes the songs, and takes longer.',
 		'place.fallbackMissing':
-			'Parts of its engine don’t suit its graphics card: plainer shaders do them, and take longer. The C++ engine that should take over isn’t installed.',
+			'Its engine doesn’t quite suit its graphics card, and the C++ engine that should take over isn’t available: songs may take longer, and differ a little.',
 		'place.freed': 'The graphics memory is free. The next song loads the models again.',
 
 		'blood.title': 'Use your computer’s own engine: Blood',
@@ -400,7 +400,7 @@ export const settingsTexts = defineTexts({
 		'place.fallback':
 			'Dess egen motor passar inte grafikkortet: C++-motorn gör låtarna, och det tar längre tid.',
 		'place.fallbackMissing':
-			'Delar av dess motor passar inte grafikkortet: enklare shaders gör dem, och det tar längre tid. C++-motorn som borde ta över är inte installerad.',
+			'Dess motor passar inte riktigt grafikkortet, och C++-motorn som borde ta över är inte tillgänglig: låtar kan ta längre tid och skilja sig lite.',
 		'place.freed': 'Grafikminnet är fritt. Nästa låt läser in modellerna igen.',
 
 		'blood.title': 'Använd datorns egen motor: Blood',
@@ -736,7 +736,7 @@ export const settingsTexts = defineTexts({
 		'place.fallback':
 			'Його власний рушій не підходить до відеокарти: пісні створює рушій на C++, і це триває довше.',
 		'place.fallbackMissing':
-			'Частини його рушія не підходять до відеокарти: їх виконують простіші шейдери, і це триває довше. Рушій на C++, який мав би його замінити, не встановлено.',
+			'Його рушій не зовсім підходить до відеокарти, а рушій на C++, який мав би його замінити, недоступний: пісні можуть створюватися довше й трохи відрізнятися.',
 		'place.freed': 'Памʼять відеокарти вільна. Наступна пісня знову завантажить у неї моделі.',
 
 		'blood.title': 'Власний рушій компʼютера: Blood',

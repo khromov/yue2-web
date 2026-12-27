@@ -5,14 +5,15 @@ namespace ggmlengine
 /// An open engine. [[open_library]] comes first.
 pub linear struct Engine { priv handle: u64 }
 
-/// Opens the model file, and names the decoder's, which may be left out for scores and music alone. `device` is ggml's
-/// name of a GPU, such as `Vulkan1`, or empty for its own choice.
-pub fn Engine.open(model: str, decoder: Option<str>, device: str) -> Engine needs { Library } fails { Error } {
+/// Opens the model file, and names the decoder's, which may be left out for scores and music alone. `gpu` is the GPU to work
+/// on, by its name and its number in Vulkan's order, or None for ggml's own choice.
+pub fn Engine.open(model: str, decoder: Option<str>, gpu: Option<(str, u64)>) -> Engine needs { Library } fails { Error } {
+    let (name, index) = gpu.clone() ?? ("", 0)
     let handle = provide { std.mem.Arena } {
-        let texts = try { (std.ffi.CStr.from_str(model)?, std.ffi.CStr.from_str(decoder.clone() ?? "")?, std.ffi.CStr.from_str(device)?) } catch {
+        let texts = try { (std.ffi.CStr.from_str(model)?, std.ffi.CStr.from_str(decoder.clone() ?? "")?, std.ffi.CStr.from_str(name)?) } catch {
             std.Malformed { .. } => fail Error { message: "a path with a NUL byte" }
         }
-        Library.ygg_open(texts.0, texts.1, texts.2)
+        Library.ygg_open(texts.0, texts.1, texts.2, small(index))
     }
     if handle == 0 { fail Error { message: trouble() } }
     Engine { handle }
@@ -23,11 +24,12 @@ pub fn Engine.close(move e: Engine) needs { Library } {
     Library.ygg_close(handle)
 }
 
-/// The name of what it works on.
-pub fn Engine.device(e: Engine) -> str needs { Library } {
-    let said: Vec<u8> = Vec.filled(256, 0u8)
-    Library.ygg_device(e.handle, mut said)
-    text_of(said)
+/// Why it works on the processor, which takes very long, if it does.
+pub fn Engine.slow(e: Engine) -> Option<str> needs { Library } {
+    let said: Vec<u8> = Vec.filled(512, 0u8)
+    Library.ygg_slow(e.handle, mut said)
+    let why = text_of(said)
+    if why.is_empty() { .None } else { .Some(why) }
 }
 
 /// What a layer holds of it: from here on [[shut]] closes it.
@@ -48,6 +50,9 @@ priv fn small(n: u64) -> i32 { std.num.min(n, 2147483647).to_i32() }
 /// Audio samples a channel gets from `frames` latent frames.
 priv fn samples_of(frames: u64) -> u64 { if frames == 0 { 0 } else { frames * 1920 - 64 } }
 
+/// Rows the model's context holds.
+priv const CONTEXT: u64 = 24576
+
 /// Milliseconds between two looks at whether a decode shall stop.
 priv const LOOK: u32 = 50
 
@@ -56,7 +61,7 @@ pub layer OnGgml(move engine: Engine): yue.Backend needs { Library, yue.Monitor 
     let h: u64 = taken(move engine)
     defer shut(h)
 
-    fn context() -> u64 { 24576 }
+    fn context() -> u64 { CONTEXT }
     fn set_fast_math(_on: bool) {}
     fn load_ar() fails { yue.Error } { settle(Library.ygg_load(h, 0))? }
     fn unload_ar() {}
@@ -64,7 +69,10 @@ pub layer OnGgml(move engine: Engine): yue.Backend needs { Library, yue.Monitor 
     fn unload_nar() {}
     fn load_vae() fails { yue.Error } { settle(Library.ygg_load(h, 2))? }
     fn unload_vae() {}
-    fn kv_configure(sets: u64, rows: u64) fails { yue.Error } { settle(Library.ygg_kv_configure(h, small(sets), small(rows)))? }
+    fn kv_configure(sets: u64, rows: u64) fails { yue.Error } {
+        if rows > CONTEXT { fail .Engine { why: "the cache cannot hold $rows rows: the model's context has $CONTEXT" } }
+        settle(Library.ygg_kv_configure(h, small(sets), small(rows)))?
+    }
     fn kv_len(set: u64) -> u64 { if holds(h, set) { Library.ygg_kv_len(h, small(set)).to_u64() } else { 0 } }
     fn kv_trim(set: u64, len: u64) { if holds(h, set) { Library.ygg_kv_trim(h, small(set), small(len)) } }
     fn kv_copy(from: u64, to: u64) fails { yue.Error } {

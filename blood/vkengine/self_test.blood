@@ -13,7 +13,8 @@ pub fn State.self_test(mut s: State) -> Option<str> needs { vulkan.Sys, Math, st
         match try snake_exact(s.gpu.device, mut s.gpu.shaders, path) {
             .Ok(true) => {}
             .Ok(false) => wrong.push("the decoder's snakes: $ROUNDS")
-            .Err(e) => wrong.push("the decoder's snakes: ${e.message}")
+            // the file was read a moment ago: it is the GPU that would not
+            .Err(_) => wrong.push("the decoder's snakes: they could not be tried")
         }
     }
     if wrong.is_empty() { .None } else { .Some(std.text.join(wrong, "; ")) }

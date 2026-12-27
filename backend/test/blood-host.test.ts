@@ -254,6 +254,32 @@ describe('BloodHost', () => {
 		expect(JSON.stringify(events)).not.toContain('secret');
 	});
 
+	test('forgets about another engine when a model opens on its own, not before', async () => {
+		const h = start();
+		const run = (id: string, style: string, decoder: 'rs-x3-v2' | 'map-vae' = 'rs-x3-v2') =>
+			h.run(
+				id,
+				{ kind: 'plan', selection: { ...selection, decoder }, request: request({ style }) },
+				join(dir, id),
+				(e) => e.type === 'fallback' && told.push(id)
+			);
+		const told: string[] = [];
+		await run('a', 'unfit');
+		// the same files stay open: the engine doesn't say it again, but this may be another visitor's
+		await run('b', '');
+		expect(told).toEqual(['a', 'b']);
+		expect(h.fallback).toMatchObject({ engine: 'cpp' });
+		await run('c', '', 'map-vae');
+		expect(h.fallback).toBeNull();
+		expect(told).toEqual(['a', 'b']);
+		await run('d', 'unfit');
+		// a fresh process has not opened anything yet: what is known stays until it has
+		await h.release();
+		expect(h.fallback).toMatchObject({ engine: 'cpp' });
+		await run('e', '');
+		expect(h.fallback).toBeNull();
+	});
+
 	test('a refusal reaches the page without the server’s paths, and the next job runs', async () => {
 		const h = start();
 		const bad: JobSpec = { kind: 'plan', selection, request: request({ style: 'refuse' }) };

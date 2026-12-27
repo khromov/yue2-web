@@ -227,13 +227,14 @@ export const shellTexts = defineTexts({
 		// a narrow window
 		// the server's own engine doesn't do
 		'fallback.title': 'Another engine makes the music',
+		'fallback.titleOwn': 'The engine doesn’t quite suit the graphics card',
 		'fallback.selfTest':
 			'Before it began, the server’s engine tested itself on this graphics card, and the numbers weren’t what they should be.',
 		'fallback.gpu': 'The server’s engine needs something that this graphics card doesn’t have.',
 		'fallback.cpp':
 			'So the C++ engine it was ported from does the work. The songs are as good, but take longer.',
 		'fallback.missing':
-			'The C++ engine should do the work then, but it isn’t installed. Plainer shaders do the parts that failed: the songs should be as good, but take longer.',
+			'The C++ engine should do the work then, but it isn’t available. The server’s engine goes on by itself, with plainer shaders for what failed where it has them: songs may take longer, and differ a little.',
 		'fallback.found': 'What was found:',
 		'fallback.more': '<help>More about this in the instructions</help>',
 		'fallback.ok': 'All right',
@@ -469,13 +470,14 @@ export const shellTexts = defineTexts({
 
 		// the server's own engine doesn't do
 		'fallback.title': 'En annan motor gör musiken',
+		'fallback.titleOwn': 'Motorn passar inte riktigt grafikkortet',
 		'fallback.selfTest':
 			'Innan den började testade serverns motor sig själv på det här grafikkortet, och siffrorna var inte som de skulle.',
 		'fallback.gpu': 'Serverns motor behöver något som det här grafikkortet saknar.',
 		'fallback.cpp':
 			'Därför gör C++-motorn som den bygger på arbetet. Låtarna blir lika bra, men tar längre tid.',
 		'fallback.missing':
-			'Då borde C++-motorn göra arbetet, men den är inte installerad. Enklare shaders gör delarna som inte stämde: låtarna borde bli lika bra, men tar längre tid.',
+			'Då borde C++-motorn göra arbetet, men den är inte tillgänglig. Serverns motor fortsätter själv, med enklare shaders för det som inte stämde där den har sådana: låtar kan ta längre tid och skilja sig lite.',
 		'fallback.found': 'Det här hittades:',
 		'fallback.more': '<help>Mer om detta i anvisningarna</help>',
 		'fallback.ok': 'Okej',
@@ -753,13 +755,14 @@ export const shellTexts = defineTexts({
 
 		// the server's own engine doesn't do
 		'fallback.title': 'Музику створює інший рушій',
+		'fallback.titleOwn': 'Рушій не зовсім підходить до відеокарти',
 		'fallback.selfTest':
 			'Перед початком рушій сервера перевірив себе на цій відеокарті, і числа вийшли не такими, як мають бути.',
 		'fallback.gpu': 'Рушію сервера потрібне те, чого ця відеокарта не має.',
 		'fallback.cpp':
 			'Тому роботу виконує рушій на C++, з якого його перенесено. Пісні будуть такими ж хорошими, але триватиме це довше.',
 		'fallback.missing':
-			'Тоді роботу мав би виконувати рушій на C++, але його не встановлено. Частини, які не збіглися, виконують простіші шейдери: пісні мають бути такими ж хорошими, але триватиме це довше.',
+			'Тоді роботу мав би виконувати рушій на C++, але він недоступний. Рушій сервера працює далі сам, із простішими шейдерами для того, що не збіглося, де вони є: пісні можуть створюватися довше й трохи відрізнятися.',
 		'fallback.found': 'Що виявлено:',
 		'fallback.more': '<help>Докладніше про це в інструкції</help>',
 		'fallback.ok': 'Гаразд',

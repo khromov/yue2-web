@@ -29,9 +29,12 @@ test('a server that falls back on another engine is told of in a dialog, once', 
 	await page.addInitScript(() =>
 		localStorage.setItem('yue2.studio.settings', JSON.stringify({ place: 'server' }))
 	);
-	await page.route(`${SERVER}/api/info`, (route) =>
-		route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } })
-	);
+	let asked = 0;
+	await page.route(`${SERVER}/api/info`, (route) => {
+		asked++;
+		return route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } });
+	});
+	await page.clock.install();
 	await openStudio(page, `./?mock&remote=${encodeURIComponent(SERVER)}`);
 	const dialog = page.getByRole('dialog', { name: 'Another engine makes the music' });
 	await expect(dialog).toContainText('the C++ engine it was ported from does the work');
@@ -42,6 +45,25 @@ test('a server that falls back on another engine is told of in a dialog, once', 
 	await expect(page.getByText('the C++ engine makes the songs, and takes longer')).toBeVisible();
 	await expect(page.getByText('Blood · C++ (ggml)')).toBeVisible();
 	// asked again, the server says the same: that is no news
+	const before = asked;
+	await page.clock.runFor(16_000);
+	await expect.poll(() => asked).toBeGreaterThan(before);
 	await expect(dialog).toHaveCount(0);
 	expect(errors).toEqual([]);
+});
+
+test('it is not told of where songs are made in the browser', async ({ page }) => {
+	await page.addInitScript(() =>
+		localStorage.setItem('yue2.studio.settings', JSON.stringify({ place: 'browser' }))
+	);
+	await page.route(`${SERVER}/api/info`, (route) =>
+		route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } })
+	);
+	const told = page.waitForResponse(`${SERVER}/api/info`);
+	await openStudio(page, `./?mock&remote=${encodeURIComponent(SERVER)}`);
+	await told;
+	// there for whoever thinks of making songs on the server
+	await goTo(page, 'Settings');
+	await expect(page.getByText('the C++ engine makes the songs, and takes longer')).toBeVisible();
+	await expect(page.getByRole('dialog', { name: 'Another engine makes the music' })).toHaveCount(0);
 });

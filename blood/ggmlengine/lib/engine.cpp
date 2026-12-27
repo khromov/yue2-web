@@ -4,6 +4,7 @@
 //
 // One engine at a time, called from one thread. A call that can fail gives 0 then, and ygg_trouble says why.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -65,6 +66,7 @@ struct Decode {
     std::condition_variable over;
     bool                    done = false;
     bool                    good = false;
+    bool                    threw = false;
     std::atomic<bool>       stop{ false };
     std::atomic<uint32_t>   tiles{ 0 };
     std::vector<float>      latents, audio;
@@ -72,7 +74,7 @@ struct Decode {
 };
 
 struct Engine {
-    std::string              model, decoder, device;
+    std::string              model, decoder;
     Qwen3LMConfig            config{};
     float                    shift = 1.0f;
     BackendPair              pair{};
@@ -83,31 +85,30 @@ struct Engine {
     std::unique_ptr<Decode>  decode;
 };
 
-// Runs `work`, whose failures are exceptions or false, with the reason the C++ engine left behind, if it did.
-template <class Work>
-static int32_t guarded(const char * what, Work && work) {
-    g_trouble.clear();
-    g_qw3lm_error.clear();
-    g_qw3lm_kv_error.clear();
-    g_nar_error.clear();
-    g_vae_error.clear();
-    std::string why;
+// Loads a network into `slot`, which stays empty if that fails. What the load had taken by then goes back, as in the C++
+// engine's load_module (model-store.cpp): before the backend it took nothing, and giving that back would take the
+// cache's away.
+template <class T, class Load>
+static bool load_into(std::unique_ptr<T> & slot, void (*release)(T *), Load && load) {
+    auto fresh = std::make_unique<T>();
+    auto drop  = [&] {
+        if (fresh->backend) {
+            release(fresh.get());
+        }
+    };
+    bool ok = false;
     try {
-        if (work()) {
-            return 1;
-        }
-    } catch (const std::exception & e) {
-        why = e.what();
+        ok = load(fresh.get());
     } catch (...) {
-        why = "an unknown failure";
+        drop();
+        throw;
     }
-    for (const std::string * said : { &g_trouble, &g_qw3lm_error, &g_qw3lm_kv_error, &g_nar_error, &g_vae_error }) {
-        if (why.empty()) {
-            why = *said;
-        }
+    if (!ok) {
+        drop();
+        return false;
     }
-    g_trouble = std::string(what) + (why.empty() ? " failed" : ": " + why);
-    return 0;
+    slot = std::move(fresh);
+    return true;
 }
 
 static void drop_lm(Engine & e) {
@@ -142,29 +143,103 @@ static void drop_vae(Engine & e) {
     }
 }
 
+// The decode graph knows its cache by an address, which a new one can have again: it must not outlive the cache that it
+// reads. The C++ engine frees one between two jobs only when the other goes as well.
+static void drop_graph(Engine & e) {
+    if (e.lm) {
+        static_graph_release(&e.lm->batch_graph.graph, e.lm->sched);
+        e.lm->batch_graph.built = false;
+    }
+}
+
+static void drop_all(Engine & e) {
+    drop_vae(e);
+    drop_nar(e);
+    drop_lm(e);
+    qw3lm_kv_free(&e.kv);
+}
+
+// Runs `work`, whose failures are exceptions or false, with the reason the C++ engine left behind, if it did. After an
+// exception nobody knows what state a network is in, so all of `e` goes, as in the C++ engine's server
+// (models_after_throw): the next job loads it again.
+template <class Work>
+static int32_t guarded(const char * what, Engine * e, Work && work) {
+    g_trouble.clear();
+    g_qw3lm_error.clear();
+    g_qw3lm_kv_error.clear();
+    g_nar_error.clear();
+    g_vae_error.clear();
+    std::string why;
+    bool        threw = false;
+    try {
+        if (work()) {
+            return 1;
+        }
+    } catch (const std::exception & x) {
+        why   = x.what();
+        threw = true;
+    } catch (...) {
+        why   = "an unknown failure";
+        threw = true;
+    }
+    for (const std::string * said : { &g_trouble, &g_qw3lm_error, &g_qw3lm_kv_error, &g_nar_error, &g_vae_error }) {
+        if (why.empty()) {
+            why = *said;
+        }
+    }
+    if (threw && e) {
+        drop_all(*e);
+    }
+    g_trouble = std::string(what) + (why.empty() ? " failed" : ": " + why);
+    return 0;
+}
+
 CALL int32_t ygg_version() { return VERSION; }
 
 CALL void ygg_trouble(uint8_t * out, uint64_t n) { std::snprintf((char *) out, (size_t) n, "%s", g_trouble.c_str()); }
 
-// `decoder` may be empty, for scores and music alone. `device` is ggml's name of one, such as Vulkan1, or empty for its
-// choice.
-CALL void * ygg_open(const char * model, const char * decoder, const char * device) {
+// ggml's device for the GPU that Vulkan calls `name` and that is number `index` there, software renderers left out. ggml has
+// its own order: it leaves out what it cannot use and a GPU's second driver, and with CUDA it is NVIDIA's. So the name
+// counts, and the number only among GPUs of one name.
+static ggml_backend_dev_t find_device(const char * name, int index) {
+    backend_load();
+    ggml_backend_dev_t first = nullptr;
+    int                n     = 0;
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t               dev  = ggml_backend_dev_get(i);
+        const enum ggml_backend_dev_type type = ggml_backend_dev_type(dev);
+        if (type != GGML_BACKEND_DEVICE_TYPE_GPU && type != GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            continue;
+        }
+        if (!std::strcmp(ggml_backend_dev_description(dev), name)) {
+            if (n == index) {
+                return dev;
+            }
+            first = first ? first : dev;
+        }
+        n++;
+    }
+    return first;
+}
+
+// `decoder` may be empty, for scores and music alone. `gpu` is the name of the GPU to take, which has the number `index` in
+// Vulkan's order, or empty for ggml's choice.
+CALL void * ygg_open(const char * model, const char * decoder, const char * gpu, int32_t index) {
     auto           e  = std::make_unique<Engine>();
-    const int32_t ok = guarded("The C++ engine did not open", [&] {
+    const int32_t ok = guarded("The C++ engine did not open", nullptr, [&] {
         yue2_pdl_default_off();
         g_engine_fail_throws = true;
         e->model             = model;
         e->decoder           = decoder;
-        if (*device) {
-            e->device = device;
-            if (!backend_set_device(e->device.c_str())) {
-                g_trouble = "ggml knows no device " + e->device;
+        g_backend_device = nullptr;
+        if (*gpu) {
+            ggml_backend_dev_t dev = find_device(gpu, index);
+            if (!dev) {
+                g_trouble = std::string("ggml cannot use the GPU ") + gpu + ", which YUE2_GPU asks for";
                 return false;
             }
-            // the name is kept by its address
-            static std::string kept;
-            kept             = e->device;
-            g_backend_device = kept.c_str();
+            // devices stay, and so do their names
+            g_backend_device = ggml_backend_dev_name(dev);
         }
         GGUFModel gf;
         if (!gf_load(&gf, model)) {
@@ -183,27 +258,25 @@ CALL void * ygg_open(const char * model, const char * decoder, const char * devi
 
 CALL void ygg_close(void * h) {
     std::unique_ptr<Engine> e((Engine *) h);
-    guarded("The C++ engine did not close", [&] {
-        drop_vae(*e);
-        drop_nar(*e);
-        drop_lm(*e);
-        qw3lm_kv_free(&e->kv);
+    guarded("The C++ engine did not close", nullptr, [&] {
+        drop_all(*e);
         backend_release(e->pair.backend, e->pair.cpu_backend);
         return true;
     });
 }
 
-// What the work runs on, for people.
-CALL void ygg_device(void * h, uint8_t * out, uint64_t n) {
-    const Engine &     e   = *(Engine *) h;
-    ggml_backend_dev_t dev = ggml_backend_get_device(e.pair.backend);
-    std::snprintf((char *) out, (size_t) n, "%s", dev ? ggml_backend_dev_description(dev) : ggml_backend_name(e.pair.backend));
+// Why the work runs on the processor, or nothing where it runs on a GPU. ggml goes there by itself, without a word that
+// anybody would see, when it finds no GPU or its first kernels fail on the one it takes.
+CALL void ygg_slow(void * h, uint8_t * out, uint64_t n) {
+    const Engine &    e   = *(Engine *) h;
+    const std::string why = e.pair.has_gpu ? "" : g_backend_self_test.empty() ? "ggml found no GPU it can use" : g_backend_self_test;
+    std::snprintf((char *) out, (size_t) n, "%s", why.c_str());
 }
 
 // Loads the music tower (0), the sound tower (1) or the decoder (2). The others go, as with the C++ engine's command line.
 CALL int32_t ygg_load(void * h, int32_t which) {
     Engine & e = *(Engine *) h;
-    return guarded(which == 0 ? "The music tower did not load" : which == 1 ? "The sound tower did not load" : "The decoder did not load", [&] {
+    return guarded(which == 0 ? "The music tower did not load" : which == 1 ? "The sound tower did not load" : "The decoder did not load", &e, [&] {
         if (which != 0) {
             drop_lm(e);
         }
@@ -214,34 +287,27 @@ CALL int32_t ygg_load(void * h, int32_t which) {
             drop_vae(e);
         }
         if (which == 0 && !e.lm) {
-            e.lm = std::make_unique<Qwen3LM>();
-            if (!qw3lm_load(e.lm.get(), e.model.c_str(), {})) {
-                drop_lm(e);
-                return false;
-            }
+            return load_into<Qwen3LM>(e.lm, qw3lm_free, [&](Qwen3LM * m) { return qw3lm_load(m, e.model.c_str(), {}); });
         }
         if (which == 1 && !e.nar) {
-            e.nar = std::make_unique<Yue2NAR>();
-            if (!nar_load(e.nar.get(), e.model.c_str(), {})) {
-                drop_nar(e);
-                return false;
-            }
+            return load_into<Yue2NAR>(e.nar, nar_free, [&](Yue2NAR * m) { return nar_load(m, e.model.c_str(), {}); });
         }
         if (which == 2 && !e.vae) {
-            e.vae = std::make_unique<VAEGGML>();
-            if (!vae_ggml_load(e.vae.get(), e.decoder.c_str())) {
-                drop_vae(e);
-                return false;
-            }
+            return load_into<VAEGGML>(e.vae, vae_ggml_free, [&](VAEGGML * m) { return vae_ggml_load(m, e.decoder.c_str()); });
         }
         return true;
     });
 }
 
-// Sets that were there keep their rows.
+// Sets that were there keep their rows. The sound tower and the decoder, which the last job may have left, make room for it.
 CALL int32_t ygg_kv_configure(void * h, int32_t sets, int32_t rows) {
     Engine & e = *(Engine *) h;
-    return guarded("The cache", [&] { return qw3lm_kv_keep(&e.kv, sets, rows); });
+    return guarded("The cache", &e, [&] {
+        drop_nar(e);
+        drop_vae(e);
+        drop_graph(e);
+        return qw3lm_kv_keep(&e.kv, sets, rows);
+    });
 }
 
 CALL int32_t ygg_kv_sets(void * h) { return ((Engine *) h)->kv.n_sets; }
@@ -251,18 +317,26 @@ CALL int32_t ygg_kv_len(void * h, int32_t set) { return ((Engine *) h)->kv.pos[s
 CALL void ygg_kv_trim(void * h, int32_t set, int32_t len) { qw3lm_kv_trim(&((Engine *) h)->kv, set, len); }
 
 CALL int32_t ygg_kv_copy(void * h, int32_t from, int32_t to) {
-    return guarded("The cache", [&] {
-        qw3lm_kv_copy(&((Engine *) h)->kv, from, to);
+    Engine & e = *(Engine *) h;
+    return guarded("The cache", &e, [&] {
+        qw3lm_kv_copy(&e.kv, from, to);
         return true;
     });
 }
 
-CALL void ygg_kv_free(void * h) { qw3lm_kv_free(&((Engine *) h)->kv); }
+CALL void ygg_kv_free(void * h) {
+    Engine & e = *(Engine *) h;
+    guarded("The cache", &e, [&] {
+        drop_graph(e);
+        qw3lm_kv_free(&e.kv);
+        return true;
+    });
+}
 
 // Appends `n` tokens to a set. `logits` gets the rows [row0, row0 + rows) of the last one's; with no rows it is not touched.
 CALL int32_t ygg_forward(void * h, int32_t set, const int32_t * tokens, int32_t n, int32_t row0, int32_t rows, float * logits) {
     Engine & e = *(Engine *) h;
-    return guarded("The music tower", [&] {
+    return guarded("The music tower", &e, [&] {
         std::vector<float> none(1);
         return e.lm && qw3lm_forward(e.lm.get(), &e.kv, tokens, n, set, rows ? logits : none.data(), rows ? row0 : 0, rows ? rows : 1);
     });
@@ -271,7 +345,7 @@ CALL int32_t ygg_forward(void * h, int32_t set, const int32_t * tokens, int32_t 
 // Appends a token to each of `n` neighbouring sets, in one batch.
 CALL int32_t ygg_step(void * h, const int32_t * tokens, const int32_t * sets, int32_t n, int32_t row0, int32_t rows, float * logits) {
     Engine & e = *(Engine *) h;
-    return guarded("The music tower", [&] {
+    return guarded("The music tower", &e, [&] {
         std::vector<float> none((size_t) n);
         return e.lm && qw3lm_forward_batch(e.lm.get(), &e.kv, tokens, sets, n, rows ? logits : none.data(), rows ? row0 : 0, rows ? rows : 1);
     });
@@ -316,13 +390,13 @@ static bool velocity(Yue2NAR * n, const Qw3lmKvCache * kv, const float * x, int 
 
 CALL int32_t ygg_velocity(void * h, const float * x, int32_t frames, int32_t ar_len, int32_t set, float t, float * v) {
     Engine & e = *(Engine *) h;
-    return guarded("The sound tower", [&] { return e.nar && velocity(e.nar.get(), &e.kv, x, frames, ar_len, set, t, v); });
+    return guarded("The sound tower", &e, [&] { return e.nar && velocity(e.nar.get(), &e.kv, x, frames, ar_len, set, t, v); });
 }
 
 // Begins to decode [frames, 64] latents: see ygg_decode_wait.
 CALL int32_t ygg_decode(void * h, const float * latents, int32_t frames) {
     Engine & e = *(Engine *) h;
-    return guarded("The decoder", [&] {
+    return guarded("The decoder", &e, [&] {
         if (!e.vae || frames < 1) {
             return false;
         }
@@ -333,7 +407,7 @@ CALL int32_t ygg_decode(void * h, const float * latents, int32_t frames) {
         const int samples = frames * 1920 - 64;
         d->audio.resize((size_t) samples * 2);
         d->thread = std::thread([d, frames, samples, vae = e.vae.get()] {
-            bool        good = false;
+            bool        good = false, threw = false;
             std::string why;
             try {
                 // it asks before every tile
@@ -345,9 +419,14 @@ CALL int32_t ygg_decode(void * h, const float * latents, int32_t frames) {
                 good = vae_ggml_decode_tiled(vae, d->latents.data(), frames, d->audio.data(), samples, TILE_FRAMES, HALO_FRAMES, asked, d) == samples;
                 why  = g_vae_error;
             } catch (const std::exception & x) {
-                why = x.what();
+                why   = x.what();
+                threw = true;
+            } catch (...) {
+                why   = "an unknown failure";
+                threw = true;
             }
             const std::lock_guard<std::mutex> held(d->lock);
+            d->threw   = threw;
             d->good    = good;
             d->trouble = why;
             d->done    = true;
@@ -360,7 +439,8 @@ CALL int32_t ygg_decode(void * h, const float * latents, int32_t frames) {
 // Waits up to `ms` for the decode: 0 while it goes on, 1 when it is done, 2 when it failed or was stopped. `begun` gets the
 // tiles it has begun, of `tiles`.
 CALL int32_t ygg_decode_wait(void * h, uint32_t ms, uint32_t * begun, uint32_t * tiles) {
-    Decode * d = ((Engine *) h)->decode.get();
+    Engine & e = *(Engine *) h;
+    Decode * d = e.decode.get();
     if (!d) {
         g_trouble = "The decoder has nothing to do";
         return 2;
@@ -369,7 +449,8 @@ CALL int32_t ygg_decode_wait(void * h, uint32_t ms, uint32_t * begun, uint32_t *
     *tiles              = (uint32_t) ((frames + TILE_FRAMES - 1) / TILE_FRAMES);
     std::unique_lock<std::mutex> held(d->lock);
     d->over.wait_for(held, std::chrono::milliseconds(ms), [d] { return d->done; });
-    *begun = d->tiles.load();
+    // without room for a tile it begins again with smaller ones, which are more
+    *begun = std::min(d->tiles.load(), *tiles);
     if (!d->done) {
         return 0;
     }
@@ -377,6 +458,13 @@ CALL int32_t ygg_decode_wait(void * h, uint32_t ms, uint32_t * begun, uint32_t *
         return 1;
     }
     g_trouble = "The decoder" + (d->trouble.empty() ? std::string(" failed") : ": " + d->trouble);
+    const bool threw = d->threw;
+    held.unlock();
+    if (threw) {
+        drop_all(e);  // as after any exception
+    } else {
+        end_decode(e);
+    }
     return 2;
 }
 

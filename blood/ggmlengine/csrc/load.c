@@ -5,11 +5,10 @@
 #endif
 #include <stdint.h>
 #include <stdio.h>
-#include <string.h>
+#include <stdlib.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <stdlib.h>
 #else
 #include <dlfcn.h>
 #endif
@@ -19,9 +18,9 @@
 #define CALLS(X) \
 	X(int32_t, version, (void)) \
 	X(void, trouble, (uint8_t *, uint64_t)) \
-	X(void *, open, (const char *, const char *, const char *)) \
+	X(void *, open, (const char *, const char *, const char *, int32_t)) \
 	X(void, close, (void *)) \
-	X(void, device, (void *, uint8_t *, uint64_t)) \
+	X(void, slow, (void *, uint8_t *, uint64_t)) \
 	X(int32_t, load, (void *, int32_t)) \
 	X(int32_t, kv_configure, (void *, int32_t, int32_t)) \
 	X(int32_t, kv_sets, (void *)) \
@@ -50,7 +49,16 @@ static void *find(void *in, const char *name) {
 #endif
 }
 
-/* Opens the library at `path`, in UTF-8: 1 if it is there and is one this program knows. Once open it stays. */
+static void let_go(void *in) {
+#ifdef _WIN32
+	FreeLibrary((HMODULE) in);
+#else
+	dlclose(in);
+#endif
+}
+
+/* Opens the library at `path`, in UTF-8: 1 if it is there and is one this program knows. Once open it stays. The systems
+   look for a name without a folder elsewhere than here, so the path is made a whole one. */
 int32_t yue_ygg_library(const char *path) {
 	if (ready) return 1;
 #ifdef _WIN32
@@ -59,9 +67,11 @@ int32_t yue_ygg_library(const char *path) {
 	void *in = NULL;
 	if (wide) {
 		MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n);
-		for (wchar_t *c = wide; *c; c++) if (*c == L'/') *c = L'\\';
+		DWORD most = GetFullPathNameW(wide, 0, NULL, NULL);
+		wchar_t *whole = most ? malloc(most * sizeof *whole) : NULL;
 		/* what it needs may lie beside it */
-		in = LoadLibraryExW(wide, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+		if (whole && GetFullPathNameW(wide, most, whole, NULL)) in = LoadLibraryExW(whole, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+		free(whole);
 		free(wide);
 	}
 	if (!in) {
@@ -69,7 +79,9 @@ int32_t yue_ygg_library(const char *path) {
 		return 0;
 	}
 #else
-	void *in = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+	char *whole = realpath(path, NULL);
+	void *in = dlopen(whole ? whole : path, RTLD_NOW | RTLD_LOCAL);
+	free(whole);
 	if (!in) {
 		const char *why = dlerror();
 		snprintf(said, sizeof said, "%s", why ? why : "it cannot be loaded");
@@ -79,11 +91,13 @@ int32_t yue_ygg_library(const char *path) {
 #define LOOK(type, name, args) \
 	if (!(lib.name = (type (*) args) (uintptr_t) find(in, "ygg_" #name))) { \
 		snprintf(said, sizeof said, "it has no ygg_" #name ": it is not the one this program was made with"); \
+		let_go(in); \
 		return 0; \
 	}
 	CALLS(LOOK)
 	if (lib.version() != VERSION) {
 		snprintf(said, sizeof said, "it is of version %d, and this program wants %d: build it again", (int) lib.version(), VERSION);
+		let_go(in);
 		return 0;
 	}
 	ready = 1;
@@ -98,9 +112,9 @@ void yue_ygg_trouble(uint8_t *out, uint64_t n) {
 
 static void *engine_of(uint64_t h) { return (void *) (uintptr_t) h; }
 
-uint64_t yue_ygg_open(const char *model, const char *decoder, const char *device) { return (uint64_t) (uintptr_t) lib.open(model, decoder, device); }
+uint64_t yue_ygg_open(const char *model, const char *decoder, const char *gpu, int32_t index) { return (uint64_t) (uintptr_t) lib.open(model, decoder, gpu, index); }
 void yue_ygg_close(uint64_t h) { lib.close(engine_of(h)); }
-void yue_ygg_device(uint64_t h, uint8_t *out, uint64_t n) { lib.device(engine_of(h), out, n); }
+void yue_ygg_slow(uint64_t h, uint8_t *out, uint64_t n) { lib.slow(engine_of(h), out, n); }
 int32_t yue_ygg_load(uint64_t h, int32_t which) { return lib.load(engine_of(h), which); }
 int32_t yue_ygg_kv_configure(uint64_t h, int32_t sets, int32_t rows) { return lib.kv_configure(engine_of(h), sets, rows); }
 int32_t yue_ygg_kv_sets(uint64_t h) { return lib.kv_sets(engine_of(h)); }

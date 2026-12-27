@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
 import { defaultRequest } from '../../src/lib/yue2/request';
-import { BloodProgress } from '../src/blood-progress';
+import { BloodProgress, fallbackOf } from '../src/blood-progress';
 import { emphasisOf, guidanceSpans, parseReport, requestFile } from '../src/blood-protocol';
 
 const request = { ...defaultRequest(), lmSeed: 11, seed: 12 };
@@ -157,4 +157,20 @@ describe('the Blood engine’s reports', () => {
 			{ type: 'stage', stage: 'music', label: 'Reading the musical tokens' }
 		]);
 	});
+});
+
+test('a fallback has no path in it, also where a folder’s name has spaces', () => {
+	const of = (detail: string) => fallbackOf({ why: 'SelfTest', detail, missing: null }).detail;
+	expect(of('the attention: ours round differently')).toBe('the attention: ours round differently');
+	expect(
+		of(
+			'the norms of a step: cannot read the shader x.spv in /home/al/My Songs/spirv; the attention: ours'
+		)
+	).toBe(
+		'the norms of a step: cannot read the shader x.spv in [a server path]; the attention: ours'
+	);
+	expect(of('cannot open C:\\Users\\Al Ice\\my file.spv')).toBe('cannot open [a server path]');
+	expect(
+		fallbackOf({ why: 'Gpu', detail: 'no matrix units', missing: '/secret/yue2-ggml.so' })
+	).toEqual({ why: 'gpu', detail: 'no matrix units', engine: 'own' });
 });

@@ -40,6 +40,13 @@ const SILENT_MS = 60_000;
 /** With nothing to do for this long, it gives its memory back (as the Mac app has it). */
 const IDLE_MS = 180_000;
 
+/** The files an order needs open, as text: the engine keeps a model open while they are the same. */
+function filesOf(order: BloodOrder): string | null {
+	if (order === 'Cancel') return null;
+	const [{ job }] = Object.values(order) as { job: { model: string; decoder: string } }[];
+	return JSON.stringify([job.model, job.decoder]);
+}
+
 export class BloodHost extends ProcessHost<BloodOrder> {
 	private progress: BloodProgress | null = null;
 	/** It has begun with the order it was given last, so it could read it. */
@@ -48,6 +55,9 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 	private idle: Timer | null = null;
 	/** The process has had a job, so it may hold a model. */
 	private used = false;
+	/** The files it has open, and that it is opening those of the order it was given last. */
+	private files: string | null = null;
+	private opening = false;
 	private tokenizer: Promise<Tokenizer> | null = null;
 
 	constructor(
@@ -60,6 +70,7 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 	protected launch(): Subprocess {
 		clearTimeout(this.idle ?? undefined);
 		this.used = false;
+		this.files = null;
 		const proc = Bun.spawn({
 			cmd: [this.cfg.bloodApp, 'engine'],
 			stdin: 'pipe',
@@ -111,9 +122,15 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 		switch (r.type) {
 			case 'Begin':
 				this.begun = true;
+				// it says that another engine works as it opens a model. It is past that, and said nothing
+				if (this.opening && r.body.stage !== 'Open') {
+					this.opening = false;
+					this.fallback = null;
+				}
 				progress.take(r);
 				return;
 			case 'Fallback':
+				this.opening = false;
 				this.fallback = fallbackOf(r.body);
 				console.warn(
 					`[blood] ${r.body.detail}: ${r.body.missing === null ? 'the C++ engine does the work' : `the C++ engine is not there (${r.body.missing})`}`
@@ -130,6 +147,8 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 				return;
 			case 'Failed':
 				console.error(`[blood] job ${job.id} failed: ${r.body.why}`);
+				// a model that did not open is not open
+				if (this.opening) this.files = null;
 				this.settle(job, () => job.reject(new RunError(this.whyNot(job, r.body.why), false)));
 				return;
 			default:
@@ -255,6 +274,11 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 		this.progress = new BloodProgress(onEvent, reads);
 		this.used = true;
 		this.begun = false;
+		const files = filesOf(order);
+		this.opening = files !== this.files;
+		this.files = files;
+		// the engine says it once for all jobs on the same files, and each may be another visitor's
+		if (!this.opening && this.fallback) onEvent({ type: 'fallback', fallback: this.fallback });
 		this.write(proc, order);
 		this.silence = setTimeout(() => {
 			const job = this.job;

@@ -8,7 +8,7 @@ priv fn engine_for(f: cli2.Flags, decoder: Option<str>) -> (Engine, yue.Tokenize
 {
     let (engine, t, fallback) = open_engine(f.text("--model")?, decoder)?
     if fallback is .Some(why) { warn(.Some(why.told())) }
-    warn(engine.warning.clone())
+    if fallback.is_none() || engine.own.is_some() { warn(engine.warning.clone()) }
     if engine.ggml.is_some() && f.has("--fast-math") { std.sys.Stdio.eprintln("Note: the C++ engine has no --fast-math") }
     (engine, t)
 }

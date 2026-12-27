@@ -15,7 +15,7 @@ priv fn with_model(first: worker.Order, cell: Shared<Mutex<worker.Inbox>>) -> Op
     } }
     if fallback is .Some(f) { worker.report(.Fallback { why: f.why, detail: f.detail.clone(), missing: f.missing.clone() }) }
     let Engine { own, ggml, warning } = engine
-    if warning is .Some(text) { worker.report(.Note { text: text.clone() }) }
+    if (fallback.is_none() || own.is_some()) && warning is .Some(text) { worker.report(.Note { text: text.clone() }) }
     let next: Option<worker.Order> = .None
     provide { worker.Reporter(cell), vkengine.SystemLibm } {
         // one of the two is there
