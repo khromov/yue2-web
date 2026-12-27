@@ -221,6 +221,7 @@ const REQUEST_FIELDS: Record<string, (r: Random) => string> = {
 	abc_sampling: sampling,
 	semantic_sampling: sampling,
 	semantic_tokens: oneOf('', '1', '1,2,3', '0,32767,5'),
+	semantic_keep: oneOf('', '7', '32767,0', 5),
 	backbone: text,
 	end_at: real,
 	fade_out: real,
@@ -307,7 +308,6 @@ export const UNSUPPORTED: Record<string, string> = {
 	adapters: '[{"name":"x"}]',
 	harmony: '{"strength":1}',
 	abc_continue: 'true',
-	semantic_keep: '"1,2"',
 	source_tokens: '"1,2"',
 	decode_from: '"x"',
 	free_tempo: 'true',
@@ -625,6 +625,24 @@ export function songRequests(random: number): Input[] {
 			})
 		})
 	);
+	// Music that goes on from kept codes: with the floor below, among and past them, and with a budget
+	// that has room for two more, or for none
+	const kept = times(Math.ceil(random / 2), (i) => {
+		const n = pick(r, [1, 2, 25, 38, 39, 98, 100, 160]);
+		const limits = pick(r, [
+			{ min_tokens: 0, max_tokens: 200 },
+			{ min_tokens: n, max_tokens: 200 },
+			{ min_tokens: n + 5, max_tokens: 200 },
+			{ min_tokens: 200, max_tokens: 200 },
+			{ min_tokens: 5, max_tokens: n + 2 }
+		]);
+		return write({
+			...song(i),
+			...{ semantic_tokens: '""', semantic_keep: json(codes(r, n)), plan_only: 'false' },
+			duration: pick(r, ['100', '4', '1.56']),
+			semantic_sampling: json({ ...limits, repetition_penalty: 1.2, penalty_window: 50 })
+		});
+	});
 	return [
 		write({ ...quick, steps: '0' }, 'no steps'),
 		write(
@@ -639,7 +657,20 @@ export function songRequests(random: number): Input[] {
 		...edges,
 		...mended,
 		...times(random, (i) => write(song(i))),
-		...plans
+		...plans,
+		...kept,
+		write(
+			{ ...quick, semantic_keep: json(codes(r, 30)), semantic_tokens: '"5,6"' },
+			'kept codes in a replay'
+		),
+		write(
+			{
+				...quick,
+				...{ semantic_keep: json(codes(r, 12400)), duration: '500' },
+				semantic_sampling: json({ min_tokens: 0, max_tokens: 12450 })
+			},
+			'kept codes past a window'
+		)
 	];
 }
 

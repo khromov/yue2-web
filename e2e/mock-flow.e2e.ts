@@ -9,7 +9,7 @@ test('simple mode makes a song, pro mode edits the chords and makes another', as
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	// The engine picker is Pro mode's: ?mock picks the stand-in engine there
 	await page.getByRole('radio', { name: 'Pro' }).click();
@@ -89,7 +89,7 @@ test('simple mode makes a song, pro mode edits the chords and makes another', as
 test('a cleared sampling field stops the run with a message, before anything runs', async ({
 	page
 }) => {
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await page.locator('summary', { hasText: 'Sampling' }).click();
@@ -115,7 +115,7 @@ test('a run that fails under way marks the stage it stopped at, and can be tried
 		.route('**/qwen.tiktoken', (route) =>
 			fail ? route.fulfill({ status: 404, body: '' }) : route.fallback()
 		);
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	await page.getByRole('radio', { name: 'Pro' }).click();
 	await expect(page.getByRole('radio', { name: 'Mock' })).toBeChecked();

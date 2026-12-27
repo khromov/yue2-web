@@ -1,0 +1,203 @@
+/// Settings, all from the environment, or from a file `.env` in the current folder. README.md lists them.
+namespace server
+
+pub struct Config {
+    pub port: u16
+    /// A person's own server, for the pages of this machine.
+    pub local: bool
+    pub host: str
+    pub origins: Vec<str>
+    /// The engine's program.
+    pub blood_app: str
+    /// A build of the site to serve beside the API.
+    pub site: Option<str>
+    /// Largest request. 1 MB holds every job of the page and the studio with room to spare.
+    pub max_body: u64
+    /// Largest sound to take apart: the longest song in 32-bit floats, and what is heard around it.
+    pub max_sound: u64
+    pub trust_proxy: u64
+    /// A connection on which nothing is asked for so long is ended.
+    pub keep_alive_ms: u64
+    pub max_queue: u64
+    pub pow_bits: u64
+    pub pow_ttl_ms: u64
+    pub pow_secret: str
+    pub limits: Limits
+    pub models: Source
+    pub prefetch: bool
+    pub results_dir: str
+    /// The person chose none: the folder is the server's own to close to others.
+    pub own_results_dir: bool
+    pub result_ttl_ms: u64
+    pub abandon_ms: u64
+    pub job_timeout_ms: u64
+    /// With nothing to do for so long, the engine gives its memory back.
+    pub idle_ms: u64
+    /// The engine says something as soon as it has an order. One it doesn't know, it drops.
+    pub silent_ms: u64
+}
+
+/// A setting that can't be: the server does not start with it.
+@derive(Eq, Show)
+pub struct BadSetting { pub why: str }
+
+/// What `.env` says, for what the environment doesn't.
+priv struct Settings { file: Map<str, str> }
+
+priv fn read_env_file(text: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for line in text.lines() {
+        let l = js_trim(line)
+        if l.starts_with("export ") { l = js_trim_start(l[7..l.len()]) }
+        let .Ok(eq) = (try l.find("=")) else { continue }
+        if l.starts_with("#") { continue }
+        let value = js_trim(l[eq + 1..l.len()])
+        let quote = value.starts_with("\"") || value.starts_with("'")
+        if quote && value.len() >= 2 && value.byte(value.len() - 1) == value.byte(0) {
+            value = value[1..value.len() - 1].clone()
+        } else if (try value.find(" #")) is .Ok(at) {
+            value = js_trim(value[0..at])
+        }
+        out.insert(js_trim(l[0..eq]), move value)
+    }
+    out
+}
+
+priv fn Settings.get(s: Settings, name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(v) { return .Some(v) }
+    s.file.get_cloned(name)
+}
+
+/// One that says something.
+priv fn Settings.word(s: Settings, name: str) -> Option<str> needs { std.sys.Env } {
+    let .Some(v) = s.get(name) else { return .None }
+    if js_trim(v).is_empty() { .None } else { .Some(v) }
+}
+
+priv fn Settings.int(s: Settings, name: str, fallback: u64, min: u64, max: u64) -> u64 needs { std.sys.Env } fails { BadSetting } {
+    let .Some(raw) = s.word(name) else { return fallback }
+    let n = std.num.parse_u64(js_trim(raw)) ?? std.u64.MAX
+    if n < min || n > max { fail BadSetting { why: "$name must be a whole number from $min to $max, not \"$raw\"." } }
+    n
+}
+
+priv fn Settings.flag(s: Settings, name: str, fallback: bool) -> bool needs { std.sys.Env } {
+    let .Some(raw) = s.word(name) else { return fallback }
+    let v = lower(js_trim(raw))
+    !(v == "0" || v == "false" || v == "no" || v == "off")
+}
+
+/// ALLOW_MODELS: pairs `model:weights`, the first of a model is its default. None or "all": every model in every quantization, the
+/// app's defaults first.
+pub fn allowed_models(raw: str) -> Map<str, Vec<str>> fails { BadSetting } {
+    let out: Map<str, Vec<str>> = Map.new()
+    let pairs = parts_of(raw)
+    if pairs.is_empty() || pairs.contains("all") {
+        for n in all_weights() { out.push_entry(n.model.clone(), n.id.clone()) }
+        return out
+    }
+    for pair in pairs {
+        let all = pair.split(":")
+        let known = all.len() == 2 && !all[0].is_empty() && file_named(all[0], all[1]).is_some()
+        if !known {
+            let names = std.text.join(["${n.model}:${n.id}" for n in all_weights()], ", ")
+            fail BadSetting { why: "ALLOW_MODELS: unknown \"$pair\" (known: $names)." }
+        }
+        let there = if out.get_view(all[0]) is .Some(ids) { ids.contains(all[1]) } else { false }
+        if !there { out.push_entry(all[0].clone(), all[1].clone()) }
+    }
+    out
+}
+
+/// ALLOW_DECODERS: the first is the default. None or "all": all of them, the app's default first.
+pub fn allowed_decoders(raw: str) -> Vec<str> fails { BadSetting } {
+    let ids = parts_of(raw)
+    if ids.is_empty() || ids.contains("all") { return [n.id.clone() for n in all_decoders()] }
+    let out: Vec<str> = []
+    for id in ids {
+        if file_named("", id).is_none() {
+            let names = std.text.join([n.id.clone() for n in all_decoders()], ", ")
+            fail BadSetting { why: "ALLOW_DECODERS: unknown \"$id\" (known: $names)." }
+        }
+        if !out.contains(id) { out.push(id.clone()) }
+    }
+    out
+}
+
+/// A path from the current folder on, whole.
+priv fn whole_path(path: str) -> str needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    if std.path.is_abs_in(flavor, path) { return std.path.normalize_in(flavor, path) }
+    join(std.sys.Fs.resolve(".") ?? ".", path)
+}
+
+/// Where blood/README.md builds the engine, seen from this program (backend/out); beside it, if it is there.
+priv fn blood_program() -> str needs { std.sys.Fs, std.sys.Process } {
+    let name = match std.os.target() {
+        .Windows => "yue2.exe"
+        .MacOs => "yue2-app"
+        _ => "yue2"
+    }
+    let here = std.path.parent_in(std.path.host_flavor(), std.sys.Process.self_path() ?? "") ?? "."
+    let beside = join(here, name)
+    if std.sys.Fs.exists(beside) ?? false { beside } else { join(here, "../../blood/out/$name") }
+}
+
+pub fn read_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { BadSetting } {
+    let s = Settings { file: read_env_file(std.sys.Fs.read_text(".env") ?? "") }
+    if s.word("ENGINE") is .Some(e) && js_trim(e) != "blood" {
+        fail BadSetting { why: "ENGINE=$e: this server has only the Blood engine. Leave ENGINE out (WebGPU makes songs in the browser)." }
+    }
+    let local = s.flag("LOCAL", false)
+    let max_duration = s.int("MAX_DURATION_S", 480, 1, 3600)?
+    let base: Option<str> = .None
+    if s.word("MODELS_BASE") is .Some(b) {
+        let at = js_trim(b)
+        while at.ends_with("/") { at = at[0..at.len() - 1].clone() }
+        base = .Some(at)
+    }
+    Config {
+        port: s.int("PORT", 8787, 0, 65535)?.to_u16()
+        local
+        host: s.word("HOST") ?? (if local { "127.0.0.1" } else { "0.0.0.0" })
+        origins: parts_of(s.get("CORS_ORIGINS") ?? (if local { "local" } else { "*" }))
+        blood_app: if s.word("BLOOD_APP") is .Some(app) { whole_path(app) } else { blood_program() }
+        site: if s.word("SERVE_SITE") is .Some(dir) { Option.Some(whole_path(dir)) } else { .None }
+        max_body: s.int("MAX_BODY_MB", 1, 1, 1024)? * 1048576
+        max_sound: (max_duration + 10) * 48000 * 2 * 4
+        trust_proxy: s.int("TRUST_PROXY", 0, 0, 10)?
+        keep_alive_ms: s.int("KEEP_ALIVE_S", 60, 1, 900)? * 1000
+        max_queue: s.int("MAX_QUEUE", 20, 1, 100000)?
+        pow_bits: s.int("POW_BITS", 18, 0, 32)?
+        pow_ttl_ms: s.int("POW_TTL_S", 300, 10, 1000000)? * 1000
+        // a random one for each start unless set, for several servers that take each other's
+        pow_secret: s.word("POW_SECRET") ?? (random_id())
+        limits: Limits {
+            models: allowed_models(s.get("ALLOW_MODELS") ?? "")?
+            decoders: allowed_decoders(s.get("ALLOW_DECODERS") ?? "")?
+            max_duration
+            max_steps: s.int("MAX_STEPS", 200, 1, 200)?
+            max_score_tokens: s.int("MAX_SCORE_TOKENS", 6144, 1, 24576)?
+            max_plan_retries: s.int("MAX_PLAN_RETRIES", 2, 0, 8)?
+        }
+        // Windows' own curl, whatever another in PATH may be
+        models: Source { curl: if std.os.target() is .Windows { join(std.sys.Env.var("SystemRoot") ?? "C:\\Windows", "System32/curl.exe") } else { "curl" }, base, dir: whole_path(s.word("MODELS_DIR") ?? "models") }
+        prefetch: s.flag("PREFETCH", true)
+        results_dir: if s.word("RESULTS_DIR") is .Some(dir) { whole_path(dir) } else { join(std.sys.temp_dir(), "yue2-results") }
+        own_results_dir: s.word("RESULTS_DIR").is_none()
+        result_ttl_ms: s.int("RESULT_TTL_S", 900, 10, 10000000)? * 1000
+        abandon_ms: s.int("ABANDON_S", 60, 5, 1000000)? * 1000
+        job_timeout_ms: s.int("JOB_TIMEOUT_S", 2700, 60, 1000000)? * 1000
+        idle_ms: s.int("ENGINE_IDLE_S", 180, 1, 1000000)? * 1000
+        silent_ms: s.int("ENGINE_SILENT_S", 60, 1, 1000000)? * 1000
+    }
+}
+
+/// A random name nobody can guess.
+pub fn random_id() -> str needs { std.sys.Random } {
+    // there is no server without: it is asked for until it comes
+    while true {
+        if (try std.Uuid.v4()) is .Ok(id) { return id.text() }
+    }
+    ""
+}

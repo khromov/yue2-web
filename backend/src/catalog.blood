@@ -1,0 +1,80 @@
+/// The model files: those of `src/lib/yue2/models.ts` and `src/lib/studio/separation/native.ts`, which a test of the page
+/// holds these to (`src/lib/remote/catalog.spec.ts`).
+namespace server
+
+/// A file on Hugging Face, of a revision that never changes.
+@derive(Eq, Show)
+pub struct ModelFile {
+    pub repo: str
+    pub revision: str
+    pub path: str
+    pub size: u64
+}
+
+/// A file under the names that a selection has for it.
+pub struct Named {
+    /// Empty for a decoder.
+    pub model: str
+    pub id: str
+    pub file: ModelFile
+}
+
+/// The weights of each model, its default first.
+pub fn all_weights() -> Vec<Named> {
+    [
+        Named { model: "ftw-4.6b", id: "Q6_K", file: ModelFile { repo: "goldhub/YuE2-RS-FTW-4.6B_v2", revision: "e83aaaa23bacc1a7b35aa727f97577aebc45cb89", path: "YuE2-RS-FTW-4.6B-Q6_K.gguf", size: 3769449824 } }
+        Named { model: "ftw-4.6b", id: "Q8_0", file: ModelFile { repo: "goldhub/YuE2-RS-FTW-4.6B_v2", revision: "e83aaaa23bacc1a7b35aa727f97577aebc45cb89", path: "YuE2-RS-FTW-4.6B-Q8_0.gguf", size: 4880144736 } }
+        Named { model: "yue2-3b", id: "Q6_K", file: ModelFile { repo: "Serveurperso/YuE2-GGUF", revision: "e630f2b8f6aedf8254c3186438633c1b5eeaf80a", path: "YuE2-3B-Q6_K.gguf", size: 2943331072 } }
+        Named { model: "yue2-3b", id: "Q8_0", file: ModelFile { repo: "Serveurperso/YuE2-GGUF", revision: "e630f2b8f6aedf8254c3186438633c1b5eeaf80a", path: "YuE2-3B-Q8_0.gguf", size: 3810232064 } }
+    ]
+}
+
+/// The decoders, the default first.
+pub fn all_decoders() -> Vec<Named> {
+    [
+        Named { model: "", id: "rs-x3-v2", file: ModelFile { repo: "goldhub/YuE2-VAE-RS-x3", revision: "bbe142eb29d7de26b1a9a713dfa723822fdfc6c4", path: "VAE-RS/YuE2-VAE-RS-x3_v2-F32.gguf", size: 803056768 } }
+        Named { model: "", id: "map-vae", file: ModelFile { repo: "Serveurperso/YuE2-GGUF", revision: "e630f2b8f6aedf8254c3186438633c1b5eeaf80a", path: "YuE2-Vae-F32.gguf", size: 530497344 } }
+        Named { model: "", id: "rs-x3-v1", file: ModelFile { repo: "goldhub/YuE2-VAE-RS-x3", revision: "34fffc5d08d7f0595a0ec6b9405b4e1aded70803", path: "VAE-RS/YuE2-VAE-RS-x3_v1-F32.gguf", size: 803056768 } }
+    ]
+}
+
+/// The one splitter there is for the engine, and its file.
+pub const SPLITTER: str = "bs-roformer-sw"
+
+pub fn splitter_file() -> ModelFile {
+    ModelFile { repo: "studio409/BSRoformer-SW-6Stem-GGUF", revision: "fcb2eb0f60cb1135a4cdffe6c40de43c53ee07a9", path: "bs_roformer_sw_6stem-F16.gguf", size: 350443040 }
+}
+
+/// The stems it writes, each into a file of that name.
+pub const STEMS: [str; 6] = ["vocals", "drums", "bass", "guitar", "piano", "other"]
+
+pub fn is_stem(name: str) -> bool {
+    for s in STEMS { if s == name { return true } }
+    false
+}
+
+/// The file of a model's weights, or of a decoder (`model` is empty); none under other names.
+pub fn file_named(model: str, id: str) -> Option<ModelFile> {
+    let all = if model.is_empty() { all_decoders() } else { all_weights() }
+    for n in all {
+        if n.model == model && n.id == id { return .Some(n.file.clone()) }
+    }
+    .None
+}
+
+/// Where to download it: on Hugging Face, or on the mirror `base`.
+pub fn ModelFile.url(f: ModelFile, base: Option<str>) -> str {
+    match base {
+        .Some(at) => "$at/${f.repo}/${f.path}"
+        .None => "https://huggingface.co/${f.repo}/resolve/${f.revision}/${f.path}"
+    }
+}
+
+/// Where it lies in the folder of the models, as a local mirror has it.
+pub fn ModelFile.place(f: ModelFile, dir: str) -> str { join(join(dir, f.repo), f.path) }
+
+/// A path below `base`, as this system writes it.
+pub fn join(base: str, child: str) -> str {
+    let flavor = std.path.host_flavor()
+    std.path.normalize_in(flavor, std.path.join_in(flavor, base, child))
+}

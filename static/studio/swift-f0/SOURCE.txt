@@ -1,0 +1,13 @@
+SwiftF0 0.3.0: finds the pitch of a voice or an instrument playing one note at a time
+=====================================================================================
+https://github.com/lars76/swift-f0 (MIT, Copyright (c) 2025-2026 Lars Nieradzik; LICENSE.txt)
+
+swift-f0-0.3.0.bin is swift_f0/model.onnx of commit 9495fd31a532c28aa799fb24b93df77dd8bd7d31 under
+another name (this repository ignores *.onnx), otherwise unchanged (135090 bytes; SHA-256
+6385e8c2ebc3872e82c9ff5946228de44cd3be77a750ea53698b7dbfe94b0a22).
+
+It is loaded only when the studio is asked to hear the notes of a recording. src/lib/studio/analysis
+runs it; what makes notes of its pitches there is this project's own.
+
+The author notes that the MIT licence covers his own work, that part of the training data does not
+allow commercial use, and that whether trained weights inherit such terms is unsettled.

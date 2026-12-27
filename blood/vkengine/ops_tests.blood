@@ -1,7 +1,7 @@
 namespace vkengine
 
-/// The GPU for tests: with `$YUE2_UNTESTED_GPU`, as in the program, one the engine was never run on will do.
-priv fn test_gpu() -> Gpu needs { vulkan.Sys, std.sys.Env } fails { Error } { Gpu.open("kernels/vulkan/spirv", false, false, 0, (std.sys.Env.var("YUE2_UNTESTED_GPU") ?? "0") == "1")? }
+/// The GPU for tests.
+priv fn test_gpu() -> Gpu needs { vulkan.Sys } fails { Error } { Gpu.open("kernels/vulkan/spirv", false, false, 0)? }
 
 test "the tile of a product is ggml's" {
     assert tile_of(2048, 32) == 0 && tile_of(64, 1502) == 1 && tile_of(4096, 299) == 2

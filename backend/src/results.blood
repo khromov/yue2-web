@@ -1,0 +1,62 @@
+/// The files of the jobs, each job's in a folder of its own under RESULTS_DIR.
+namespace server
+
+/// A song's WAV; a render's raw sound and latents (32-bit floats, no header).
+pub const SONG_WAV: str = "song.wav"
+pub const AUDIO_F32: str = "audio.f32"
+pub const LATENTS_F32: str = "latents.f32"
+/// The sound a split is of. The stems lie beside it, by their names.
+pub const MIX_F32: str = "mix.f32"
+
+/// Lyrics and songs are for no other user of this machine.
+priv const PRIVATE: u32 = 0x1c0
+
+/// Makes the folder of a job's files, if it isn't there.
+pub fn make_folder(path: str) -> bool needs { std.sys.Fs } {
+    if std.sys.Fs.exists(path) ?? false { return true }
+    (try std.sys.Fs.create_dir_mode(path, PRIVATE)).is_ok()
+}
+
+pub fn remove_folder(path: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(path) ?? () }
+
+/// Makes RESULTS_DIR, and empties it of what an earlier run left. One that a person named is theirs to open to others. The
+/// server's `own` is in a place that all users of a machine may share (/tmp on Linux), where another can have made it first, to look
+/// into.
+pub fn open_results(dir: str, own: bool) needs { std.sys.Fs, std.os.Libc } fails { BadSetting } {
+    if !(std.sys.Fs.exists(dir) ?? false) {
+        if own { let _ = make_folder(dir) } else { std.sys.Fs.make_dir_all(dir) ?? () }
+    }
+    let .Ok(st) = (try std.sys.Fs.lstat(dir)) else { fail BadSetting { why: "RESULTS_DIR: $dir could not be made." } }
+    if own && !(std.os.target() is .Windows) {
+        // only its owner may close it
+        let closed = st.kind is .Dir && close_to_others(dir)
+        if !closed { fail BadSetting { why: "$dir belongs to another user: set RESULTS_DIR to a folder of your own." } }
+    }
+    for e in std.sys.Fs.list(dir) ?? [] { if is_job_file(e.name) { remove_folder(join(dir, e.name)) } }
+}
+
+priv fn close_to_others(dir: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let opened = try std.sys.Fs.open(dir, .Read)
+    let .Ok(fd) = move opened else { return false }
+    let done = (try std.os.fchmod(fd.borrow().raw_fd(), PRIVATE)).is_ok()
+    std.sys.Fs.close_quiet(move fd)
+    done
+}
+
+/// Named as this server names them: a job's id, or a song of an older version.
+pub fn is_job_file(name: str) -> bool {
+    let id = if name.ends_with(".wav") { name[0..name.len() - 4].clone() } else { name.clone() }
+    id.len() == 36 && (try std.Uuid.parse(id)).is_ok()
+}
+
+/// What a finished job of this kind has to download: the file's name and its type.
+pub fn result_file(kind: Kind, what: str) -> Option<(str, str)> {
+    let raw = "application/octet-stream"
+    match kind {
+        .Split if is_stem(what) => .Some(("$what.f32", raw))
+        .Generate if what == "audio" => .Some((SONG_WAV, "audio/wav"))
+        .Render if what == "audio" => .Some((AUDIO_F32, raw))
+        .Render if what == "latents" => .Some((LATENTS_F32, raw))
+        _ => .None
+    }
+}

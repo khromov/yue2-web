@@ -1,0 +1,118 @@
+/// The sound the engine made, as the page gets it.
+namespace server
+
+/// Why a file of the engine is not what it should be.
+@derive(Eq, Show)
+pub struct Broken { pub why: str }
+
+/// Where the samples are in a WAV of 32-bit floats, and how many bytes of them.
+priv fn samples_in(b: [u8]) -> (u64, u64) fails { Broken } {
+    if b.len() < 12 || b[0..4] != b"RIFF" || b[8..12] != b"WAVE" { fail Broken { why: "The song is not a WAV file." } }
+    let known = false
+    let at: u64 = 12
+    while at + 8 <= b.len() {
+        let size = std.bytes.load_u32_le(b, at + 4).to_u64()
+        let body = at + 8
+        if b[at..at + 4] == b"fmt " && body + 16 <= b.len() {
+            known = std.bytes.load_u16_le(b, body) == 3 && std.bytes.load_u16_le(b, body + 2) == 2
+                && std.bytes.load_u32_le(b, body + 4) == 48000 && std.bytes.load_u16_le(b, body + 14) == 32
+        } else if b[at..at + 4] == b"data" && known {
+            return (body, std.num.min(size, b.len() - body) / 8 * 8)
+        }
+        // chunks are padded to an even size
+        at = body + size + size % 2
+    }
+    fail Broken { why: "The song is not in 48 kHz stereo float samples." }
+}
+
+/// The `k`th smallest of the samples' sizes. The bits of floats that are not negative have the order of their numbers: the
+/// upper halves are counted, and then the lower ones of those with the right upper half.
+priv fn nth_size(x: [f32], k: u64) -> f32 {
+    let left = k
+    let counts: Vec<u64> = Vec.filled(65536, 0)
+    for v in x { counts[((v.to_bits() & 0x7fff_ffff) >> 16).to_u64()] += 1 }
+    let upper: u64 = 0
+    while left >= counts[upper] {
+        left -= counts[upper]
+        upper += 1
+    }
+    let lows: Vec<u64> = Vec.filled(65536, 0)
+    for v in x {
+        let bits = v.to_bits() & 0x7fff_ffff
+        if (bits >> 16).to_u64() == upper { lows[(bits & 0xffff).to_u64()] += 1 }
+    }
+    let lower: u64 = 0
+    while left >= lows[lower] {
+        left -= lows[lower]
+        lower += 1
+    }
+    f32.from_bits(((upper << 16) | lower).to_u32())
+}
+
+/// How many samples of a million may be cut off at full scale.
+priv const CUT: f64 = 10.0
+/// The fade-in against the decoder's click, in frames: 10 ms.
+priv const FADE: u64 = 480
+
+/// A song as the page finishes a take (`normalizeAudio`, `softStart` and `encodeWav` in src/lib/yue2/wav.ts): made as loud as
+/// it can be but for the few loudest samples, faded in for 10 ms, and in 24 bits. Never for the studio, whose splices need the old
+/// and the new at the level they were made.
+pub fn finish_song(wav: [u8]) -> std.bytes.Bytes fails { Broken } {
+    let (at, bytes) = samples_in(wav)?
+    let n = bytes / 4
+    let x: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let v = f32.from_bits(std.bytes.load_u32_le(wav, at + 4 * i))
+        x.push(if std.f32.is_finite(v) { v } else { 0.0 })
+    }
+    if n > 0 {
+        let top = nth_size(x, std.f64.floor((n - 1).to_f64() * (1.0 - CUT / 1.0e6)).to_u64())
+        if top >= 1.0e-6 {
+            let gain: f32 = 1.0 / top
+            for i in 0..n { x[i] = std.f32.clamp(x[i] * gain, -1.0, 1.0) }
+        }
+    }
+    let frames = n / 2
+    let fade = std.num.min(frames, FADE)
+    for i in 0..fade {
+        let k = i.to_f64() / fade.to_f64()
+        for c in 0..2 { x[2 * i + c] = (x[2 * i + c].to_f64() * k).to_f32() }
+    }
+    let size = 3 * n
+    let out = std.bytes.Bytes.with_capacity(44 + size)
+    out.push_str("RIFF")
+    out.push_u32_le((36 + size).to_u32())
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(2)
+    out.push_u32_le(48000)
+    out.push_u32_le(48000 * 6)
+    out.push_u16_le(6)
+    out.push_u16_le(24)
+    out.push_str("data")
+    out.push_u32_le(size.to_u32())
+    for v in x {
+        let q = std.f64.floor(v.to_f64() * 8388607.0 + 0.5).to_i64()
+        out.push_byte((q & 255).to_u8())
+        out.push_byte(((q >> 8) & 255).to_u8())
+        out.push_byte(((q >> 16) & 255).to_u8())
+    }
+    out
+}
+
+/// The sound of a render in whole frames. The engine's decoder ends 64 samples short of its last one, as yue2.cpp's does: the end
+/// is filled with silence. None: it is whole already.
+pub fn whole_frames(audio: [u8], frames: u64) -> Option<std.bytes.Bytes> fails { Broken } {
+    if frames > CONTEXT { fail Broken { why: "The Blood engine’s sound is said to have $frames frames." } }
+    let want = frames * HOP
+    let have = audio.len() / 8
+    if audio.len() % 8 != 0 || have > want || want - have >= HOP { fail Broken { why: "The Blood engine’s sound holds $have samples, not $want." } }
+    if have == want { return .None }
+    let out = std.bytes.Bytes.with_capacity(8 * want)
+    for c in 0..2 {
+        out.push_bytes(audio[c * 4 * have..(c + 1) * 4 * have])
+        for _ in have..want { out.push_u32_le(0) }
+    }
+    .Some(out)
+}

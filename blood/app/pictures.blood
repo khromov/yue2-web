@@ -4,7 +4,7 @@ namespace app
 
 priv fn a_take(id: str, title: str, style: str, seed: i64, seconds: f64) -> Take {
     let peaks: Vec<u8> = []
-    for i in 0..PEAKS {
+    for i in 0..worker.PEAKS {
         let x = i.to_f32()
         let swell = 0.45 + 0.35 * std.f32.sin(x * 0.045 + seed.to_f32())
         peaks.push(((swell + 0.2 * std.f32.sin(x * 1.7) * std.f32.sin(x * 0.61)) * 100.0).to_u8())
@@ -26,7 +26,7 @@ priv fn a_run(s: State) -> Run {
         StageRun { stage: .LoadDecoder, phase: .Pending, done: 0, total: 0, began: 0, ended: 0 }
         StageRun { stage: .Decode, phase: .Pending, done: 0, total: 0, began: 0, ended: 0 }
     ]
-    let job = Job { model: "", decoder: "", request: "{}", fast: false, plan: false, folder: "" }
+    let job = worker.Job { model: "", decoder: "", request: "{}", fast: false, plan: false, folder: "" }
     Run { stages, began: now - 30 * second, ended: now, ending: .Live, score: Area { text: SAMPLE_SCORE.clone(), top: LATEST }, notes: [], job, draft: a_take("draft", "", "", 1, 1.0) }
 }
 

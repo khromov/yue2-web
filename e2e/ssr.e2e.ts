@@ -1,4 +1,5 @@
-// The prerendered page: whole and in English without JavaScript (visitors without it, crawlers).
+// The prerendered page of Quick song (the front page: front.e2e.ts): whole and in English without
+// JavaScript (visitors without it, crawlers).
 // In the browser it hydrates as it was rendered, then shows the visitor's language and saved
 // settings without showing the English or default page first (src/lib/ui/hold.ts).
 import { expect, test, type Page } from '@playwright/test';
@@ -7,10 +8,10 @@ import { started } from './started';
 test.describe('without JavaScript', () => {
 	test.use({ javaScriptEnabled: false });
 
-	test('the main page is all there, in English', async ({ page }) => {
-		await page.goto('/');
+	test('the page is all there, in English', async ({ page }) => {
+		await page.goto('/quick');
 		await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-		await expect(page).toHaveTitle('YuE2 · a free Suno alternative that runs on your own computer');
+		await expect(page).toHaveTitle('Quick song · YuE2: a whole song from your lyrics and a style');
 		await expect(page.locator('meta[name="description"]')).toHaveAttribute(
 			'content',
 			/^Make full songs with vocals from your lyrics and a style/
@@ -21,6 +22,8 @@ test.describe('without JavaScript', () => {
 			'true'
 		);
 		await expect(page.getByRole('link', { name: 'GitHub' })).toBeVisible();
+		// and the way back to the editor
+		await expect(page.getByRole('link', { name: 'The studio' })).toHaveAttribute('href', './');
 		// the hero
 		await expect(page.getByRole('heading', { level: 1 })).toHaveText(
 			/Music generation with vocals,\s*free and local\./
@@ -58,7 +61,7 @@ test.describe('without JavaScript', () => {
 		test.use({ locale: 'sv-SE' });
 
 		test('the English page shows: nothing holds it', async ({ page }) => {
-			await page.goto('/');
+			await page.goto('/quick');
 			await expect(page.locator('html')).toHaveAttribute('lang', 'en');
 			await expect(page.getByRole('heading', { name: 'Your song' })).toBeVisible();
 			await expect(page.getByRole('button', { name: 'Make the song' })).toBeVisible();
@@ -151,7 +154,7 @@ test.describe('hydration', () => {
 	test('an English visitor gets the page at once, never held, hydrated as rendered', async ({
 		page
 	}) => {
-		await page.goto('/');
+		await page.goto('/quick');
 		expect(await report(page)).toEqual({
 			held: false,
 			seen: ['Your song · Simple'],
@@ -170,7 +173,7 @@ test.describe('hydration', () => {
 			test.use({ locale });
 
 			test('sees its language only, after hydrating the English page', async ({ page }) => {
-				await page.goto('/');
+				await page.goto('/quick');
 				expect(await report(page)).toEqual({
 					held: true,
 					seen: [seen],
@@ -201,7 +204,7 @@ test.describe('hydration', () => {
 					void Promise.reject(new DOMException('The operation is insecure.', 'SecurityError'));
 				}).observe(document, { attributes: true, subtree: true, attributeFilter: ['data-hold'] });
 			});
-			await page.goto('/');
+			await page.goto('/quick');
 			expect(await report(page)).toEqual({
 				held: true,
 				seen: ['Din låt · Enkel'],
@@ -215,7 +218,7 @@ test.describe('hydration', () => {
 
 	test('a visitor with saved Pro-mode settings sees Pro mode only', async ({ page }) => {
 		const stored = () => page.evaluate(() => localStorage.getItem('yue2.settings.v1'));
-		await page.goto('/');
+		await page.goto('/quick');
 		await started(page);
 		await page.getByRole('radio', { name: 'Pro' }).click();
 		await expect.poll(stored).toContain('"mode":"pro"');
@@ -236,7 +239,7 @@ test.describe('hydration', () => {
 		page
 	}) => {
 		const stored = () => page.evaluate(() => localStorage.getItem('yue2.settings.v1'));
-		await page.goto('/');
+		await page.goto('/quick');
 		await started(page);
 		await page.getByRole('radio', { name: 'Pro' }).click();
 		await expect.poll(stored).toContain('"mode":"pro"');
@@ -271,7 +274,7 @@ test.describe('hydration', () => {
 				})
 			)
 		);
-		await page.goto('/');
+		await page.goto('/quick');
 		expect(await report(page)).toMatchObject({ held: true, seen: ['Your song · Pro'] });
 		// the decoder was the default then, which a whole copy can't tell from a choice: it stays
 		expect(JSON.parse((await stored()) ?? '')).toEqual({
@@ -295,7 +298,7 @@ test.describe('hydration', () => {
 				localStorage.setItem('yue2.settings.v1', JSON.stringify({ mode: 'pro', selection })),
 			onnx
 		);
-		await page.goto('/');
+		await page.goto('/quick');
 		await started(page);
 		const decoder = page.getByLabel('Decoder', { exact: true });
 		// the ONNX engine has no RS x3 v2
@@ -321,7 +324,7 @@ test.describe('hydration', () => {
 		await page.evaluate(() =>
 			localStorage.setItem('yue2.settings.v1', JSON.stringify({ selection: { model: 'yue2-3b' } }))
 		);
-		await page.goto('/?mock');
+		await page.goto('/quick?mock');
 		expect(await report(page)).toMatchObject({ held: true, hydrated: true, stillHeld: false });
 		await page.getByRole('radio', { name: 'Pro' }).click();
 		await expect(page.getByRole('radio', { name: 'Mock' })).toBeChecked();
@@ -344,7 +347,7 @@ test.describe('hydration', () => {
 				JSON.stringify({ selection: { engine: 'gone', model: 'yue2-3b', decoder: 'map-vae' } })
 			)
 		);
-		await page.goto('/');
+		await page.goto('/quick');
 		expect(await report(page)).toMatchObject({ held: true, hydrated: true, stillHeld: false });
 		const model = page.getByRole('region', { name: 'Model' });
 		await expect(model.getByRole('radio', { name: /^Faster/ })).toHaveAttribute(
@@ -375,7 +378,7 @@ test.describe('a Swedish visitor whose app fails to start', () => {
 
 	test('gets the English page at once when the app fails to load', async ({ page }) => {
 		await page.route('**/_app/immutable/entry/**', (route) => route.abort());
-		await page.goto('/', { waitUntil: 'domcontentloaded' });
+		await page.goto('/quick', { waitUntil: 'domcontentloaded' });
 		// well before the timer of app.html (12 s)
 		await expectEnglishPage(page, 3_000);
 	});
@@ -387,7 +390,7 @@ test.describe('a Swedish visitor whose app fails to start', () => {
 			const body = `${await response.text()}\nthrow new Error('a startup error');\n`;
 			await route.fulfill({ response, body });
 		});
-		await page.goto('/', { waitUntil: 'domcontentloaded' });
+		await page.goto('/quick', { waitUntil: 'domcontentloaded' });
 		await expectEnglishPage(page, 3_000);
 	});
 
@@ -405,7 +408,7 @@ test.describe('a Swedish visitor whose app fails to start', () => {
 				});
 			}).observe(document, { attributes: true, subtree: true, attributeFilter: ['data-hold'] });
 		});
-		await page.goto('/', { waitUntil: 'domcontentloaded' });
+		await page.goto('/quick', { waitUntil: 'domcontentloaded' });
 		const html = page.locator('html');
 		await expect(html).toHaveAttribute('data-ready', '', { timeout: 3_000 });
 		await expect(html).not.toHaveAttribute('data-hold');
@@ -419,7 +422,7 @@ test.describe('a Swedish visitor whose app fails to start', () => {
 	}) => {
 		await page.route('**/_app/immutable/entry/**', () => {}); // never answered
 		const t0 = Date.now();
-		await page.goto('/', { waitUntil: 'domcontentloaded' });
+		await page.goto('/quick', { waitUntil: 'domcontentloaded' });
 		await expect(page.locator('html')).toHaveAttribute('data-hold');
 		await expect(song(page)).toBeHidden();
 		// the timer is 12 s from the start of the page: shown by then, with some slack, and not

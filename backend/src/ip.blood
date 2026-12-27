@@ -1,0 +1,167 @@
+/// The client's address, and the key the rule of one job a client counts by.
+namespace server
+
+/// Headers a reverse proxy adds: a request with one of them did not come from this machine.
+pub const PROXY_HEADERS: [str; 4] = ["x-forwarded-for", "forwarded", "x-real-ip", "cf-connecting-ip"]
+
+/// Of a request's headers what says where it comes from.
+pub struct Asker {
+    pub origin: Option<str> = .None
+    pub host: Option<str> = .None
+    pub forwarded_for: Option<str> = .None
+    /// It has a header that only a proxy adds.
+    pub proxied: bool = false
+}
+
+/// The client: the peer of the connection, or with `trust_proxy` hops the entry of X-Forwarded-For that they added. The
+/// header counts only from a peer that can be such a proxy, on this machine or a private network: a client that reaches
+/// the server's port directly can't name its own address.
+pub fn client_ip(a: Asker, peer: str, trust_proxy: u64) -> str {
+    if trust_proxy > 0 && is_private(peer) {
+        let chain = parts_of(a.forwarded_for ?? "")
+        // each proxy appends the address it saw: the last `trust_proxy` entries are theirs. With fewer of them the
+        // request passed by one: the nearest entry
+        if !chain.is_empty() {
+            let back = std.num.min(chain.len(), trust_proxy)
+            return chain[chain.len() - back].clone()
+        }
+    }
+    peer.clone()
+}
+
+/// The 8 groups of an IPv6 address; none when it isn't one.
+priv fn groups(ip: str) -> Option<Vec<u32>> {
+    let halves = ip.split("::")
+    if halves.len() > 2 { return .None }
+    let head = half(halves[0])?
+    if halves.len() == 1 { return if head.len() == 8 { .Some(head) } else { .None } }
+    let tail = half(halves[1])?
+    if head.len() + tail.len() > 7 { return .None }
+    let out = head.clone()
+    for _ in 0..8 - head.len() - tail.len() { out.push(0) }
+    for g in tail { out.push(g) }
+    .Some(out)
+}
+
+/// The groups on one side of the "::". An IPv4 address at the end is two of them.
+priv fn half(s: str) -> Option<Vec<u32>> {
+    let out: Vec<u32> = []
+    if s.is_empty() { return .Some(out) }
+    let all = s.split(":")
+    for i in 0..all.len() {
+        if i + 1 == all.len() && all[i].contains(".") {
+            let b = v4(all[i])?
+            out.push((b[0] << 8) | b[1])
+            out.push((b[2] << 8) | b[3])
+        } else {
+            out.push(hex_group(all[i])?)
+        }
+    }
+    .Some(out)
+}
+
+priv fn hex_group(s: str) -> Option<u32> {
+    if s.is_empty() || s.len() > 4 { return .None }
+    let n: u32 = 0
+    for b in s.chars() {
+        let digit = if b >= 0x30 && b <= 0x39 { b - 0x30 } else if (b | 32) >= 0x61 && (b | 32) <= 0x66 { (b | 32) - 0x57 } else { return .None }
+        n = n * 16 + digit
+    }
+    .Some(n)
+}
+
+/// An IPv4 address in the form a.b.c.d.
+priv fn v4(ip: str) -> Option<Vec<u32>> {
+    let out: Vec<u32> = []
+    for part in ip.split(".") {
+        if part.is_empty() || part.len() > 3 { return .None }
+        let n: u32 = 0
+        for c in part.chars() {
+            if c < 0x30 || c > 0x39 { return .None }
+            n = n * 10 + (c - 0x30)
+        }
+        if n > 255 { return .None }
+        out.push(n)
+    }
+    if out.len() == 4 { .Some(out) } else { .None }
+}
+
+/// Without the brackets of an address in a URL and the name of a network card.
+priv fn bare(ip: str) -> str {
+    let s = ip.clone()
+    if s.starts_with("[") { s = s[1..s.len()].clone() }
+    if s.ends_with("]") { s = s[0..s.len() - 1].clone() }
+    s.split("%")[0].clone()
+}
+
+priv fn four_digits(n: u32) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(n.to_u64(), 4, .Lower)
+    out.to_str() ?? ""
+}
+
+/// The IPv4 address inside an IPv6 one (::ffff:1.2.3.4).
+priv fn mapped(g: [u32]) -> Option<str> {
+    if g[0] | g[1] | g[2] | g[3] | g[4] != 0 || g[5] != 0xffff { return .None }
+    .Some("${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}")
+}
+
+/// What one client is known by: an IPv4 address as it is, an IPv6 one by its /64, one subscriber's whole network, of which
+/// a host can take any address at will. An IPv4 address inside an IPv6 one counts as itself.
+pub fn ip_key(ip: str) -> str {
+    let b = bare(ip)
+    if !b.contains(":") { return b }
+    let .Some(g) = groups(b) else { return lower(b) }
+    if mapped(g) is .Some(four) { return four }
+    "${four_digits(g[0])}:${four_digits(g[1])}:${four_digits(g[2])}:${four_digits(g[3])}::/64"
+}
+
+/// An address of this machine: 127.0.0.0/8, ::1, or 127.x inside an IPv6 one.
+pub fn is_loopback(ip: str) -> bool {
+    let b = bare(ip)
+    if !b.contains(":") { return looks_like_127(b) }
+    let .Some(g) = groups(b) else { return false }
+    if g[0] | g[1] | g[2] | g[3] | g[4] | g[5] | g[6] == 0 && g[7] == 1 { return true }
+    if mapped(g) is .Some(four) { looks_like_127(four) } else { false }
+}
+
+priv fn looks_like_127(ip: str) -> bool {
+    let all = ip.split(".")
+    all.len() == 4 && all[0] == "127" && !all.any { p => p.is_empty() || p.len() > 3 || !is_digits(p) }
+}
+
+pub fn is_digits(s: str) -> bool {
+    for c in s.chars() { if c < 0x30 || c > 0x39 { return false } }
+    true
+}
+
+/// Where a proxy in front of this server can be: this machine, a private network (RFC 1918, a provider's own, IPv6 unique
+/// local) or the same link. Not the internet.
+pub fn is_private(ip: str) -> bool {
+    if is_loopback(ip) { return true }
+    let b = bare(ip)
+    let four = if b.contains(":") { ip_key(b) } else { b.clone() }
+    if v4(four) is .Some(n) {
+        return n[0] == 10 || (n[0] == 172 && n[1] >= 16 && n[1] < 32) || (n[0] == 192 && n[1] == 168)
+            || (n[0] == 100 && n[1] >= 64 && n[1] < 128) || (n[0] == 169 && n[1] == 254)
+    }
+    let .Some(g) = groups(b) else { return false }
+    (g[0] & 0xfe00) == 0xfc00 || (g[0] & 0xffc0) == 0xfe80
+}
+
+/// An origin on this machine, on any port.
+pub fn is_local_origin(origin: str) -> bool {
+    let .Some(name) = name_in(origin) else { return false }
+    name == "localhost" || is_loopback(name)
+}
+
+/// A client on this machine, whom the rule of one job a client leaves alone. Its page must be on this machine too: a
+/// visitor of the site sends the site's origin, through any proxy. A page's requests to its own server have no origin: a
+/// site that points its own name here is told by the host. Where no proxy is trusted, one that is there all the same makes
+/// every visitor a peer on this machine: its headers tell. A trusted one says who the client is.
+pub fn is_local_client(a: Asker, ip: str, trust_proxy: u64) -> bool {
+    if !is_loopback(ip) { return false }
+    if a.origin is .Some(o) && !o.is_empty() && !is_local_origin(o) { return false }
+    if a.host is .Some(h) && !is_local_origin("http://$h") { return false }
+    (trust_proxy > 0 && a.forwarded_for.is_some()) || !a.proxied
+}

@@ -1,0 +1,125 @@
+/// Downloads from a mirror on this machine: a new file, one that is there, one that is there in part, and those that can't be had.
+namespace server
+
+/// A mirror of a folder. It gives parts of files, except of those whose name says otherwise.
+priv layer Mirror(dir: str, asked: Shared<Mutex<Vec<str>>>): http.Exchange needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/*path", 1)? }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let path = req.param(0) ?? ""
+        Shared.with_mutex(asked) { mut a => a.push("$path ${req.header("range") ?? "whole"}") }
+        if path.contains("broken") { return .Reply(http.Response.status(503)) }
+        if path.contains("noparts") { return .Reply(http.Response.bytes(200, std.sys.Fs.read(join(dir, path)) ?? [])) }
+        .Reply(http.serve_file(std.path.OsPath.from_str(dir), path, req, http.FileOptions { symlinks: .WithinRoot }))
+    }
+}
+
+priv fn some_bytes(n: u64, seed: u64) -> Vec<u8> { [((i * seed) & 255).to_u8() for i in 0..n] }
+priv fn test_file(path: str, size: u64) -> ModelFile { ModelFile { repo: "test/repo", revision: "x", path: path.clone(), size } }
+
+priv fn note(ok: bool, what: str, mut wrong: Vec<str>) { if !ok { wrong.push(what.clone()) } }
+
+/// What does not go as it should, with the mirror of the folder `there` at `from`.
+priv fn try_all(from: Source, there: str, asked: Shared<Mutex<Vec<str>>>, cell: Shared<Mutex<Downloads>>) -> Vec<str>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let wrong: Vec<str> = []
+    let here = from.dir.clone()
+    let (a, b, n) = (some_bytes(300000, 7), some_bytes(200000, 13), some_bytes(150000, 5))
+    std.sys.Fs.write(join(there, "test/repo/a.bin"), a.clone())?
+    std.sys.Fs.write(join(there, "test/repo/sub/b.bin"), b.clone())?
+    std.sys.Fs.write(join(there, "test/repo/noparts.bin"), n.clone())?
+    let whole = test_file("a.bin", 300000)
+    let part = test_file("sub/b.bin", 200000)
+    let other = test_file("noparts.bin", 150000)
+    note(fetch_all([whole.clone()], from, "", cell) == 0, "a new file", mut wrong)
+    note(std.sys.Fs.read(whole.place(here))? == a && is_here(whole, whole.place(here)), "its bytes", mut wrong)
+    note(!std.sys.Fs.exists("${whole.place(here)}$MARKER")?, "its mark is gone", mut wrong)
+    Shared.with_mutex(asked) { mut all => all.clear() }
+    note(fetch_all([whole.clone()], from, "", cell) == 0 && Shared.with_mutex(asked) { all => all.is_empty() }, "one that is there is not asked for", mut wrong)
+
+    std.sys.Fs.write(part.place(here), std.slice.to_vec(b.view_of()[0..120000]))?
+    std.sys.Fs.write("${part.place(here)}$MARKER", [])?
+    std.sys.Fs.write(other.place(here), some_bytes(1000, 1))?
+    std.sys.Fs.write("${other.place(here)}$MARKER", [])?
+    note(fetch_all([part.clone(), other.clone()], from, "", cell) == 0, "those there in part", mut wrong)
+    note(std.sys.Fs.read(part.place(here))? == b, "the rest of it", mut wrong)
+    note(Shared.with_mutex(asked) { all => all.contains("test/repo/sub/b.bin bytes=120000-") }, "only the rest is asked for", mut wrong)
+    note(std.sys.Fs.read(other.place(here))? == n, "all of it from a mirror that gives no parts", mut wrong)
+
+    std.sys.Fs.write(part.place(here), some_bytes(50, 3))?
+    note(fetch_all([part.clone()], from, "", cell) == 0 && std.sys.Fs.read(part.place(here))? == b, "without its mark, a file of another size is another file", mut wrong)
+
+    std.sys.Fs.remove(whole.place(here))?
+    let gone = test_file("gone.bin", 10)
+    note(fetch_all([gone.clone(), test_file("sub/b.bin", 100), whole.clone()], from, "", cell) == 2, "one that isn't there, and one that is longer than it should be", mut wrong)
+    note(is_here(whole, whole.place(here)), "the others are had all the same", mut wrong)
+
+    // Windows makes no links for just anybody
+    let theirs = join(there, "theirs.bin")
+    std.sys.Fs.write(theirs, a)?
+    std.sys.Fs.remove(whole.place(here))?
+    if (try std.sys.Fs.symlink(theirs, whole.place(here))).is_ok() {
+        Shared.with_mutex(asked) { mut all => all.clear() }
+        note(fetch_all([whole.clone()], from, "", cell) == 0 && Shared.with_mutex(asked) { all => all.is_empty() }, "a link to the whole file is as good as the file", mut wrong)
+        let another = some_bytes(500, 9)
+        std.sys.Fs.write(theirs, another)?
+        note(fetch_all([whole.clone()], from, "", cell) == 0 && std.sys.Fs.read(whole.place(here))? == a, "one to another file is downloaded", mut wrong)
+        note(std.sys.Fs.read(theirs)? == another, "what a link points to is left alone", mut wrong)
+    }
+
+    let why = Shared.with_mutex(cell) { d => d.look(gone.place(here)) }
+    note(why == .Some(.Failed { why: "HTTP 404 for ${from.base ?? ""}/test/repo/gone.bin" }), "why it failed", mut wrong)
+    Shared.with_mutex(cell) { mut d => d.want(gone, gone.place(here)) }
+    note(Shared.with_mutex(cell) { d => d.look(gone.place(here)) } == .Some(.Wanted), "one that failed is tried again when asked for", mut wrong)
+
+    Shared.with_mutex(asked) { mut all => all.clear() }
+    scope {
+        let stop = fork {
+            std.sys.Clock.sleep(std.time.millis(1800))
+            Shared.with_mutex(cell) { mut d => d.stop() }
+        }
+        note(fetch_all([test_file("broken.bin", 10)], from, "", cell) == 1, "a mirror in trouble fails in the end", mut wrong)
+        stop.join_ok()
+    }
+    note(Shared.with_mutex(asked) { all => all.len() } >= 2, "a mirror in trouble is asked again", mut wrong)
+    wrong
+}
+
+test "files are downloaded, found, gone on with, or said to have failed" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("yue2-models-")?
+        defer tmp.close() ?? ()
+        let (here, there) = (join(tmp.path(), "models"), join(tmp.path(), "mirror"))
+        std.sys.Fs.make_dir_all(join(there, "test/repo/sub"))?
+        std.sys.Fs.make_dir_all(join(here, "test/repo/sub"))?
+        let asked: Shared<Mutex<Vec<str>>> = Shared.new_mutex<Vec<str>>([])
+        defer Shared.release_mutex(move asked)
+        let cell = Shared.new_mutex(Downloads.new())
+        defer Shared.release_mutex(move cell)
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig { drain_ms: 0, tick_ms: .Some(100) })?
+        let from = Source {
+            curl: if std.os.target() is .Windows { "C:/Windows/System32/curl.exe" } else { "curl" }
+            base: .Some("http://127.0.0.1:${handle.port()}")
+            dir: here
+        }
+        let wrong: Vec<str> = []
+        scope {
+            let client = fork {
+                let found: Vec<str> = []
+                let got = try try_all(from, there, asked, cell)
+                match got {
+                    .Ok(some) => found = some
+                    .Err(e) => found.push("the test's own files: ${e.kind.message()} ${e.path}")
+                }
+                handle.shutdown()
+                found
+            }
+            provide { Mirror(there, asked), http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+                let _ = try { server.run()? } catch { _ => () }
+            }
+            wrong = client.join_ok()
+        }
+        std.test.assert_eq("what went wrong", std.text.join(wrong, "; "), "")
+        handle.release()
+    }
+}

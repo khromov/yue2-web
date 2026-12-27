@@ -185,6 +185,7 @@ pub fn Request.replay_json(r: Request, score: [u8], codes: [i32]) -> str {
     w.sampling("abc_sampling", r.score_sampling, d.score_sampling)
     w.sampling("semantic_sampling", r.music_sampling, d.music_sampling)
     if codes.len() > 0 { w.text("semantic_tokens", format_tokens(codes)) }
+    if r.keep.len() > 0 { w.text("semantic_keep", format_tokens(r.keep)) }
     if n.backbone.len() > 0 { w.text("backbone", n.backbone) }
     if n.end_at > 0.0 { w.float("end_at", n.end_at) }
     if n.fade_out > 0.0 { w.float("fade_out", n.fade_out) }

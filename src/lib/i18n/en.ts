@@ -5,16 +5,53 @@
 
 export const en = {
 	// <head>
-	'meta.title': 'YuE2 · a free Suno alternative that runs on your own computer',
+	// the editor at '/', then Quick song at '/quick'
+	'meta.title': 'YuE2 Studio · a free Suno alternative that runs on your own computer',
 	'meta.description':
+		'A free music editor in your browser. Write chords and lyrics, have the model play and sing them, work on every stem, record your own and mix it all. No account and nothing uploaded.',
+	'meta.quickTitle': 'Quick song · YuE2: a whole song from your lyrics and a style',
+	'meta.quickDescription':
 		'Make full songs with vocals from your lyrics and a style, for free, on your own computer. No account and nothing uploaded: the YuE2 model runs right in your browser.',
 
 	// top bar
+	'top.studio': 'The studio',
 	'top.mode': 'Mode',
 	'top.simple': 'Simple',
 	'top.pro': 'Pro',
 	'top.language': 'Language',
 	'top.languageAuto': 'Automatic ({language})',
+
+	// the page about the studio: what '/' shows without JavaScript, or if the studio can't be loaded
+	'about.quick': 'Quick song',
+	'about.line1': 'From chords and lyrics',
+	'about.line2': 'to a finished mix.',
+	'about.lede':
+		'YuE2 Studio is a free music editor that runs on your own computer. Write the song, let the model play and sing it, then work on every stem until it is yours. The model downloads once; nothing you write leaves your computer.',
+	'about.tabs': 'Five tabs, in the order a song is made',
+	'about.tabSong': 'Song',
+	'about.tabSongText':
+		'Sections, chords, lyrics and style. Hear the chords as you pick them, and see which lines are too long to sing.',
+	'about.tabStems': 'Stems',
+	'about.tabStemsText':
+		'The model plays the whole band, and you get it as separate stems. Make one again, or a single section of it, and choose between the takes.',
+	'about.tabRecord': 'Record',
+	'about.tabRecordText':
+		'Sing or play along with the song, or bring in a sound file or MIDI. Your recording becomes a stem like the others.',
+	'about.tabLevels': 'Levels',
+	'about.tabLevelsText': 'A fader for every stem: how loud, how far left or right, muted or alone.',
+	'about.tabExport': 'Export',
+	'about.tabExportText':
+		'The finished mix as WAV or MP3, the stems one by one, the chords as MIDI.',
+	'about.quickTitle': 'Only want a song?',
+	'about.quickText':
+		'Quick song takes your lyrics and a style and makes a whole song. There is nothing to edit.',
+	'about.quickLink': 'Open Quick song',
+	'about.needsTitle': 'What it needs',
+	'about.needs':
+		'A computer and a browser with WebGPU: a recent Chrome, Edge or Safari. A GPU with 8 GB or more works best. The model is a download of 3 to 5 GB, the first time only.',
+	'about.noScript': 'The studio needs JavaScript. Turn it on for this page and load it again.',
+	'about.failed': 'The studio couldn’t be loaded. Check your connection and try again.',
+	'about.tryAgain': 'Try again',
 
 	// hero
 	'hero.line1': 'Music generation with vocals,',
@@ -78,9 +115,14 @@ export const en = {
 	'how.note':
 		'Everything runs on your computer, and nothing is uploaded. The model (3–5 GB) downloads the first time and stays saved. A GPU with 8 GB or more and a recent Chrome, Edge or Safari work best.',
 	footer:
-		'Models: <ftw/> by Ruach Studio (CC BY-NC-SA 4.0) and <map/> by m-a-p (CC BY-NC 4.0); decoders by m-a-p and Ruach Studio (CC BY-NC 4.0). Non-commercial use only. Pipeline ported from <cpp/> (MIT). The models download from Hugging Face; nothing you write is sent anywhere.',
+		'Models: <ftw/> by Ruach Studio (CC BY-NC-SA 4.0) and <map/> by m-a-p (CC BY-NC 4.0); decoders by m-a-p and Ruach Studio (CC BY-NC 4.0). Non-commercial use only. Pipeline ported from <cpp/> (MIT). The models download from Hugging Face.',
+	// beside the attribution its licence has, which stays as it is; <source> links the engine's code
+	'footer.blood':
+		'The Blood engine on this server is a modified version, made for this project. Ruach Studio’s author has not made or endorsed it. <source>Its source code</source>.',
 	// the MP3 export's encoder: <lame>, <lgpl> and <source> link its notice, license and source
 	'footer.mp3': 'MP3 export uses <lame>LAME</lame> (<lgpl>LGPL</lgpl>, <source>source</source>).',
+	// only where the songs are made on this computer
+	'footer.private': 'Nothing you write is sent anywhere.',
 	// <commit/>: the short hash of the commit the site was built from, linked to it on GitHub
 	'footer.version': 'Version <commit/>.',
 

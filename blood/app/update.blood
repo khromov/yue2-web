@@ -154,7 +154,7 @@ priv fn State.gather(mut s: State) {
 priv fn me() -> str needs { std.sys.Process } { std.sys.Process.self_path() ?? "yue2-app" }
 
 /// The stages a run goes through, as far as is known before it.
-priv fn stages_of(r: yue.Request, plan: bool) -> Vec<Stage> {
+priv fn stages_of(r: yue.Request, plan: bool) -> Vec<worker.Stage> {
     if plan { return [.Open, .LoadMusic, .Score] }
     if r.tokens.len() > 0 { return [.Open, .LoadMusic, .Music, .LoadSound, .Sound, .LoadDecoder, .Decode] }
     if r.mode == .Off || r.abc.len() > 0 { return [.Open, .LoadMusic, .Music, .LoadSound, .Sound, .LoadDecoder, .Decode] }
@@ -163,12 +163,12 @@ priv fn stages_of(r: yue.Request, plan: bool) -> Vec<Stage> {
 
 /// Sends a request to the engine, which is started if it is not there.
 priv fn State.launch(mut s: State, r: yue.Request, plan: bool, move draft: Take, files: [u64; 2]) needs { Children, std.sys.Process, std.sys.Env } {
-    let job = Job { model: s.path_of(files[0]), decoder: s.path_of(files[1]), request: r.replay_json(b"", r.tokens), fast: draft.fast, plan, folder: std.path.join(takes_dir(), draft.id) }
+    let job = worker.Job { model: s.path_of(files[0]), decoder: s.path_of(files[1]), request: r.replay_json(b"", r.tokens), fast: draft.fast, plan, folder: std.path.join(takes_dir(), draft.id) }
     let now = std.perf.now_ns()
     s.now = now
     s.notice = ""
     s.engine_output.clear()
-    let line = std.json.encode(Order.Make { job: Job { model: job.model.clone(), decoder: job.decoder.clone(), request: job.request.clone(), folder: job.folder.clone(), ..job } })
+    let line = std.json.encode(worker.Order.Make { job: worker.Job { model: job.model.clone(), decoder: job.decoder.clone(), request: job.request.clone(), folder: job.folder.clone(), abc_ids: .None, ..job } })
     let stages: Vec<StageRun> = [StageRun { stage, phase: .Pending, done: 0, total: 0, began: 0, ended: 0 } for stage in stages_of(r, plan)]
     s.run = .Some(Run { stages, began: now, ended: now, ending: .Live, score: Area { top: LATEST }, notes: [], job: move job, draft: move draft })
     s.idle = 0
@@ -296,7 +296,7 @@ priv fn State.vary(mut s: State, id: str) needs { Children, std.sys.Process, std
 }
 
 /// Goes on to a stage. Stages before it that never began are not part of this run.
-priv fn Run.begin(mut r: Run, stage: Stage, now: u64) {
+priv fn Run.begin(mut r: Run, stage: worker.Stage, now: u64) {
     let stages: Vec<StageRun> = []
     let known = false
     for g in r.stages {
@@ -317,7 +317,7 @@ priv fn Run.begin(mut r: Run, stage: Stage, now: u64) {
 }
 
 /// Takes in what the engine says.
-pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
+pub fn State.hear(mut s: State, r: worker.Report) needs { std.sys.Env, std.sys.Fs } {
     let now = std.perf.now_ns()
     match r {
         .Begin { stage } => {
@@ -337,8 +337,13 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
             if fresh { run.score = Area { top: LATEST } }
             run.score.text.push(text)
         }
+        // Metal has no other engine to fall back on
+        .Fallback { .. } => {}
+        // the window never asks for stems
+        .Splitting { .. } => {}
+        .Stems => {}
         .Note { text } => s.with_run() { mut run => run.notes.push(text.clone()) }
-        .Planned { score, truncated } => {
+        .Planned { score, truncated, .. } => {
             let unwanted = if s.run is .Some(run) { run.unwanted } else { false }
             if unwanted {
                 s.finish(.Stopped)
@@ -372,6 +377,8 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
             for t in s.takes { fresh.push(t.clone()) }
             s.takes = move fresh
         }
+        // answers to orders that the window does not give
+        .Wrote { .. } | .Painted { .. } => {}
         .Failed { why } => s.finish(.Failed { why: why.clone() })
         .Stopped => s.finish(.Stopped)
     }
@@ -381,8 +388,8 @@ pub fn State.hear(mut s: State, r: Report) needs { std.sys.Env, std.sys.Fs } {
 priv fn State.poll_engine(mut s: State) needs { Children, std.sys.Env, std.sys.Fs } {
     if !s.busy() { return }
     let health = Children.read(.Engine, mut s.engine_output)
-    for line in take_lines(mut s.engine_output) {
-        let r = std.json.decode<Report>(line) catch { std.json.Bad { .. } => continue }
+    for line in worker.take_lines(mut s.engine_output) {
+        let r = std.json.decode<worker.Report>(line ?? "") catch { std.json.Bad { .. } => continue }
         s.hear(r)
     }
     if health != .Running && s.busy() { s.finish(.Failed { why: "The engine stopped unexpectedly. If this Mac is short of memory, close other apps and try again." }) }
@@ -568,9 +575,10 @@ priv fn State.poll_encoding(mut s: State) needs { Children } {
     if move held is .Some(was) {
         let e = move was
         ended = Children.read(.Mp3, mut e.output)
-        for line in take_lines(mut e.output) {
-            let n = std.num.parse_u64(line) catch { std.Malformed { .. } | std.Overflow { .. } => {
-                said = line.clone()
+        for line in worker.take_lines(mut e.output) {
+            let text = line ?? ""
+            let n = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => {
+                said = text.clone()
                 continue
             } }
             e.percent = n
@@ -792,7 +800,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Child
                 // a score that is being written is for the words that go now
                 if s.planning() {
                     s.with_run() { mut run => run.unwanted = true }
-                    let _ = Children.send(.Engine, std.json.encode(Order.Cancel))
+                    let _ = Children.send(.Engine, std.json.encode(worker.Order.Cancel))
                 }
                 s.chord = ""
                 s.style.replace_all(s.songs[i].style)
@@ -809,7 +817,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Child
         }
         .WriteScore => s.start(true)
         .MakeSong => s.start(false)
-        .Cancel => { if s.busy() && !Children.send(.Engine, std.json.encode(Order.Cancel)) { s.finish(.Stopped) } }
+        .Cancel => { if s.busy() && !Children.send(.Engine, std.json.encode(worker.Order.Cancel)) { s.finish(.Stopped) } }
         .Retry => {
             let again: Option<(yue.Request, bool, Take)> = if s.run is .Some(r) && r.ending != .Live {
                 let q = try yue.Request.parse(std.bytes.of_str(r.job.request))

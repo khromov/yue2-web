@@ -82,7 +82,7 @@ pub enum Phase { Pending, Active, Done, Failed }
 
 /// A stage of a run. The times are of the monotonic clock.
 @derive(Copy)
-pub struct StageRun { pub stage: Stage, pub phase: Phase, pub done: u64, pub total: u64, pub began: u64, pub ended: u64 }
+pub struct StageRun { pub stage: worker.Stage, pub phase: Phase, pub done: u64, pub total: u64, pub began: u64, pub ended: u64 }
 
 @derive(Eq, Show)
 pub enum Ending { Live, Done, Stopped, Failed { why: str } }
@@ -95,7 +95,7 @@ pub struct Run {
     pub ending: Ending
     pub score: Area
     pub notes: Vec<str>
-    pub job: Job
+    pub job: worker.Job
     /// Another song was picked meanwhile: a score that still comes is not for it.
     pub unwanted: bool = false
     /// The take it will be, but for what is only known at the end.

@@ -37,7 +37,7 @@ test('the screen is kept on during a run, and let go after it', async ({ page })
 		});
 	});
 
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	expect(await wakeLog(page)).toEqual([]);
 

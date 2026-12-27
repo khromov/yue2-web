@@ -1,0 +1,74 @@
+/// What listens to sound: the splitter, which takes a song apart into stems, and the note finder. Both are the library's
+/// (`lib/tools.h`). Sounds are files of plain 32-bit floats.
+namespace ggmlengine
+
+/// The files a split writes, each with `.f32` behind it: planar stereo at 48 kHz, as the sound that was split. Together they
+/// add up to it.
+pub const STEMS: [str; 6] = ["vocals", "drums", "bass", "guitar", "piano", "other"]
+
+/// A splitter with its network on the GPU. [[open_library]] comes first.
+pub linear struct Splitter { priv handle: u64 }
+
+/// Loads the network in the GGUF file `model`. `gpu` is as for [[Engine.open]].
+pub fn Splitter.open(model: str, gpu: Option<(str, u64)>) -> Splitter needs { Library } fails { Error } {
+    let (name, index) = gpu.clone() ?? ("", 0)
+    let handle = provide { std.mem.Arena } {
+        let texts = try { (std.ffi.CStr.from_str(model)?, std.ffi.CStr.from_str(name)?) } catch { std.Malformed { .. } => fail Error { message: "a path with a NUL byte" } }
+        Library.ygg_splitter_open(texts.0, texts.1, small(index))
+    }
+    if handle == 0 { fail Error { message: trouble() } }
+    Splitter { handle }
+}
+
+pub fn Splitter.close(move s: Splitter) needs { Library } {
+    let Splitter { handle } = s
+    Library.ygg_splitter_close(handle)
+}
+
+/// Why it works on the processor, which takes very long, if it does.
+pub fn Splitter.slow(s: Splitter) -> Option<str> needs { Library } {
+    let said: Vec<u8> = Vec.filled(512, 0u8)
+    Library.ygg_splitter_slow(s.handle, mut said)
+    let why = text_of(said)
+    if why.is_empty() { .None } else { .Some(why) }
+}
+
+/// Begins to split the sound in the file `audio` into [[STEMS]] in `folder`, which must be there: see [[Splitter.look]].
+pub fn Splitter.begin(s: Splitter, audio: str, folder: str) needs { Library } fails { Error } {
+    let begun = provide { std.mem.Arena } {
+        let texts = try { (std.ffi.CStr.from_str(audio)?, std.ffi.CStr.from_str(folder)?) } catch { std.Malformed { .. } => fail Error { message: "a path with a NUL byte" } }
+        Library.ygg_split(s.handle, texts.0, texts.1)
+    }
+    if begun == 0 { fail Error { message: trouble() } }
+}
+
+/// How far a split is.
+@derive(Copy)
+pub struct Progress {
+    pub over: bool
+    /// Windows of the sound that are done, and all there are: 0 before that is known.
+    pub done: u64
+    pub total: u64
+}
+
+/// Waits a moment for the split that was begun, and tells how far it is. It fails when the split did.
+pub fn Splitter.look(s: Splitter) -> Progress needs { Library } fails { Error } {
+    let (done, of): (u32, u32) = (0, 0)
+    let state = Library.ygg_split_wait(s.handle, LOOK, mut done, mut of)
+    if state == 2 { fail Error { message: trouble() } }
+    Progress { over: state == 1, done: done.to_u64(), total: of.to_u64() }
+}
+
+/// Ends the split before it is over.
+pub fn Splitter.stop(s: Splitter) needs { Library } { Library.ygg_split_stop(s.handle) }
+
+/// How high the sound in the file `audio` is, one channel at 16 kHz: `out` gets a value for every 256 samples, in Hz, and
+/// then as many for how sure each is, from 0 to 1. The number of values.
+pub fn hear(audio: str, out: str, lowest: f32, highest: f32) -> u64 needs { Library } fails { Error } {
+    let frames = provide { std.mem.Arena } {
+        let texts = try { (std.ffi.CStr.from_str(audio)?, std.ffi.CStr.from_str(out)?) } catch { std.Malformed { .. } => fail Error { message: "a path with a NUL byte" } }
+        Library.ygg_hear(texts.0, texts.1, lowest, highest)
+    }
+    if frames <= 0 { fail Error { message: trouble() } }
+    frames.to_u64()
+}

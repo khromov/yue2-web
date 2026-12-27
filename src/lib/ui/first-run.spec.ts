@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ENGINES } from '../engines';
+import { SPLITTERS } from '../studio/separation/catalog';
 import type { BackendId, ModelFamily } from '../yue2/backend';
 import { TOKENIZER, hfUrl, setModelBaseOverride } from '../yue2/models';
 import type { Selection } from '../yue2/pipeline';
@@ -68,6 +69,12 @@ describe('currentCacheNames', () => {
 		expect(names.has(await cacheKey(v1))).toBe(false);
 		setModelBaseOverride('http://localhost:8090');
 		expect(await currentCacheNames()).toEqual(names);
+	});
+
+	it('has the studio’s splitters: they are nobody’s leftovers', async () => {
+		const names = await currentCacheNames();
+		for (const { file, fileF32 } of Object.values(SPLITTERS))
+			for (const f of [file, fileF32 ?? file]) expect(names).toContain(await cacheKey(hfUrl(f)));
 	});
 });
 

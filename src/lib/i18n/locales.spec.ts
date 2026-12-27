@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HOLD_ATTRIBUTE, READY_ATTRIBUTE, release } from '../ui/hold';
+import { forwardTo } from '../../routes/forward';
 import { SETTINGS_KEY } from '../ui/settings';
 import { sharedFragment } from '../ui/share';
 import { isLoopback, MODEL_BASE_KEY, modelMirror } from '../yue2/models';
@@ -78,19 +79,20 @@ function bootScript(): string {
 		.map((m) => m[1])
 		.find((s) => s.includes(LOCALE_KEY));
 	if (!script) throw new Error('no language script in app.html');
-	return script;
+	// SvelteKit writes the way to the base path there: '.' from a page beside index.html
+	return script.replaceAll('%sveltekit.assets%', '.');
 }
 
 type Listener = (event: unknown) => void;
 
 /**
  * Run it on a stand-in page: `storage` holds the localStorage entries, or throws ('blocked');
- * `search` is the page's query string.
+ * `search` is the page's query string, `pathname` which page it is (Quick song unless said).
  */
 function runBoot(
 	storage: Record<string, string> | 'blocked',
 	languages: string[] | undefined,
-	{ language = '', search = '', hash = '' } = {}
+	{ language = '', search = '', hash = '', pathname = '/quick' } = {}
 ) {
 	const attributes = new Map<string, string>();
 	const root = {
@@ -104,6 +106,7 @@ function runBoot(
 	const listeners = new Map<string, Listener>();
 	const key = (type: string, capture?: boolean) => (capture ? `${type} (capture)` : type);
 	let timer: { ms: number; run: () => void } | null = null;
+	const replaced: string[] = [];
 	const localStorage = {
 		getItem(key: string) {
 			if (storage === 'blocked') throw new Error('blocked');
@@ -127,7 +130,13 @@ function runBoot(
 		localStorage,
 		{ languages, language },
 		{ documentElement: root },
-		{ search, hash },
+		{
+			search,
+			hash,
+			pathname,
+			href: `https://x.org${pathname}${search}${hash}`,
+			replace: (url: string) => replaced.push(url)
+		},
 		win,
 		(type: string, fn: Listener, capture?: boolean) => listeners.set(key(type, capture), fn),
 		(type: string, fn: Listener, capture?: boolean) => {
@@ -144,7 +153,10 @@ function runBoot(
 		win,
 		listeners,
 		timer: () => timer,
+		/** Where it sent the visitor on to. */
+		replaced,
 		held: () => attributes.has(HOLD_ATTRIBUTE),
+		hold: () => attributes.get(HOLD_ATTRIBUTE),
 		has: (name: string) => attributes.has(name),
 		/** Dispatch an event to the script's listener for it. */
 		fire: (type: string, event: unknown, capture?: boolean) =>
@@ -246,6 +258,50 @@ describe('the hold of app.html', () => {
 		}
 		// a ?models= elsewhere doesn't lose it
 		expect(runBoot({}, ['en-US'], { search: '?models=x', hash: '#song=x' }).held()).toBe(true);
+	});
+
+	it('holds the front page always: the studio takes its place', () => {
+		for (const pathname of ['/', '/index.html', '/yue2-web/', '/yue2-web/index.html']) {
+			for (const storage of [{}, lang('en'), 'blocked'] as const) {
+				const boot = runBoot(storage, ['en-US'], { pathname });
+				expect([pathname, boot.hold()]).toEqual([pathname, 'studio']);
+				expect(boot.has('aria-busy')).toBe(true);
+				expect(boot.replaced).toEqual([]);
+			}
+		}
+		// no other page is the front page, whatever the base path
+		for (const pathname of ['/quick', '/yue2-web/quick', '/index', '/yue2-web/quick.html'])
+			expect(runBoot({}, ['en-US'], { pathname }).hold()).toBeUndefined();
+		// Quick song in Swedish is held, without the studio's mark
+		expect(runBoot({}, ['sv-SE'], { pathname: '/quick' }).hold()).toBe('');
+	});
+
+	it('sends a share link from the front page on to Quick song, as src/routes/forward.ts does', () => {
+		for (const [pathname, base] of [
+			['/', '/'],
+			['/index.html', '/'],
+			['/yue2-web/', '/yue2-web/'],
+			['/yue2-web/index.html', '/yue2-web/'],
+			['/quick', '/'],
+			['/yue2-web/quick', '/yue2-web/']
+		]) {
+			for (const search of ['', '?mock', '?mock&models=http://localhost:8090']) {
+				for (const hash of ['', '#top', '#song=eJw-_', '#x=1&song=eJw', '#songs=x']) {
+					const at = { pathname, search, hash };
+					const to = forwardTo(at, base);
+					const boot = runBoot({}, ['en-US'], at);
+					expect([at, boot.replaced]).toEqual([at, to === null ? [] : [to]]);
+					// nothing shows on the way
+					if (to !== null) expect(boot.held()).toBe(true);
+				}
+			}
+		}
+		expect(forwardTo({ pathname: '/', search: '?mock', hash: '#song=a_b' }, '/')).toBe(
+			'/quick?mock#song=a_b'
+		);
+		const under = { pathname: '/yue2-web/', search: '', hash: '#x=1&song=a' };
+		expect(forwardTo(under, '/yue2-web/')).toBe('/yue2-web/quick#x=1&song=a');
+		expect(forwardTo({ ...under, pathname: '/yue2-web/quick' }, '/yue2-web/')).toBeNull();
 	});
 
 	it('reads a ?models= mirror as src/lib/yue2/models.ts does: only one on this machine', () => {

@@ -45,16 +45,17 @@ export default defineConfig(
 	{
 		// Scripts under tools/ (Bun, Playwright) and the Blood port's shader build are outside the
 		// TypeScript project: lint them without type information
-		files: ['tools/**/*.mjs', 'tools/**/*.ts', 'blood/kernels/**/*.ts'],
+		files: ['tools/**/*.mjs', 'tools/**/*.ts', 'blood/kernels/**/*.ts', 'blood/ggmlengine/**/*.ts'],
 		extends: [ts.configs.disableTypeChecked]
 	},
 	{
-		// The remote server is a Bun project of its own (backend/: `bun check` types it, with its
-		// own dependencies), and so is the trailer (promo/): lint them without type information too
-		files: ['backend/**/*.ts', 'promo/**/*.ts'],
+		// The trailer is a Bun project of its own, with its own dependencies: lint it without type
+		// information too
+		files: ['promo/**/*.ts'],
 		extends: [ts.configs.disableTypeChecked]
 	},
 	{
-		ignores: ['backend/dist/', 'vendor/']
+		// the last is what blood/.gitignore leaves out: scratch of the parity runs
+		ignores: ['backend/.blood/', 'backend/out/', 'vendor/', 'blood/parity/.cache/']
 	}
 );

@@ -4,6 +4,8 @@
 
 import { ENGINES } from '../engines';
 import type { BackendId } from './backend';
+import { renderSound, writeMusic } from './edit';
+import type { MusicJob, RenderJob } from './edit-types';
 import { getModelBaseOverride, setModelBaseOverride } from './models';
 import { Session, generate, planScore, type PipelineEvent, type Selection } from './pipeline';
 import type { GenerateRequest } from './request';
@@ -25,7 +27,13 @@ export type WorkerRequest =
 			request: GenerateRequest;
 			abcIds?: number[];
 	  }
-	/** Cancel request `target` (running or still queued); without a target, whatever runs now. */
+	/** The studio's operations (edit.ts). */
+	| { id: number; type: 'music'; job: MusicJob }
+	| { id: number; type: 'render'; job: RenderJob }
+	/**
+	 * Cancel request `target`: a running one stops, a queued one is answered at once and never
+	 * starts. Without a target, whatever runs now.
+	 */
 	| { id: number; type: 'cancel'; target?: number }
 	| { id: number; type: 'release' };
 
@@ -41,8 +49,8 @@ const session = new Session((id) => {
 });
 /** The request running now and its controller. */
 let current: { id: number; controller: AbortController } | null = null;
-/** Requests cancelled before they started. */
-const cancelled = new Set<number>();
+/** Requests waiting for their turn. One cancelled before it leaves this set, and is not run. */
+const waiting = new Set<number>();
 let queue: Promise<void> = Promise.resolve();
 
 function post(msg: WorkerResponse, transfer: Transferable[] = []) {
@@ -72,6 +80,10 @@ async function handle(msg: WorkerRequest, signal: AbortSignal) {
 			return generate(session, msg.selection, msg.request, emit, signal, {
 				abcIds: msg.abcIds
 			});
+		case 'music':
+			return writeMusic(session, msg.job, emit, signal);
+		case 'render':
+			return renderSound(session, msg.job, emit, signal);
 		case 'release':
 			await session.release(['ar', 'nar', 'vae']);
 			await session.backend?.kvFree();
@@ -85,16 +97,17 @@ scope.onmessage = (e: MessageEvent<WorkerRequest>) => {
 		const target = msg.target ?? current?.id;
 		if (target === undefined) return;
 		if (current?.id === target) current.controller.abort();
-		else cancelled.add(target);
+		else if (waiting.delete(target))
+			post({ id: target, type: 'error', message: 'Cancelled.', aborted: true });
 		return;
 	}
 	// Requests run one at a time, in order
+	waiting.add(msg.id);
 	queue = queue.then(async () => {
+		if (!waiting.delete(msg.id)) return;
 		const controller = new AbortController();
 		current = { id: msg.id, controller };
-		if (cancelled.delete(msg.id)) controller.abort();
 		try {
-			controller.signal.throwIfAborted();
 			const result = await handle(msg, controller.signal);
 			// A run cancelled at its very end still reports a cancellation, never a result
 			controller.signal.throwIfAborted();

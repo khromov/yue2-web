@@ -1,0 +1,192 @@
+/// The queue, with a clock of its own.
+namespace server
+
+priv fn queue_of(most: u64) -> Jobs { Jobs.new("results", most, 900000, 60000) }
+priv fn add(mut q: Jobs, client: Option<str>, id: str, now: u64 = 0) -> Result<u64, Busy> { q.add(client, .Split, id, .Split("x"), now) }
+priv fn status(q: Jobs, id: str) -> Option<Status> { if q.look(id) is .Some(j) { .Some(j.1) } else { .None } }
+
+/// The data of the events that a stream gets.
+priv fn told(mut q: Jobs, mut c: Cursor, now: u64) -> Vec<str> {
+    let out = std.bytes.Bytes.new()
+    let _ = q.stream(mut c, now, mut out)
+    let lines = std.text.from_utf8_lossy(out.view_of()).lines()
+    [l[6..l.len()].clone() for l in lines.filter { l => l.starts_with("data: ") }]
+}
+
+test "one job runs at a time, in order, and the others are told their place" {
+    let q = queue_of(3)
+    assert add(mut q, .Some("a"), "1") == .Ok(0)
+    let first = q.take(0)
+    assert first.is_some() && q.take(0).is_none()
+    assert add(mut q, .Some("b"), "2") == .Ok(1) && add(mut q, .Some("c"), "3") == .Ok(2)
+    let c = Cursor.new("3", 0)
+    assert told(mut q, mut c, 0) == ["{\"type\":\"queue\",\"ahead\":2,\"waiting\":2}"]
+    assert told(mut q, mut c, 1).is_empty()
+    q.finish("1", .Done { result: "{}" }, 5)
+    assert q.take(5).is_some() && status(q, "2") == .Some(.Running)
+    assert told(mut q, mut c, 6) == ["{\"type\":\"queue\",\"ahead\":1,\"waiting\":1}"]
+    assert q.waits() == 1 && q.runs()
+}
+
+test "a client has one unfinished job, and the queue an end; this machine has only that" {
+    let q = queue_of(2)
+    let _ = add(mut q, .Some("a"), "1")
+    let _ = q.take(0)
+    assert add(mut q, .Some("a"), "x") == .Err(.Client)
+    assert add(mut q, .None, "2").is_ok() && add(mut q, .None, "3").is_ok()
+    assert add(mut q, .None, "x") == .Err(.Full)
+    // a finished job frees its client
+    q.finish("1", .Cancelled, 1)
+    let _ = q.take(1)
+    assert add(mut q, .Some("a"), "4").is_ok()
+}
+
+test "a place is kept for a job whose sound is still arriving" {
+    let q = queue_of(2)
+    let (a, b): (Option<str>, Option<str>) = (.Some("a"), .Some("b"))
+    assert q.expect(a).is_none()
+    assert q.expect(a) == .Some(.Client) && add(mut q, a, "x") == .Err(.Client)
+    assert q.expect(b).is_none()
+    assert q.expect(.None) == .Some(.Full) && add(mut q, .Some("c"), "x") == .Err(.Full)
+    q.arrived(a)
+    assert add(mut q, a, "1").is_ok()
+    // each is in memory until it is whole: there are never many
+    let wide = queue_of(100)
+    let let_in: u64 = 0
+    for _ in 0..20 { if wide.expect(.None).is_none() { let_in += 1 } }
+    assert let_in == ARRIVING
+}
+
+test "a waiting job is cancelled at once, a running one by the engine" {
+    let q = queue_of(5)
+    let _ = add(mut q, .Some("a"), "1")
+    let _ = add(mut q, .Some("b"), "2")
+    let _ = q.take(0)
+    assert q.cancel("2", 1) == .Gone { folder: join("results", "2") }
+    assert status(q, "2") == .Some(.Cancelled) && q.cancel("2", 1) == .None
+    assert !q.is_unwanted("1") && q.cancel("1", 1) == .Asked && q.is_unwanted("1")
+    assert status(q, "1") == .Some(.Running)
+    q.finish("1", .Cancelled, 2)
+    let c = Cursor.new("1", 0)
+    assert told(mut q, mut c, 3) == ["{\"type\":\"start\"}", "{\"type\":\"cancelled\"}"]
+    assert q.waits() == 0 && !q.runs() && q.cancel("nope", 3) == .None
+}
+
+test "progress replaces progress, and a late stream gets it all" {
+    let q = queue_of(5)
+    let _ = add(mut q, .None, "1")
+    let _ = q.take(0)
+    q.report("1", "", "\"stage\"", 0)
+    for i in 1..=500 {
+        q.report("1", "progress:score", "$i", 0)
+        if i % 50 == 0 { q.report("1", "score", "\"x$i\"", 0) }
+    }
+    q.report("1", "", "\"log\"", 0)
+    q.report("1", "progress:score", "501", 0)
+    let c = Cursor.new("1", 0)
+    let events = ["\"stage\"", "500", "\"x500\"", "\"log\"", "501"]
+    let want: Vec<str> = ["{\"type\":\"start\"}"]
+    for e in events { want.push("{\"type\":\"pipeline\",\"event\":$e}") }
+    assert told(mut q, mut c, 1) == want
+    // another goes on after what it has seen
+    let again = Cursor.new("1", c.after - 1)
+    assert told(mut q, mut again, 1) == ["{\"type\":\"pipeline\",\"event\":501}"]
+}
+
+test "a stream sees progress every 250 ms at most, and each of it once" {
+    let q = queue_of(5)
+    let _ = add(mut q, .None, "1")
+    let _ = q.take(0)
+    let c = Cursor.new("1", 0)
+    assert told(mut q, mut c, 0).len() == 1
+    for i in 1..=100 { q.report("1", "progress:music", "$i", i) }
+    assert told(mut q, mut c, 100).is_empty()
+    assert told(mut q, mut c, 251) == ["{\"type\":\"pipeline\",\"event\":100}"]
+    assert told(mut q, mut c, 900).is_empty()
+    // what is no progress is seen at once, with all before it
+    q.report("1", "progress:music", "101", 901)
+    q.report("1", "", "\"log\"", 902)
+    assert told(mut q, mut c, 902).len() == 2
+}
+
+test "a stream with nothing to say says so now and then, and ends with its job" {
+    let q = queue_of(5)
+    let _ = add(mut q, .None, "1")
+    let _ = q.take(0)
+    let c = Cursor.new("1", 0)
+    let _ = told(mut q, mut c, 0)
+    let out = std.bytes.Bytes.new()
+    assert !q.stream(mut c, 14999, mut out) && out.is_empty()
+    assert !q.stream(mut c, 15000, mut out) && out.view_of() == b": ping\n\n"
+    q.finish("1", .Failed { why: "it \"broke\"" }, 15001)
+    let rest = std.bytes.Bytes.new()
+    assert q.stream(mut c, 15001, mut rest)
+    assert std.text.from_utf8_lossy(rest.view_of()) == "id: 2\ndata: {\"type\":\"error\",\"message\":\"it \\\"broke\\\"\"}\n\n"
+    // one that comes back after the end has seen it all
+    let late = Cursor.new("1", 2)
+    assert q.stream(mut late, 15002, mut rest)
+    let gone = Cursor.new("nope", 0)
+    assert q.stream(mut gone, 15002, mut rest)
+}
+
+test "more than a connection takes at once is given in pieces" {
+    let q = queue_of(5)
+    let _ = add(mut q, .None, "1")
+    let _ = q.take(0)
+    let long = std.bytes.Bytes.new()
+    for _ in 0..300000 { long.push_byte('x') }
+    q.finish("1", .Done { result: "\"${long.to_str()?}\"" }, 1)
+    let c = Cursor.new("1", 0)
+    let all: u64 = 0
+    let pieces: u64 = 0
+    loop {
+        let out = std.bytes.Bytes.new()
+        let last = q.stream(mut c, 2, mut out)
+        assert out.len() <= PIECE
+        all += out.len()
+        pieces += 1
+        if last { break }
+    }
+    assert pieces == 3 && all > 300000
+}
+
+test "jobs nobody watches are stopped, and finished ones forgotten after a while" {
+    let q = queue_of(5)
+    for id in ["1", "2", "3"] { let _ = add(mut q, .None, id) }
+    let _ = q.take(0)
+    q.watch("2", true, 10)
+    let (gone, left) = q.sweep(60001)
+    // the running one is asked to stop, one that waited is over, and the third is watched
+    assert left == ["1", "3"] && gone == [join("results", "3")]
+    assert q.is_unwanted("1") && status(q, "2") == .Some(.Queued)
+    q.finish("1", .Cancelled, 60002)
+    let _ = q.take(60002)
+    q.finish("2", .Done { result: "{}" }, 60002)
+    assert q.forget("nope").is_none()
+    let _ = q.sweep(120003)
+    // a minute for what has nothing to fetch
+    assert status(q, "1").is_none() && status(q, "2") == .Some(.Done)
+    let _ = q.sweep(960003)
+    assert status(q, "2").is_none()
+}
+
+test "a job that is over is forgotten when asked, never one under way" {
+    let q = queue_of(5)
+    let _ = add(mut q, .None, "1")
+    assert q.forget("1").is_none()
+    let _ = q.take(0)
+    assert q.forget("1").is_none()
+    q.finish("1", .Done { result: "{}" }, 1)
+    assert q.forget("1") == .Some(join("results", "1")) && status(q, "1").is_none()
+}
+
+test "a gate lets in so many of one, so many of all, and again who has left" {
+    let g = Gate.new(1, 3)
+    let (a, b): (Option<str>, Option<str>) = (.Some("a"), .Some("b"))
+    assert g.enter(a).is_none() && g.enter(a) == .Some(.Client)
+    assert g.enter(.None).is_none() && g.enter(.None).is_none() && g.enter(b) == .Some(.Full)
+    g.leave(a)
+    // leaving twice lets in one, not two
+    g.leave(a)
+    assert g.enter(b).is_none() && g.enter(a) == .Some(.Full)
+}

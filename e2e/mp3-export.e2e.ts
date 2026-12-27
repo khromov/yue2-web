@@ -13,7 +13,7 @@ test('Download MP3 encodes the take on demand and saves a 48 kHz stereo MP3', as
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 
-	await page.goto('/?mock');
+	await page.goto('/quick?mock');
 	await started(page);
 	// the engine picker is Pro mode's
 	await page.getByRole('radio', { name: 'Pro' }).click();

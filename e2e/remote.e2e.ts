@@ -1,6 +1,6 @@
 // Making songs on the remote server (backend/), against a stand-in for it (page.route): the
 // choice in the Model section, the queue, the run panel's banner and stages, the take, a
-// cancellation and a refusal. The server itself has its own tests (backend/test, `bun test`).
+// cancellation and a refusal. The server itself has its own tests (backend/test).
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { leadingZeroBits, powInput } from '../src/lib/remote/pow';
 import type { JobBody, RemoteEvent, RemoteInfo } from '../src/lib/remote/protocol';
@@ -151,7 +151,7 @@ async function fakeServer(page: Page, postStatus = 201) {
 
 /** A page whose site offers the stand-in server: it is the default, nothing to choose. */
 async function chooseRemote(page: Page) {
-	await page.goto(`/?remote=${encodeURIComponent(SERVER)}`);
+	await page.goto(`/quick?remote=${encodeURIComponent(SERVER)}`);
 	await started(page);
 	const model = page.getByRole('region', { name: 'Model' });
 	await expect(model.getByRole('radio', { name: 'Remote server' })).toBeChecked();

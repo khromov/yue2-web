@@ -1,0 +1,12 @@
+/// The C++ engine's networks, on ggml, for GPUs where the port's own shaders do not do: the library `yue2-ggml` of `lib/`,
+/// loaded when it is needed. No ggml is built into the program.
+Package {
+    name: "ggmlengine"
+    caps: [.Fs]
+    deps: [Dep { name: "yue" }]
+    ffi: Ffi {
+        symbols: ["*"]
+        common: Link { c_sources: ["csrc/load.c"] }
+        linux: Link { libs: ["dl"] }
+    }
+}

@@ -1,0 +1,608 @@
+/// The HTTP API: src/lib/remote/protocol.ts says what each address is for. One thread answers; what takes long is done by helpers.
+namespace server
+
+priv const HEALTH: u32 = 1
+priv const INFO: u32 = 2
+priv const CHALLENGE: u32 = 3
+priv const RELEASE: u32 = 4
+priv const JOBS: u32 = 5
+priv const SPLIT: u32 = 6
+priv const HEAR: u32 = 7
+priv const STEM: u32 = 8
+priv const JOB: u32 = 9
+priv const EVENTS: u32 = 10
+priv const AUDIO: u32 = 11
+priv const LATENTS: u32 = 12
+priv const PAGE: u32 = 13
+priv const FRONT: u32 = 14
+
+/// A page needs one stream (two while a dropped one is noticed): more only hold sockets open.
+priv const MAX_WATCHERS: u64 = 4
+/// How long a page that wants the memory back waits for a job that still has it. One that was cancelled is over by then, however it
+/// goes (`CANCEL_GRACE_MS`).
+priv const RELEASE_WAIT_MS: u64 = 25000
+/// Bytes of a second of what the note finder hears: one channel at 16 kHz.
+priv const HEAR_BYTES: u64 = 64000
+/// Sounds it listens to at once: a fraction of a second each, on all cores.
+priv const LISTENERS: u64 = 2
+priv const HEAR_MS: u64 = 60000
+/// Between two looks for what is left over.
+priv const SWEEP_MS: u64 = 10000
+
+/// What the handlers know besides what all threads share.
+pub struct Desk {
+    pub access: Access
+    pub seen: Shared<Mutex<Sockets>>
+}
+
+/// Who asks.
+priv struct Caller {
+    asker: Asker
+    socket: u64
+    /// None: a client on this machine, whom the rule of one job a client leaves alone.
+    client: Option<str>
+    /// This machine is a person's own (LOCAL), and it is that person who asks.
+    owner: bool
+}
+
+/// All that a request says under a name, in its order, as one list. The http package gives the first line alone, and none that is
+/// no UTF-8: a visitor could write the first one, before a proxy adds its own.
+priv fn said_under(req: http.Request, name: str) -> Option<str> {
+    let rx = req.rx.view_of()
+    let from = req.head.headers.off.to_u64()
+    let to = std.num.min(rx.len(), from + req.head.headers.len.to_u64())
+    let all: Vec<str> = []
+    for line in std.text.from_utf8_lossy(rx[std.num.min(from, to)..to]).split("\n") {
+        let .Ok(colon) = (try line.find(":")) else { continue }
+        if lower(line[0..colon].clone()) == name { all.push(js_trim(line[colon + 1..line.len()].clone())) }
+    }
+    if all.is_empty() { .None } else { .Some(std.text.join(all, ", ")) }
+}
+
+priv fn asker_of(req: http.Request) -> Asker {
+    let proxied = false
+    for name in PROXY_HEADERS { if said_under(req, name).is_some() { proxied = true } }
+    // a whole address in the first line of a request stands above its Host
+    let host = if req.head.authority.len != 0 { req.header("host") } else { said_under(req, "host") }
+    Asker { origin: said_under(req, "origin"), host, forwarded_for: said_under(req, "x-forwarded-for"), proxied }
+}
+
+priv fn caller_of(req: http.Request, shop: Shop, desk: Desk) -> Caller {
+    let asker = asker_of(req)
+    let (socket, peer) = Shared.with_mutex(desk.seen) { s => s.asking() }
+    let ip = client_ip(asker, peer, shop.cfg.trust_proxy)
+    let local = is_local_client(asker, ip, shop.cfg.trust_proxy)
+    Caller { asker, socket, client: if local { .None } else { Option.Some(ip_key(ip)) }, owner: shop.cfg.local && local }
+}
+
+/// The CORS headers of an answer, for a page that may read it.
+priv fn cors(a: Asker, access: Access) -> Vec<(str, str)> {
+    let .Some(origin) = a.origin else { return [] }
+    if !host_allowed(a, access) || !origin_allowed(a, access) { return [] }
+    if access.origins.contains("*") { return [("Access-Control-Allow-Origin", "*")] }
+    [("Access-Control-Allow-Origin", origin.clone()), ("Vary", "Origin")]
+}
+
+priv fn dress(move r: http.Response, a: Asker, access: Access) -> http.Response {
+    let out = move r
+    for h in cors(a, access) { out = out.with_header(h.0, h.1) }
+    out
+}
+
+priv fn head_of(content_type: str, cache: str, a: Asker, access: Access) -> http.ResponseHead {
+    let head = http.ResponseHead.new(200)
+    head.headers.set("Content-Type", content_type) ?? ()
+    head.headers.set("Cache-Control", cache) ?? ()
+    for h in cors(a, access) { head.headers.set(h.0, h.1) ?? () }
+    head
+}
+
+priv fn json(status: u16, text: str, a: Asker, access: Access) -> http.Response {
+    dress(http.Response.bytes(status, std.bytes.of_str(text)).with_content_type("application/json; charset=utf-8").with_header("Cache-Control", "no-store"), a, access)
+}
+
+priv fn refuse(status: u16, code: str, error: str, a: Asker, access: Access) -> http.Response {
+    json(status, "{\"error\":${std.json.encode(error)},\"code\":\"$code\"}", a, access)
+}
+
+priv fn empty(status: u16, a: Asker, access: Access) -> http.Response { dress(http.Response.empty(status), a, access) }
+
+priv fn preflight(a: Asker, access: Access) -> http.Response {
+    empty(204, a, access)
+        .with_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        .with_header("Access-Control-Allow-Headers", "Content-Type, Last-Event-ID")
+        .with_header("Access-Control-Max-Age", "86400")
+}
+
+/// The answer to who has to wait before asking for more.
+priv fn busy(why: Busy, a: Asker, access: Access) -> http.Response {
+    match why {
+        .Client => refuse(429, "ip-busy", "You already have a song on this server: one at a time.", a, access)
+        .Full => refuse(503, "queue-full", "The queue is full. Try again in a few minutes.", a, access)
+    }
+}
+
+/// The answer to a request for this machine under a name that isn't its own, or from a page that may not ask.
+priv fn turn_away(a: Asker, is_api: bool, shop: Shop, desk: Desk) -> Option<http.Response> {
+    if !host_allowed(a, desk.access) {
+        let why = "This server does not go by the name \"${a.host ?? ""}\". On its own machine it is http://localhost:${shop.cfg.port}. If the name is right, add this server's own address (https://api.example.com, say) to CORS_ORIGINS, beside the origins of its pages."
+        return .Some(refuse(403, "forbidden", why, a, desk.access))
+    }
+    if is_api && !origin_allowed(a, desk.access) { return .Some(refuse(403, "forbidden", "This origin may not use this server.", a, desk.access)) }
+    .None
+}
+
+priv fn query_of(req: http.Request, name: str) -> Option<str> {
+    let q = std.text.from_utf8_lossy(req.query())
+    let at: u64 = 0
+    while at < q.len() {
+        let got: Option<std.url.Param> = try std.url.next_param(q, mut at)
+        let .Some(p) = got else { return .None }
+        if p.key == name { return .Some(p.value.clone()) }
+    }
+    .None
+}
+
+priv fn length_of(req: http.Request) -> u64 { std.num.parse_u64(req.header("content-length") ?? "0") ?? 0 }
+
+/// The longest body that an address takes.
+priv fn most_of(route: u32, cfg: Config) -> u64 {
+    match route {
+        HEAR => cfg.max_sound / (48000 * 8) * HEAR_BYTES
+        SPLIT => cfg.max_sound
+        _ => cfg.max_body
+    }
+}
+
+/// What the http package is told of it. It ends a longer one with a bare 413, which a page of another origin can't read: up to twice
+/// as long are left to this server, which says why.
+priv fn body_of(route: u32, plan: http.BodyPlan, cfg: Config) -> http.RoutePolicy { http.RoutePolicy { max_body: .Some(2 * most_of(route, cfg)), body_plan: plan } }
+
+/// The words for a body that is too long.
+priv fn too_long(route: u32) -> str { if route == JOBS { "The request is too long." } else { "The sound is longer than this server takes." } }
+
+/// What is wrong with a request before its body has come; none: let it come. Its place is kept from now on.
+priv fn admit(meta: http.RequestMeta, req: http.Request, shop: Shop, desk: Desk) -> Option<http.Response> needs { std.sys.Clock } {
+    let ended = Shared.with_mutex(desk.seen) { mut s => s.take_ended() }
+    Shared.with_mutex(shop.state) { mut s => for one in ended { s.hung_up(one) } }
+    let who = caller_of(req, shop, desk)
+    let route = meta.route_id
+    // a browser asks this before it asks for anything: the answer to the question itself says who may
+    if req.method() is .Options { return .None }
+    let away = turn_away(who.asker, route != HEALTH && route != PAGE && route != FRONT, shop, desk)
+    if away.is_some() { return away }
+    if route == JOBS && length_of(req) > most_of(route, shop.cfg) { return .Some(refuse(413, "bad-request", too_long(route), who.asker, desk.access)) }
+    if route == RELEASE && !who.owner { return .Some(refuse(403, "forbidden", "Only a page on this machine may do that.", who.asker, desk.access)) }
+    if route != SPLIT && route != HEAR { return .None }
+    let (splits, hears) = Shared.with_mutex(shop.state) { s => (s.engine.splits, s.engine.hears) }
+    if route == SPLIT && !(splits && query_of(req, "splitter") == .Some(SPLITTER)) { return .Some(refuse(422, "not-offered", "This server has no such splitter.", who.asker, desk.access)) }
+    if route == HEAR && !hears { return .Some(refuse(422, "not-offered", "This server doesn’t look for notes.", who.asker, desk.access)) }
+    let wall = wall_ms()
+    if !who.owner {
+        let problem = Shared.with_mutex(shop.state) { mut s => s.pow.redeem(query_of(req, "challenge"), query_of(req, "nonce"), wall) }
+        if problem is .Some(why) { return .Some(refuse(403, "pow", why, who.asker, desk.access)) }
+    }
+    if length_of(req) > most_of(route, shop.cfg) { return .Some(refuse(413, "bad-request", too_long(route), who.asker, desk.access)) }
+    // before a hundred megabytes are sent for nothing
+    let no = Shared.with_mutex(shop.state) { mut s =>
+        let no = if route == SPLIT { s.jobs.expect(who.client) } else { s.hearing.enter(who.client) }
+        if no.is_none() { s.admitted.insert(meta.request_id, Admitted { socket: who.socket, client: who.client.clone(), queues: route == SPLIT }) }
+        no
+    }
+    if no is .Some(why) { return .Some(busy(why, who.asker, desk.access)) }
+    .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Info {
+    waiting: u64
+    running: bool
+    max_queue: u64
+    gpu: Option<str>
+    models: Map<str, Vec<str>>
+    decoders: Vec<str>
+    mock: bool
+    max_duration: u64
+    max_steps: u64
+    engine: str
+    kinds: Vec<str>
+    emphasis: bool
+    @std.Json(omit_empty: true) splitters: Vec<str>
+    @std.Json(omit_empty: true) hears: Option<bool>
+    @std.Json(omit_empty: true) fallback: Option<Fallback>
+    local: bool
+}
+
+priv fn info(owner: bool, shop: Shop) -> str {
+    let l = shop.cfg.limits
+    Shared.with_mutex(shop.state) { s =>
+        let kinds: Vec<str> = ["plan", "generate", "music", "render"]
+        if s.engine.splits { kinds.push("split") }
+        std.json.encode(Info {
+            waiting: s.jobs.waits()
+            running: s.jobs.runs()
+            max_queue: shop.cfg.max_queue
+            gpu: s.engine.gpu.clone()
+            models: l.models.clone()
+            decoders: l.decoders.clone()
+            mock: false
+            max_duration: l.max_duration
+            max_steps: l.max_steps
+            engine: "blood"
+            kinds
+            emphasis: true
+            splitters: if s.engine.splits { [SPLITTER] } else { [] }
+            hears: if s.engine.hears { Option.Some(true) } else { .None }
+            fallback: s.engine.fallback.clone()
+            local: owner
+        })
+    }
+}
+
+@derive(std.Json)
+priv struct Health {
+    ok: bool
+    gpu: Option<str>
+    cpu: bool
+    error: Option<str>
+    waiting: u64
+    running: bool
+}
+
+/// A POSTed job, queued or refused.
+priv fn create_job(req: http.Request, who: Caller, shop: Shop, desk: Desk) -> http.Response needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let a = who.asker
+    // its length was not said before
+    if req.body_bytes().len() > most_of(JOBS, shop.cfg) { return refuse(413, "bad-request", too_long(JOBS), a, desk.access) }
+    let .Ok(body) = (try std.json.Value.parse_bytes(req.body_bytes())) else { return refuse(400, "bad-request", "The body is not JSON.", a, desk.access) }
+    if !who.owner {
+        let challenge: Option<str> = .None
+        let nonce: Option<str> = .None
+        if body.get_view("pow") is .Some(p) {
+            if p.get_view("challenge") is .Some(c) { challenge = c.as_str() }
+            if p.get_view("nonce") is .Some(n) { nonce = n.as_str() }
+        }
+        let wall = wall_ms()
+        let problem = Shared.with_mutex(shop.state) { mut s => s.pow.redeem(challenge, nonce, wall) }
+        if problem is .Some(why) { return refuse(403, "pow", why, a, desk.access) }
+    }
+    match (try parse_job(body, shop.cfg.limits)) {
+        .Err(no) => refuse(if no.code == "not-offered" { 422 } else { 400 }, no.code, no.error, a, desk.access)
+        .Ok(spec) => {
+            let kind = spec.kind
+            queue(who.client, kind, random_id(), .Song(spec), a, shop, desk)
+        }
+    }
+}
+
+priv fn queue(client: Option<str>, kind: Kind, id: str, move work: Work, a: Asker, shop: Shop, desk: Desk) -> http.Response needs { std.sys.Clock, std.sys.Stdio } {
+    let now = now_ms()
+    match Shared.with_mutex(shop.state, { mut s => s.jobs.add(client, kind, id, move work, now) }) {
+        .Err(why) => busy(why, a, desk.access)
+        .Ok(ahead) => {
+            log("job $id: queued (${kind.name()}), $ahead ahead")
+            json(201, "{\"id\":\"$id\",\"ahead\":$ahead}", a, desk.access)
+        }
+    }
+}
+
+/// The stream of a job's events.
+priv fn events(meta: http.RequestMeta, req: http.Request, a: Asker, shop: Shop, desk: Desk) -> http.Outcome needs { std.sys.Clock } {
+    let id = req.param(0) ?? ""
+    let raw = query_of(req, "after") ?? req.header("last-event-id") ?? ""
+    let after = if is_digits(raw) { std.num.parse_u64(raw) ?? 0 } else { 0 }
+    let now = now_ms()
+    let status: u16 = Shared.with_mutex(shop.state) { mut s =>
+        match s.jobs.look(id) {
+            .None => 404
+            .Some((_, _, _, listening)) if listening >= MAX_WATCHERS => 429
+            .Some(_) => {
+                s.jobs.watch(id, true, now)
+                s.cursors.insert(meta.request_id, Cursor.new(id, after))
+                200
+            }
+        }
+    }
+    if status == 404 { return .Reply(refuse(404, "not-found", "No such job (it may have expired).", a, desk.access)) }
+    if status == 429 { return .Reply(refuse(429, "bad-request", "Too many event streams for this job.", a, desk.access)) }
+    let head = head_of("text/event-stream", "no-cache, no-transform", a, desk.access)
+    head.headers.set("X-Accel-Buffering", "no") ?? ()
+    .Pull { head, flight: http.FlightId.new(meta.request_id) }
+}
+
+/// What a finished job has to download: a song's WAV, a render's raw sound or its latents, a split's stem.
+priv fn hand_over(meta: http.RequestMeta, id: str, what: str, a: Asker, shop: Shop, desk: Desk) -> http.Outcome needs { std.sys.Fs } {
+    let gone = http.Outcome.Reply(refuse(404, "not-found", "No such sound (it is not ready, or it has expired).", a, desk.access))
+    let .Some((kind, status, folder, _)) = Shared.with_mutex(shop.state, { s => s.jobs.look(id) }) else { return gone }
+    if status != .Done { return gone }
+    let .Some((name, content_type)) = result_file(kind, what) else { return gone }
+    let path = join(folder, name)
+    let .Some(size) = size_of(path) else { return gone }
+    send_file(meta, path, size, head_of(content_type, "private, no-store", a, desk.access), shop)
+}
+
+priv fn send_file(meta: http.RequestMeta, path: str, size: u64, move head: http.ResponseHead, shop: Shop) -> http.Outcome {
+    Shared.with_mutex(shop.state) { mut s => s.sending.insert(meta.request_id, Sending { path: path.clone(), at: 0, size }) }
+    .Pull { head, flight: http.FlightId.new(meta.request_id) }
+}
+
+/// The next piece of a file.
+priv fn next_piece(request: u64, mut out: std.bytes.Bytes, shop: Shop) -> http.PullStep needs { std.sys.Fs } {
+    let .Some(f) = Shared.with_mutex(shop.state, { s => s.sending.get_cloned(request) }) else { return .Abort }
+    let len = std.num.min(PIECE, f.size - f.at)
+    if len > 0 {
+        let opened = try std.sys.Fs.open(f.path, .Read)
+        let .Ok(fd) = move opened else { return .Abort }
+        let got = std.sys.Fs.read_at(fd, f.at, len, mut out) ?? 0
+        std.sys.Fs.close_quiet(move fd)
+        // it broke off: the page must not take it for the whole
+        if got == 0 { return .Abort }
+        f.at += got
+        Shared.with_mutex(shop.state) { mut s => s.sending.insert(request, f.clone()) }
+    }
+    if f.at >= f.size { .Done } else { .More }
+}
+
+pub layer Api(shop: Shop, desk: Desk): http.Exchange needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/healthz", HEALTH)?
+        b.add(.Get, "/api/info", INFO)?
+        b.add(.Get, "/api/challenge", CHALLENGE)?
+        b.add(.Post, "/api/release", RELEASE, http.RoutePolicy { body_plan: .Worker {} })?
+        b.add(.Post, "/api/jobs", JOBS, body_of(JOBS, .Buffer {}, shop.cfg))?
+        b.add(.Post, "/api/jobs/split", SPLIT, body_of(SPLIT, .Worker {}, shop.cfg))?
+        b.add(.Post, "/api/hear", HEAR, body_of(HEAR, .Worker {}, shop.cfg))?
+        b.add(.Get, "/api/jobs/{id}/stems/{kind}", STEM)?
+        b.add(.Delete, "/api/jobs/{id}", JOB)?
+        b.add(.Get, "/api/jobs/{id}/events", EVENTS)?
+        b.add(.Get, "/api/jobs/{id}/audio", AUDIO)?
+        b.add(.Get, "/api/jobs/{id}/latents", LATENTS)?
+        b.add(.Get, "/", FRONT)?
+        b.add(.Get, "/*path", PAGE)?
+    }
+
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if admit(meta, req, shop, desk) is .Some(no) { .Reply(no) } else { .Proceed }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let who = caller_of(req, shop, desk)
+        let a = who.asker
+        if req.method() is .Options { return .Reply(preflight(a, desk.access)) }
+        match meta.route_id {
+            HEALTH => {
+                let (up, text) = Shared.with_mutex(shop.state) { s =>
+                    let e = s.engine
+                    (e.up, std.json.encode(Health { ok: e.up, gpu: e.gpu.clone(), cpu: false, error: e.error.clone(), waiting: s.jobs.waits(), running: s.jobs.runs() }))
+                }
+                .Reply(json(if up { 200 } else { 503 }, text, Asker {}, desk.access))
+            }
+            INFO => .Reply(json(200, info(who.owner, shop), a, desk.access))
+            CHALLENGE => {
+                // the owner's is solved by the first try, and not looked at
+                if who.owner { return .Reply(json(200, "{\"challenge\":\"none\",\"bits\":0}", a, desk.access)) }
+                let .Ok(random) = (try std.sys.Random.bytes(12)) else { return .Reply(refuse(500, "bad-request", "The server failed.", a, desk.access)) }
+                let wall = wall_ms()
+                let (challenge, bits) = Shared.with_mutex(shop.state) { s => (s.pow.issue(wall, random), s.pow.bits) }
+                .Reply(json(200, "{\"challenge\":\"$challenge\",\"bits\":$bits}", a, desk.access))
+            }
+            JOBS => .Reply(create_job(req, who, shop, desk))
+            JOB => {
+                let id = req.param(0) ?? ""
+                let now = now_ms()
+                let (there, folder) = Shared.with_mutex(shop.state) { mut s =>
+                    match s.jobs.cancel(id, now) {
+                        .Asked => (true, Option<str>.None)
+                        .Gone { folder: f } => (true, Option.Some(f.clone()))
+                        .None => {
+                            let f = s.jobs.forget(id)
+                            (f.is_some(), f)
+                        }
+                    }
+                }
+                if folder is .Some(f) { remove_folder(f) }
+                .Reply(if there { empty(204, a, desk.access) } else { refuse(404, "not-found", "No such job.", a, desk.access) })
+            }
+            EVENTS => events(meta, req, a, shop, desk)
+            AUDIO => hand_over(meta, req.param(0) ?? "", "audio", a, shop, desk)
+            LATENTS => hand_over(meta, req.param(0) ?? "", "latents", a, shop, desk)
+            STEM => hand_over(meta, req.param(0) ?? "", req.param(1) ?? "", a, shop, desk)
+            _ => {
+                let path = std.text.from_utf8_lossy(req.path())
+                if turn_away(a, path.starts_with("/api/"), shop, desk) is .Some(no) { return .Reply(no) }
+                let reads = req.method() is .Get | .Head
+                if shop.cfg.site is .Some(dir) && reads && !path.starts_with("/api/") {
+                    return match serve_page(dir, req) {
+                        .Answer { response } => http.Outcome.Reply(response)
+                        .File { head, path: file, size } => send_file(meta, file, size, head, shop)
+                    }
+                }
+                .Reply(refuse(404, "not-found", "Not found.", a, desk.access))
+            }
+        }
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        // A request that comes after one of a helper, on the same connection, would be handled without its socket being read: who
+        // asks could not be told. So there comes none
+        if meta.route_id == RELEASE || meta.route_id == SPLIT || meta.route_id == HEAR { head.headers.set("Connection", "close") ?? () }
+    }
+
+    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let now = now_ms()
+        let id = meta.request_id
+        let before = out.len()
+        let told: Option<bool> = Shared.with_mutex(shop.state) { mut s =>
+            let .Some(c) = s.cursors.remove(id) else { return .None }
+            let ended = s.jobs.stream(mut c, now, mut out)
+            s.cursors.insert(id, c)
+            .Some(ended)
+        }
+        match told {
+            .Some(true) => .Done
+            .Some(false) => if out.len() > before { .More } else { .Wait }
+            .None => next_piece(id, mut out, shop)
+        }
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        let now = now_ms()
+        Shared.with_mutex(shop.state) { mut s =>
+            if s.cursors.remove(meta.request_id) is .Some(c) { s.jobs.watch(c.job, false, now) }
+            let _ = s.sending.remove(meta.request_id)
+            s.leave(meta.request_id)
+        }
+    }
+}
+
+/// What is seen to now and then.
+pub layer Sweeper(shop: Shop, desk: Desk): http.Ticker needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.os.Libc } {
+    fn on_tick(now: u64) -> http.TickAction {
+        let idle = Shared.with_mutex(desk.seen) { mut s => s.take_idle(now, shop.cfg.keep_alive_ms) }
+        for raw in idle { hang_up(raw) }
+        let ended = Shared.with_mutex(desk.seen) { mut s => s.take_ended() }
+        let wall = wall_ms()
+        let (folders, left) = Shared.with_mutex(shop.state) { mut s =>
+            for one in ended { s.hung_up(one) }
+            let none: (Vec<str>, Vec<str>) = ([], [])
+            if now < s.swept + SWEEP_MS { return none }
+            s.swept = now
+            s.pow.sweep(wall)
+            s.jobs.sweep(now)
+        }
+        for id in left { log("job $id: abandoned (nobody listening)") }
+        for f in folders { remove_folder(f) }
+        .Continue
+    }
+}
+
+// ---------------------------------------------------------------- what the helpers do
+
+/// Has the program say how high a sound is, from a file to a file. It needs no GPU, and waits for no song. Why it could not.
+priv fn listen(request: u64, from: str, to: str, shop: Shop) -> Option<str> needs { std.sys.Clock, std.sys.Process } {
+    // a turn: who gives up waits no longer, and holds up nobody
+    loop {
+        let turn = Shared.with_mutex(shop.state) { mut s =>
+            if s.stopping || !s.admitted.contains(request) { return Option<bool>.None }
+            if s.listened >= LISTENERS { return .Some(false) }
+            s.listened += 1
+            .Some(true)
+        }
+        if turn.is_none() { return .Some("Nobody waits for it any more.") }
+        if turn == .Some(true) { break }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    defer Shared.with_mutex(shop.state) { mut s => s.listened -= 1 }
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Null
+    options.stderr = .Capture
+    options.own_group = true
+    let started = try std.sys.spawn_io(std.sys.argv_command([shop.cfg.blood_app.clone(), "hear", "--audio", from.clone(), "--out", to.clone()]), options)
+    let .Ok(child) = move started else { return .Some("The note finder did not start.") }
+    let since = now_ms()
+    loop {
+        if (child.wait_within(50_000_000) ?? Option<std.sys.Exit>.None).is_some() { break }
+        let given_up = Shared.with_mutex(shop.state) { s => s.stopping || !s.admitted.contains(request) }
+        if given_up || now_ms() > since + HEAR_MS {
+            std.sys.IoChild.abort(move child)
+            return .Some("The note finder was stopped.")
+        }
+    }
+    let ended = try std.sys.IoChild.close(move child)
+    let .Ok(out) = move ended else { return .Some("The note finder stopped.") }
+    if out.status is .Code { code } && code == 0 { return .None }
+    let said = js_trim(out.stderr).lines()
+    .Some(if said.is_empty() { "The note finder stopped." } else { said[said.len() - 1].clone() })
+}
+
+/// The sound in a request's body, in a file of the folder `id`. Its path, or what is wrong with it.
+priv fn keep_sound(mut req: http.Request, route: u32, cfg: Config, folder: str) -> Result<str, (u16, str)> needs { std.sys.Fs } {
+    let n = req.body_bytes().len()
+    if n == 0 { return .Err((400, "There is no sound in the request.")) }
+    if n > most_of(route, cfg) { return .Err((413, too_long(route))) }
+    // a sample of every channel belongs together
+    if n % (if route == HEAR { 4 } else { 8 }) != 0 { return .Err((400, "The body is not a sound in 32-bit floats.")) }
+    let path = join(folder, MIX_F32)
+    let kept = make_folder(folder) && write_all(path, req.body_bytes())
+    // it can be long, and is on the disk now
+    req.rx = std.bytes.Bytes.new()
+    req.body_span = std.bytes.Span { off: 0, len: 0 }
+    if kept { .Ok(path) } else { .Err((500, "The server failed.")) }
+}
+
+priv fn write_all(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    let opened = try std.sys.Fs.open(path, .Truncate)
+    let .Ok(fd) = move opened else { return false }
+    let done = (try std.sys.Fs.write_all(fd, bytes)).is_ok()
+    std.sys.Fs.close_quiet(move fd)
+    done
+}
+
+/// Frees the memory of the engine: 204 once it is free, 202 when a job goes on having it for long.
+priv fn release(shop: Shop) -> u16 needs { std.sys.Clock } {
+    let before = Shared.with_mutex(shop.state) { mut s =>
+        s.engine.wanted = true
+        s.engine.freed
+    }
+    let since = now_ms()
+    while now_ms() < since + RELEASE_WAIT_MS {
+        if Shared.with_mutex(shop.state, { s => s.engine.freed > before || s.stopping }) { return 204 }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    202
+}
+
+pub layer Helpers(shop: Shop, access: Access): http.WorkerHandler needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let a = asker_of(req)
+        if meta.route_id == RELEASE { return .Reply(empty(release(shop), a, access)) }
+        let id = random_id()
+        let folder = join(shop.cfg.results_dir, id)
+        let request = meta.request_id
+        let sound = keep_sound(mut req, meta.route_id, shop.cfg, folder)
+        let path = match sound {
+            .Ok(p) => p.clone()
+            .Err((status, why)) => {
+                remove_folder(folder)
+                Shared.with_mutex(shop.state) { mut s => s.leave(request) }
+                return .Reply(refuse(status, "bad-request", why, a, access))
+            }
+        }
+        if meta.route_id == HEAR {
+            let heard = join(folder, "heard.f32")
+            let failed = listen(request, path, heard, shop)
+            let bytes = std.sys.Fs.read(heard) ?? []
+            if failed.is_none() && bytes.is_empty() { failed = .Some("The note finder wrote nothing.") }
+            remove_folder(folder)
+            Shared.with_mutex(shop.state) { mut s => s.leave(request) }
+            if failed is .Some(why) {
+                std.sys.Stdio.eprintln("POST /api/hear failed: $why")
+                return .Reply(refuse(500, "bad-request", "The server failed.", a, access))
+            }
+            return .Reply(dress(http.Response.bytes(200, bytes).with_content_type("application/octet-stream").with_header("Cache-Control", "no-store"), a, access))
+        }
+        let now = now_ms()
+        // its place becomes the job's. Without one the page has gone: nobody would learn the job's id, to stop it
+        let queued: Option<Result<u64, Busy>> = Shared.with_mutex(shop.state) { mut s =>
+            let .Some(mine) = s.admitted.get_cloned(request) else { return .None }
+            s.leave(request)
+            .Some(s.jobs.add(mine.client, .Split, id, .Split(path.clone()), now))
+        }
+        match queued {
+            .Some(.Ok(ahead)) => {
+                log("job $id: queued (split), $ahead ahead")
+                .Reply(json(201, "{\"id\":\"$id\",\"ahead\":$ahead}", a, access))
+            }
+            .Some(.Err(why)) => {
+                remove_folder(folder)
+                .Reply(busy(why, a, access))
+            }
+            .None => {
+                remove_folder(folder)
+                .Abort
+            }
+        }
+    }
+}

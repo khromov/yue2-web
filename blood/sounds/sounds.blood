@@ -1,0 +1,121 @@
+/// `yue2 split`, `yue2 hear` and `yue2 tools`: what listens to sound rather than making it, and the same for the engine's
+/// process. It is all in the C++ engine's library (`ggmlengine`), which has to be there.
+namespace sounds
+
+/// What these programs have beside [[cli2.USAGE]].
+pub const USAGE: str = """
+  yue2 split    --model FILE --audio FILE --out FOLDER (a song into its stems)
+  yue2 hear     --audio FILE --out FILE (how high a voice or an instrument is)
+"""
+
+/// Opens the splitter in the file `model`, and says what there is to say of how it runs. `gpu` is as for [[ggmlengine.Engine.open]].
+priv fn open_splitter(model: str, gpu: Option<(str, u64)>) -> (ggmlengine.Splitter, Option<str>)
+    needs { ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process } fails { cli2.Error }
+{
+    need_library()?
+    let s = ggmlengine.Splitter.open(model, gpu) catch { ggmlengine.Error { message } => fail cli2.Error { message } }
+    let slow = s.slow().map { move why => "the splitter works on the processor, which takes very long: $why" }
+    (s, slow)
+}
+
+/// `yue2 split --model FILE --audio FILE --out FOLDER`: a song into its stems, on `gpu`.
+pub fn split(f: cli2.Flags, gpu: Option<(str, u64)>) needs { ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { cli2.Error } {
+    f.expect(["--model", "--audio", "--out"])?
+    let (audio, folder) = (f.text("--audio")?, f.text("--out")?)
+    let (s, slow) = open_splitter(f.text("--model")?, gpu)?
+    if slow is .Some(text) { std.sys.Stdio.eprintln("Warning: $text") }
+    let done = try {
+        std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail ggmlengine.Error { message: "cannot make the folder $folder" } }
+        s.begin(audio, folder)?
+        let told: u64 = 0
+        loop {
+            let p = s.look()?
+            if p.done > told {
+                told = p.done
+                std.sys.Stdio.eprintln("  Splitting: ${p.done} of ${p.total}")
+            }
+            if p.over { break }
+        }
+    }
+    ggmlengine.Splitter.close(move s)
+    if done is .Err(e) { fail cli2.Error { message: e.message.clone() } }
+}
+
+/// `yue2 hear --audio FILE --out FILE`: how high a voice or an instrument is, sixty times a second.
+pub fn hear(f: cli2.Flags) needs { ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { cli2.Error } {
+    f.expect(["--audio", "--out"])?
+    need_library()?
+    let (audio, out) = (f.text("--audio")?, f.text("--out")?)
+    let frames = ggmlengine.hear(audio, out, LOWEST, HIGHEST) catch { ggmlengine.Error { message } => fail cli2.Error { message } }
+    std.sys.Stdio.eprintln("Heard $frames frames")
+}
+
+/// The network's whole range, in Hz.
+priv const LOWEST: f32 = 46.875
+priv const HIGHEST: f32 = 2093.75
+
+/// What this program can do besides making songs, for whoever runs it.
+@derive(Eq, std.Json)
+priv struct Tools {
+    split: bool
+    hear: bool
+    /// Why not.
+    missing: Option<str>
+}
+
+/// `yue2 tools`: a line of JSON.
+pub fn tools() needs { ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let missing = (try need_library()).err().map { move e => e.message }
+    let there = missing.is_none()
+    let _ = try std.sys.Stdio.write_out("${std.json.encode(Tools { split: there, hear: there, missing })}\n")
+}
+
+/// Opens the splitter that an order needs, and splits for as long as that goes well and the next orders are for the same one. The order that is
+/// for something else.
+pub fn with_splitter(first: worker.SplitJob, cell: Shared<Mutex<worker.Inbox>>, gpu: Option<(str, u64)>) -> Option<worker.Order>
+    needs { worker.Wire, ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+{
+    worker.report(.Begin { stage: .Open })
+    let (s, slow) = open_splitter(first.model, gpu) catch { cli2.Error { message } => {
+        worker.report(.Failed { why: message })
+        return worker.wait(cell)
+    } }
+    if slow is .Some(text) { worker.report(.Note { text }) }
+    let job = first.clone()
+    let next: Option<worker.Order> = .None
+    loop {
+        let end = provide { worker.Reporter(cell) } { split_one(s, job) }
+        // nobody knows what a failure left on the GPU: the next one gets a fresh splitter
+        let failed = end is .Failed { .. }
+        worker.report(end)
+        next = worker.wait(cell)
+        if !failed && next is .Some(.Split { job: other }) && other.model == job.model {
+            job = other.clone()
+            worker.report(.Begin { stage: .Open })
+        } else {
+            break
+        }
+    }
+    ggmlengine.Splitter.close(move s)
+    next
+}
+
+/// Splits one sound, and how that ended.
+priv fn split_one(s: ggmlengine.Splitter, job: worker.SplitJob) -> worker.Report needs { yue.Monitor, ggmlengine.Library, std.sys.Stdio } {
+    try {
+        s.begin(job.audio, job.folder)?
+        let told: Option<u64> = .None
+        loop {
+            let p = s.look()?
+            if p.total > 0 && told != .Some(p.done) {
+                told = .Some(p.done)
+                worker.report(.Splitting { done: p.done, total: p.total })
+            }
+            if p.over { return .Stems }
+            if yue.Monitor.cancelled() {
+                s.stop()
+                return .Stopped
+            }
+        }
+    } catch { ggmlengine.Error { message } => .Failed { why: message } }
+}

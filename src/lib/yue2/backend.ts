@@ -129,7 +129,8 @@ export interface YuE2Backend {
 	/**
 	 * Make the cache hold `sets` sets of `rows` rows each. Sets below min(old, new) keep their
 	 * contents and lengths (rows beyond the new capacity are dropped); new sets start empty.
-	 * Called with sets = 1..3 before each AR stage and with sets = 1 before the NAR.
+	 * Called with sets = 1..3 before each AR stage (up to 8 for the studio's emphasis, edit.ts) and
+	 * with sets = 1 before the NAR.
 	 */
 	kvConfigure(sets: number, rows: number): Promise<void>;
 	/** Valid length (rows written) of a set. */
@@ -197,7 +198,7 @@ export interface YuE2Backend {
 	 *  - arLen: rows [0, arLen) of cache set `set` form the AR prefix the block attends to (no mask).
 	 *  - t: the flow time AFTER the timestep shift, i.e. the value the sinusoidal time features are
 	 *    computed from (see docs/ENGINE_CONTRACT.md: nar_shift_t(nar_logit_clamped(t_grid))).
-	 * Returns v: [T, 64] float32 (the START/END frames dropped).
+	 * Returns v: [T, 64] float32 (the START/END frames dropped), the caller's to change and keep.
 	 */
 	narVelocity(
 		x: Float32Array,

@@ -90,7 +90,7 @@ test "the forms of our attention are timed once, when one has passed its trial, 
 
 test "without its shader the attention is ggml's, and says so" {
     provide { std.sys.Host, vulkan.Sys } {
-        let g = Gpu.open("nowhere", false, false, 0, false) catch {
+        let g = Gpu.open("nowhere", false, false, 0) catch {
             Error { message } => {
                 std.test.skip(message)
                 return

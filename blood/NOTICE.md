@@ -21,6 +21,13 @@ It includes or is derived from:
   [kernels/ggml](kernels/ggml) and the Vulkan shaders in [kernels/vulkan/ggml](kernels/vulkan/ggml),
   unmodified, with their licences ([Metal](kernels/ggml/LICENSE), [Vulkan](kernels/vulkan/ggml/LICENSE)). The
   shaders in `kernels/fast` and `kernels/vulkan/own` follow them number for number.
+- The library `yue2-ggml`, if you build it ([ggmlengine](ggmlengine)), has Ruach Studio's engine and ggml themselves inside,
+  unmodified, from `vendor/Ruach_Studio`. It also has:
+  - a splitter whose network ([roformer.h](ggmlengine/lib/roformer.h)) follows **BSRoformer.cpp**, copyright (c) 2026
+    chenmozhijin, MIT (https://github.com/chenmozhijin/BSRoformer.cpp). Its weights, BS-RoFormer SW, are not included: their
+    authors state no licence for them;
+  - **SwiftF0**, copyright (c) 2025-2026 Lars Nieradzik, MIT (https://github.com/lars76/swift-f0): the network's file, unmodified,
+    from [static/studio/swift-f0](../static/studio/swift-f0), with its licence there.
 - **LAME** 3.100, copyright (c) 1999-2017 Mark Taylor and the others its files name, GNU Library General Public License v2 or
   later (https://lame.sourceforge.io): the encoder's source in [lame/csrc](lame/csrc), unmodified, with
   its [licence](lame/csrc/COPYING). `config.h` there is ours.

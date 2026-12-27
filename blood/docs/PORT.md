@@ -2,7 +2,8 @@
 
 `blood/` is YuE2 song generation in Blood, on Apple GPUs and, with an engine of its own, on Linux and Windows
 ([VULKAN.md](VULKAN.md)). This page is about the first, and its rules hold for both. It is a port of the engine in
-`vendor/Ruach_Studio/build` (C++ on ggml), with no ggml library. Blood owns everything on the CPU and
+`vendor/Ruach_Studio/build` (C++ on ggml), with no ggml library, but for the one that `yue2` can load where its Vulkan
+shaders do not do ([README](../README.md#when-the-c-engine-takes-over)). Blood owns everything on the CPU and
 drives Metal itself. The goal is the shortest possible time from request to song.
 
 ## Two modes
@@ -46,29 +47,51 @@ outputs are made locally by the parity suite and never committed.
 What the WebGPU engine supports (`src/lib/yue2/pipeline.ts`): one song at a time; YuE2-3B and
 YuE2-RS-FTW-4.6B in Q8_0 and Q6_K; both decoders (m-a-p's, Ruach's RS x3); score modes `full`,
 `melody` and `off`; a supplied score; replay of music tokens; single and dual guidance (1 to 3
-streams); the solvers `multistep`, `midpoint`, `heun` and `euler`; the score guard with re-plans;
-plan-only runs; progress and cancellation; WAV output. Not in scope: LoRAs, sliders, batches,
-harmony steering, transcription, the audio tokenizer, the VAE encoder, MP3, the HTTP server.
+streams); music that goes on from kept tokens (`semantic_keep`); the solvers `multistep`, `midpoint`,
+`heun` and `euler`; the score guard with re-plans; plan-only runs; progress and cancellation; WAV output.
+Not in scope: LoRAs, sliders, batches, harmony steering, transcription, the audio tokenizer, the VAE
+encoder, MP3, the HTTP server.
 
 Where the C++ fork and the TypeScript pipeline differ, the C++ is the reference for numbers (what
 is computed) and the TypeScript for features (what is offered). One difference changes a song: a
 replay longer than one window of the sound stage is cut there, with a note, as in the web app. The C++
-renders it in joined pieces.
+renders it in joined pieces. For the same reason kept tokens that fill the window are refused.
+
+`core/edit.blood` has what the web app's editor asks for beyond the C++ ([STUDIO.md](../../docs/STUDIO.md)):
+
+- **Music without its sound.** With kept tokens, the same tokens as the C++ draws. One thing differs:
+  the floor (`min_tokens`) holds as asked. The C++, and `generate` here, lower it to 10 s before the score's
+  end, and a song then stopped a bar or more before the last section was over.
+- **Guidance that changes at given frames.** All streams that any new frame needs are decoded from the
+  start, and every frame is mixed from those its own guidance needs. One span for the whole song gives the
+  bytes of a request with its scales.
+- **Emphasis: something of the prompt that pulls harder.** One stream more for each, whose prompt has the
+  style and the words without it, up to 8 streams with the guidance's own. After the guidance every logit gets
+  `weight * (conditional - without)`, reckoned in doubles and rounded once, as `editMix` in
+  `src/lib/yue2/edit.ts` has it. Without any the streams, their order and every byte are what they were.
+- **The sound of given tokens, whole or a stretch.** Whole, it is a replay, byte for byte. A stretch is a
+  short song of its own to the network: the prompt, then the tokens of the stretch and its margins, from the
+  same piece of the noise. Margins whose latents are known get the velocity `noise - known` instead of the
+  network's, which keeps them on the straight path between the two under every solver. What rounding leaves
+  of them (a few millionths) is written over at the end.
 
 ## Packages
 
-| Folder      | Namespace  | Holds                                                                                                                             | May use FFI |
-| ----------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| `core/`     | `yue`      | everything that is not a forward pass: tokenizer, prompts, sampling, noise, solvers, request JSON, score guard, WAV, the pipeline | no          |
-| `metal/`    | `metal`    | Metal: device, buffers, shader libraries, pipelines, encoders, timing                                                             | yes         |
-| `engine/`   | `engine`   | GGUF weights, KV cache, the AR and NAR towers, the decoder: implements `yue.Backend`                                              | yes         |
-| `cli/`      | `cli2`     | the `yue2` command: `generate`, `plan`, and the `probe` commands the parity suite drives                                          | no          |
-| `vulkan/`   | `vulkan`   | Vulkan: device, buffers, shaders, recorded programs, over a thin C file                                                           | yes         |
-| `vkengine/` | `vkengine` | the engine on Vulkan: implements `yue.Backend`, see VULKAN.md                                                                     | yes         |
-| `vkcli/`    | `vkcli`    | the `yue2` command on Linux and Windows, with `cli/`'s command line                                                               | no          |
-| `lame/`     | `lame`     | MP3 encoding: LAME's source and its wrapper                                                                                       | yes         |
-| `app/`      | `app`      | the Mac app, see APP.md                                                                                                           | yes         |
-| `parity/`   |            | the parity and benchmark suite (Bun), which builds and runs the C++ reference                                                     |             |
+| Folder        | Namespace    | Holds                                                                                                                                                        | May use FFI |
+| ------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------- |
+| `core/`       | `yue`        | everything that is not a forward pass: tokenizer, prompts, sampling, noise, solvers, request JSON, score guard, WAV, the pipeline                            | no          |
+| `metal/`      | `metal`      | Metal: device, buffers, shader libraries, pipelines, encoders, timing                                                                                        | yes         |
+| `engine/`     | `engine`     | GGUF weights, KV cache, the AR and NAR towers, the decoder: implements `yue.Backend`                                                                         | yes         |
+| `cli/`        | `cli2`       | the `yue2` command: `generate`, `plan`, and the `probe` commands the parity suite drives                                                                     | no          |
+| `vulkan/`     | `vulkan`     | Vulkan: device, buffers, shaders, recorded programs, over a thin C file                                                                                      | yes         |
+| `vkengine/`   | `vkengine`   | the engine on Vulkan: implements `yue.Backend`, see VULKAN.md                                                                                                | yes         |
+| `ggmlengine/` | `ggmlengine` | the C++ engine as another `yue.Backend`, for GPUs where `vkengine` does not do, the splitter and the note finder: a library that is loaded when it is needed | yes         |
+| `sounds/`     | `sounds`     | what listens to sounds, for both programs: the splitter and the note finder of `ggmlengine`'s library                                                        | no          |
+| `vkcli/`      | `vkcli`      | the `yue2` command on Linux and Windows, with `cli/`'s command line                                                                                          | no          |
+| `worker/`     | `worker`     | the engine's process: orders on stdin, reports on stdout. The Mac app and `yue2 engine` put their engine behind it                                           | yes         |
+| `lame/`       | `lame`       | MP3 encoding: LAME's source and its wrapper                                                                                                                  | yes         |
+| `app/`        | `app`        | the Mac app, see APP.md                                                                                                                                      | yes         |
+| `parity/`     |              | the parity and benchmark suite (Bun), which builds and runs the C++ reference                                                                                |             |
 
 ## The reference, and how to see what it does
 

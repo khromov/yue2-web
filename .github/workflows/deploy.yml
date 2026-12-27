@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Bun runs everything (bunfig.toml), at package.json's packageManager version
+      # Bun runs the web app's tools (bunfig.toml), at package.json's packageManager version
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json

@@ -20,7 +20,6 @@
 	const LIMIT = 80;
 	const listId = 'inspiration-songs';
 
-	let input: HTMLInputElement | undefined = $state();
 	let list: HTMLUListElement | undefined = $state();
 	let index = $state.raw<SongIndex | null>(null);
 	let failed = $state(false);
@@ -137,7 +136,6 @@
 			/>
 		</svg>
 		<input
-			bind:this={input}
 			type="text"
 			role="combobox"
 			aria-label={t('compose.inspiration')}
@@ -184,7 +182,7 @@
 				if (e.target !== list) e.preventDefault();
 			}}
 		>
-			<p class="heading" class:warn={failed} role="status">{heading}</p>
+			<p class={['heading', { warn: failed }]} role="status">{heading}</p>
 			<ul
 				class="list"
 				id={listId}
@@ -198,7 +196,7 @@
 						role="option"
 						tabindex="-1"
 						aria-selected={i === active}
-						class:active={i === active}
+						class={{ active: i === active }}
 						onclick={() => pick(song)}
 						onkeydown={(e) => {
 							if (e.key === 'Enter') pick(song);

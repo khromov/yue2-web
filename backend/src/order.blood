@@ -1,0 +1,172 @@
+/// What this server and the engine's process (`yue2-app engine` on a Mac, `yue2 engine` elsewhere) say to each other: a JSON value
+/// a line, orders on its stdin and reports on its stdout. A variant without fields is its name ("Cancel"), one with fields an
+/// object with that one key.
+///
+/// The engine is a program of its own, under the AGPL (blood/): nothing of it is in here.
+namespace server
+
+@derive(std.Json)
+pub struct Make {
+    pub model: str
+    pub decoder: str
+    pub request: str
+    pub fast: bool
+    pub plan: bool
+    pub abc_ids: Option<Vec<i32>>
+    pub folder: str
+}
+
+@derive(std.Json)
+pub struct GuidanceFrom {
+    pub from: u64
+    pub cfg_scale: f64
+    pub cfg_lyrics: f64
+}
+
+@derive(std.Json)
+pub struct Music {
+    pub model: str
+    pub decoder: str
+    pub request: str
+    pub fast: bool
+    pub keep: Vec<i32>
+    pub guidance: Vec<GuidanceFrom>
+    pub abc_ids: Option<Vec<i32>>
+    pub folder: str
+}
+
+/// What pulls harder, by the prompt without it.
+@derive(std.Json)
+pub struct Without {
+    pub style: str
+    pub lyrics: str
+    pub weight: f64
+}
+
+@derive(std.Json)
+pub struct Stretch {
+    pub from: u64
+    pub to: u64
+    pub margin: u64
+    pub known: Option<str>
+}
+
+@derive(std.Json)
+pub struct Render {
+    pub model: str
+    pub decoder: str
+    pub request: str
+    pub fast: bool
+    pub tokens: str
+    pub window: Option<Stretch>
+    pub abc_ids: Option<Vec<i32>>
+    pub folder: str
+}
+
+@derive(std.Json)
+pub struct Split {
+    pub model: str
+    pub audio: str
+    pub folder: str
+}
+
+@derive(std.Json)
+pub enum Order {
+    /// A whole song into `song.wav` and `song.json`, or its score alone.
+    Make { job: Make }
+    /// Music tokens, after the kept ones, into `tokens.json`.
+    Music { job: Music }
+    /// The same with something made stronger. A program from before it answers that it can't read the order.
+    Emphasised { job: Music, emphasis: Vec<Without> }
+    /// The sound of the tokens in the file `tokens`, into `audio.f32` and `latents.f32`.
+    Render { job: Render }
+    /// A sound's stems, each into a file of its name: only for a program whose `tools` say it can.
+    Split { job: Split }
+    Cancel
+}
+
+@derive(std.Json)
+pub struct Made {
+    pub score: str
+    pub truncated: bool
+    pub abc_ids: Option<Vec<i32>>
+}
+
+@derive(std.Json)
+pub enum Report {
+    Begin { stage: str }
+    Progress { stage: str, done: u64, total: u64 }
+    /// More of the score, or its beginning when it is `fresh`.
+    Score { text: str, fresh: bool }
+    Note { text: str }
+    /// Its own shaders don't do on this GPU: the C++ engine works, or is `missing`, with where it isn't.
+    Fallback { why: str, detail: str, missing: Option<str> }
+    Planned { score: str, truncated: bool, abc_ids: Option<Vec<i32>> }
+    Song { made: Made }
+    Wrote { kept: u64, truncated: bool }
+    Painted { audio_from: u64, audio_frames: u64 }
+    /// In windows of the sound.
+    Splitting { done: u64, total: u64 }
+    Stems
+    Failed { why: str }
+    Stopped
+}
+
+/// The name of a report, for the log.
+pub fn Report.name(r: Report) -> str {
+    match r {
+        .Planned { .. } => "Planned"
+        .Song { .. } => "Song"
+        .Wrote { .. } => "Wrote"
+        .Painted { .. } => "Painted"
+        .Stems => "Stems"
+        _ => "another report"
+    }
+}
+
+priv fn sampling_json(s: Sampling) -> str {
+    "{\"temperature\":${number(s.temperature)},\"top_p\":${number(s.top_p)},\"top_k\":${number(s.top_k)},\"repetition_penalty\":${number(s.repetition_penalty)},\"penalty_window\":${number(s.penalty_window)},\"min_tokens\":${number(s.min_tokens)},\"max_tokens\":${number(s.max_tokens)}}"
+}
+
+/// The request as the engine reads it (yue2.cpp's request file). Everything is said, also what is the page's default: the engine
+/// has defaults of its own (32 Heun steps, for one). The seeds are drawn already: it takes none that isn't.
+pub fn request_file(r: Request) -> str {
+    let replay = !r.tokens.is_empty()
+    let with_score = !js_trim(r.abc).is_empty()
+    // a replay without a score is one of a song made without a score
+    let cot = if replay && !with_score { "off" } else { r.cot.clone() }
+    let (scale, lyrics) = scales(cot, r.cfg_scale, r.cfg_lyrics)
+    // The engine counts the frames of a length in 32-bit floats, where the 1680 of 67.2 s are 1679 and a bit: the middle of a
+    // frame has only one answer
+    let duration = (std.f64.floor(r.duration * FRAME_RATE) + 0.5) / FRAME_RATE
+    let out = "{\"style\":${std.json.encode(r.style)},\"lyrics\":${std.json.encode(r.lyrics)},\"cot\":\"$cot\""
+    out.push(",\"abc\":${std.json.encode(if with_score { r.abc.clone() } else { "" })},\"duration\":${number(duration)}")
+    out.push(",\"cfg_scale\":${number(scale)},\"cfg_lyrics\":${number(lyrics)}")
+    out.push(",\"abc_sampling\":${sampling_json(r.abc_sampling)},\"semantic_sampling\":${sampling_json(r.semantic_sampling)}")
+    out.push(",\"steps\":${number(r.steps)},\"solver\":\"${r.solver}\",\"lm_seed\":${number(r.lm_seed)},\"seed\":${number(r.seed)}")
+    out.push(",\"score_guard\":${r.score_guard},\"score_fill\":false,\"plan_retries\":${number(r.plan_retries)},\"plan_only\":false")
+    if replay { out.push(",\"semantic_tokens\":\"${std.text.join(["$t" for t in r.tokens], ",")}\"") }
+    // float samples, at the level the decoder gave them: the 16 and 24-bit formats turn a loud song down
+    out.push(",\"output_format\":\"wav32\"}")
+    out
+}
+
+/// The guidance spans of a music job; none: the request's own throughout.
+pub fn guidance_of(s: Spec) -> Vec<GuidanceFrom> {
+    let out: Vec<GuidanceFrom> = []
+    for g in s.guidance {
+        let (cfg_scale, cfg_lyrics) = scales(s.request.cot, g.cfg_scale, g.cfg_lyrics)
+        out.push(GuidanceFrom { from: g.from.to_u64(), cfg_scale, cfg_lyrics })
+    }
+    out
+}
+
+/// What of a music job's prompt pulls harder.
+pub fn emphasis_of(s: Spec) -> Vec<Without> {
+    let out: Vec<Without> = []
+    for e in s.emphasis {
+        if e.weight == 0.0 { continue }
+        if without_emphasis(s.request, e) is .Some(rest) { out.push(Without { style: rest.0.clone(), lyrics: rest.1.clone(), weight: e.weight }) }
+    }
+    out
+}

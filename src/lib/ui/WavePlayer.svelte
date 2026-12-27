@@ -4,7 +4,6 @@
 </script>
 
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { t } from '../i18n/i18n.svelte';
 	import { formatDuration } from './format';
 	import { barsFrom, loadPeaks } from './peaks';
@@ -26,8 +25,6 @@
 	} = $props();
 
 	let audio = $state<HTMLAudioElement>();
-	let wave = $state<HTMLDivElement>();
-	let canvas = $state<HTMLCanvasElement>();
 	let peaks = $state.raw<Float32Array | null>(null);
 	/** No Web Audio or the file would not decode: fall back to the browser's own player. */
 	let failed = $state(false);
@@ -42,12 +39,12 @@
 	const total = $derived(duration > 0 ? duration : seconds);
 	const frac = $derived(total > 0 ? Math.min(1, time / total) : 0);
 
-	onMount(() => {
+	/** Decodes the take only when it scrolls near the viewport. */
+	function decodeWhenNear(wave: HTMLDivElement) {
 		if (typeof OfflineAudioContext === 'undefined') {
 			failed = true;
 			return;
 		}
-		// Decode only when the take scrolls near the viewport
 		const io = new IntersectionObserver(
 			(entries) => {
 				if (!entries.some((e) => e.isIntersecting)) return;
@@ -58,19 +55,21 @@
 			},
 			{ rootMargin: '300px' }
 		);
-		if (wave) io.observe(wave);
-		return () => {
-			io.disconnect();
-			// A detached <audio> keeps playing: stop it when the take goes away
-			audio?.pause();
-			if (playingNow === audio) playingNow = null;
-		};
-	});
+		io.observe(wave);
+		return () => io.disconnect();
+	}
 
-	// Follow the playhead smoothly while playing
-	$effect(() => {
-		const el = audio;
-		if (!playing || !el) return;
+	/** A detached <audio> keeps playing: stop it when the take goes away. */
+	function stopWhenGone(el: HTMLAudioElement) {
+		return () => {
+			el.pause();
+			if (playingNow === el) playingNow = null;
+		};
+	}
+
+	/** Follows the playhead smoothly while playing. */
+	function followPlayhead(el: HTMLAudioElement) {
+		if (!playing) return;
 		let raf = 0;
 		const tick = () => {
 			time = el.currentTime;
@@ -78,18 +77,17 @@
 		};
 		raf = requestAnimationFrame(tick);
 		return () => cancelAnimationFrame(raf);
-	});
+	}
 
 	let colors: { played: string; dim: string; ahead: string; rest: string } | null = null;
 
-	$effect(() => {
-		const c = canvas;
+	function draw(c: HTMLCanvasElement) {
 		const w = width;
 		const h = height;
 		const p = peaks;
 		const f = frac;
 		const hv = hover;
-		if (!c || !w || !h) return;
+		if (!w || !h) return;
 		const dpr = window.devicePixelRatio || 1;
 		if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
 			c.width = Math.round(w * dpr);
@@ -134,7 +132,7 @@
 			else ctx.rect(x, mid - bh / 2, bw, bh);
 			ctx.fill();
 		}
-	});
+	}
 
 	async function toggle() {
 		if (!audio) return;
@@ -156,8 +154,8 @@
 		time = t;
 	}
 
-	function fracAt(e: PointerEvent): number {
-		const r = wave!.getBoundingClientRect();
+	function fracAt(e: PointerEvent & { currentTarget: HTMLDivElement }): number {
+		const r = e.currentTarget.getBoundingClientRect();
 		return Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width)));
 	}
 
@@ -196,9 +194,11 @@
 	}
 </script>
 
-<div class="player" class:playing class:failed>
+<div class={['player', { playing, failed }]}>
 	<audio
 		bind:this={audio}
+		{@attach followPlayhead}
+		{@attach stopWhenGone}
 		{src}
 		preload="metadata"
 		controls={failed}
@@ -247,9 +247,8 @@
 		</button>
 		<div class="track">
 			<div
-				class="wave"
-				class:loading={!peaks}
-				bind:this={wave}
+				class={['wave', { loading: !peaks }]}
+				{@attach decodeWhenNear}
 				bind:clientWidth={width}
 				bind:clientHeight={height}
 				role="slider"
@@ -265,7 +264,7 @@
 				onpointerdown={(e) => {
 					if (e.button !== 0) return;
 					dragging = true;
-					wave?.setPointerCapture(e.pointerId);
+					e.currentTarget.setPointerCapture(e.pointerId);
 					seekTo(fracAt(e) * total);
 				}}
 				onpointermove={(e) => {
@@ -277,7 +276,7 @@
 				onpointerleave={() => (hover = null)}
 				{onkeydown}
 			>
-				<canvas bind:this={canvas}></canvas>
+				<canvas {@attach draw}></canvas>
 				{#if hover !== null}
 					<span class="tip mono" style:left={`${hover * 100}%`}>
 						{formatDuration(hover * total)}

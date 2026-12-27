@@ -1,0 +1,292 @@
+/// Model files on this machine's disk, laid out as `<repo>/<path>` like a local mirror, so that a folder of files can be used as it
+/// is; a file may also be a link to one. A download goes into its file with a `<name>.partial` beside it, and goes on where it
+/// stopped after a failure or a restart.
+/// One download a file at a time; a job that gives up stops waiting, but the download goes on: the server needs the file anyway.
+///
+/// curl downloads: Blood's own TLS is not to be relied on yet. It writes to this process, so the two end together.
+namespace server
+
+priv const MARKER: str = ".partial"
+/// Failures in a row, without a byte in between, until a download is given up.
+priv const MAX_FAILURES: u64 = 6
+priv const SYNC_EVERY: u64 = 268435456
+priv const SECOND: u64 = 1_000_000_000
+/// A line in the log about a download this often.
+priv const TELL_EVERY: u64 = 15_000_000_000
+
+/// How a download is doing.
+@derive(Eq, Show)
+pub enum Going {
+    /// Somebody wants it, and nobody is at it yet.
+    Wanted
+    Running { loaded: u64 }
+    Failed { why: str }
+}
+
+pub struct Downloads {
+    /// By the file's place.
+    priv going: Map<str, Going> = Map.new()
+    priv wanted: Vec<ModelFile> = []
+    priv stopping: bool = false
+}
+
+pub fn Downloads.new() -> Downloads { Downloads {} }
+
+/// Asks for a file. Look at it with [[Downloads.look]].
+pub fn Downloads.want(mut d: Downloads, f: ModelFile, place: str) {
+    let there = if d.going.get_view(place) is .Some(g) { !(g is .Failed { .. }) } else { false }
+    if there { return }
+    d.going.insert(place.clone(), .Wanted)
+    d.wanted.push(f.clone())
+}
+
+pub fn Downloads.look(d: Downloads, place: str) -> Option<Going> { d.going.get_cloned(place) }
+
+/// Takes a failure away, once it is told.
+pub fn Downloads.forget(mut d: Downloads, place: str) { let _ = d.going.remove(place) }
+pub fn Downloads.stop(mut d: Downloads) { d.stopping = true }
+
+/// The one who gets true downloads it.
+priv fn Downloads.begin(mut d: Downloads, place: str) -> bool {
+    if d.going.get_view(place) is .Some(g) && g is .Running { .. } { return false }
+    d.going.insert(place.clone(), .Running { loaded: 0 })
+    true
+}
+
+pub fn log(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+
+/// How long a file is, or the one that a link points to.
+priv fn size_of(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let .Ok(st) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) else { return .None }
+    .Some(st.len)
+}
+
+priv fn is_link(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(st) = (try std.sys.Fs.lstat(path)) else { return false }
+    st.kind is .Symlink
+}
+
+/// All of it is there.
+pub fn is_here(f: ModelFile, place: str) -> bool needs { std.sys.Fs } {
+    size_of(place) == .Some(f.size) && !(std.sys.Fs.exists("$place$MARKER") ?? false)
+}
+
+/// Where files come from and go.
+pub struct Source {
+    /// The program curl.
+    pub curl: str
+    /// A mirror instead of Hugging Face.
+    pub base: Option<str>
+    /// The folder of the models.
+    pub dir: str
+}
+
+/// How one run of curl ended.
+priv enum Ran {
+    /// The server had no more.
+    Through
+    /// It gives no part of a file: all of it has to come.
+    NoParts
+    Broken { why: str, again: bool }
+    Stopped
+}
+
+priv fn gives_up(cell: Shared<Mutex<Downloads>>) -> bool { Shared.with_mutex(cell) { d => d.stopping } || std.tasks.scope_cancelled() }
+
+/// Appends to the open file from `at` on, which moves along.
+priv fn run_curl(curl: str, url: str, f: ModelFile, place: str, file: std.os.Fd, mut at: u64, cell: Shared<Mutex<Downloads>>) -> Ran needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    // -q: no settings of the person's own. What it has to say comes on stderr, the status last
+    let argv: Vec<str> = [curl.clone(), "-q", "-fsSL", "--proto", "=http,https", "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "60", "-w", "%{stderr}\n%{http_code}", "-o", "-"]
+    if at > 0 {
+        argv.push("-C")
+        argv.push("$at")
+    }
+    argv.push(url.clone())
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Capture
+    options.stderr = .Capture
+    options.own_group = true
+    let started = try std.sys.spawn_io(std.sys.argv_command(argv), options)
+    let .Ok(child) = move started else { return .Broken { why: "curl did not start: it downloads the model files.", again: false } }
+    let buffer = std.bytes.Bytes.new()
+    let unsynced: u64 = 0
+    let from = at
+    let since = std.sys.Clock.now()
+    let told = since
+    loop {
+        if gives_up(cell) {
+            std.sys.IoChild.abort(move child)
+            return .Stopped
+        }
+        buffer.clear()
+        match (try child.read_stdout_within(mut buffer, SECOND)) {
+            .Ok(0) => break
+            .Ok(n) => {
+                if at + n > f.size {
+                    std.sys.IoChild.abort(move child)
+                    return .Broken { why: "$url is larger than the expected ${f.size} bytes.", again: false }
+                }
+                let done: u64 = 0
+                while done < n {
+                    let wrote = std.sys.Fs.write_at(file, at + done, buffer.view_of()[done..n]) ?? 0
+                    if wrote == 0 {
+                        std.sys.IoChild.abort(move child)
+                        return .Broken { why: "\"$place\" could not be written: is the disk full?", again: false }
+                    }
+                    done += wrote
+                }
+                at += n
+                unsynced += n
+                // on the disk before it counts: after a crash the file's size is what is trusted
+                if unsynced >= SYNC_EVERY {
+                    unsynced = 0
+                    std.sys.Fs.sync(file, .Ordered) ?? ()
+                }
+                Shared.with_mutex(cell) { mut d => d.going.insert(place.clone(), .Running { loaded: at }) }
+                let now = std.sys.Clock.now()
+                if now - told >= TELL_EVERY {
+                    told = now
+                    log("${f.path}: ${100 * at / f.size} % of ${gigabytes(f.size)} (${(at - from) / 1000 / ((now - since) / 1_000_000)} MB/s)")
+                }
+            }
+            .Err(e) => if !(e.kind is .TimedOut) { break }
+        }
+    }
+    let ended = try std.sys.IoChild.close(move child)
+    let .Ok(out) = move ended else { return .Broken { why: "The download of $url broke off.", again: true } }
+    let said = js_trim(out.stderr).lines()
+    let status = if said.is_empty() { 0 } else { std.num.parse_u64(js_trim(said[said.len() - 1])) ?? 0 }
+    match out.status {
+        .Code { code } if code == 0 => .Through
+        .Code { code } if code == 33 => .NoParts
+        .Code { code } if code == 22 => .Broken { why: "HTTP $status for $url", again: status >= 500 || status == 408 || status == 429 }
+        _ => .Broken { why: if said.len() > 1 { "${said[0]} ($url)" } else { "The download of $url broke off." }, again: true }
+    }
+}
+
+/// Waits, unless the server stops.
+priv fn wait_a_while(ms: u64, cell: Shared<Mutex<Downloads>>) needs { std.sys.Clock } {
+    for _ in 0..ms / 50 {
+        if gives_up(cell) { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+/// Downloads what is missing of a file. Why it could not, or none.
+priv fn download(curl: str, f: ModelFile, url: str, place: str, cell: Shared<Mutex<Downloads>>) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let marker = "$place$MARKER"
+    let folder = std.path.parent_in(std.path.host_flavor(), place) ?? "."
+    if (try std.sys.Fs.make_dir_all(folder)).is_err() { return .Some("\"$folder\" could not be made.") }
+    // what a link points to is somebody else's: the download takes the link's place, and never writes through it
+    if is_link(place) {
+        if (try std.sys.Fs.remove(place)).is_err() { return .Some("\"$place\" can't be written to.") }
+    }
+    let have = size_of(place) ?? 0
+    let partial = std.sys.Fs.exists(marker) ?? false
+    if (try std.sys.Fs.write(marker, [])).is_err() { return .Some("\"$folder\" can't be written to.") }
+    let opened = try std.sys.Fs.open(place, .ReadWriteCreate)
+    let .Ok(file) = move opened else { return .Some("\"$place\" can't be written to.") }
+    defer std.sys.Fs.close_quiet(move file)
+    // without its mark, a file of another size is another file
+    let at = if partial && have <= f.size { have } else { 0 }
+    if (try std.sys.Fs.truncate(file, at)).is_err() { return .Some("\"$place\" can't be written to.") }
+    let failures: u64 = 0
+    while at < f.size {
+        let before = at
+        let ran = run_curl(curl, url, f, place, file, mut at, cell)
+        // a drop after real progress starts the count again: only drops in a row give up
+        if at > before { failures = 0 }
+        match ran {
+            .Stopped => return .Some("The server stops.")
+            .Through if at > before => continue
+            .Through => {
+                failures += 1
+                if failures > MAX_FAILURES { return .Some("$url stopped sending data.") }
+            }
+            .NoParts => {
+                at = 0
+                if (try std.sys.Fs.truncate(file, 0)).is_err() { return .Some("\"$place\" can't be written to.") }
+                failures += 1
+                if failures > MAX_FAILURES { return .Some("$url stopped sending data.") }
+                continue
+            }
+            .Broken { why, again } => {
+                failures += 1
+                if !again || failures > MAX_FAILURES { return .Some(why.clone()) }
+                std.sys.Stdio.eprintln("$why; trying again.")
+            }
+        }
+        wait_a_while(1000 * failures, cell)
+    }
+    if (try std.sys.Fs.sync(file, .Stable)).is_err() { return .Some("\"$place\" could not be written.") }
+    if size_of(place) != .Some(f.size) { return .Some("The download of $url is incomplete.") }
+    // with it the file counts as one that is there in part
+    if (try std.sys.Fs.remove(marker)).is_err() { return .Some("\"$marker\" could not be removed.") }
+    .None
+}
+
+/// Makes sure that a file is there: false where another is at it. Its end is told by [[Downloads.look]].
+priv fn fetch(f: ModelFile, from: Source, cell: Shared<Mutex<Downloads>>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let place = f.place(from.dir)
+    if !(Shared.with_mutex(cell) { mut d => d.begin(place) }) { return false }
+    let failed = if is_here(f, place) { Option<str>.None } else { download(from.curl, f, f.url(from.base), place, cell) }
+    if failed is .Some(why) { std.sys.Stdio.eprintln("Download failed: $why") }
+    Shared.with_mutex(cell) { mut d =>
+        match failed {
+            .Some(why) => d.going.insert(place.clone(), .Failed { why: why.clone() })
+            .None => { let _ = d.going.remove(place) }
+        }
+    }
+    true
+}
+
+/// Downloads what jobs ask for, until the server stops.
+pub fn serve_downloads(from: Source, cell: Shared<Mutex<Downloads>>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    while !gives_up(cell) {
+        let next = Shared.with_mutex(cell) { mut d => (try d.wanted.remove(0)).ok() }
+        if next is .Some(f) { let _ = fetch(f, from, cell) } else { std.sys.Clock.sleep(std.time.millis(50)) }
+    }
+}
+
+pub fn gigabytes(bytes: u64) -> str {
+    let hundredths = (bytes + 5_000_000) / 10_000_000
+    let rest = hundredths % 100
+    "${hundredths / 100}.${if rest < 10 { "0" } else { "" }}$rest GB"
+}
+
+/// Every file that the models and decoders of this server need, and the splitter's where it is wanted.
+pub fn needed_files(l: Limits, splitter: bool) -> Vec<ModelFile> {
+    let out: Vec<ModelFile> = []
+    for model in l.models.keys_view() {
+        for id in l.models.get_cloned(model) ?? [] { if file_named(model, id) is .Some(f) && !out.contains(f) { out.push(f) } }
+    }
+    for id in l.decoders { if file_named("", id) is .Some(f) && !out.contains(f) { out.push(f) } }
+    if splitter { out.push(splitter_file()) }
+    out
+}
+
+/// Downloads what is missing of `files`, going on with those that are there in part. Every line it says begins with `mark`. How many
+/// failed.
+pub fn fetch_all(files: Vec<ModelFile>, from: Source, mark: str, cell: Shared<Mutex<Downloads>>) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let failed: u64 = 0
+    for f in files {
+        if gives_up(cell) { return failed }
+        let place = f.place(from.dir)
+        if is_here(f, place) {
+            log("$mark${f.path}: already here (${gigabytes(f.size)})")
+            continue
+        }
+        let since = std.sys.Clock.now()
+        log("$mark${f.path}: downloading (${gigabytes(f.size)})")
+        while !fetch(f, from, cell) { wait_a_while(500, cell) }
+        let why = Shared.with_mutex(cell) { d => d.look(place) }
+        if why is .Some(.Failed { why: said }) {
+            failed += 1
+            log("$mark${f.path}: FAILED ($said)")
+        } else {
+            log("$mark${f.path}: done in ${(std.sys.Clock.now() - since) / SECOND} s")
+        }
+    }
+    failed
+}

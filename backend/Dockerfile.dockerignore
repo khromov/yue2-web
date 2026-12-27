@@ -1,10 +1,17 @@
-# The build context is the repository root: send only what the server needs (BuildKit reads
-# this file for -f backend/Dockerfile)
+# The build context is the repository root: send only what the server and its engine need (BuildKit
+# reads this file for -f backend/Dockerfile)
 **
-!src/lib/**
 !backend/**
-backend/node_modules
-backend/dist
+!blood/**
+!static/studio/swift-f0/**
+!vendor/Ruach_Studio/**
+**/.git
+backend/.blood
 backend/models
-**/*.spec.ts
-**/fixtures
+backend/out
+backend/test
+blood/.blood
+blood/kernels/vulkan/spirv
+blood/out
+blood/parity
+blood/vulkan/sdk

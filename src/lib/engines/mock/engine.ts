@@ -1,21 +1,26 @@
 // A stand-in engine for developing and testing the UI without a GPU or model download.
 // Its "music tower" spells a fixed ABC score and a melody of codes, its "sound tower" flows the
-// noise to a latent that encodes that melody, and its "decoder" sings it back as sine tones.
-// Enabled with ?mock in the URL.
+// noise to latents that hold what the codes say, and its "decoder" sings them back as sine tones,
+// each frame by itself. So the sound tells what it was made of (tune.ts): the tune, an
+// instrument alone (lower or higher, by the style line), and what was written after kept tokens
+// (above the tune, by the seed). Enabled with ?mock in the URL.
 
 import type { DeviceInfo, KernelReport, YuE2Backend } from '../../yue2/backend';
 import {
 	ABC_END,
+	ABC_START,
 	CODEC_OFFSET,
 	HOP,
 	LATENT_DIM,
 	MUSIC_END,
+	MUSIC_START,
 	PHASES,
 	SAMPLE_RATE
 } from '../../yue2/constants';
 import { TOKENIZER, hfUrl } from '../../yue2/models';
 import { openSource } from '../../yue2/storage';
 import { Tokenizer } from '../../yue2/tokenizer';
+import { AGAIN, NOTE, pitchOf, placeOf, soloShift, tuneCode } from './tune';
 
 const SCORE = `X:1
 T:Mock song
@@ -27,20 +32,33 @@ K:G
 "G" B2 d2 g2 f2 | "Em" e2 d2 B4 | "C" c2 B2 A2 G2 | "D" A8 |]
 `;
 
-const MELODY = [67, 71, 74, 71, 69, 67, 64, 64, 64, 67, 72, 71, 69, 69, 69, 69];
+/** Music tokens the stage writes before it ends: 20 s. */
+const LENGTH = 500;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** One set of the KV cache: the ids it has read. */
+interface KvSet {
+	ids: number[];
+	/** Where the prompt ends: the ids after it were drawn. */
+	prompt: number;
+	/** Where the music begins; kept tokens are part of the prompt. */
+	music: number;
+}
 
 class MockBackend implements YuE2Backend {
 	readonly id = 'mock' as const;
-	private lengths: number[] = [];
-	private drawn: number[] = [];
+	private sets: KvSet[] = [];
+	private tok: Tokenizer | null = null;
 	private abcIds: number[] = [];
+	/** Semitones from the tune, by the style of the last prompt set 0 read. */
+	private shift = 0;
 	/** Index of the first music token of the score (after the header lines). */
 	private bodyStart = 0;
 
 	async init(): Promise<DeviceInfo> {
 		const src = await openSource(hfUrl(TOKENIZER), { size: TOKENIZER.size });
 		const tok = new Tokenizer(new TextDecoder().decode(await src.read(0, src.size)));
+		this.tok = tok;
 		this.abcIds = tok.encode(SCORE);
 		this.bodyStart = tok.encode(SCORE.slice(0, SCORE.indexOf('"G"'))).length;
 		return { adapter: 'mock engine (no GPU)', features: [], limits: {} };
@@ -81,60 +99,87 @@ class MockBackend implements YuE2Backend {
 	async unloadVAE() {}
 
 	async kvConfigure(sets: number) {
-		this.lengths = Array.from({ length: sets }, (_, i) => this.lengths[i] ?? 0);
-		this.drawn = Array.from({ length: sets }, (_, i) => this.drawn[i] ?? 0);
+		this.sets = Array.from(
+			{ length: sets },
+			(_, i) => this.sets[i] ?? { ids: [], prompt: 0, music: 0 }
+		);
 	}
 	kvLength(set: number) {
-		return this.lengths[set] ?? 0;
+		return this.sets[set]?.ids.length ?? 0;
 	}
 	kvTrim(set: number, len: number) {
 		// the rows dropped were drawn for (a wrong guess of arForwardEach): the tune goes back too
-		const cut = Math.max(0, (this.lengths[set] ?? 0) - len);
-		this.lengths[set] = (this.lengths[set] ?? 0) - cut;
-		this.drawn[set] = Math.max(0, (this.drawn[set] ?? 0) - cut);
+		const s = this.sets[set];
+		s.ids.length = Math.min(s.ids.length, len);
+		s.prompt = Math.min(s.prompt, len);
+		s.music = Math.min(s.music, len);
 	}
 	async kvCopy(src: number, dst: number) {
-		this.lengths[dst] = this.lengths[src];
-		this.drawn[dst] = this.drawn[src];
+		this.sets[dst] = { ...this.sets[src], ids: [...this.sets[src].ids] };
 	}
 	async kvFree() {
-		this.lengths = [];
-		this.drawn = [];
+		this.sets = [];
 	}
 
 	private logits(set: number, row0: number, rows: number): Float32Array {
 		const l = new Float32Array(rows).fill(-20);
-		const k = this.drawn[set];
+		const { ids: read, prompt, music } = this.sets[set];
+		const drawn = read.length - prompt;
 		if (row0 === PHASES.abc.row0) {
 			// the tune, then its end; below min_tokens the end is banned and the tune repeats
 			const ids = this.abcIds;
-			if (k < ids.length) l[ids[k] - row0] = 30;
+			if (drawn < ids.length) l[ids[drawn] - row0] = 30;
 			else {
 				l[ABC_END - row0] = 30;
-				l[ids[this.bodyStart + ((k - ids.length) % (ids.length - this.bodyStart))] - row0] = 25;
+				const body = ids.length - this.bodyStart;
+				l[ids[this.bodyStart + ((drawn - ids.length) % body)] - row0] = 25;
 			}
 		} else {
-			// a 16-step melody, two codes per beat; the stage ends after 20 s
-			const code = CODEC_OFFSET + MELODY[Math.floor(k / 12) % MELODY.length] * 100 + (k % 12);
-			l[(k < 500 ? code : MUSIC_END) - row0] = 30;
+			// a 16-step melody, a code a frame; the stage ends after 20 s, and below min_tokens,
+			// where the end is banned, the melody goes on
+			const k = read.length - music;
+			const ended = drawn >= LENGTH;
+			if (ended) l[MUSIC_END - row0] = 30;
+			for (const up of this.stepsUp(set, k, drawn))
+				l[CODEC_OFFSET + tuneCode(k, this.shift + up) - row0] = ended ? 10 : 30;
 		}
 		return l;
 	}
 
+	/** Semitones above the tune for frame k: one, or a choice for the sampler's seed. */
+	private stepsUp(set: number, k: number, drawn: number): number[] {
+		// nothing was kept: the tune itself
+		if (k === drawn) return [0];
+		if (drawn === 0) return AGAIN;
+		// the sampler has chosen: go on with what it took
+		const last = this.sets[set].ids[this.sets[set].ids.length - 1] - CODEC_OFFSET;
+		return [pitchOf(last) - pitchOf(tuneCode(k - 1, this.shift))];
+	}
+
 	async arForward(set: number, tokens: Int32Array, row0: number, rows: number) {
 		await sleep(Math.min(200, tokens.length / 20));
-		this.lengths[set] += tokens.length;
-		if (tokens.length > 1) this.drawn[set] = 0;
+		const s = this.sets[set];
+		s.ids.push(...tokens);
+		if (tokens.length > 1) {
+			s.prompt = s.ids.length;
+			s.music = s.ids.lastIndexOf(MUSIC_START) + 1;
+			if (set === 0) this.shift = this.shiftOf(s.ids);
+		}
 		return this.logits(set, row0, rows);
+	}
+
+	private shiftOf(ids: number[]): number {
+		const end = ids.indexOf(ABC_START);
+		const text = this.tok!.decode(ids.slice(0, end < 0 ? 0 : end));
+		return soloShift(/\n\[Tags\]\n(.*)\n/.exec(text)?.[1] ?? '');
 	}
 
 	async arForwardBatch(tokens: Int32Array, sets: Int32Array, row0: number, rows: number) {
 		await sleep(2);
 		const out = new Float32Array(sets.length * rows);
 		sets.forEach((s, i) => {
-			this.lengths[s] += 1;
-			this.drawn[s] += 1;
-			out.set(this.logits(s, row0, rows), i * rows);
+			this.sets[s].ids.push(tokens[i]);
+			if (rows) out.set(this.logits(s, row0, rows), i * rows);
 		});
 		return out;
 	}
@@ -144,22 +189,24 @@ class MockBackend implements YuE2Backend {
 		await sleep(2);
 		const out = new Float32Array(tokens.length * rows);
 		for (let i = 0; i < tokens.length; i++) {
-			this.lengths[set] += 1;
-			this.drawn[set] += 1;
+			this.sets[set].ids.push(tokens[i]);
 			if (rows) out.set(this.logits(set, row0, rows), i * rows);
 		}
 		return out;
 	}
 
-	/** Straight-line flow from the noise to a latent whose channel 0 holds the melody's pitch. */
-	async narVelocity(x: Float32Array, T: number, _arLen: number, _set: number, t: number) {
+	/** Straight-line flow from the noise to latents: channel 0 a code's pitch, 1 its place. */
+	async narVelocity(x: Float32Array, T: number, arLen: number, set: number, t: number) {
 		await sleep(25);
 		const v = new Float32Array(x.length);
 		const tt = Math.max(t, 1e-3);
+		// the set ends with a code for each frame and the end token
+		const first = arLen - 1 - T;
 		for (let f = 0; f < T; f++) {
-			const pitch = MELODY[Math.floor(f / 12) % MELODY.length];
+			const code = this.sets[set].ids[first + f] - CODEC_OFFSET;
+			const targets = [(pitchOf(code) - 60) / 12, placeOf(code) / NOTE];
 			for (let c = 0; c < LATENT_DIM; c++) {
-				const target = c === 0 ? (pitch - 60) / 12 : 0;
+				const target = targets[c] ?? 0;
 				v[f * LATENT_DIM + c] = (x[f * LATENT_DIM + c] - target) / tt;
 			}
 		}
@@ -173,20 +220,18 @@ class MockBackend implements YuE2Backend {
 	) {
 		const n = T * HOP;
 		const out = new Float32Array(2 * n);
-		let phase = 0;
 		for (let f = 0; f < T; f++) {
 			const midi = 60 + Math.round(latents[f * LATENT_DIM] * 12);
 			const freq = 440 * 2 ** ((midi - 69) / 12);
+			// the frame knows its place in its note, so a part decodes to the samples of the whole
+			const place = Math.min(NOTE - 1, Math.max(0, Math.round(latents[f * LATENT_DIM + 1] * NOTE)));
 			for (let i = 0; i < HOP; i++) {
-				const s = f * HOP + i;
-				const env =
-					0.25 *
-					Math.min(1, (s % (HOP * 12)) / 2000) *
-					Math.exp(-((s % (HOP * 12)) / (HOP * 12)) * 2);
-				phase += (2 * Math.PI * freq) / SAMPLE_RATE;
+				const at = place * HOP + i;
+				const env = 0.25 * Math.min(1, at / 2000) * Math.exp(-(at / (HOP * NOTE)) * 2);
+				const phase = (2 * Math.PI * freq * at) / SAMPLE_RATE;
 				const y = env * (Math.sin(phase) + 0.3 * Math.sin(2 * phase));
-				out[s] = y;
-				out[n + s] = y * 0.9;
+				out[f * HOP + i] = y;
+				out[n + f * HOP + i] = y * 0.9;
 			}
 			if (f % 50 === 0) {
 				onProgress?.(f, T);

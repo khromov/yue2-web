@@ -316,6 +316,11 @@ pub fn Gpu.products_note(g: Gpu) -> Option<str> {
     .None
 }
 
+/// Why the first form for weights of type `ty` does not do, once it was tried.
+pub fn products_trouble(g: Gpu, ty: engine.Type) -> str {
+    if g.products[trials_place(ty)].proofs[order_for(g, ty)[0].place()] is .Wanting { why } { why.clone() } else { "none passed" }
+}
+
 /// Times the forms for the types of weights in `layers`, once, and has the fastest used from then on. Panels already laid
 /// out keep theirs.
 priv fn choose_products(mut g: Gpu, layers: Vec<Layer>) needs { vulkan.Sys, std.sys.Fs } {
