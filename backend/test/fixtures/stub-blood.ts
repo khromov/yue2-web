@@ -1,13 +1,14 @@
-// A stand-in for `yue2-app engine` (blood-host.test.ts, server-local.test.ts): its JSON lines and
-// its files, no GPU. The request's style says how a job goes:
+// A stand-in for `yue2-app engine` in the server's tests: its JSON lines and its files, no GPU. The request's style says how a job goes:
 //   hang     never ends, but stops when cancelled        deaf    drops the order, says nothing
 //   stuck    never ends, not even when cancelled         crash   the process dies in the middle
 //   refuse   fails with a message that names a path     slow    takes 300 ms
 //   old      an engine from before it told a score's ids, and from before an emphasis
+//   long     a song of twelve thousand tokens, with a score as long as they get
 //   unfit    the C++ engine does the work, or with "unfit alone" is not there to
 // A sound has no style: its first sample says it (SOUNDS). `tools.json` beside its orders is what it says
 // it can do with sounds; empty: it is a program from before it was asked.
-// STUB_LOG: a file that gets every order it reads, a line each. Built as a program of its own (Windows,
+// STUB_LOG: a file that gets every order it reads, a line each; `starts` beside it gets the number of every process that
+// takes orders. Built as a program of its own (Windows,
 // blood-setup.ts), it writes to `orders` beside itself.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -90,7 +91,10 @@ function run(kind: string, job: StubJob) {
 	mkdirSync(job.folder, { recursive: true });
 	const out = (name: string, data: string | Uint8Array) =>
 		writeFileSync(join(job.folder, name), data);
-	const score = SCORE;
+	const long = how === 'long';
+	const score = long ? `${SCORE}\n`.repeat(900) : SCORE;
+	const spelled = long ? Array<number>(12_000).fill(100_000) : SPELLED;
+	const codes = long ? Array<number>(12_000).fill(12_345) : [5, 6];
 	if (kind === 'Make') {
 		const old = how === 'old';
 		begin('LoadMusic', 'Score');
@@ -100,16 +104,16 @@ function run(kind: string, job: StubJob) {
 		say({ Score: { text: score.slice(4), fresh: false } });
 		say({ Progress: { stage: 'Score', done: 12, total: 100 } });
 		if (job.plan)
-			return say({ Planned: { score, truncated: false, ...(!old && { abc_ids: SPELLED }) } });
+			return say({ Planned: { score, truncated: false, ...(!old && { abc_ids: spelled }) } });
 		begin('Music', 'LoadSound', 'Sound', 'LoadDecoder', 'Decode');
 		out('song.wav', wav(2 * 1920 - 64));
-		out('song.json', JSON.stringify({ semantic_tokens: '5,6' }));
+		out('song.json', JSON.stringify({ semantic_tokens: codes.join(',') }));
 		return say({
 			Song: {
 				made: {
 					seconds: 0.08,
 					score,
-					...(!old && { abc_ids: job.abc_ids ?? null }),
+					...(!old && { abc_ids: long ? spelled : (job.abc_ids ?? null) }),
 					truncated: true,
 					...req,
 					peaks: []
@@ -138,7 +142,7 @@ function run(kind: string, job: StubJob) {
 	// what it was given to hold on to, so that a test sees it arrived
 	if (w.known) {
 		const known = new Float32Array(new Uint8Array(readFileSync(w.known)).buffer);
-		latents.fill(known[0]!).fill(known.at(-1)!, latents.length / 2);
+		latents.fill(known[0]).fill(known.at(-1)!, latents.length / 2);
 	}
 	out('audio.f32', new Uint8Array(audio.buffer));
 	out('latents.f32', new Uint8Array(latents.buffer));
@@ -175,7 +179,7 @@ function answer(args: string[]): boolean {
 		process.exit(tools ? 0 : 1);
 	}
 	if (args[0] === 'hear') {
-		const sound = floats(args[args.indexOf('--audio') + 1]!);
+		const sound = floats(args[args.indexOf('--audio') + 1]);
 		if (sound[0] === SOUNDS.hang) return true;
 		if (sound[0] === SOUNDS.refuse) {
 			console.error(`yue2: cannot hear ${args[2]}`);
@@ -183,16 +187,17 @@ function answer(args: string[]): boolean {
 		}
 		const frames = Math.max(1, Math.floor(sound.length / 256));
 		const heard = new Float32Array(2 * frames).fill(440, 0, frames).fill(0.75, frames);
-		writeFileSync(args[args.indexOf('--out') + 1]!, new Uint8Array(heard.buffer));
+		writeFileSync(args[args.indexOf('--out') + 1], new Uint8Array(heard.buffer));
 		process.exit(0);
 	}
 	return false;
 }
 if (answer(process.argv.slice(2))) await new Promise((r) => setTimeout(r, 60_000));
 
+if (LOG) appendFileSync(join(dirname(LOG), 'starts'), `${process.pid}\n`);
 let rest = '';
-for await (const chunk of Bun.stdin.stream()) {
-	const lines = (rest + new TextDecoder().decode(chunk)).split('\n');
+for await (const chunk of process.stdin) {
+	const lines = (rest + new TextDecoder().decode(chunk as Uint8Array)).split('\n');
 	rest = lines.pop()!;
 	for (const line of lines) {
 		if (LOG) appendFileSync(LOG, `${line}\n`);
@@ -202,7 +207,7 @@ for await (const chunk of Bun.stdin.stream()) {
 			if (hanging !== 'stuck') hanging = null;
 			continue;
 		}
-		const [kind, body] = Object.entries(order)[0]!;
+		const [kind, body] = Object.entries(order)[0];
 		if (kind === 'Split') split(body.job as unknown as Parameters<typeof split>[0]);
 		else run(kind, body.job);
 	}

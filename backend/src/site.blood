@@ -1,0 +1,140 @@
+/// The built site from the same origin as the API (SERVE_SITE), served as GitHub Pages serves it: `.html` left out of an address, a
+/// folder's index.html, 404.html for anything else. Its pages say in their head that this server makes songs, which the page's
+/// client looks for (SERVER_META in src/lib/remote/client.ts).
+namespace server
+
+priv const MARK: str = "<meta name=\"yue2-server\" content=\"here\" />"
+
+/// What a developer page's address (/dev/…) gets. Those pages work by themselves when opened on localhost, downloads and GPU
+/// included, and any site can send a visitor there. It is no 404, since the build's service worker, which keeps every page for use
+/// offline, installs only if it gets all.
+priv const NO_DEV: str = "<!doctype html><title>YuE2</title>The developer pages are only on the dev server (bun run dev)."
+
+/// Larger files are sent in pieces, and not read as a whole.
+priv const WHOLE: u64 = 4194304
+
+/// What an address of the site gets.
+pub enum Page {
+    Answer { response: http.Response }
+    /// A large file, for [[State.sending]].
+    File { head: http.ResponseHead, path: str, size: u64 }
+}
+
+/// Throws when `dir` holds no build.
+pub fn open_site(dir: str) needs { std.sys.Fs } fails { BadSetting } {
+    let there = if (try std.sys.Fs.stat(join(dir, "index.html"))) is .Ok(st) { st.kind is .File } else { false }
+    if !there { fail BadSetting { why: "SERVE_SITE: no index.html in $dir (bun run build makes build/)." } }
+}
+
+/// A developer page, however its address is written.
+priv fn is_dev(path: str) -> bool {
+    let from: u64 = 0
+    while from < path.len() && path.byte(from) == '/' { from += 1 }
+    let rest = lower(path[from..path.len()].clone())
+    from > 0 && (rest == "dev" || rest.starts_with("dev/"))
+}
+
+/// Whether an address may name a file at all: no hidden one (.env, .git), no other separator, and no empty part, for "//folder"
+/// sent on to "//folder/" would be another host to a browser.
+priv fn is_decent(path: str) -> bool {
+    let parts = path.split("/")
+    for i in 1..parts.len() {
+        let p = parts[i]
+        if p.starts_with(".") && p != ".well-known" { return false }
+        if p.contains("\\") || std.bytes.of_str(p).contains(0) { return false }
+        if p.is_empty() && i + 1 < parts.len() { return false }
+    }
+    parts.len() > 1
+}
+
+priv fn html(status: u16, text: str) -> http.Response {
+    http.Response.bytes(status, std.bytes.of_str(text)).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-cache")
+}
+
+/// The text of a page with the server's mark in its head.
+priv fn marked(text: str) -> str {
+    let small = lower(text)
+    let .Ok(at) = (try small.find("<head")) else { return text.clone() }
+    let .Ok(end) = (try text.find_from(">", at)) else { return text.clone() }
+    "${text[0..end + 1]}$MARK${text[end + 1..text.len()]}"
+}
+
+priv enum Found {
+    None
+    /// Under this address, which is still written as it came.
+    At { raw: str }
+    /// A folder's page, asked for without its last slash.
+    Folder
+}
+
+priv fn is_file(root: std.path.OsPath, raw: str, req: http.Request) -> bool needs { std.sys.Fs } {
+    let reply = http.open_static_file(root, raw, req, http.FileOptions { index: .None, symlinks: .WithinRoot, redirect_trailing_slash: false })
+    match move reply {
+        .File { file, .. } => {
+            std.sys.Fs.close_quiet(move file)
+            true
+        }
+        // not changed since, or a part of it that it doesn't have
+        .Reply(r) => r.status != 404 && r.status < 500
+    }
+}
+
+priv fn find(root: std.path.OsPath, raw: str, req: http.Request) -> Found needs { std.sys.Fs } {
+    if raw.ends_with("/") { return if is_file(root, "${raw}index.html", req) { Found.At { raw: "${raw}index.html" } } else { .None } }
+    if is_file(root, raw, req) { return .At { raw: raw.clone() } }
+    if is_file(root, "$raw.html", req) { return .At { raw: "$raw.html" } }
+    if is_file(root, "$raw/index.html", req) { return .Folder }
+    .None
+}
+
+/// The answer to a GET or a HEAD.
+pub fn serve_page(dir: str, req: http.Request) -> Page needs { std.sys.Fs } {
+    let raw = std.text.from_utf8_lossy(req.path())
+    let path = ""
+    if (try std.url.decode_component(raw, mut path)).is_err() { return .Answer { response: http.Response.text(400, "Bad request") } }
+    // by itself or in 404.html, whose app opens the page of the address
+    if is_dev(path) { return .Answer { response: html(200, NO_DEV) } }
+    let root = std.path.OsPath.from_str(dir)
+    let found = if is_decent(path) { find(root, raw, req) } else { Found.None }
+    let missing = found is .None
+    let file = match found {
+        .At { raw: at } => at.clone()
+        .None => "/404.html"
+        .Folder => {
+            let query = std.text.from_utf8_lossy(req.query())
+            let to = if query.is_empty() { "$raw/" } else { "$raw/?$query" }
+            return .Answer { response: http.Response.empty(301).with_header("Location", to) }
+        }
+    }
+    // the content-hashed files never change; the rest is asked about each time, for a new build. So is what isn't there: a build
+    // under way may put it back, under the same name
+    let cache = if !missing && path.starts_with("/_app/immutable/") { "public, max-age=31536000, immutable" } else { "no-cache" }
+    let options = http.FileOptions { index: .None, symlinks: .WithinRoot, redirect_trailing_slash: false, cache_control: .Some(cache.clone()) }
+    let reply = http.open_static_file(root, file, req, options)
+    match move reply {
+        .Reply(r) => {
+            if missing { return .Answer { response: http.Response.text(404, "Not found") } }
+            .Answer { response: r }
+        }
+        .File { head, file: fd, offset, len } => {
+            let status: u16 = if missing { 404 } else { head.status }
+            if head.content_type.starts_with("text/html") {
+                let text = std.text.from_utf8_lossy(std.sys.Fs.read_exact_at(fd, 0, head.total_len) ?? [])
+                std.sys.Fs.close_quiet(move fd)
+                let whole: u16 = if missing { 404 } else { 200 }
+                return .Answer { response: http.Response.bytes(whole, std.bytes.of_str(marked(text))).with_content_type(head.content_type).with_header("Cache-Control", cache).with_header("ETag", head.etag) }
+            }
+            if len > WHOLE && !head.is_head && head.range.is_none() {
+                std.sys.Fs.close_quiet(move fd)
+                let decoded = ""
+                std.url.decode_component(file, mut decoded) ?? ()
+                let out = http.ResponseHead.new(status)
+                out.headers.set("Content-Type", head.content_type) ?? ()
+                out.headers.set("Cache-Control", cache) ?? ()
+                out.headers.set("ETag", head.etag) ?? ()
+                return .File { head: out, path: join(dir, decoded[1..decoded.len()].clone()), size: len }
+            }
+            .Answer { response: http.StaticReply.into_response(.File { head, file: move fd, offset, len }, std.u64.MAX) }
+        }
+    }
+}

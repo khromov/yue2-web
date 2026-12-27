@@ -1,6 +1,6 @@
 // The studio's engine operations (docs/STUDIO.md): what the pipeline does for the editor besides
-// the old page's whole songs. One definition for every place they run: the page's worker, the
-// remote server's WebGPU process and the Blood engine behind that server.
+// the old page's whole songs. One definition for both places they run: the page's worker and the
+// Blood engine behind the remote server.
 //
 // Everything the editor makes comes from two operations:
 //   music   write music tokens, optionally going on from tokens that are kept

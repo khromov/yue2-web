@@ -124,7 +124,7 @@ it for NVIDIA's CUDA in place of Vulkan. On Debian and Ubuntu that is `apt insta
 
 `yue2 engine` stays open and takes orders on stdin, a JSON value a line, and reports on stdout: whole songs, scores, music
 alone and sound alone, and the stems of a sound, with the model kept open between them (`worker/protocol.blood`). The server of the web app uses it
-([backend/README.md](../backend/README.md), `ENGINE=blood`), as it uses `yue2-app engine` on a Mac.
+([backend/README.md](../backend/README.md)), as it uses `yue2-app engine` on a Mac.
 
 ## The app
 

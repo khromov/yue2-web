@@ -15,25 +15,25 @@ const LIBRARY = [
 	'bun blood/ggmlengine/build.ts'
 ];
 const AND_LIBRARY = LIBRARY.join(' && ');
-const SERVER =
-	'cd backend && bun install && LOCAL=1 PREFETCH=0 SERVE_SITE=../build ENGINE=blood bun src/index.ts';
+const SERVER = 'blood pkg fetch && blood build server.main -o out/yue2-server';
+const START = 'cd backend && LOCAL=1 PREFETCH=0 SERVE_SITE=../build ./out/yue2-server';
 
 /**
- * In a copy of the source: the first line builds the engine and the page, the second starts both.
+ * In a copy of the source: the first line builds the engine, the server and the page, the second starts them.
  * Those of Windows are for PowerShell, whose older version, the one Windows comes with, has no `&&`.
  */
 export const START_BLOOD: Record<System, readonly [build: string, start: string]> = {
 	mac: [
-		`(cd blood && blood pkg fetch && blood build app.main -o out/yue2-app) && ${AND_LIBRARY} && ${PAGE}`,
-		SERVER
+		`(cd blood && blood pkg fetch && blood build app.main -o out/yue2-app) && ${AND_LIBRARY} && (cd backend && ${SERVER}) && ${PAGE}`,
+		START
 	],
 	linux: [
-		`(cd blood && bun kernels/vulkan/build.ts && blood pkg fetch && blood build vkcli.main -o out/yue2) && ${AND_LIBRARY} && ${PAGE}`,
-		SERVER
+		`(cd blood && bun kernels/vulkan/build.ts && blood pkg fetch && blood build vkcli.main -o out/yue2) && ${AND_LIBRARY} && (cd backend && ${SERVER}) && ${PAGE}`,
+		START
 	],
 	windows: [
-		`cd blood; bun kernels/vulkan/build.ts; blood pkg fetch; blood build vkcli.main -o out/yue2.exe; cd ..; ${LIBRARY.join('; ')}; bun install; bun run build`,
-		"cd backend; bun install; $env:LOCAL='1'; $env:PREFETCH='0'; $env:SERVE_SITE='../build'; $env:ENGINE='blood'; bun src/index.ts"
+		`cd blood; bun kernels/vulkan/build.ts; blood pkg fetch; blood build vkcli.main -o out/yue2.exe; cd ..; ${LIBRARY.join('; ')}; cd backend; ${SERVER.replace(' && ', '; ')}; cd ..; bun install; bun run build`,
+		"cd backend; $env:LOCAL='1'; $env:PREFETCH='0'; $env:SERVE_SITE='../build'; ./out/yue2-server.exe"
 	]
 };
 
@@ -43,7 +43,7 @@ export function systemOf(userAgent: string): System {
 	return /Linux|X11|CrOS/i.test(userAgent) ? 'linux' : 'mac';
 }
 
-/** Where the page is then (PORT in backend/src/config.ts). */
+/** Where the page is then (PORT in backend/src/config.blood). */
 export const BLOOD_ADDRESS = 'http://localhost:8787';
 export const SOURCE_LINK = SOURCE;
 export const BLOOD_HELP = `${SOURCE}/tree/main/backend#on-your-own-mac-or-pc`;

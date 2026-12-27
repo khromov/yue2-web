@@ -1,0 +1,185 @@
+/// `yue2-server` makes songs with the Blood engine for pages that ask it to, and does the studio's jobs: one GPU, one job at a time, a
+/// queue in front, one unfinished job a client, a proof of work a job. `yue2-server fetch-models` downloads the model files and
+/// ends.
+namespace server
+
+/// Threads for requests that take long, besides one for every sound that may be listened to at once.
+priv const HELPERS: u64 = 4
+/// How often the streams are looked after, in ms.
+priv const TICK: u64 = 50
+/// How long what is on its way has when the server stops, in ms.
+priv const DRAIN: u64 = 500
+
+/// This machine's name on the local network (Bonjour, mDNS).
+priv fn own_name() -> str needs { std.sys.Env, std.sys.Process } {
+    // macOS has it apart from the hostname, which the router may have given
+    if std.os.target() is .MacOs {
+        let said = captured(["/usr/sbin/scutil", "--get", "LocalHostName"]) ?? ""
+        if !said.is_empty() { return "${lower(said)}.local" }
+    }
+    let name = std.sys.Env.hostname() ?? ""
+    "${lower(name.split(".")[0])}.local"
+}
+
+/// What the program says it can do with sounds: nothing if it is an older one, or lacks its library.
+@derive(std.Json)
+priv struct Tools {
+    split: bool = false
+    hear: bool = false
+    missing: Option<str> = .None
+}
+
+priv fn captured(argv: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    cmd.stderr = .Null
+    cmd.timeout_ns = 10_000_000_000
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if ran is .Some(out) { .Some(js_trim(out.stdout)) } else { .None }
+}
+
+priv fn read_tools(app: str) -> Tools needs { std.sys.Process, std.sys.Stdio } {
+    let said = captured([app.clone(), "tools"]) ?? ""
+    let .Ok(t) = (try std.json.decode<Tools>(said)) else { return Tools {} }
+    if t.missing is .Some(why) { std.sys.Stdio.eprintln("[blood] it can't split songs or find notes: $why") }
+    t
+}
+
+/// HOST as the system wants it.
+priv fn address_of(host: str) -> u32 fails { BadSetting } {
+    if host == "localhost" { return 0x7f000001 }
+    let .Some(n) = v4(host) else { fail BadSetting { why: "HOST must be an IPv4 address of this machine, or 0.0.0.0 for all of them, not \"$host\"." } }
+    (n[0] << 24) | (n[1] << 16) | (n[2] << 8) | n[3]
+}
+
+/// Downloads what the server needs, and says how that went.
+priv fn fetch_models(cfg: Config) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let files = needed_files(cfg.limits, true)
+    let total: u64 = 0
+    for f in files { total += f.size }
+    log("${files.len()} files, ${gigabytes(total)} in all, into ${cfg.models.dir} (from ${cfg.models.base ?? "Hugging Face"})")
+    let cell = Shared.new_mutex(Downloads.new())
+    let failed = fetch_all(files, cfg.models, "  ", cell)
+    Shared.release_mutex(move cell)
+    if failed > 0 {
+        std.sys.Stdio.eprintln("$failed file(s) failed: run it again to resume.")
+        return 1
+    }
+    log("All model files are here.")
+    0
+}
+
+priv fn prefetch(shop: Shop, splits: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if !shop.cfg.prefetch { return }
+    let failed = fetch_all(needed_files(shop.cfg.limits, splits), shop.cfg.models, "prefetch ", shop.downloads)
+    log(if failed > 0 { "prefetch: $failed file(s) failed; a job needing them downloads them again." } else { "prefetch done: all model files are here" })
+}
+
+priv fn serve(move cfg: Config) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks } fails { BadSetting } {
+    if !(std.sys.Fs.exists(cfg.blood_app) ?? false) { fail BadSetting { why: "BLOOD_APP: no program at ${cfg.blood_app}. Build it (blood/README.md) or say where it is." } }
+    if cfg.site is .Some(dir) { open_site(dir)? }
+    let addr = address_of(cfg.host)?
+    open_results(cfg.results_dir, cfg.own_results_dir)?
+    let tools = read_tools(cfg.blood_app)
+    // a Mac's chip is its GPU too; elsewhere the engine finds one when it opens a model
+    let chip = if std.os.target() is .MacOs { captured(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]) ?? "Mac" } else { "Vulkan" }
+    let state = State {
+        jobs: Jobs.new(cfg.results_dir, cfg.max_queue, cfg.result_ttl_ms, cfg.abandon_ms)
+        pow: Pow.new(cfg.pow_secret, cfg.pow_bits, cfg.pow_ttl_ms)
+        hearing: Gate.new(2, cfg.max_queue)
+        engine: Engine { gpu: .Some("$chip · Blood"), splits: tools.split, hears: tools.hear }
+    }
+    let access = Access { origins: cfg.origins.clone(), local: cfg.local, site: cfg.site.is_some(), own_name: own_name() }
+    let bound = try http.BoundServer.bind(http.ServerConfig {
+        addr
+        port: cfg.port
+        tick_ms: .Some(TICK)
+        drain_ms: DRAIN
+        // a sound has a quarter of an hour, if it doesn't stop arriving for half a minute; every address has its own limit of length
+        config: http.Config { max_body: cfg.max_body, idle_ms: 900_000, read_progress_ms: 30_000 }
+    })
+    let .Ok((server, handle)) = move bound else { fail BadSetting { why: "The server can't listen on ${cfg.host}:${cfg.port}: is another one running there?" } }
+    let models = std.json.encode(cfg.limits.models)
+    let at_site = if cfg.site is .Some(dir) { ", site $dir" } else { "" }
+    log("yue2 server on http://${cfg.host}:${handle.port()}, models $models, decoders ${std.text.join(cfg.limits.decoders, ", ")}, queue ${cfg.max_queue}, PoW ${cfg.pow_bits} bits, engine blood$at_site")
+    let sounds = std.num.min(cfg.max_queue, 32)
+    let desk = Desk { access, seen: Shared.new_mutex(Sockets.new()) }
+    let shop = Shop { cfg, state: Shared.new_mutex(state), downloads: Shared.new_mutex(Downloads.new()) }
+    run(shop, desk, move server, sounds + HELPERS, tools.split)
+    handle.release()
+    let Shop { state: s, downloads: d, .. } = move shop
+    Shared.release_mutex(move s)
+    Shared.release_mutex(move d)
+    let Desk { seen, .. } = move desk
+    Shared.release_mutex(move seen)
+}
+
+/// Answers requests until the program is told to end, with the other threads beside it.
+priv fn run(shop: Shop, desk: Desk, move server: http.BoundServer, helpers: u64, splits: bool)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks }
+{
+    // before there is any other thread: they inherit that the signals are watched
+    let watching = try std.sys.Signals.open([.Int, .Term])
+    let made = try http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: helpers }, workers: helpers, max_response_bytes: 67_108_864 })
+    let .Ok(pool) = move made else {
+        std.sys.Stdio.eprintln("This machine gives the server too few threads.")
+        server.close()
+        if move watching is .Ok(w) { w.close() ?? () }
+        return
+    }
+    provide { http.SseHub.None, Helpers(shop, desk.access) } {
+        scope {
+            let engine = fork { run_engine(shop) }
+            let fetching = fork { serve_downloads(shop.cfg.models, shop.downloads) }
+            let ahead = fork { prefetch(shop, splits) }
+            let working = fork { pool.run() }
+            let ended: str = provide { http.WorkerLane.FromPool(pool), Watched(desk.seen) } {
+                provide { Api(shop, desk), Sweeper(shop, desk), http.PipeLane.None } {
+                    try {
+                        match move watching {
+                            .Ok(signals) => {
+                                defer signals.close() ?? ()
+                                server.run_on_signals(signals)?
+                            }
+                            .Err(_) => server.run()?
+                        }
+                        ""
+                    } catch {
+                        std.sys.IoError { kind, .. } => kind.message()
+                        e => "$e"
+                    }
+                }
+            }
+            if !ended.is_empty() { std.sys.Stdio.eprintln("The server stopped: $ended") }
+            Shared.with_mutex(shop.state) { mut s => s.stopping = true }
+            Shared.with_mutex(shop.downloads) { mut d => d.stop() }
+            pool.close()
+            working.join_ok()
+            engine.join_ok()
+            fetching.join_ok()
+            ahead.join_ok()
+        }
+    }
+    pool.release()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        try {
+            let cfg = read_config()?
+            if args.len() == 1 && args[0] == "fetch-models" { return fetch_models(cfg) }
+            if !args.is_empty() {
+                std.sys.Stdio.eprintln("yue2-server                 answers requests, by default on http://localhost:8787\nyue2-server fetch-models    downloads the model files\nThe settings are environment variables: backend/README.md lists them.")
+                return 2
+            }
+            serve(move cfg)?
+            0
+        } catch {
+            BadSetting { why } => {
+                std.sys.Stdio.eprintln(why)
+                1
+            }
+        }
+    }
+}

@@ -5,12 +5,13 @@ this repository.
 
 YuE2 lyrics-to-song generation in the browser on WebGPU: a SvelteKit 3 / Svelte 5 static site
 (GitHub Pages) with two pages, the studio (a music editor, at `/`) and Quick song (style and lyrics in,
-a song out, at `/quick`), plus an optional Bun server (`backend/`) that runs the same pipeline on a
-server's GPU for visitors without one, or on a person's own machine.
+a song out, at `/quick`), plus an optional server (`backend/`, in Blood) that makes the songs with the
+Blood engine (`blood/`) for visitors without a GPU, or on a person's own machine. Songs are made there or in the browser,
+nowhere else.
 
 ## Commands
 
-Bun 1.4+ runs everything. `bunfig.toml` sets `[run] bun = true`, so `bun run <script>` runs vite,
+Bun 1.4+ runs the web app's tools; the server needs none of it. `bunfig.toml` sets `[run] bun = true`, so `bun run <script>` runs vite,
 vitest, eslint and playwright on Bun, not Node. Don't use npm, pnpm or yarn.
 
 ```sh
@@ -28,7 +29,7 @@ bun run build                                # static site into build/ (Pages: B
 ```
 
 CI (`.github/workflows/ci.yml`) runs check, lint, unit tests, playwright (chromium and firefox) and
-build, and a separate job for `backend/`. A push to `main` deploys to GitHub Pages (`deploy.yml`).
+build, and a separate job that builds and tests `backend/` with Blood. A push to `main` deploys to GitHub Pages (`deploy.yml`).
 
 - Some unit tests fetch the 2.5 MB tokenizer from Hugging Face once, into
   `node_modules/.cache/yue2/` (`QWEN_TIKTOKEN` points at a local copy instead).
@@ -45,21 +46,22 @@ build, and a separate job for `backend/`. A push to `main` deploys to GitHub Pag
 - `tools/webgpu-gguf/webgpu-gguf.e2e.ts` also matches the e2e glob. It validates the real engine
   against yue2.cpp in Chrome and skips itself unless a local model mirror is up on :8090.
 
-Backend (`backend/` is a Bun project of its own: package, lockfile, tsconfig):
+Backend (`backend/` is a Blood package; it needs Blood 0.0.23 and Clang on `PATH`):
 
 ```sh
-cd backend && bun install
-bun run typecheck            # bun check (the root eslint lints backend/ without type information)
-bun test                     # unit tests and an end-to-end server test on the mock engine
-bun test test/jobs.test.ts   # one file
-bun run selftest             # the engine's kernels on this GPU against the CPU, no model files
-bun run build                # bundle into dist/
+cd backend && blood pkg fetch
+blood check && blood lint
+blood test                             # its parts, and the answers it is held to (src/goldens)
+blood test src/jobs_tests.blood        # one file
+blood build server.main -o out/yue2-server
+bun run test:server                    # from the root: builds it, then drives it with the page's own clients (backend/test)
+bunx vitest --run --config backend/vitest.config.ts site   # from the root: one of those files, without building
 ```
 
 From the root: `bun run server` (http://localhost:8787), `bun run server:models` (all models,
-17.5 GB, into `backend/models/`) and `bun run dev:server` (the app, offering that server).
-`ALLOW_MOCK=1 PREFETCH=0 bun run server` with the app at `?mock` runs the whole remote flow with no
-models and no GPU. Server settings are environment variables, listed in `backend/README.md`.
+18 GB, into `backend/models/`) and `bun run dev:server` (the app, offering that server). The server needs the engine's
+program (`blood/README.md`). Its settings are environment variables, listed in `backend/README.md`. The remote flow
+without models and a GPU: `backend/test/fixtures/servers.ts` starts the server on a stand-in for the engine.
 
 URL switches for any app run:
 
@@ -119,16 +121,16 @@ tabs. Read it before changing anything under `src/lib/studio/`:
   (`src/lib/yue2/worker.ts`, which defines the message protocol) that owns the GPU device, the
   backend and the pipeline.
 - Remote run: `src/lib/remote/client.ts` talks HTTP and SSE to `backend/`, with a proof of work per
-  job. `src/lib/remote/protocol.ts` is shared by both sides. It emits the same `PipelineEvent`s, so
+  job. `src/lib/remote/protocol.ts` is that API. It emits the same `PipelineEvent`s, so
   the UI shows a remote run like a local one.
-- `backend/src/index.ts` (Bun.serve: queue, proof of work, CORS, per-IP limits) hands jobs to
-  `runner-host.ts`, which runs them one at a time in a child process (`runner.ts`): the app's own
-  pipeline and `webgpu-gguf` engine on Dawn (the `webgpu` package) as `navigator.gpu`. It is a
-  process, not a Worker, because Dawn crashes Bun from a Worker thread, and so the server outlives a
-  driver crash.
-- The backend imports `../../src/lib/...` directly. A change under `src/lib/yue2`,
-  `src/lib/engines/webgpu-gguf` or `src/lib/remote` must also pass the backend's typecheck and
-  tests.
+- `backend/src/api.blood` answers on one thread (`main.blood` starts the others); the queue is `jobs.blood`. The thread in
+  `engine.blood` takes one job after the other and gives it to a child process, the Blood engine (`yue2-app engine` or
+  `yue2 engine`), in JSON lines (`order.blood`). It is a process so that the server outlives a driver crash, and because the
+  engine is AGPL and the server MIT: nothing of `blood/` goes into `backend/`.
+- The server can't import the page's TypeScript, so three things are there twice, and specs hold the two to each other: the
+  model files (`catalog.spec.ts`), the rules a job is checked by (`goldens.spec.ts`: `validateRequest`,
+  `validateMusicJob`, `validateRenderJob`), and how a song is finished (`yue2/wav.ts`, `backend/src/song.blood`; `blood test`).
+  Change both sides.
 
 ### App and UI
 
@@ -177,12 +179,3 @@ examples and scores stay in English in every language, because the model reads t
   commit and `--compare-outputs` on the new one. A change to float rounding goes behind fast mode
   and must meet the yue2.cpp tolerances in `docs/ENGINE_CONTRACT.md`.
 - Commit subjects name the area, then what changed: `Remote server: …`, `webgpu-gguf: …`.
-
-## backend/AGENTS.md
-
-`backend/AGENTS.md` holds the Bun conventions for `backend/` (Bun APIs over npm packages,
-`bun test`, `bun check`). It is Bun's project template, and its Frontend section (HTML imports with
-`Bun.serve()`, "don't use vite") applies only there: the app at the root is Vite and SvelteKit,
-tested with vitest.
-
-@backend/AGENTS.md

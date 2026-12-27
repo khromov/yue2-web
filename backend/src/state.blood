@@ -1,0 +1,77 @@
+/// What the threads of the server share: the one that answers requests, its helpers, and the engine's.
+namespace server
+
+/// Another engine works in place of its own (`EngineFallback` in src/lib/yue2/pipeline.ts).
+@derive(Eq, Show, std.Json)
+pub struct Fallback {
+    /// "self-test" or "gpu".
+    pub why: str
+    pub detail: str
+    /// "cpp" or "own".
+    pub engine: str
+}
+
+/// The engine, as far as is known.
+pub struct Engine {
+    /// A process is there to take a job.
+    pub up: bool = false
+    pub gpu: Option<str> = .None
+    /// Why there is none.
+    pub error: Option<str> = .None
+    pub fallback: Option<Fallback> = .None
+    /// It takes songs apart, and finds notes.
+    pub splits: bool = false
+    pub hears: bool = false
+    /// Its memory is wanted back, and how often it was given.
+    pub wanted: bool = false
+    pub freed: u64 = 0
+}
+
+/// A file on its way to a page.
+pub struct Sending {
+    pub path: str
+    pub at: u64
+    pub size: u64
+}
+
+/// A request that was let in before its body came.
+pub struct Admitted {
+    /// The connection it is on: when that ends, so does its place.
+    pub socket: u64
+    pub client: Option<str>
+    /// It keeps a place in the queue; else in the row of those who are listened to.
+    pub queues: bool
+}
+
+pub struct State {
+    pub jobs: Jobs
+    pub pow: Pow
+    /// The studio listens to one sound after the other; there may be two people at an address.
+    pub hearing: Gate
+    /// Those of them whose sound is being listened to now.
+    pub listened: u64 = 0
+    pub engine: Engine = Engine {}
+    /// By request.
+    pub cursors: Map<u64, Cursor> = Map.new()
+    pub sending: Map<u64, Sending> = Map.new()
+    pub admitted: Map<u64, Admitted> = Map.new()
+    /// When it was last looked for what is left over.
+    pub swept: u64 = 0
+    pub stopping: bool = false
+}
+
+/// Gives back what a request kept a place for. Once is enough.
+pub fn State.leave(mut s: State, request: u64) {
+    let .Some(a) = s.admitted.remove(request) else { return }
+    if a.queues { s.jobs.arrived(a.client) } else { s.hearing.leave(a.client) }
+}
+
+/// The connection is gone, and with it whatever it kept a place for.
+pub fn State.hung_up(mut s: State, socket: u64) {
+    for id in s.admitted.keys() { if s.admitted.get_view(id) is .Some(a) && a.socket == socket { s.leave(id) } }
+}
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// The wall clock.
+pub fn wall_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }

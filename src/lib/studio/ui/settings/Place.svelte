@@ -96,7 +96,7 @@
 		}
 	}
 
-	const words = 'GPU WebGPU Blood Metal Vulkan Mac Apple Linux Windows PC AMD server Dawn engine';
+	const words = 'GPU WebGPU Blood Metal Vulkan Mac Apple Linux Windows PC AMD server engine';
 </script>
 
 {#snippet source(text: string)}<Out href={SOURCE_LINK} {text} />{/snippet}
@@ -133,10 +133,10 @@
 	{/if}
 	{#if server}
 		<dl>
-			<dt>{t('place.engine')}</dt>
-			<dd class="mono">
-				{!blood ? 'WebGPU' : setup.fallback?.engine === 'cpp' ? 'Blood · C++ (ggml)' : 'Blood'}
-			</dd>
+			{#if blood}
+				<dt>{t('place.engine')}</dt>
+				<dd class="mono">{setup.fallback?.engine === 'cpp' ? 'Blood · C++ (ggml)' : 'Blood'}</dd>
+			{/if}
 			{#if server.gpu}
 				<dt>{t('place.card')}</dt>
 				<dd class="mono">{server.gpu}</dd>

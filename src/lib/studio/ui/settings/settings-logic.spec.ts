@@ -141,22 +141,20 @@ describe('the Blood engine', () => {
 	});
 
 	it('starts with the settings the server has', () => {
-		const config = read('backend/src/config.ts');
-		expect(config).toContain(`'PORT', ${new URL(BLOOD_ADDRESS).port}`);
+		const config = read('backend/src/config.blood');
+		expect(config).toContain(`int("PORT", ${new URL(BLOOD_ADDRESS).port}`);
 		for (const system of SYSTEMS) {
 			const names = [...START_BLOOD[system][1].matchAll(/([A-Z_]+)=/g)].map(([, name]) => name);
-			expect(names).toEqual(['LOCAL', 'PREFETCH', 'SERVE_SITE', 'ENGINE']);
-			for (const name of names)
-				expect(config).toMatch(new RegExp(`flag\\('${name}'|env\\.${name}\\b`));
+			expect(names).toEqual(['LOCAL', 'PREFETCH', 'SERVE_SITE']);
+			for (const name of names) expect(config).toMatch(new RegExp(`s\\.(flag|word)\\("${name}"`));
 		}
 	});
 
 	it('builds the engine where the server looks for it', () => {
-		const config = read('backend/src/config.ts');
-		expect(config).toContain("'../../blood/out', BLOOD_PROGRAM");
-		const program =
-			/BLOOD_PROGRAM =\s*process\.platform === 'darwin' \? '(.+?)' : process\.platform === 'win32' \? '(.+?)' : '(.+?)';/;
-		const [, mac, windows, linux] = program.exec(config) ?? [];
+		const config = read('backend/src/config.blood');
+		expect(config).toContain('"../../blood/out/$name"');
+		const program = /\.Windows => "(.+?)"\s*\.MacOs => "(.+?)"\s*_ => "(.+?)"/;
+		const [, windows, mac, linux] = program.exec(config) ?? [];
 		for (const [system, name] of Object.entries({ mac, windows, linux }))
 			expect(START_BLOOD[system as keyof typeof START_BLOOD][0]).toMatch(
 				new RegExp(` -o out/${name}[;)]`)
@@ -164,7 +162,7 @@ describe('the Blood engine', () => {
 	});
 
 	it('builds it as its own instructions say', () => {
-		const readme = read('blood/README.md');
+		const readme = read('blood/README.md') + read('backend/README.md');
 		for (const system of SYSTEMS)
 			for (const step of START_BLOOD[system][0].match(
 				/(bun kernels|bun blood|git |(?<!bun )blood )[^;&)]+[^;&) ]/g

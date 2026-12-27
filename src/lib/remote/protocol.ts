@@ -1,4 +1,4 @@
-// The remote server's HTTP API (backend/), shared by the page and the server.
+// The remote server's HTTP API (backend/), as the page knows it.
 //
 //   GET    /api/info               RemoteInfo: the queue and what the server runs
 //   GET    /api/challenge          Challenge: a proof-of-work puzzle (see pow.ts)
@@ -41,9 +41,6 @@ import type {
 } from '../yue2/pipeline';
 import type { GenerateRequest } from '../yue2/request';
 
-/** What runs the jobs: the app's own WebGPU engine on the server's GPU, or the Blood engine. */
-export type ServerEngineId = 'webgpu' | 'blood';
-
 export interface RemoteInfo {
 	/** Jobs waiting for the GPU, not counting the one running. */
 	waiting: number;
@@ -57,20 +54,20 @@ export interface RemoteInfo {
 	models: Partial<Record<ModelFamily, string[]>>;
 	/** Decoders the server runs, the default first. */
 	decoders: DecoderId[];
-	/** The stand-in engine is allowed (testing). */
+	/** The stand-in engine is allowed: never on a real server, only on stand-ins for one in tests. */
 	mock: boolean;
 	/** Longest song, in seconds. */
 	maxDuration: number;
 	/** Most sound steps. */
 	maxSteps: number;
 	// The rest is absent on a server from before the studio.
-	/** Which engine it runs. Either one is asked for webgpu-gguf selections: they name the files. */
-	engine?: ServerEngineId;
+	/** The engine it runs. It is asked for webgpu-gguf selections all the same: they name the files. */
+	engine?: 'blood';
 	/** The kinds of job it takes (absent: plan and generate). */
 	kinds?: JobKind[];
 	/** Another engine works in place of its own, since the last job that found it so. */
 	fallback?: EngineFallback;
-	/** It can make one style tag or line stronger or weaker (MusicJob.emphasis): either engine does. */
+	/** It can make one style tag or line stronger or weaker (MusicJob.emphasis). */
 	emphasis?: boolean;
 	/** What it can take a sound apart with (absent: nothing). */
 	splitters?: SplitterId[];

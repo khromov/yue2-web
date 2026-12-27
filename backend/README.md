@@ -2,66 +2,64 @@
 
 Makes songs for visitors whose own GPU can't, and does the studio's jobs ([docs/STUDIO.md](../docs/STUDIO.md)):
 the page sends the request here, waits in a queue, and follows the run with the same stages it
-shows for a local one. Bun only. One of two engines does the work (`ENGINE`):
+shows for a local one. It serves the built site too, if it is asked to. It is written in
+[Blood](https://github.com/anomalyco/blood), on Blood's own `http` package, and is one program of 2 MB
+that needs no JavaScript.
 
-- `webgpu`, the default: the app's own pipeline and WebGPU engine (`src/lib/yue2`,
-  `src/lib/engines/webgpu-gguf`), the same code and kernels as the browser, with
-  [Dawn](https://github.com/dawn-gpu/node-webgpu) (the `webgpu` package) as `navigator.gpu`.
-- `blood`: the Blood engine ([blood/](../blood/README.md)), a program of its own: for Macs with Apple silicon on Metal, and
-  for GPUs like AMD's RDNA 3 under Linux and Windows on Vulkan.
+The songs are made by the Blood engine ([blood/](../blood/README.md)), a program of its own: on Metal on Macs with Apple
+silicon, on Vulkan on GPUs like AMD's RDNA 3 under Linux and Windows, and by the C++ library on others. Songs are made
+there or, with WebGPU, in the visitor's own browser: the server has no other engine.
 
 ```
-page ──HTTP/SSE──▶ index.ts (Bun.serve: queue, PoW, CORS) ──IPC──▶ runner.ts (Dawn + engine)
-                                                       or ──JSON lines──▶ yue2-app or yue2 engine (Blood)
+page ──HTTP/SSE──▶ yue2-server (queue, PoW, CORS, site) ──JSON lines──▶ yue2-app or yue2 engine (Blood)
 ```
 
-The GPU work runs in a child process, one job at a time: Dawn crashes Bun when used from a Worker
-thread, and a process of its own lets the server outlive a driver crash (it starts a new one; the
-job running fails, the queue carries on).
+The engine runs in a child process, one job at a time, so the server outlives a driver crash: it starts a new one; the job
+running fails, the queue carries on.
+
+## Build it
+
+Needs Blood 0.0.23 and Clang ([what else on Windows](../blood/README.md#on-windows)), and `curl`, which Windows and macOS
+have. From this folder:
+
+```sh
+blood pkg fetch
+blood build server.main -o out/yue2-server
+```
+
+That is the same on Windows. Then build the engine
+([blood/README.md](../blood/README.md): "The app", or "On Linux" and "On Windows"), and its
+[library](../blood/README.md#the-c-library) for stems, notes and other GPUs. The server looks for the engine beside itself and
+in `blood/out`; `BLOOD_APP` names it elsewhere. Kept outside `blood/`, the Mac's finds its shaders with
+`YUE2_BLOOD` set to that folder, and the other with `YUE2_KERNELS` set to `blood/kernels/vulkan/spirv`. On Vulkan `YUE2_GPU`
+picks one of several GPUs.
 
 ## Run it
 
-From the repository root:
+From the repository root, where Bun runs the web app's scripts:
 
 ```sh
-bun run server:models   # download the allowed models into backend/models/ (17.5 GB), then exit
-bun run server          # http://localhost:8787 (it downloads what is missing itself, too)
+bun run server:models   # build it, download the allowed models into backend/models/ (18 GB), then exit
+bun run server          # build it and run it: http://localhost:8787 (it downloads what is missing itself, too)
 bun run dev:server      # the app (vite dev), offering this server: pick it in the studio's settings
                         # ("Where songs are made"), or under Model in Quick song
 ```
 
-Or in `backend/`:
+Or in `backend/`, without Bun:
 
 ```sh
-bun install
-bun run selftest       # the engine's kernels on this GPU against the CPU: no model files needed
-bun run fetch-models   # the model files, as server:models
-bun run dev            # the server, restarted when its code changes
+./out/yue2-server fetch-models   # the model files, as server:models
+./out/yue2-server                # the server
 ```
 
-`fetch-models` downloads the files of `ALLOW_MODELS`, `ALLOW_DECODERS`, the tokenizer and with `ENGINE=blood` the splitter into
+`fetch-models` downloads the files of `ALLOW_MODELS`, `ALLOW_DECODERS` and the splitter into
 `MODELS_DIR`, resumes a partial one, checks the size of those already there, and exits non-zero
 when one failed (run it again). It needs no GPU.
 
 Any app run takes `?remote=http://localhost:8787` as well (a link may only name a server on this
-machine). `ALLOW_MOCK=1 PREFETCH=0` runs the server for the mock engine (the app at `?mock`)
-without the model files. A built site offers the server it was
+machine). A built site offers the server it was
 built with: `VITE_REMOTE_SERVER=https://songs.example.com bun run build` (the deploy workflow
 takes it from the repository variable `REMOTE_SERVER`).
-
-The server logs the device it got at start: `GPU: …`, or a warning when WebGPU fell back to a
-driver that runs on the CPU (no GPU visible: Docker on a Mac, or a container without
-`--device /dev/dri`). `/healthz` says the same (`"cpu": true`). On a Mac, run it natively: Dawn
-uses Metal there.
-
-`bun run build` bundles `src/index.ts`, `src/runner.ts`, `src/selftest.ts` and
-`src/fetch-models.ts` with the app's shared code into `dist/` (`Bun.build`, see `build.ts`);
-`bun run start` runs the bundle. `webgpu`
-stays a runtime dependency (a native addon).
-
-`bun test` runs the unit tests and end-to-end tests of the server, driven by the page's own
-clients: with the mock engine, and with a stand-in for the Blood engine's program (it downloads
-the 2.5 MB tokenizer once, into `models/`).
 
 ## On your own Mac or PC
 
@@ -70,10 +68,9 @@ beside the API. The page and the server then share an origin: no permission prom
 blocked request in Safari, and the page finds the server by itself.
 
 ```sh
-bun run build                                          # the site into build/ (without BASE_PATH)
-cd backend && bun install
-LOCAL=1 SERVE_SITE=../build bun src/index.ts           # http://localhost:8787
-LOCAL=1 SERVE_SITE=../build ENGINE=blood bun src/index.ts   # the same with the Blood engine
+bun run build                                                # the site into build/ (without BASE_PATH)
+cd backend
+LOCAL=1 SERVE_SITE=../build ./out/yue2-server                # http://localhost:8787
 ```
 
 With `LOCAL=1`:
@@ -99,28 +96,20 @@ the microphone.
 `404.html` for the rest, but no developer pages (`/dev/…`), which start by themselves on localhost. It
 works for a public server as well.
 
-### The Blood engine
+### The engine
 
-`ENGINE=blood` runs `yue2-app engine` on a Mac and `yue2 engine` on Linux and Windows, and talks to it in JSON
-lines (`src/blood-protocol.ts`): both take the same orders. Build the program first
-([blood/README.md](../blood/README.md): "The app", or "On Linux" and "On Windows"); `BLOOD_APP` names it where it isn't
-in `blood/out`. Kept outside `blood/`, the Mac's finds its shaders with `YUE2_BLOOD` set to that folder, and the other
-with `YUE2_KERNELS` set to `blood/kernels/vulkan/spirv`. On Vulkan `YUE2_GPU` picks one of several GPUs. It reads the same model files from `MODELS_DIR`, downloaded the same way (`fetch-models`).
+The server talks to it in JSON lines (`src/order.blood`), and downloads its model files with `curl`.
 
-The Mac app keeps its own in that layout too:
-`MODELS_DIR="$HOME/Library/Application Support/YuE2/models"`. Name the ones you have in
-`ALLOW_MODELS` and `ALLOW_DECODERS`, or set `PREFETCH=0`: else the server downloads all the others
-there as well. The tokenizer may be missing there. It is downloaded once (2.5 MB), and without it the
-server refuses to write a score or a whole song.
-
-- The page asks for the same selections as ever (`webgpu-gguf` ids): they name the files.
+- The Mac app keeps its models in the same layout: `MODELS_DIR="$HOME/Library/Application Support/YuE2/models"`. Name the ones
+  you have in `ALLOW_MODELS` and `ALLOW_DECODERS`, or set `PREFETCH=0`: else the server downloads all the others there as well.
+- The page asks for selections of its WebGPU engine (`webgpu-gguf` ids): they name the files.
 - In exact mode it wrote the same music tokens as the WebGPU engine for the same requests and seeds,
   in a few short tests; the sound differs by rounding.
 - A style tag made stronger (`emphasis`) needs a program from December 26, 2026 or later. An older one
   can't read the order: the job fails and says so.
 - The page gets the guidance, solver, steps and seeds it asked for: this server says all of them,
-  as Blood's own defaults are others.
-- After three minutes with nothing to do the engine gives its memory back.
+  as the engine's own defaults are others.
+- After three minutes with nothing to do the engine gives its memory back (`ENGINE_IDLE_S`).
 - It splits songs into stems and finds the notes of recordings, if its library is there
   ([blood/README.md](../blood/README.md#stems-and-notes)): the server asks the program at start (`yue2 tools`). The
   splitter's file (350 MB) is fetched with the others, or at the first split. Song and splitter take turns on the GPU, so
@@ -129,26 +118,26 @@ server refuses to write a score or a whole song.
   makes the music, if its library is there ([blood/README.md](../blood/README.md#when-the-c-engine-takes-over)): the studio
   says so in a dialog, and `/api/info` has it as `fallback`.
 - The program is under the AGPL with additional terms ([blood/NOTICE.md](../blood/NOTICE.md)): read them before you
-  let other people use such a server.
+  let other people use such a server. The server itself is under the MIT licence like the web app, and has nothing of the engine
+  in it.
 
 ## Docker (Linux, AMD GPU)
 
-Build from the repository root (the server bundles `src/lib`):
+Build from the repository root. The image has the server, the engine and its C++ library, and takes a while the first time:
 
 ```sh
+git submodule update --init vendor/Ruach_Studio
 docker build -f backend/Dockerfile -t yue2-server .
-docker run --rm -v yue2-models:/models yue2-server bun dist/fetch-models.js   # models into the volume
+docker run --rm -v yue2-models:/models yue2-server fetch-models   # models into the volume
 docker run --device /dev/dri --group-add "$(getent group render | cut -d: -f3)" \
   -p 8787:8787 -v yue2-models:/models \
   -e CORS_ORIGINS=https://you.github.io yue2-server
-docker run --device /dev/dri --group-add "$(getent group render | cut -d: -f3)" \
-  yue2-server bun dist/selftest.js   # check the GPU first
 ```
 
 The image has the Vulkan loader and Mesa's drivers (RADV for AMD). `/dev/dri` gives the container
-the GPU, the render group lets its `bun` user open it. Model files go to the `/models` volume
-(17.5 GB for every model, quantization and decoder; `ALLOW_MODELS=ftw-4.6b:Q6_K` with
-`ALLOW_DECODERS=rs-x3-v2` is 4.6 GB), downloaded from Hugging Face at the first start; a folder
+the GPU, the render group lets its user open it. Model files go to the `/models` volume
+(18 GB for every model, quantization and decoder; `ALLOW_MODELS=ftw-4.6b:Q6_K` with
+`ALLOW_DECODERS=rs-x3-v2` is 4.9 GB with the splitter), downloaded from Hugging Face at the first start; a folder
 laid out as `<repo>/<path>` (a local mirror) can be mounted there instead.
 
 Behind a reverse proxy, set `TRUST_PROXY=1` (the client IP is then the last `X-Forwarded-For`
@@ -160,7 +149,7 @@ over HTTPS and may not call an `http:` server.
 
 ## API
 
-`src/lib/remote/protocol.ts` (shared with the page):
+`src/lib/remote/protocol.ts` has it as the page knows it:
 
 | Method | Path                        | What                                                                                                         |
 | ------ | --------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -175,10 +164,10 @@ over HTTPS and may not call an `http:` server.
 | POST   | `/api/hear`                 | how high a sound is, the body: float32, one channel, 16 kHz (`?challenge=&nonce=`); no job: answered at once |
 | DELETE | `/api/jobs/:id`             | cancel, or drop a finished one and its files                                                                 |
 | POST   | `/api/release`              | free the GPU's memory until the next job (`LOCAL=1`, a page on this machine)                                 |
-| GET    | `/healthz`                  | `200` once the GPU process is up (`gpu`, `cpu`, the queue)                                                   |
+| GET    | `/healthz`                  | `200` while the engine's process is up (`gpu`, `error`, the queue)                                           |
 
-`/api/jobs/split` and `/api/hear` are the Blood engine's (`splitters` and `hears` in `/api/info`). With the WebGPU
-engine the studio splits songs and finds notes in the browser, whatever server makes the music.
+`/api/jobs/split` and `/api/hear` need the engine's library (`splitters` and `hears` in `/api/info`). Without it the studio
+splits songs and finds notes in the browser, whatever makes the music.
 
 Five kinds of job:
 
@@ -219,30 +208,46 @@ cancellation. An event stream that drops can reconnect with `?after=<last id>` (
   validation, the models it runs, four event streams per job. A job's request is dropped once it
   is over; a failed or cancelled job is forgotten after a minute.
 - **Sounds that are sent** (`/api/jobs/split`, `/api/hear`): as long as the longest song and ten seconds more. A split
-  has its place in the queue, and its visitor's one job, from the first byte on. One that stops arriving for 30 s, or takes
-  longer than 15 minutes, is dropped. A client has two sounds listened to at once at most, all together `MAX_QUEUE`.
+  has its place in the queue, and its visitor's one job, from the first byte on; four are on their way at once at most. One that
+  stops arriving for 30 s, or takes longer than 15 minutes, is dropped. A client has two sounds listened to at once at most, all together `MAX_QUEUE`.
+- **Connections:** 64 an address at most, but for a proxy's (a peer on this machine or a private network).
 - **Nobody listening:** a queued or running job whose page has gone for `ABANDON_S` is cancelled
   (a closing page cancels at once).
 - **Errors:** what a visitor reads of a failure has no internal URL or path of the server (the
   server's log has the whole error).
 
+## Working on it
+
+```sh
+blood check && blood test      # in backend/: its parts
+bun run test:server            # from the root: the program, driven by the page's own clients (backend/test)
+```
+
+`backend/test` has a stand-in for the engine that needs no GPU and no models. `src/goldens/` holds what the server answered
+when it was TypeScript: `blood test` holds the Blood one to it, and the web app's own rules are held to it as well
+(`src/lib/remote/goldens.spec.ts`). `src/lib/remote/catalog.spec.ts` keeps `src/catalog.blood` the same as the page's list of models.
+
+- One thread answers requests (`src/api.blood`), a few helpers do what takes long, one thread has the engine
+  (`src/engine.blood`), and one or two download (`src/downloads.blood`). What they share is in `src/state.blood`.
+- The `http` package holds a request's body in memory until it is whole. So at most four sounds are on their way to
+  `/api/jobs/split` at once, whatever `MAX_QUEUE` says, and a long one is 190 MB.
+- `HOST` is an IPv4 address: the package listens on no other.
+
 ## Settings
 
-All from the environment (Bun reads `.env`).
+All from the environment, or from a file `.env` in the folder it is started in.
 
 | Variable           | Default                | What                                                                                                                                                                                                                            |
 | ------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ENGINE`           | `webgpu`               | what runs the jobs: `webgpu` or `blood`                                                                                                                                                                                         |
-| `BLOOD_APP`        | in `blood/out`         | the Blood engine's program: `yue2-app` on a Mac, else `yue2`                                                                                                                                                                    |
+| `BLOOD_APP`        | beside it, `blood/out` | the engine's program: `yue2-app` on a Mac, else `yue2`                                                                                                                                                                          |
 | `LOCAL`            | off                    | a server for the person at its machine: see above                                                                                                                                                                               |
 | `SERVE_SITE`       | none                   | a build of the site to serve beside the API                                                                                                                                                                                     |
 | `MAX_BODY_MB`      | `1`                    | largest request                                                                                                                                                                                                                 |
-| `PORT`, `HOST`     | `8787`, `0.0.0.0`      | where to listen (`127.0.0.1` with `LOCAL=1`)                                                                                                                                                                                    |
+| `PORT`, `HOST`     | `8787`, `0.0.0.0`      | where to listen, an IPv4 address (`127.0.0.1` with `LOCAL=1`)                                                                                                                                                                   |
 | `CORS_ORIGINS`     | `*`                    | origins that may use the API, comma-separated (e.g. the site's); `local`, the default with `LOCAL=1`: the pages of this machine; list the server's own address too then, if it has a public one ([why](#on-your-own-mac-or-pc)) |
 | `TRUST_PROXY`      | `0`                    | reverse proxies in front: the client IP is the `X-Forwarded-For` entry that many hops from the end (believed only from a peer on this machine or a private network)                                                             |
 | `ALLOW_MODELS`     | `all`                  | `model:weights` pairs the server runs (the first of a model is its default); `all`: both models in Q6_K and Q8_0, Q6_K first                                                                                                    |
 | `ALLOW_DECODERS`   | `all`                  | decoders it runs (the first is the default); `all`: `rs-x3-v2`, `map-vae`, `rs-x3-v1`                                                                                                                                           |
-| `ALLOW_MOCK`       | off                    | accept the mock engine (testing)                                                                                                                                                                                                |
 | `MAX_QUEUE`        | `20`                   | waiting jobs at most                                                                                                                                                                                                            |
 | `MAX_DURATION_S`   | `480`                  | longest song (a longer one is held to it)                                                                                                                                                                                       |
 | `MAX_STEPS`        | `200`                  | most sound steps (likewise)                                                                                                                                                                                                     |
@@ -258,4 +263,5 @@ All from the environment (Bun reads `.env`).
 | `RESULT_TTL_S`     | `900`                  | how long a finished song stays downloadable                                                                                                                                                                                     |
 | `ABANDON_S`        | `60`                   | cancel a job nobody has listened to for this long                                                                                                                                                                               |
 | `JOB_TIMEOUT_S`    | `2700`                 | stop a job running longer than this                                                                                                                                                                                             |
-| `DAWN_FLAGS`       | none                   | Dawn toggles, comma-separated (e.g. `backend=vulkan`)                                                                                                                                                                           |
+| `ENGINE_IDLE_S`    | `180`                  | with nothing to do for this long, the engine gives its memory back                                                                                                                                                              |
+| `ENGINE_SILENT_S`  | `60`                   | an engine that says nothing about its job for this long is started again                                                                                                                                                        |

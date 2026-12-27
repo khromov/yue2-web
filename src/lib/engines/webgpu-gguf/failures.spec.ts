@@ -312,7 +312,7 @@ describe('enableFastMode', () => {
 		await enableFastMode(lm, () => Promise.reject(new Error('probed')));
 		expect(lm.fastReady).toBe(true);
 		for (const f of ['flash', 'decode', 'gemv', 'gemm'] as const) expect(lm.fastFor(f)).toBe(false);
-		// nothing failed, and the server's self-test (backend/src/selftest.ts) must not say they run
+		// nothing failed, and nobody must say they run
 		expect(lm.fastBroken.size).toBe(0);
 		expect(fastSummary(lm)).toMatch(/^none on this GPU/);
 	});

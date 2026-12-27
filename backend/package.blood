@@ -1,0 +1,18 @@
+/// The web app's server: a queue for the Blood engine, which is a program of its own (blood/), and the built site beside
+/// the API.
+Package {
+    name: "server"
+    src: "src"
+    entry: "server.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    // the address of who connects is asked of the system's C library
+    ffi: Ffi {}
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

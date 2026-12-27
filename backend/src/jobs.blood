@@ -1,0 +1,364 @@
+/// The queue: jobs wait in order for the one GPU, one unfinished job a client.
+///
+/// Each job keeps a short history of what it reported, for the event streams that watch it: one that connects late, or again after
+/// a dropped connection, gets the history first. Progress (a token, a piece of a download, the score so far) replaces the last of
+/// its kind since the last stage began, so the history stays a few dozen entries long, and the streams see it four times a
+/// second at most.
+namespace server
+
+/// How often a stream sees progress.
+priv const PROGRESS_MS: u64 = 250
+/// How long a failed or cancelled job is kept for a stream that comes late.
+priv const FAILED_TTL_MS: u64 = 60000
+/// A stream with nothing to say says so: the page takes one that is silent for 45 s for dead.
+priv const PING_MS: u64 = 15000
+/// Sounds that may be on their way at once: each is in memory until it is whole.
+priv const ARRIVING: u64 = 4
+
+@derive(Copy, Eq, Show)
+pub enum Status { Queued, Running, Done, Failed, Cancelled }
+
+/// Why another has to wait.
+@derive(Copy, Eq, Show)
+pub enum Busy { Client, Full }
+
+pub enum Work {
+    Song(Spec)
+    /// The sound is in this file.
+    Split(str)
+}
+
+priv struct Entry {
+    seq: u64
+    /// Progress of one kind; empty for what is never replaced.
+    key: str
+    json: str
+}
+
+pub struct Job {
+    pub id: str
+    /// The client it counts against. None: no limit, for one on this machine.
+    pub client: Option<str>
+    pub kind: Kind
+    /// Where its files go.
+    pub folder: str
+    pub status: Status
+    /// It was asked to stop.
+    pub cancel: bool = false
+    /// Event streams that watch it.
+    pub listening: u64 = 0
+    /// When the last of them left; it starts with none.
+    priv detached: u64
+    priv finished: u64 = 0
+    priv ahead: u64 = 0
+    priv waiting: u64 = 0
+    priv history: Vec<Entry> = []
+    priv seq: u64 = 0
+    /// The streams have seen up to here, and may see the rest when it is `due`.
+    priv shown: u64 = 0
+    priv due: Option<u64> = .None
+    /// What to do; it goes when the engine takes it.
+    priv work: Option<Work>
+}
+
+pub fn Job.is_over(j: Job) -> bool { j.status != .Queued && j.status != .Running }
+
+/// Adds an event. `key`: it is progress, and replaces the last one of that kind unless a stage or a line of the log came after it.
+priv fn Job.push(mut j: Job, key: str, json: str, now: u64) {
+    j.seq += 1
+    let entry = Entry { seq: j.seq, key: key.clone(), json: json.clone() }
+    if key.is_empty() {
+        j.history.push(move entry)
+        j.shown = j.seq
+        j.due = .None
+        return
+    }
+    let i = j.history.len()
+    while i > 0 && !j.history[i - 1].key.is_empty() {
+        i -= 1
+        if j.history[i].key == key {
+            let _ = try j.history.remove(i)
+            break
+        }
+    }
+    j.history.push(move entry)
+    if j.due.is_none() { j.due = .Some(now + PROGRESS_MS) }
+}
+
+/// The most that is given to a connection at once. The http package has a queue of 256 KB for each, begins to fill it again below
+/// 64 KB, and ends without a word the one that gets more than fits.
+pub const PIECE: u64 = 131072
+
+/// What a stream has seen of its job.
+pub struct Cursor {
+    pub job: str
+    pub after: u64
+    priv begun: bool = false
+    priv place: Option<(u64, u64)> = .None
+    priv wrote: u64 = 0
+    /// What was written for it, and how much of that is on its way. The end of a long song alone is more than a piece.
+    priv text: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv sent: u64 = 0
+    priv ended: bool = false
+}
+
+pub fn Cursor.new(job: str, after: u64) -> Cursor { Cursor { job: job.clone(), after } }
+
+/// Writes what the stream has not seen yet, as server-sent events. True: that was the last of it.
+pub fn Job.tell(mut j: Job, mut c: Cursor, now: u64, mut out: std.bytes.Bytes) -> bool {
+    let before = out.len()
+    if j.due is .Some(at) && now >= at {
+        j.shown = j.seq
+        j.due = .None
+    }
+    // a late one gets all there is
+    let upto = if c.begun { j.shown } else { j.seq }
+    if !c.begun { out.push_str("retry: 2000\n\n") }
+    c.begun = true
+    let place = (j.ahead, j.waiting)
+    if j.status == .Queued && c.place != .Some(place) {
+        out.push_str("data: {\"type\":\"queue\",\"ahead\":${j.ahead},\"waiting\":${j.waiting}}\n\n")
+        c.place = .Some(place)
+    }
+    for e in j.history {
+        if e.seq <= c.after || e.seq > upto { continue }
+        out.push_str("id: ${e.seq}\ndata: ${e.json}\n\n")
+        c.after = e.seq
+    }
+    if out.len() == before && now >= c.wrote + PING_MS { out.push_str(": ping\n\n") }
+    if out.len() > before { c.wrote = now }
+    j.is_over()
+}
+
+/// Holds back who asks for too much at once.
+pub struct Gate {
+    /// Of one client, and of everybody.
+    priv each: u64
+    priv all: u64
+    priv inside: Vec<Option<str>>
+}
+
+pub fn Gate.new(each: u64, all: u64) -> Gate { Gate { each, all, inside: [] } }
+
+/// Lets one in, or says why not. A client of none has no limit of its own.
+pub fn Gate.enter(mut g: Gate, client: Option<str>) -> Option<Busy> {
+    if client.is_some() && g.inside.filter({ c => c == client }).len() >= g.each { return .Some(.Client) }
+    if g.inside.len() >= g.all { return .Some(.Full) }
+    g.inside.push(client.clone())
+    .None
+}
+
+pub fn Gate.leave(mut g: Gate, client: Option<str>) {
+    if g.inside.find_index({ c => c == client }) is .Some(i) { let _ = try g.inside.remove(i) }
+}
+
+priv fn Gate.has(g: Gate, client: Option<str>) -> bool { client.is_some() && g.inside.contains(client) }
+
+/// A job as the engine takes it.
+pub struct Taken {
+    pub id: str
+    pub kind: Kind
+    pub folder: str
+    pub work: Work
+}
+
+/// How a job ended.
+pub enum Ended {
+    /// With its result, as JSON.
+    Done { result: str }
+    Failed { why: str }
+    Cancelled
+}
+
+pub struct Jobs {
+    priv all: Vec<Job> = []
+    /// Their ids, in order.
+    priv waiting: Vec<str> = []
+    priv running: Option<str> = .None
+    /// Those whose sound is still on its way: they have their place already.
+    priv arriving: Gate = Gate.new(1, ARRIVING)
+    priv folder: str
+    priv max_queue: u64
+    priv result_ttl_ms: u64
+    priv abandon_ms: u64
+}
+
+pub fn Jobs.new(folder: str, max_queue: u64, result_ttl_ms: u64, abandon_ms: u64) -> Jobs {
+    Jobs { folder: folder.clone(), max_queue, result_ttl_ms, abandon_ms }
+}
+
+pub fn Jobs.waits(q: Jobs) -> u64 { q.waiting.len() }
+pub fn Jobs.runs(q: Jobs) -> bool { q.running.is_some() }
+
+pub fn Jobs.index(q: Jobs, id: str) -> Option<u64> { q.all.find_index { j => j.id == id } }
+
+/// [[Job.tell]] of the job that the stream watches. One that is gone has nothing more to say.
+pub fn Jobs.tell(mut q: Jobs, mut c: Cursor, now: u64, mut out: std.bytes.Bytes) -> bool {
+    if q.index(c.job) is .Some(i) { q.all[i].tell(mut c, now, mut out) } else { true }
+}
+
+/// The next piece of a stream. True: that was the last of it.
+pub fn Jobs.stream(mut q: Jobs, mut c: Cursor, now: u64, mut out: std.bytes.Bytes) -> bool {
+    if c.sent == c.text.len() && !c.ended {
+        let text = std.bytes.Bytes.new()
+        c.ended = q.tell(mut c, now, mut text)
+        c.text = text
+        c.sent = 0
+    }
+    let upto = std.num.min(c.text.len(), c.sent + PIECE)
+    out.push_bytes(c.text.view_of()[c.sent..upto])
+    c.sent = upto
+    c.ended && upto == c.text.len()
+}
+
+/// A job's kind, state and folder, and how many streams watch it.
+pub fn Jobs.look(q: Jobs, id: str) -> Option<(Kind, Status, str, u64)> {
+    let i = q.index(id)?
+    .Some((q.all[i].kind, q.all[i].status, q.all[i].folder.clone(), q.all[i].listening))
+}
+
+/// The running job was asked to stop.
+pub fn Jobs.is_unwanted(q: Jobs, id: str) -> bool { if q.index(id) is .Some(i) { q.all[i].cancel } else { true } }
+
+/// Why a client can't have a job queued now.
+pub fn Jobs.refuses(q: Jobs, client: Option<str>) -> Option<Busy> {
+    let mine = client.is_some() && q.all.any { j => !j.is_over() && j.client == client }
+    if mine || q.arriving.has(client) { return .Some(.Client) }
+    if q.waiting.len() + q.arriving.inside.len() >= q.max_queue { .Some(.Full) } else { .None }
+}
+
+/// Keeps a client's place while its sound arrives; [[Jobs.arrived]] gives it back.
+pub fn Jobs.expect(mut q: Jobs, client: Option<str>) -> Option<Busy> {
+    let no = q.refuses(client)
+    if no.is_some() { return no }
+    q.arriving.enter(client)
+}
+
+pub fn Jobs.arrived(mut q: Jobs, client: Option<str>) { q.arriving.leave(client) }
+
+/// Tells every job that waits its place.
+priv fn Jobs.places(mut q: Jobs) {
+    let first: u64 = if q.running.is_some() { 1 } else { 0 }
+    for i in 0..q.waiting.len() {
+        if q.index(q.waiting[i]) is .Some(at) {
+            q.all[at].ahead = first + i
+            q.all[at].waiting = q.waiting.len()
+        }
+    }
+}
+
+/// Queues a job of the name `id`: how many are before it, or who has to wait.
+pub fn Jobs.add(mut q: Jobs, client: Option<str>, kind: Kind, id: str, move work: Work, now: u64) -> Result<u64, Busy> {
+    if q.refuses(client) is .Some(no) { return .Err(no) }
+    q.all.push(Job { id: id.clone(), client: client.clone(), kind, folder: join(q.folder, id), status: .Queued, detached: now, work: .Some(move work) })
+    q.waiting.push(id.clone())
+    q.places()
+    .Ok(q.all[q.all.len() - 1].ahead)
+}
+
+/// The next job, for the engine: it is running from now on.
+pub fn Jobs.take(mut q: Jobs, now: u64) -> Option<Taken> {
+    if q.running.is_some() || q.waiting.is_empty() { return .None }
+    let .Ok(id) = (try q.waiting.remove(0)) else { return .None }
+    let .Some(i) = q.index(id) else { return .None }
+    let .Some(work) = std.mem.replace(mut q.all[i].work, .None) else { return .None }
+    q.running = .Some(id.clone())
+    q.all[i].status = .Running
+    q.all[i].push("", "{\"type\":\"start\"}", now)
+    // what the server held to its limits, in the run's log
+    if work is .Song(spec) {
+        for note in spec.notes { q.all[i].push("", "{\"type\":\"pipeline\",\"event\":{\"type\":\"log\",\"message\":${std.json.encode(note)}}}", now) }
+    }
+    let taken = Taken { id, kind: q.all[i].kind, folder: q.all[i].folder.clone(), work }
+    q.places()
+    .Some(taken)
+}
+
+/// What the running job reports: an event of the pipeline as JSON; `key` as in [[Job.push]].
+pub fn Jobs.report(mut q: Jobs, id: str, key: str, event: str, now: u64) {
+    if q.index(id) is .Some(i) && !q.all[i].is_over() { q.all[i].push(key, "{\"type\":\"pipeline\",\"event\":$event}", now) }
+}
+
+priv fn Job.end(mut j: Job, status: Status, json: str, now: u64) {
+    j.status = status
+    j.finished = now
+    // it can hold a megabyte of tokens and latents
+    j.work = .None
+    j.push("", json, now)
+}
+
+/// The running job is over.
+pub fn Jobs.finish(mut q: Jobs, id: str, ended: Ended, now: u64) {
+    if q.index(id) is .Some(i) && !q.all[i].is_over() {
+        match ended {
+            .Done { result } => q.all[i].end(.Done, "{\"type\":\"done\",\"result\":$result}", now)
+            .Failed { why } => q.all[i].end(.Failed, "{\"type\":\"error\",\"message\":${std.json.encode(why)}}", now)
+            .Cancelled => q.all[i].end(.Cancelled, "{\"type\":\"cancelled\"}", now)
+        }
+    }
+    if q.running == .Some(id.clone()) { q.running = .None }
+    q.places()
+}
+
+/// What came of a wish to stop a job.
+@derive(Eq, Show)
+pub enum Stopped {
+    /// There is no such unfinished job.
+    None
+    /// It waited, and its folder can go.
+    Gone { folder: str }
+    /// The engine is to stop it.
+    Asked
+}
+
+pub fn Jobs.cancel(mut q: Jobs, id: str, now: u64) -> Stopped {
+    let .Some(i) = q.index(id) else { return .None }
+    if q.all[i].is_over() { return .None }
+    if q.all[i].status == .Running {
+        q.all[i].cancel = true
+        return .Asked
+    }
+    q.waiting.retain { w => w != id }
+    q.all[i].end(.Cancelled, "{\"type\":\"cancelled\"}", now)
+    q.places()
+    .Gone { folder: q.all[i].folder.clone() }
+}
+
+/// Forgets a finished job before its time: its folder, which can go. None: there is no such one.
+pub fn Jobs.forget(mut q: Jobs, id: str) -> Option<str> {
+    let .Some(i) = q.index(id) else { return .None }
+    if !q.all[i].is_over() { return .None }
+    let .Ok(j) = (try q.all.remove(i)) else { return .None }
+    .Some(j.folder.clone())
+}
+
+/// A stream begins or ends to watch a job.
+pub fn Jobs.watch(mut q: Jobs, id: str, comes: bool, now: u64) {
+    let .Some(i) = q.index(id) else { return }
+    if comes {
+        q.all[i].listening += 1
+    } else if q.all[i].listening > 0 {
+        q.all[i].listening -= 1
+        q.all[i].detached = now
+    }
+}
+
+/// Stops the jobs that nobody watches any more, and forgets those that are over after a while: a song and its files after
+/// RESULT_TTL_S, a failed or cancelled job after a minute at most. The folders that can go, and the jobs that were left.
+pub fn Jobs.sweep(mut q: Jobs, now: u64) -> (Vec<str>, Vec<str>) {
+    let folders: Vec<str> = []
+    let left: Vec<str> = []
+    for id in [j.id.clone() for j in q.all] {
+        let .Some(i) = q.index(id) else { continue }
+        if !q.all[i].is_over() {
+            if q.all[i].listening == 0 && !q.all[i].cancel && now > q.all[i].detached + q.abandon_ms {
+                left.push(id.clone())
+                if q.cancel(id, now) is .Gone { folder } { folders.push(folder.clone()) }
+            }
+            continue
+        }
+        let ttl = if q.all[i].status == .Done { q.result_ttl_ms } else { std.num.min(q.result_ttl_ms, FAILED_TTL_MS) }
+        if now > q.all[i].finished + ttl && q.forget(id) is .Some(folder) { folders.push(folder.clone()) }
+    }
+    (folders, left)
+}

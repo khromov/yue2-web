@@ -89,7 +89,7 @@ export function remoteServer(search: string, built: string | undefined): string 
 }
 
 /**
- * What a selection runs as on the server: its own engine (WebGPU · GGUF) with the same model,
+ * What a selection runs as on the server: named as the WebGPU · GGUF engine has it, with the same model,
  * the same weights when the server has them (else its default) and the same decoder (likewise).
  * null when the server doesn't run the model.
  */

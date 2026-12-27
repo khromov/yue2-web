@@ -1,6 +1,6 @@
 // Making songs on the remote server (backend/), against a stand-in for it (page.route): the
 // choice in the Model section, the queue, the run panel's banner and stages, the take, a
-// cancellation and a refusal. The server itself has its own tests (backend/test, `bun test`).
+// cancellation and a refusal. The server itself has its own tests (backend/test).
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { leadingZeroBits, powInput } from '../src/lib/remote/pow';
 import type { JobBody, RemoteEvent, RemoteInfo } from '../src/lib/remote/protocol';

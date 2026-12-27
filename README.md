@@ -38,10 +38,10 @@ roughly 6 GB or more of free memory; several GB of disk for the cached weights. 
 wants a window at least 1024 px wide; on a phone it plays the song, and Quick song makes one.
 
 Without one, a site built with a remote server (`VITE_REMOTE_SERVER`) can make the song there:
-the same pipeline and engine run on the server's GPU, queued, with the run's stages shown as for
-a local one. The server, a small Bun service, is in [backend/](backend/README.md). It can also run on
-your own machine and serve the site itself, with the Blood engine on an Apple silicon Mac, or on Linux and Windows with a GPU like AMD's RDNA 3
-([how](backend/README.md#on-your-own-mac-or-pc)); the Blood engine splits the songs into stems as well, and nothing is left for the browser's WebGPU.
+the [Blood engine](blood/README.md) runs on the server's GPU, with a queue in front and the run's stages shown as for
+a local one. The server, one small program in Blood too, is in [backend/](backend/README.md). It can also run on
+your own machine and serve the site itself, on an Apple silicon Mac, or on Linux and Windows with a GPU like AMD's RDNA 3
+([how](backend/README.md#on-your-own-mac-or-pc)); the engine splits the songs into stems as well, and nothing is left for the browser's WebGPU.
 
 ## The Mac app
 
@@ -92,15 +92,13 @@ so a display that shares the GPU keeps drawing. Slower, the same song.
 The remote server on this machine, and the app offering it:
 
 ```sh
-bun run server:models   # download the server's model files (all of them: 17.5 GB, into backend/models/)
-bun run server          # backend/ on http://localhost:8787, on this machine's GPU
+bun run server:models   # build it and download its model files (all of them: 18 GB, into backend/models/)
+bun run server          # build it and run it on http://localhost:8787, on this machine's GPU
 bun run dev:server      # the app, offering it: in the studio's settings, and under Model in Quick song
 ```
 
-Without `server:models` first, the server downloads the files itself when it starts, in the
-background; either resumes a partial download. `ALLOW_MOCK=1 PREFETCH=0 bun run server`
-with the app at `?mock` tries the whole flow on the stand-in engine without them. Any app run
-takes `?remote=http://localhost:8787` (a link may only name a server on this machine).
+It needs Blood and the engine's program ([backend/README.md](backend/README.md#build-it)). Without `server:models` first, the server downloads the files itself when it starts, in the
+background; either resumes a partial download. Any app run takes `?remote=http://localhost:8787` (a link may only name a server on this machine).
 
 Deployment: every push to `main` builds the static site (`@sveltejs/adapter-static`) and
 publishes it to GitHub Pages. The repository variable `REMOTE_SERVER` (a URL), when set, is the

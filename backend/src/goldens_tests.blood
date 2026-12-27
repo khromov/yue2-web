@@ -1,0 +1,190 @@
+/// This server against the one it took over from, which was TypeScript: `goldens/` holds what that one answered. The files were made
+/// once, by its own code, and are not to be made again.
+namespace server
+
+priv fn golden(name: str) -> std.json.Value needs { std.sys.Fs } { std.json.Value.parse(std.sys.Fs.read_text("src/goldens/$name.json") ?? "") ?? std.json.Value.Null }
+
+priv fn at(v: std.json.Value, k: str) -> view std.json.Value from { v } { if v.get_view(k) is .Some(x) { x } else { v } }
+priv fn said(v: std.json.Value, k: str) -> str { if v.get_view(k) is .Some(x) { x.as_str() ?? "" } else { "" } }
+priv fn said_or_none(v: std.json.Value, k: str) -> Option<str> { if v.get_view(k) is .Some(x) { x.as_str() } else { .None } }
+
+/// The same value, however its numbers are written.
+priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.is_number() && b.is_number() { return a.as_f64() == b.as_f64() }
+    if a.is_array() && b.is_array() {
+        if a.len() != b.len() { return false }
+        for i in 0..a.len() {
+            let (.Some(x), .Some(y)) = (a.at_view(i), b.at_view(i)) else { return false }
+            if !same(x, y) { return false }
+        }
+        return true
+    }
+    if a is .Object { keys, .. } {
+        if !b.is_object() || a.len() != b.len() { return false }
+        for i in 0..a.len() {
+            let k = std.buf.get<str>(keys, i)
+            let (.Some(x), .Some(y)) = (a.get_view(k), b.get_view(k)) else { return false }
+            if !same(x, y) { return false }
+        }
+        return true
+    }
+    a.encode() == b.encode()
+}
+
+/// `text` is JSON of the value `want`.
+priv fn is_json(text: str, want: std.json.Value) -> bool { if (try std.json.Value.parse(text)) is .Ok(got) { same(got, want) } else { false } }
+
+priv fn limits(name: str) -> Limits {
+    let models: Map<str, Vec<str>> = Map.new()
+    models.insert("ftw-4.6b", if name == "small" { ["Q6_K", "Q8_0"] } else { ["Q6_K"] })
+    let decoders: Vec<str> = if name == "small" { ["rs-x3-v2", "map-vae"] } else { ["rs-x3-v2"] }
+    match name {
+        "small" => Limits { models, decoders, max_duration: 60, max_steps: 32, max_score_tokens: 1000, max_plan_retries: 1 }
+        "seven" => Limits { models, decoders, max_duration: 7, max_steps: 200, max_score_tokens: 6144, max_plan_retries: 2 }
+        _ => Limits { models, decoders, max_duration: 480, max_steps: 200, max_score_tokens: 6144, max_plan_retries: 2 }
+    }
+}
+
+priv fn floats_match(known: Option<Vec<f32>>, want: std.json.Value) -> bool {
+    let .Some(k) = known else { return want.is_null() }
+    if k.len() != want.len() { return false }
+    for i in 0..k.len() { if want.at_view(i) is .Some(x) && x.as_f64() != .Some(k[i].to_f64()) { return false } }
+    true
+}
+
+test "every job is taken or refused as it was, in the same words" {
+    provide { std.sys.Host } {
+        let cases = golden("jobs")
+        assert cases.len() > 200
+        for i in 0..cases.len() {
+            let .Some(c) = cases.at_view(i) else { continue }
+            let name = said(c, "name")
+            let body = std.json.Value.parse(said(c, "body"))?
+            match (try parse_job(body, limits(said(c, "cfg")))) {
+                .Err(r) => std.test.assert_eq(name, "${r.code}: ${r.error}", "${said(c, "code")}: ${said(c, "error")}")
+                .Ok(s) => {
+                    std.test.assert_eq(name, said(c, "error"), "")
+                    let spec = at(c, "spec")
+                    let order = at(c, "order")
+                    std.test.assert_eq(name, s.kind.name(), said(spec, "kind"))
+                    let selection = "{\"engine\":\"webgpu-gguf\",\"model\":${std.json.encode(s.selection.model)},\"weights\":${std.json.encode(s.selection.weights)},\"decoder\":${std.json.encode(s.selection.decoder)}}"
+                    std.test.assert_eq("$name: selection", is_json(selection, at(spec, "selection")), true)
+                    std.test.assert_eq("$name: notes", is_json(std.json.encode(s.notes), at(spec, "notes")), true)
+                    std.test.assert_eq("$name: ids", is_json(std.json.encode(s.abc_ids), at(spec, "abcIds")), true)
+                    std.test.assert_eq("$name: keep", at(spec, "keep").len() == s.keep.len() && (s.keep.is_empty() || is_json(std.json.encode(s.keep), at(spec, "keep"))), true)
+                    std.test.assert_eq("$name: tokens", s.tokens.is_empty() || is_json(std.json.encode(s.tokens), at(spec, "tokens")), true)
+                    std.test.assert_eq("$name: request", request_file(s.request), at(order, "request").encode())
+                    std.test.assert_eq("$name: guidance", is_json(std.json.encode(guidance_of(s)), at(order, "guidance")), true)
+                    std.test.assert_eq("$name: emphasis", is_json(std.json.encode(emphasis_of(s)), at(order, "emphasis")), true)
+                    std.test.assert_eq("$name: fast", at(order, "fast").as_bool() ?? false, s.request.fast)
+                    let w = at(spec, "window")
+                    std.test.assert_eq("$name: window", w.is_null(), s.window.is_none())
+                    if s.window is .Some(got) {
+                        std.test.assert_eq("$name: window", "${got.from} ${got.to} ${got.margin}", "${number(at(w, "from").as_f64() ?? -1.0)} ${number(at(w, "to").as_f64() ?? -1.0)} ${number(at(w, "margin").as_f64() ?? -1.0)}")
+                        std.test.assert_eq("$name: known", floats_match(got.known, at(w, "known")), true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "addresses are read as they were" {
+    provide { std.sys.Host } {
+        let cases = golden("ips")
+        assert cases.len() > 30
+        for i in 0..cases.len() {
+            let .Some(c) = cases.at_view(i) else { continue }
+            let ip = said(c, "ip")
+            std.test.assert_eq("key of $ip", ip_key(ip), said(c, "key"))
+            std.test.assert_eq("loopback $ip", is_loopback(ip), at(c, "loopback").as_bool() ?? false)
+            std.test.assert_eq("private $ip", is_private(ip), at(c, "private").as_bool() ?? false)
+        }
+    }
+}
+
+test "a client is who it was, behind proxies too" {
+    provide { std.sys.Host } {
+        let cases = golden("clients")
+        assert cases.len() > 200
+        for i in 0..cases.len() {
+            let .Some(c) = cases.at_view(i) else { continue }
+            let h = at(c, "headers")
+            let proxied = false
+            for name in PROXY_HEADERS { if h.get_view(name).is_some() { proxied = true } }
+            let a = Asker { origin: said_or_none(h, "origin"), host: said_or_none(h, "host"), forwarded_for: said_or_none(h, "x-forwarded-for"), proxied }
+            let trust = (at(c, "trust").as_f64() ?? 0.0).to_u64()
+            let ip = client_ip(a, said(c, "peer"), trust)
+            std.test.assert_eq("${c.encode()}", ip, said(c, "ip"))
+            std.test.assert_eq("${c.encode()}", is_local_client(a, ip, trust), at(c, "local").as_bool() ?? false)
+        }
+    }
+}
+
+priv fn text_at(v: std.json.Value, n: u64) -> Option<str> { if v.at_view(n) is .Some(x) { x.as_str() } else { .None } }
+priv fn yes_at(v: std.json.Value, n: u64) -> bool { if v.at_view(n) is .Some(x) { x.as_bool() ?? false } else { false } }
+
+test "the same pages and names are let in" {
+    provide { std.sys.Host } {
+        let cases = golden("access")
+        assert cases.len() > 1700
+        for i in 0..cases.len() {
+            let .Some(c) = cases.at_view(i) else { continue }
+            let access = Access { origins: parts_of(text_at(c, 0) ?? ""), local: yes_at(c, 1), site: yes_at(c, 2), own_name: "studio.local" }
+            let a = Asker { host: text_at(c, 3), origin: text_at(c, 4) }
+            std.test.assert_eq("${c.encode()}", "${host_allowed(a, access)} ${origin_allowed(a, access)}", "${yes_at(c, 5)} ${yes_at(c, 6)}")
+        }
+    }
+}
+
+test "the same is hidden of what goes wrong" {
+    provide { std.sys.Host } {
+        let cases = golden("said")
+        assert cases.len() > 30
+        for i in 0..cases.len() {
+            let .Some(c) = cases.at_view(i) else { continue }
+            std.test.assert_eq(said(c, "text"), redact(said(c, "text")), said(c, "redact"))
+            std.test.assert_eq(said(c, "text"), without_paths(said(c, "text")), said(c, "without"))
+        }
+    }
+}
+
+/// A WAV of 32-bit floats as the engine writes it, with an odd chunk before the sound.
+priv fn float_wav(planar: std.json.Value) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let n = planar.len()
+    out.push_str("RIFF")
+    out.push_u32_le(0)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(3)
+    out.push_u16_le(2)
+    out.push_u32_le(48000)
+    out.push_u32_le(48000 * 8)
+    out.push_u16_le(8)
+    out.push_u16_le(32)
+    out.push_str("LIST")
+    out.push_u32_le(3)
+    out.push_u32_le(0)
+    out.push_str("data")
+    out.push_u32_le((4 * n).to_u32())
+    for i in 0..n / 2 { for c in 0..2 { if planar.at_view(c * (n / 2) + i) is .Some(v) { out.push_u32_le((v.as_f64() ?? 0.0).to_u32()) } } }
+    out
+}
+
+test "a song is finished to the same bytes" {
+    provide { std.sys.Host } {
+        let cases = golden("songs")
+        assert cases.len() > 4
+        for i in 0..cases.len() {
+            let .Some(c) = cases.at_view(i) else { continue }
+            let name = said(c, "name")
+            let wav = finish_song(float_wav(at(c, "audio")).view_of())?
+            std.test.assert_eq("$name: head", std.json.encode(std.slice.to_vec(wav.view_of()[0..44])), at(c, "head").encode())
+            std.test.assert_eq(name, std.enc.hex_32(std.crypto.sha256(wav.view_of())), said(c, "sha256"))
+        }
+        assert (try finish_song(b"RIFF")).is_err()
+        let whole = float_wav(std.json.Value.parse("[0,0]")?)
+        assert (try finish_song(whole.view_of()[0..40])).is_err()
+    }
+}

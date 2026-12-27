@@ -1,0 +1,78 @@
+/// Who is on the other side of a connection, and when it ends. The http package tells a handler neither, so its sockets go through
+/// a layer that notes both.
+namespace server
+
+pub struct Sockets {
+    /// By the system's number of a socket: a number of our own, which is never used again, and the peer's address.
+    priv open: Map<i32, (u64, str)> = Map.new()
+    priv next: u64 = 1
+    /// The one that was read or written last. A request is handled at once after that, on the same thread.
+    priv current: i32 = -1
+    /// Those that ended since they were asked for last.
+    priv ended: Vec<u64> = []
+}
+
+/// Connections that one address may have. An idle one is kept for as long as a sound may take to come: without this one visitor
+/// could have all there are. A page needs a handful.
+priv const MOST_OF_ONE: u64 = 64
+
+pub fn Sockets.new() -> Sockets { Sockets {} }
+
+/// Whether another connection from there is taken. A proxy, on this machine or a private network, brings everybody's.
+pub fn Sockets.takes(s: Sockets, peer: str) -> bool {
+    if is_private(peer) { return true }
+    let there: u64 = 0
+    for one in s.open.values_view() { if one.1 == peer { there += 1 } }
+    there < MOST_OF_ONE
+}
+
+pub fn Sockets.add(mut s: Sockets, raw: i32, peer: str) {
+    s.open.insert(raw, (s.next, peer.clone()))
+    s.next += 1
+}
+
+pub fn Sockets.end(mut s: Sockets, raw: i32) { if s.open.remove(raw) is .Some(one) { s.ended.push(one.0) } }
+
+/// The connection of the request that is being handled: its number and the peer's address. An address that can't be told is
+/// nobody's on this machine.
+pub fn Sockets.asking(s: Sockets) -> (u64, str) { s.open.get_cloned(s.current) ?? (0, "unknown") }
+
+/// The connections that ended since the last time.
+pub fn Sockets.take_ended(mut s: Sockets) -> Vec<u64> { std.mem.replace(mut s.ended, []) }
+
+priv fn address(ip: u32) -> str { "${ip >> 24}.${(ip >> 16) & 255}.${(ip >> 8) & 255}.${ip & 255}" }
+
+pub layer Watched(seen: Shared<Mutex<Sockets>>): std.sys.Net needs { std.sys.Net, std.os.Libc } {
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        loop {
+            let fd = std.sys.Net.accept_nonblocking(listener)?
+            let peer = if (try std.os.peer_addr(fd)) is .Ok(ip) { address(ip) } else { "unknown" }
+            let raw = fd.borrow().raw_fd()
+            let taken = Shared.with_mutex(seen) { mut s =>
+                let yes = s.takes(peer)
+                if yes { s.add(raw, peer) }
+                yes
+            }
+            if taken { return fd }
+            std.sys.Net.close_quiet(move fd)
+        }
+    }
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let raw = fd.borrow().raw_fd()
+        Shared.with_mutex(seen) { mut s => s.current = raw }
+        std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+    }
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        let raw = fd.borrow().raw_fd()
+        Shared.with_mutex(seen) { mut s => s.current = raw }
+        std.sys.Net.send_from(fd, tx, from)?
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let raw = fd.borrow().raw_fd()
+        Shared.with_mutex(seen) { mut s => s.end(raw) }
+        std.sys.Net.close(move fd)?
+    }
+    /// None: else the server on Linux would go around this layer (io_uring).
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    ..
+}

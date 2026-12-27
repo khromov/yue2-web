@@ -7,7 +7,11 @@ bun.lockb
 
 # Miscellaneous
 /static/
-/backend/dist/
+
+# The server's compiler store and program, and the answers it is held to
+/backend/.blood/
+/backend/out/
+/backend/src/goldens/
 
 # Submodules (other projects)
 /vendor/

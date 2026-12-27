@@ -1,5 +1,5 @@
-// How the studio's jobs travel to a server: the latents of a render as base64 in its JSON. Shared
-// by the page (pack) and the server (unpack, and pack again for its GPU process).
+// How the studio's jobs travel to a server: the latents of a render as base64 in its JSON. The page
+// packs them. unpackWindow() is what the server does with them (backend/src/request.blood), for tests.
 
 import { LATENT_DIM } from '../yue2/constants';
 import { windowFrames } from '../yue2/edit-request';

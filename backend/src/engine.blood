@@ -1,0 +1,569 @@
+/// The engine: a child process that takes jobs as JSON lines, one at a time, and keeps its model open for the next. One thread has it
+/// for itself. It takes the jobs from the queue in their order, sees to the files a job needs, turns the engine's reports into the
+/// pipeline's events and reads what it made.
+namespace server
+
+/// How often it looks whether a job is to stop.
+priv const LOOK: u64 = 50_000_000
+/// A cancelled job that hasn't stopped after so long costs the process its life.
+priv const CANCEL_GRACE_MS: u64 = 20000
+priv const TOO_LONG: str = "The song took longer than this server allows."
+
+priv linear struct Host {
+    child: Option<std.sys.IoChild>
+    inbox: std.bytes.Bytes
+    /// It has had a job, so it may hold a model.
+    used: bool
+    /// The files it has open.
+    files: str
+    started: u64
+    /// When to start it, if there is none, and how long after the next failure.
+    next: u64
+    backoff: u64
+    /// When it had something to do last.
+    busy: u64
+}
+
+/// What came of listening to it.
+priv enum Heard {
+    Lines { lines: Vec<str> }
+    /// It has ended.
+    Gone { why: str }
+}
+
+/// All the threads share.
+pub struct Shop {
+    pub cfg: Config
+    pub state: Shared<Mutex<State>>
+    pub downloads: Shared<Mutex<Downloads>>
+}
+
+pub fn exit_text(e: Option<std.sys.Exit>) -> str {
+    match e {
+        .Some(.Code { code }) => "exit code $code"
+        .Some(.Signal { number }) => "signal $number"
+        _ => "no exit code"
+    }
+}
+
+/// Puts the process in its place, which is empty: one that was there all the same is stopped.
+priv fn Host.put(mut h: Host, move c: std.sys.IoChild) needs { std.sys.Process } {
+    let was = std.mem.replace(mut h.child, .Some(move c))
+    if move was is .Some(old) { std.sys.IoChild.abort(move old) }
+}
+
+/// Listens for `wait` nanoseconds at most.
+priv fn Host.hear(mut h: Host, wait: u64) -> Heard needs { std.sys.Process } {
+    let lifted = std.mem.replace(mut h.child, .None)
+    let .Some(c) = move lifted else { return .Gone { why: "it is not there" } }
+    let got = try c.read_stdout_within(mut h.inbox, wait)
+    let ended = match got {
+        .Ok(n) => n == 0
+        .Err(e) => !(e.kind is .TimedOut)
+    }
+    if ended {
+        // its output is closed: it has ended, or is about to
+        let exit = c.wait_within(2_000_000_000) ?? Option<std.sys.Exit>.None
+        std.sys.IoChild.abort(move c)
+        return .Gone { why: exit_text(exit) }
+    }
+    h.put(move c)
+    let lines: Vec<str> = []
+    let from: u64 = 0
+    let rest = std.bytes.Bytes.new()
+    {
+        let b = h.inbox.view_of()
+        for i in 0..b.len() {
+            if b[i] == '\n' {
+                lines.push(js_trim(std.text.from_utf8_lossy(b[from..i])))
+                from = i + 1
+            }
+        }
+        rest.push_bytes(b[from..b.len()])
+    }
+    if from > 0 { h.inbox = move rest }
+    .Lines { lines }
+}
+
+priv fn Host.send(mut h: Host, order: Order) needs { std.sys.Process } {
+    let lifted = std.mem.replace(mut h.child, .None)
+    let .Some(c) = move lifted else { return }
+    // one that died a moment ago reads nothing: its end is heard
+    let _ = try c.write_all(std.bytes.of_str("${std.json.encode(order)}\n"))
+    h.put(move c)
+}
+
+priv fn Host.kill(mut h: Host) needs { std.sys.Process } {
+    let lifted = std.mem.replace(mut h.child, .None)
+    if move lifted is .Some(c) { std.sys.IoChild.abort(move c) }
+    h.inbox.clear()
+}
+
+/// Starts it, if it isn't there and it is time to. It opens the GPU at its first job, and until then waits for a line.
+priv fn Host.start(mut h: Host, shop: Shop) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let now = now_ms()
+    if h.child.is_some() || now < h.next { return }
+    let options = std.sys.SpawnOptions.piped()
+    options.stdout = .Capture
+    options.stderr = .Inherit
+    options.own_group = true
+    let started = try std.sys.spawn_io(std.sys.argv_command([shop.cfg.blood_app.clone(), "engine"]), options)
+    h.started = now
+    h.used = false
+    h.files = ""
+    h.inbox.clear()
+    match move started {
+        .Ok(c) => {
+            h.put(move c)
+            Shared.with_mutex(shop.state) { mut s =>
+                s.engine.up = true
+                s.engine.error = .None
+            }
+        }
+        .Err(e) => {
+            Shared.with_mutex(shop.state) { mut s => s.engine.error = .Some("The Blood engine did not start (${e.kind.message()}).") }
+            h.later("did not start (${e.kind.message()})")
+        }
+    }
+}
+
+/// It ended by itself: another takes its place in a while. One that dies right after its start is tried less and less often.
+priv fn Host.later(mut h: Host, what: str) needs { std.sys.Clock, std.sys.Stdio } {
+    let now = now_ms()
+    h.backoff = if now < h.started + 30000 { std.num.min(h.backoff * 2, 60000) } else { 1000 }
+    h.next = now + h.backoff
+    std.sys.Stdio.eprintln("The Blood engine $what; starting it again in ${h.backoff / 1000} s.")
+}
+
+priv fn Host.lost(mut h: Host, why: str, shop: Shop) needs { std.sys.Clock, std.sys.Stdio } {
+    Shared.with_mutex(shop.state) { mut s => s.engine.up = false }
+    h.later("exited ($why)")
+}
+
+/// Gives all of its memory back: it can only end for it, and a fresh one takes its place at once.
+priv fn Host.rest(mut h: Host, shop: Shop) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    h.kill()
+    h.next = 0
+    h.start(shop)
+}
+
+/// Between two jobs.
+priv fn Host.tend(mut h: Host, shop: Shop) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    h.start(shop)
+    if h.used && now_ms() > h.busy + shop.cfg.idle_ms { h.rest(shop) }
+    if Shared.with_mutex(shop.state, { s => s.engine.wanted }) {
+        if h.used { h.rest(shop) }
+        Shared.with_mutex(shop.state) { mut s =>
+            s.engine.wanted = false
+            s.engine.freed += 1
+        }
+    }
+}
+
+/// The thread of the engine, until the server stops.
+pub fn run_engine(shop: Shop) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let h = Host { child: .None, inbox: std.bytes.Bytes.new(), used: false, files: "", started: 0, next: 0, backoff: 1000, busy: 0 }
+    while !stops(shop) {
+        h.tend(shop)
+        let next = Shared.with_mutex(shop.state) { mut s => s.jobs.take(now_ms()) }
+        if move next is .Some(job) {
+            let since = now_ms()
+            let ended = h.work(job, shop, since)
+            h.busy = now_ms()
+            match ended {
+                .Done { .. } => log("job ${job.id}: done in ${(h.busy - since) / 1000} s")
+                .Failed { why } => log("job ${job.id}: failed: $why")
+                .Cancelled => log("job ${job.id}: cancelled")
+            }
+            Shared.with_mutex(shop.state) { mut s => s.jobs.finish(job.id, ended, now_ms()) }
+            continue
+        }
+        if h.child.is_none() {
+            std.sys.Clock.sleep(std.time.millis(20))
+        } else if h.hear(LOOK) is .Gone { why } {
+            // Ctrl+C ends both: this server knows a moment later that it stops
+            std.sys.Clock.sleep(std.time.millis(100))
+            if !stops(shop) { h.lost(why, shop) }
+        }
+    }
+    h.kill()
+    let Host { child, .. } = move h
+    if move child is .Some(c) { std.sys.IoChild.abort(move c) }
+}
+
+priv fn stops(shop: Shop) -> bool { Shared.with_mutex(shop.state) { s => s.stopping } || std.tasks.scope_cancelled() }
+
+priv fn emit(id: str, e: Event, shop: Shop) needs { std.sys.Clock } {
+    let now = now_ms()
+    let json = std.json.encode(e)
+    Shared.with_mutex(shop.state) { mut s => s.jobs.report(id, e.key(), json, now) }
+}
+
+/// Why a job is not to go on, if it is so. `since`: when it began.
+priv fn ends_early(id: str, since: u64, shop: Shop) -> Option<Ended> needs { std.sys.Clock } {
+    if stops(shop) || Shared.with_mutex(shop.state, { s => s.jobs.is_unwanted(id) }) { return .Some(.Cancelled) }
+    if now_ms() > since + shop.cfg.job_timeout_ms { return .Some(.Failed { why: TOO_LONG }) }
+    .None
+}
+
+/// Waits for a file of the job, downloaded first when it isn't there: how far that is goes to the page by `tell`. Its place, or how
+/// the job ended over it.
+priv fn file_for(id: str, f: ModelFile, stage: str, label: str, since: u64, shop: Shop) -> Result<str, Ended> needs { std.sys.Clock, std.sys.Fs } {
+    let place = f.place(shop.cfg.models.dir)
+    let told = false
+    while !is_here(f, place) {
+        if ends_early(id, since, shop) is .Some(e) { return .Err(e) }
+        let going = Shared.with_mutex(shop.downloads) { mut d =>
+            let g = d.look(place)
+            match g {
+                .Some(.Failed { .. }) if told => d.forget(place)
+                _ => d.want(f, place)
+            }
+            g
+        }
+        if going is .Some(.Failed { why }) && told { return .Err(.Failed { why: redact(why) }) }
+        if going is .Some(.Running { loaded }) {
+            if stage.is_empty() {
+                emit(id, .Split { stage: "download", done: loaded, total: f.size }, shop)
+            } else {
+                if !told { emit(id, .Stage { stage: stage.clone(), label: label.clone() }, shop) }
+                let parts = f.path.split("/")
+                emit(id, .Load { stage: stage.clone(), label: parts[parts.len() - 1].clone(), loaded, total: f.size }, shop)
+            }
+        }
+        // a failure from before this job is not its own: it is tried again
+        told = told || going is .Some(.Running { .. }) || going is .Some(.Wanted)
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    .Ok(place)
+}
+
+/// A seed as the page draws one.
+priv fn draw_seed() -> f64 needs { std.sys.Random } {
+    let b = std.sys.Random.bytes(4) ?? [1, 2, 3, 4]
+    (std.bytes.load_u32_le(b, 0) >> 1).to_f64()
+}
+
+/// The order for a job, with the files it reads written; the seeds are drawn in `spec`.
+priv fn order_for(job: Taken, mut spec: Spec, since: u64, shop: Shop) -> Result<Order, Ended> needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let sel = spec.selection.clone()
+    let (.Some(weights), .Some(decoding)) = (file_named(sel.model, sel.weights), file_named("", sel.decoder)) else { return .Err(.Failed { why: "This server has no such model." }) }
+    // a plan is of a new score, whatever the request brings: the engine would refuse it
+    if spec.kind == .Plan {
+        spec.request.abc = ""
+        spec.request.tokens = []
+    }
+    // drawn here, so that every kind of result can say which it was
+    if spec.request.lm_seed < 0.0 { spec.request.lm_seed = draw_seed() }
+    if spec.request.seed < 0.0 { spec.request.seed = draw_seed() }
+    let (music_stage, music_label) = stage_of("LoadMusic")
+    let model = file_for(job.id, weights, music_stage, music_label, since, shop)?
+    let (decoder_stage, decoder_label) = stage_of("LoadDecoder")
+    let decoder = file_for(job.id, decoding, decoder_stage, decoder_label, since, shop)?
+    let folder = job.folder.clone()
+    let unwritten = Ended.Failed { why: "The server could not write the job’s files: is its disk full?" }
+    if !make_folder(folder) { return .Err(unwritten) }
+    let request = request_file(spec.request)
+    let fast = spec.request.fast
+    match spec.kind {
+        .Music => {
+            let music = Music { model, decoder, request, fast, keep: spec.keep.clone(), guidance: guidance_of(spec), abc_ids: spec.abc_ids.clone(), folder }
+            let emphasis = emphasis_of(spec)
+            .Ok(if emphasis.is_empty() { Order.Music { job: music } } else { Order.Emphasised { job: music, emphasis } })
+        }
+        .Render => {
+            let tokens = join(folder, "given-tokens.json")
+            if (try std.sys.write_text(tokens, std.json.encode(spec.tokens))).is_err() { return .Err(unwritten) }
+            let window: Option<Stretch> = .None
+            if spec.window is .Some(w) {
+                let known: Option<str> = .None
+                if w.known is .Some(floats) {
+                    let bytes = std.bytes.Bytes.with_capacity(4 * floats.len())
+                    for x in floats { bytes.push_u32_le(x.to_bits()) }
+                    let path = join(folder, "known.f32")
+                    if (try std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move bytes))).is_err() { return .Err(unwritten) }
+                    known = .Some(path)
+                }
+                window = .Some(Stretch { from: w.from, to: w.to, margin: w.margin, known })
+            }
+            .Ok(Order.Render { job: Render { model, decoder, request, fast, tokens, window, abc_ids: spec.abc_ids.clone(), folder } })
+        }
+        _ => .Ok(Order.Make { job: Make { model, decoder, request, fast, plan: spec.kind == .Plan, abc_ids: spec.abc_ids.clone(), folder } })
+    }
+}
+
+/// Does a job, from its files to its result.
+priv fn Host.work(mut h: Host, job: Taken, shop: Shop, since: u64) -> Ended needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let spec: Option<Spec> = .None
+    let files = ""
+    let made: Result<Order, Ended> = match job.work {
+        .Song(asked) => {
+            let mine = asked.clone()
+            files = "${mine.selection.model} ${mine.selection.weights} ${mine.selection.decoder}"
+            let order = order_for(job, mut mine, since, shop)
+            spec = .Some(mine)
+            order
+        }
+        .Split(audio) => {
+            files = SPLITTER
+            let place = file_for(job.id, splitter_file(), "", "", since, shop)
+            match place {
+                .Ok(model) => {
+                    emit(job.id, .Split { stage: "load", done: 0, total: 1 }, shop)
+                    .Ok(Order.Split { job: Split { model, audio: audio.clone(), folder: job.folder.clone() } })
+                }
+                .Err(e) => .Err(e)
+            }
+        }
+    }
+    let order = match made {
+        .Ok(o) => o
+        .Err(e) => return e
+    }
+    // what it says without a job is nobody's; and one that is not there yet, or no more, is waited for
+    loop {
+        if ends_early(job.id, since, shop) is .Some(e) { return e }
+        h.start(shop)
+        if h.child.is_none() {
+            std.sys.Clock.sleep(std.time.millis(20))
+        } else if h.hear(0) is .Gone { why } {
+            h.lost(why, shop)
+        } else {
+            break
+        }
+    }
+    let opening = h.files != files
+    h.files = files
+    h.used = true
+    // the engine says it once for all jobs on the same files, and each may be another visitor's
+    let known = Shared.with_mutex(shop.state) { s => s.engine.fallback.clone() }
+    if !opening && spec.is_some() && known is .Some(fallback) { emit(job.id, .Fallback { fallback }, shop) }
+    h.send(order)
+    h.follow(job, spec, opening, shop, since)
+}
+
+/// Listens to the engine until the job is over.
+priv fn Host.follow(mut h: Host, job: Taken, spec: Option<Spec>, opening: bool, shop: Shop, since: u64) -> Ended needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let reads = if spec is .Some(s) { s.kind == .Render || !s.request.tokens.is_empty() } else { false }
+    let progress = Progress.new(reads)
+    let sent = now_ms()
+    // it has begun with the order, so it could read it
+    let begun = false
+    let said = false
+    let asked: Option<u64> = .None
+    let first = opening
+    loop {
+        let heard = h.hear(LOOK)
+        let lines: Vec<str> = []
+        match heard {
+            .Gone { why } => {
+                h.lost(why, shop)
+                return if asked.is_some() { Ended.Cancelled } else { Ended.Failed { why: "The server’s Blood engine stopped unexpectedly ($why)." } }
+            }
+            .Lines { lines: some } => lines = some
+        }
+        for line in lines {
+            if line.is_empty() { continue }
+            let .Ok(report) = (try std.json.decode<Report>(line)) else {
+                std.sys.Stdio.eprintln("[blood] ${std.text.from_utf8_lossy(std.bytes.of_str(line)[0..std.num.min(line.len(), 200)])}")
+                continue
+            }
+            said = true
+            match report {
+                .Begin { stage } => {
+                    log("[blood] job ${job.id}: $stage")
+                    begun = true
+                    // it says that another engine works as it opens a model. It is past that, and said nothing
+                    if first && stage != "Open" {
+                        first = false
+                        Shared.with_mutex(shop.state) { mut s => s.engine.fallback = .None }
+                    }
+                }
+                .Fallback { why, detail, missing } => {
+                    first = false
+                    let place = if missing is .Some(at) { "the C++ engine is not there ($at)" } else { "the C++ engine does the work" }
+                    std.sys.Stdio.eprintln("[blood] $detail: $place")
+                    Shared.with_mutex(shop.state) { mut s => s.engine.fallback = .Some(fallback_of(why, detail, missing)) }
+                }
+                .Stopped => return .Cancelled
+                .Failed { why } => {
+                    std.sys.Stdio.eprintln("[blood] job ${job.id} failed: $why")
+                    // a model that did not open is not open
+                    if first { h.files = "" }
+                    // about an order it refused before it began it only says that it can't read a line of JSON
+                    let unread = if spec is .Some(s) { !begun && s.kind == .Music && !emphasis_of(s).is_empty() } else { false }
+                    return .Failed { why: if unread { "The Blood program of this server is older than the server and can’t make a style tag stronger. Build it again, or take the strength off the tags." } else { without_paths(why) } }
+                }
+                .Planned { .. } | .Song { .. } | .Wrote { .. } | .Painted { .. } | .Stems => {
+                    progress.end(std.sys.Clock.now())
+                    if asked.is_some() { return .Cancelled }
+                    match collect(job, spec, report, progress) {
+                        .Ok(result) => return .Done { result }
+                        .Err(why) => {
+                            std.sys.Stdio.eprintln("job ${job.id} failed: $why")
+                            return .Failed { why: redact(why) }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            for e in progress.take(report, std.sys.Clock.now()) { emit(job.id, e, shop) }
+        }
+        let now = now_ms()
+        if !said && now > sent + shop.cfg.silent_ms {
+            h.rest(shop)
+            return .Failed { why: "The Blood engine does not answer: is it older than this server?" }
+        }
+        if asked is .Some(at) {
+            if now > at + CANCEL_GRACE_MS {
+                std.sys.Stdio.eprintln("Job ${job.id} did not stop when cancelled; starting the Blood engine again.")
+                h.rest(shop)
+                return .Cancelled
+            }
+        } else if ends_early(job.id, since, shop) is .Some(e) {
+            if !(e is .Cancelled) {
+                h.rest(shop)
+                return e
+            }
+            if stops(shop) { return .Cancelled }
+            h.send(.Cancel)
+            asked = .Some(now)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- what it made
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct PlanResult {
+    score: str
+    abc_ids: Vec<i32>
+    lm_seed: i64
+    truncated: bool
+    attempts: u64
+    timings: Map<str, Timing>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SongResult {
+    score: str
+    abc_ids: Vec<i32>
+    tokens: Vec<i32>
+    frames: u64
+    lm_seed: i64
+    seed: i64
+    truncated: bool
+    timings: Map<str, Timing>
+    wav_bytes: u64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct MusicResult {
+    tokens: Vec<i32>
+    kept: u64
+    lm_seed: i64
+    truncated: bool
+    timings: Map<str, Timing>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct RenderResult {
+    audio_from: u64
+    audio_frames: u64
+    seed: i64
+    timings: Map<str, Timing>
+    audio_bytes: u64
+    latent_bytes: u64
+}
+
+@derive(std.Json)
+priv struct SplitResult {
+    stems: Vec<str>
+    bytes: u64
+}
+
+/// What is needed of a song's `song.json`.
+@derive(std.Json)
+priv struct Replay { semantic_tokens: str }
+
+priv const NO_TOKENS: str = "The Blood engine wrote no music tokens."
+
+/// The result of a job as the page gets it (`RemoteResult` in src/lib/remote/protocol.ts), its files finished. Or what is wrong with
+/// them.
+priv fn collect(job: Taken, spec: Option<Spec>, report: Report, progress: Progress) -> Result<str, str> needs { std.sys.Fs } {
+    let timings = progress.timings.clone()
+    let odd: Result<str, str> = .Err("The Blood engine answered a ${job.kind.name()} job with “${report.name()}”.")
+    let .Some(s) = spec else {
+        let .Split(audio) = job.work else { return odd }
+        if !(report is .Stems) { return odd }
+        return collect_stems(audio, job.folder)
+    }
+    let lm_seed = s.request.lm_seed.to_i64()
+    let seed = s.request.seed.to_i64()
+    match report {
+        .Planned { score, truncated, abc_ids } if s.kind == .Plan => {
+            let plan = PlanResult { score: score.clone(), abc_ids: abc_ids.clone() ?? [], lm_seed, truncated, attempts: std.num.max(1, progress.attempts), timings }
+            .Ok("{\"kind\":\"plan\",\"plan\":${std.json.encode(plan)}}")
+        }
+        .Song { made } if s.kind == .Generate => {
+            let path = join(job.folder, SONG_WAV)
+            let unread: Result<str, str> = .Err("The song that the Blood engine made could not be read.")
+            let .Ok(raw) = (try std.sys.Fs.read(path)) else { return unread }
+            let finished = match (try finish_song(raw)) {
+                .Ok(wav) => wav
+                .Err(e) => return .Err(e.why.clone())
+            }
+            let wav_bytes = finished.len()
+            if (try std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move finished))).is_err() { return .Err("The song could not be written: is the disk full?") }
+            let text = std.sys.Fs.read_text(join(job.folder, "song.json")) ?? ""
+            let .Ok(replay) = (try std.json.decode<Replay>(text)) else { return .Err(NO_TOKENS) }
+            let tokens: Vec<i32> = []
+            for t in replay.semantic_tokens.split(",") {
+                let n = std.num.parse_u64(js_trim(t)) ?? CODEC_SIZE
+                if n >= CODEC_SIZE { return .Err(NO_TOKENS) }
+                tokens.push(n.to_i32())
+            }
+            // without ids the page has the text, which is encoded where it is used
+            let song = SongResult { score: made.score.clone(), abc_ids: made.abc_ids.clone() ?? [], frames: tokens.len(), tokens, lm_seed, seed, truncated: made.truncated, timings, wav_bytes }
+            .Ok("{\"kind\":\"generate\",\"result\":${std.json.encode(song)}}")
+        }
+        .Wrote { kept, truncated } if s.kind == .Music => {
+            let text = std.sys.Fs.read_text(join(job.folder, "tokens.json")) ?? ""
+            let .Ok(tokens) = (try std.json.decode<Vec<i32>>(text)) else { return .Err(NO_TOKENS) }
+            if tokens.is_empty() { return .Err(NO_TOKENS) }
+            .Ok("{\"kind\":\"music\",\"result\":${std.json.encode(MusicResult { tokens, kept, lm_seed, truncated, timings })}}")
+        }
+        .Painted { audio_from, audio_frames } if s.kind == .Render => {
+            let path = join(job.folder, AUDIO_F32)
+            let .Ok(audio) = (try std.sys.Fs.read(path)) else { return .Err("The sound that the Blood engine made could not be read.") }
+            let audio_bytes = audio.len()
+            match (try whole_frames(audio, audio_frames)) {
+                .Err(e) => return .Err(e.why.clone())
+                .Ok(.None) => {}
+                .Ok(.Some(whole)) => {
+                    audio_bytes = whole.len()
+                    if (try std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move whole))).is_err() { return .Err("The sound could not be written: is the disk full?") }
+                }
+            }
+            let latent_bytes = size_of(join(job.folder, LATENTS_F32)) ?? 0
+            let frames = if s.window is .Some(w) { w.to - w.from } else { s.tokens.len() }
+            if latent_bytes != frames * LATENT_DIM * 4 { return .Err("The Blood engine’s latents are not of the frames asked for.") }
+            .Ok("{\"kind\":\"render\",\"result\":${std.json.encode(RenderResult { audio_from, audio_frames, seed, timings, audio_bytes, latent_bytes })}}")
+        }
+        _ => odd
+    }
+}
+
+/// All stems are there, and each is as long as the sound they are of, which goes.
+priv fn collect_stems(audio: str, folder: str) -> Result<str, str> needs { std.sys.Fs } {
+    let bytes = size_of(audio) ?? 0
+    for stem in STEMS {
+        if size_of(join(folder, "$stem.f32")) != .Some(bytes) { return .Err("The Blood engine’s $stem are not as long as the song.") }
+    }
+    std.sys.Fs.remove(audio) ?? ()
+    .Ok("{\"kind\":\"split\",\"result\":${std.json.encode(SplitResult { stems: std.slice.to_vec(STEMS), bytes })}}")
+}

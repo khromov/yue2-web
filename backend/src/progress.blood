@@ -1,0 +1,108 @@
+/// The engine's reports as the pipeline's events (`PipelineEvent` in src/lib/yue2/pipeline.ts), with the stages, labels and timings
+/// that a run in the browser has.
+namespace server
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "lowercase")
+pub enum Event {
+    Stage { stage: str, label: str }
+    Load { stage: str, label: str, loaded: u64, total: u64 }
+    Progress { stage: str, done: u64, total: u64 }
+    Score { text: str }
+    Fallback { fallback: Fallback }
+    Split { stage: str, done: u64, total: u64 }
+    Log { message: str }
+}
+
+/// What of an event the next one of its kind makes old; empty for those that stay.
+pub fn Event.key(e: Event) -> str {
+    match e {
+        .Load { stage, .. } => "load:$stage"
+        .Progress { stage, .. } => "progress:$stage"
+        .Score { .. } => "score"
+        .Split { stage, .. } => "split:$stage"
+        _ => ""
+    }
+}
+
+/// The page's name of one of the engine's stages, and its label.
+pub fn stage_of(name: str) -> (str, str) {
+    match name {
+        "Open" => ("engine", "Starting the engine")
+        "LoadMusic" => ("load-ar", "Loading the music tower")
+        "Score" => ("score", "Writing the score")
+        "Music" => ("music", "Writing the musical tokens")
+        "LoadSound" => ("load-nar", "Loading the sound tower")
+        "Sound" => ("sound", "Painting the sound")
+        "LoadDecoder" => ("load-vae", "Loading the decoder")
+        _ => ("decode", "Decoding the audio")
+    }
+}
+
+/// A fallback without the place on this machine where the C++ engine isn't.
+pub fn fallback_of(why: str, detail: str, missing: Option<str>) -> Fallback {
+    Fallback { why: if why == "SelfTest" { "self-test" } else { "gpu" }, detail: without_paths(detail), engine: if missing.is_none() { "cpp" } else { "own" } }
+}
+
+@derive(std.Json)
+pub struct Timing {
+    pub ms: f64
+    pub units: u64
+}
+
+pub struct Progress {
+    pub timings: Map<str, Timing> = Map.new()
+    /// Times the model wrote the score.
+    pub attempts: u64 = 0
+    /// The job brings its tokens, so the music stage reads them.
+    priv reads: bool
+    priv score: str = ""
+    priv stage: str = ""
+    priv since: u64 = 0
+    priv units: u64 = 0
+}
+
+pub fn Progress.new(reads: bool) -> Progress { Progress { reads } }
+
+/// The stage under way is over. `now`: in nanoseconds.
+pub fn Progress.end(mut p: Progress, now: u64) {
+    let stage = std.mem.replace(mut p.stage, "")
+    if stage == "score" || stage == "music" || stage == "sound" || stage == "decode" {
+        p.timings.insert(stage, Timing { ms: (now - p.since).to_f64() / 1.0e6, units: p.units })
+    }
+}
+
+/// The events of a report; those that end a job have none.
+pub fn Progress.take(mut p: Progress, r: Report, now: u64) -> Vec<Event> {
+    match r {
+        .Begin { stage: name } => {
+            p.end(now)
+            let (stage, label) = stage_of(name)
+            p.stage = stage.clone()
+            p.since = now
+            p.units = 0
+            if stage == "music" && p.reads { label = "Reading the musical tokens" }
+            [Event.Stage { stage, label }]
+        }
+        .Progress { stage: name, done, total } => {
+            let (stage, _) = stage_of(name)
+            if p.stage == stage { p.units = done }
+            [Event.Progress { stage, done, total }]
+        }
+        .Score { text, fresh } => {
+            let out: Vec<Event> = []
+            if fresh {
+                p.score = ""
+                p.attempts += 1
+                if p.attempts > 1 { out.push(Event.Stage { stage: "score", label: "Writing the score again (try ${p.attempts})" }) }
+            }
+            p.score.push(text)
+            out.push(Event.Score { text: p.score.clone() })
+            out
+        }
+        .Fallback { why, detail, missing } => [Event.Fallback { fallback: fallback_of(why, detail, missing) }]
+        .Splitting { done, total } => [Event.Split { stage: "split", done, total }]
+        .Note { text } => [Event.Log { message: text.clone() }]
+        _ => []
+    }
+}

@@ -1,0 +1,493 @@
+/// A job as it was sent, checked field by field: nothing of it is trusted. Only known fields are taken, each of the type it must
+/// have, then the app's own rules (src/lib/yue2/request.ts, edit-request.ts), in its words, and this server's limits.
+namespace server
+
+pub const CONTEXT: u64 = 24576
+pub const CODEC_SIZE: u64 = 32768
+priv const VOCAB_SIZE: u64 = 184704
+/// The first id that is no text.
+priv const END_OF_TEXT: u64 = 151643
+pub const FRAME_RATE: f64 = 25.0
+pub const LATENT_DIM: u64 = 64
+/// Samples of a frame.
+pub const HOP: u64 = 1920
+
+priv const MAX_STYLE: u64 = 2000
+priv const MAX_TEXT: u64 = 20000
+/// More than there are bars in the longest song.
+priv const MAX_SPANS: u64 = 500
+priv const MAX_EMPHASIS: u64 = 8
+/// The most guidance streams the page's rules allow a music job.
+priv const MAX_STREAMS: u64 = 8
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Plan, Generate, Music, Render, Split }
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Plan => "plan"
+        .Generate => "generate"
+        .Music => "music"
+        .Render => "render"
+        .Split => "split"
+    }
+}
+
+/// The numbers are the page's, which knows only one kind of them.
+@derive(Copy)
+pub struct Sampling {
+    pub temperature: f64
+    pub top_p: f64
+    pub top_k: f64
+    pub repetition_penalty: f64
+    pub penalty_window: f64
+    pub min_tokens: f64
+    pub max_tokens: f64
+}
+
+pub struct Request {
+    pub style: str
+    pub lyrics: str
+    pub cot: str
+    pub abc: str
+    pub duration: f64
+    pub cfg_scale: f64
+    pub cfg_lyrics: Option<f64>
+    pub abc_sampling: Sampling
+    pub semantic_sampling: Sampling
+    pub steps: f64
+    pub solver: str
+    pub lm_seed: f64
+    pub seed: f64
+    pub score_guard: bool
+    pub plan_retries: f64
+    pub tokens: Vec<i32>
+    pub fast: bool
+}
+
+pub struct Selection {
+    pub model: str
+    pub weights: str
+    pub decoder: str
+}
+
+/// How hard the style and the lyrics pull from a frame on.
+@derive(Copy)
+pub struct Span {
+    pub from: f64
+    pub cfg_scale: f64
+    pub cfg_lyrics: Option<f64>
+}
+
+/// A tag or a line to make stronger.
+pub struct Emphasis {
+    pub kind: str
+    pub text: str
+    pub weight: f64
+}
+
+/// A stretch of a song to paint, with the latents its margins are held to, laid out over all of its frames.
+pub struct Window {
+    pub from: u64
+    pub to: u64
+    pub margin: u64
+    pub known: Option<Vec<f32>>
+}
+
+/// What to do, checked and held to this server's limits.
+pub struct Spec {
+    pub kind: Kind
+    pub selection: Selection
+    pub request: Request
+    /// The exact ids of the score, when the page has them.
+    pub abc_ids: Option<Vec<i32>> = .None
+    /// Of music: the codes it begins with.
+    pub keep: Vec<i32> = []
+    pub guidance: Vec<Span> = []
+    pub emphasis: Vec<Emphasis> = []
+    /// Of a render: the codes of the whole song.
+    pub tokens: Vec<i32> = []
+    pub window: Option<Window> = .None
+    /// What was held to the limits, said in the run's log when it starts.
+    pub notes: Vec<str> = []
+}
+
+/// What this server runs, and what one job may take of its GPU.
+pub struct Limits {
+    /// Weights by model, the default first.
+    pub models: Map<str, Vec<str>>
+    pub decoders: Vec<str>
+    pub max_duration: u64
+    pub max_steps: u64
+    pub max_score_tokens: u64
+    pub max_plan_retries: u64
+}
+
+/// Why a job is not taken: the code of `ApiError` in src/lib/remote/protocol.ts, and the words for the person.
+@derive(Eq, Show)
+pub struct Refused {
+    pub code: str
+    pub error: str
+}
+
+priv fn bad(error: str) -> Refused { Refused { code: "bad-request", error: error.clone() } }
+priv fn not_offered(error: str) -> Refused { Refused { code: "not-offered", error: error.clone() } }
+
+// ---------------------------------------------------------------- fields
+
+/// A field that is there and not null.
+priv fn given(o: std.json.Value, k: str) -> Option<view std.json.Value> from { o } {
+    let .Some(v) = o.get_view(k) else { return .None }
+    if v.is_null() { .None } else { .Some(v) }
+}
+
+priv fn text(o: std.json.Value, k: str, max: u64) -> str fails { Refused } {
+    let .Some(v) = o.get_view(k) else { fail bad("“$k” must be text.") }
+    let .Some(s) = v.as_str() else { fail bad("“$k” must be text.") }
+    if js_length(s) > max { fail bad("“$k” is longer than $max characters.") }
+    s
+}
+
+priv fn num(o: std.json.Value, k: str) -> f64 fails { Refused } {
+    if o.get_view(k) is .Some(v) && v.as_f64() is .Some(n) && std.f64.is_finite(n) { return n }
+    fail bad("“$k” must be a number.")
+}
+
+/// A number that may be null, but not missing.
+priv fn num_or_null(o: std.json.Value, k: str) -> Option<f64> fails { Refused } {
+    if o.get_view(k) is .Some(v) && v.is_null() { return .None }
+    .Some(num(o, k)?)
+}
+
+priv fn is_whole(n: f64) -> bool { std.f64.is_finite(n) && n == std.f64.floor(n) }
+
+priv fn whole(o: std.json.Value, k: str, min: u64, max: u64) -> u64 fails { Refused } {
+    if o.get_view(k) is .Some(v) && v.as_f64() is .Some(n) && is_whole(n) && n >= min.to_f64() && n <= max.to_f64() { return n.to_u64() }
+    fail bad("“$k” must be a whole number from $min to $max.")
+}
+
+priv fn ids(o: std.json.Value, k: str, below: u64) -> Vec<i32> fails { Refused } {
+    let why = "“$k” must be a list of at most $CONTEXT token ids."
+    let .Some(v) = o.get_view(k) else { fail bad(why) }
+    if !v.is_array() || v.len() > CONTEXT { fail bad(why) }
+    let out: Vec<i32> = Vec.with_capacity(v.len())
+    for i in 0..v.len() {
+        let n = if v.at_view(i) is .Some(x) { x.as_f64() ?? -1.0 } else { -1.0 }
+        if !is_whole(n) || n < 0.0 || n >= below.to_f64() { fail bad(why) }
+        out.push(n.to_i32())
+    }
+    out
+}
+
+/// A list of objects.
+priv fn objects(o: std.json.Value, k: str, max: u64) -> view std.json.Value from { o } fails { Refused } {
+    if o.get_view(k) is .Some(v) && v.is_array() && v.len() <= max {
+        let all = true
+        for i in 0..v.len() { all = all && (if v.at_view(i) is .Some(x) { x.is_object() } else { false }) }
+        if all { return v }
+    }
+    fail bad("“$k” must be a list of at most $max objects.")
+}
+
+priv fn sampling(o: std.json.Value, k: str) -> Sampling fails { Refused } {
+    let .Some(v) = o.get_view(k) else { fail bad("“$k” must be an object.") }
+    if !v.is_object() { fail bad("“$k” must be an object.") }
+    Sampling {
+        temperature: num(v, "temperature")?
+        top_p: num(v, "topP")?
+        top_k: num(v, "topK")?
+        repetition_penalty: num(v, "repetitionPenalty")?
+        penalty_window: num(v, "penaltyWindow")?
+        min_tokens: num(v, "minTokens")?
+        max_tokens: num(v, "maxTokens")?
+    }
+}
+
+priv fn read_request(body: std.json.Value) -> Request fails { Refused } {
+    let .Some(v) = body.get_view("request") else { fail bad("“request” must be an object.") }
+    if !v.is_object() { fail bad("“request” must be an object.") }
+    // in the order in which the page's own server looked at them: the first that is wrong is the one that is told
+    let style = text(v, "style", MAX_STYLE)?
+    let lyrics = text(v, "lyrics", MAX_TEXT)?
+    let cot = text(v, "cot", 16)?
+    let abc = text(v, "abc", MAX_TEXT)?
+    let duration = num(v, "duration")?
+    let cfg_scale = num(v, "cfgScale")?
+    let cfg_lyrics = num_or_null(v, "cfgLyrics")?
+    let abc_sampling = sampling(v, "abcSampling")?
+    let semantic_sampling = sampling(v, "semanticSampling")?
+    let steps = num(v, "steps")?
+    let solver = text(v, "solver", 16)?
+    let lm_seed = num(v, "lmSeed")?
+    let seed = num(v, "seed")?
+    let score_guard = if v.get_view("scoreGuard") is .Some(g) { g.as_bool() ?? false } else { false }
+    let plan_retries = num(v, "planRetries")?
+    let tokens: Vec<i32> = if given(v, "semanticTokens").is_some() { ids(v, "semanticTokens", CODEC_SIZE)? } else { [] }
+    let fast = true
+    if v.get_view("fast") is .Some(f) {
+        let .Some(yes) = f.as_bool() else { fail bad("“fast” must be true or false.") }
+        fast = yes
+    }
+    Request { style, lyrics, cot, abc, duration, cfg_scale, cfg_lyrics, abc_sampling, semantic_sampling, steps, solver, lm_seed, seed, score_guard, plan_retries, tokens, fast }
+}
+
+/// The selection, if this server runs it. Its names are those of the page's WebGPU engine: they say which files.
+priv fn read_selection(body: std.json.Value, l: Limits) -> Selection fails { Refused } {
+    let .Some(v) = body.get_view("selection") else { fail bad("“selection” must be an object.") }
+    if !v.is_object() { fail bad("“selection” must be an object.") }
+    let engine = text(v, "engine", 32)?
+    let s = Selection { model: text(v, "model", 32)?, weights: text(v, "weights", 32)?, decoder: text(v, "decoder", 32)? }
+    if engine == "mock" { fail not_offered("This server doesn’t run the mock engine.") }
+    if engine != "webgpu-gguf" { fail not_offered("This server runs only the WebGPU · GGUF engine.") }
+    let .Some(weights) = l.models.get_view(s.model) else { fail not_offered("This server doesn’t run the model “${s.model}”.") }
+    if !weights.contains(s.weights) { fail not_offered("This server runs ${s.model} with ${std.text.join(weights, " or ")} only.") }
+    if !l.decoders.contains(s.decoder) { fail not_offered("This server runs the decoder ${std.text.join(l.decoders, " or ")} only.") }
+    s
+}
+
+// ---------------------------------------------------------------- the app's own rules
+
+priv fn check_sampling(s: Sampling, stage: str) fails { Refused } {
+    let ok = s.temperature >= 0.0 && s.temperature <= 5.0 && s.top_p > 0.0 && s.top_p <= 1.0
+        && s.top_k >= 1.0 && is_whole(s.top_k) && s.repetition_penalty > 0.0
+        && s.penalty_window >= 1.0 && s.penalty_window <= 100.0
+        && s.min_tokens >= 0.0 && s.min_tokens <= s.max_tokens && s.max_tokens >= 1.0
+    if !ok { fail bad("$stage sampling is outside the protocol bounds") }
+}
+
+priv fn check_guidance(cfg_scale: f64, cfg_lyrics: Option<f64>) fails { Refused } {
+    if !((cfg_scale > 0.0 && cfg_scale <= 10.0) || cfg_scale == -1.0) { fail bad("Guidance must be in (0, 10], or −1 for the protocol default.") }
+    if cfg_lyrics is .Some(l) && !(l >= 0.0 && l <= 10.0) { fail bad("Lyrics guidance must be in [0, 10].") }
+}
+
+priv fn is_seed(n: f64) -> bool { is_whole(n) && n >= -1.0 && n <= 9007199254740991.0 }
+
+/// `replays`: it comes with music tokens, and needs neither words nor style.
+priv fn check_request(r: Request, replays: bool) fails { Refused } {
+    if js_trim(r.style).is_empty() && js_trim(r.lyrics).is_empty() && !replays { fail bad("Write a style line, lyrics, or both.") }
+    if r.cot != "full" && r.cot != "melody" && r.cot != "off" { fail bad("Unknown score mode.") }
+    if r.solver != "multistep" && r.solver != "midpoint" && r.solver != "heun" && r.solver != "euler" { fail bad("Unknown solver.") }
+    if !(r.duration >= 1.0 && r.duration <= 3600.0) { fail bad("The length must be at least one second.") }
+    if !(r.steps >= 1.0 && r.steps <= 200.0 && is_whole(r.steps)) { fail bad("Steps must be an integer from 1 to 200.") }
+    check_guidance(r.cfg_scale, r.cfg_lyrics)?
+    if !is_seed(r.lm_seed) || !is_seed(r.seed) { fail bad("Seeds must be whole numbers (−1 draws a new one).") }
+    if !(is_whole(r.plan_retries) && r.plan_retries >= 0.0 && r.plan_retries <= 8.0) { fail bad("Score retries must be a whole number from 0 to 8.") }
+    check_sampling(r.abc_sampling, "Score")?
+    check_sampling(r.semantic_sampling, "Music token")?
+}
+
+priv fn has_score(r: Request) -> bool { !js_trim(r.abc).is_empty() }
+
+priv fn check_abc_ids(ids: Option<Vec<i32>>, r: Request) fails { Refused } {
+    let .Some(all) = ids else { return }
+    if all.any({ c => c.to_u64() >= END_OF_TEXT }) { fail bad("The score’s token ids are not valid text tokens.") }
+    if !all.is_empty() && r.cot != "off" && !has_score(r) { fail bad("The score’s token ids came without the score itself.") }
+}
+
+/// What an emphasis is known by: the model makes no difference of a tag's capitals.
+priv fn name_of(kind: str, text: str) -> str { if kind == "tag" { lower(js_trim(text)) } else { js_trim(text) } }
+
+/// The style and the lyrics without the tag or the line of `e`, every one of them that reads so. None: it is not in them.
+pub fn without_emphasis(r: Request, e: Emphasis) -> Option<(str, str)> {
+    let name = name_of(e.kind, e.text)
+    let is_tag = e.kind == "tag"
+    let separator = if is_tag { "," } else { "\n" }
+    let parts = (if is_tag { r.style.clone() } else { r.lyrics.clone() }).split(separator)
+    let rest = parts.filter { p => name_of(e.kind, p) != name }
+    if name.is_empty() || rest.len() == parts.len() { return .None }
+    let joined = std.text.join(rest, separator)
+    // the first tag has no space before it: nor has the one that takes its place
+    if is_tag { .Some((js_trim_start(joined), r.lyrics.clone())) } else { .Some((r.style.clone(), joined)) }
+}
+
+priv fn check_emphasis(list: Vec<Emphasis>, r: Request) fails { Refused } {
+    let seen: Vec<str> = []
+    for e in list {
+        if e.kind != "tag" && e.kind != "line" { fail bad("Only a style tag or a line can be emphasised.") }
+        let said = js_trim(e.text)
+        if said.is_empty() { fail bad("An emphasis must name its tag or its line.") }
+        if !(e.weight >= -10.0 && e.weight <= 10.0) { fail bad("The weight of an emphasis must be in [−10, 10].") }
+        if without_emphasis(r, e).is_none() { fail bad(if e.kind == "tag" { "The style has no tag “$said”." } else { "The lyrics have no line “$said”." }) }
+        let key = "${e.kind} ${name_of(e.kind, e.text)}"
+        if seen.contains(key) { fail bad("“$said” is emphasised twice.") }
+        seen.push(move key)
+    }
+}
+
+/// Guidance the protocol has where none is asked for.
+priv fn default_guidance(cot: str) -> f64 { if cot == "off" { 1.01 } else { 1.0 } }
+
+/// A guidance with nothing left open: the style's, and the lyrics', which is the style's where they have none.
+pub fn scales(cot: str, cfg_scale: f64, cfg_lyrics: Option<f64>) -> (f64, f64) {
+    let scale = if cfg_scale < 0.0 { default_guidance(cot) } else { cfg_scale }
+    (scale, cfg_lyrics ?? scale)
+}
+
+/// The streams the music needs: those of any span that has new tokens, and the emphasis's.
+priv fn music_streams(s: Spec) -> u64 {
+    let r = s.request
+    let end = std.num.min(std.f64.floor(r.duration * FRAME_RATE), r.semantic_sampling.max_tokens)
+    let spans: Vec<Span> = if s.guidance.is_empty() { [Span { from: 0.0, cfg_scale: r.cfg_scale, cfg_lyrics: r.cfg_lyrics }] } else { s.guidance.clone() }
+    let guided = false
+    let split = false
+    for i in 0..spans.len() {
+        let until = if i + 1 < spans.len() { spans[i + 1].from } else { std.f64.INFINITY }
+        if spans[i].from >= end || until <= s.keep.len().to_f64() { continue }
+        let (scale, lyrics) = scales(r.cot, spans[i].cfg_scale, spans[i].cfg_lyrics)
+        if lyrics != scale { split = true }
+        if scale != 1.0 || lyrics != scale { guided = true }
+    }
+    let count: u64 = 1
+    if guided { count += 1 }
+    if split { count += 1 }
+    // a weight of 0 changes nothing: no stream for it
+    for e in s.emphasis { if e.weight != 0.0 { count += 1 } }
+    count
+}
+
+priv fn check_music(s: Spec) fails { Refused } {
+    let r = s.request
+    check_request(r, false)?
+    check_abc_ids(s.abc_ids, r)?
+    if r.cot != "off" && !has_score(r) { fail bad("The music is written to a score: give one, or turn the score off.") }
+    for i in 0..s.guidance.len() {
+        let from = s.guidance[i].from
+        if !is_whole(from) || from < 0.0 || from > 9007199254740991.0 { fail bad("A guidance span must start at a whole music frame.") }
+        let wrong = if i == 0 { from != 0.0 } else { from <= s.guidance[i - 1].from }
+        if wrong { fail bad("Guidance spans must be in order, the first from frame 0.") }
+    }
+    for g in s.guidance { check_guidance(g.cfg_scale, g.cfg_lyrics)? }
+    check_emphasis(s.emphasis, r)?
+    let count = music_streams(s)
+    if count > MAX_STREAMS { fail bad("This emphasis needs $count guidance streams and there is room for $MAX_STREAMS: emphasise ${count - MAX_STREAMS} fewer.") }
+}
+
+/// The first frame of a window's work and one past the last: with its margins, cut at the song's ends.
+pub fn Window.reach(w: Window, frames: u64) -> (u64, u64) {
+    (if w.from > w.margin { w.from - w.margin } else { 0 }, std.num.min(frames, w.to + w.margin))
+}
+
+/// A window of a song of `frames` frames. The latents of its margins come alone, the frames before it and then those after it.
+priv fn read_window(v: std.json.Value, frames: u64) -> Window fails { Refused } {
+    if !v.is_object() { fail bad("“window” must be an object.") }
+    // in range before anything is made of the size they say
+    let from = whole(v, "from", 0, frames - 1)?
+    let to = whole(v, "to", from + 1, frames)?
+    let w = Window { from, to, margin: whole(v, "margin", 0, CONTEXT)?, known: .None }
+    if given(v, "known").is_none() { return w }
+    let packed = text(v, "known", std.u64.MAX)?
+    let why = "“known” must be the latents of the window’s margins."
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(packed), .Standard) catch { std.Malformed { .. } => fail bad(why) }
+    let (lo, hi) = w.reach(frames)
+    let before = (from - lo) * LATENT_DIM
+    let after = (hi - to) * LATENT_DIM
+    if bytes.len() != 4 * (before + after) { fail bad(why) }
+    let all = (hi - lo) * LATENT_DIM
+    let known: Vec<f32> = Vec.filled(all, 0.0)
+    for i in 0..before + after {
+        let at = if i < before { i } else { all - after + (i - before) }
+        known[at] = f32.from_bits(std.bytes.load_u32_le(bytes, 4 * i))
+    }
+    w.known = .Some(known)
+    w
+}
+
+priv fn check_render(s: Spec) fails { Refused } {
+    if s.tokens.is_empty() { fail bad("The music tokens to paint are missing or not valid codec values (0–32767).") }
+    check_request(s.request, true)?
+    check_abc_ids(s.abc_ids, s.request)?
+    if s.window is .Some(w) && w.known is .Some(known) {
+        if known.any({ x => !std.f32.is_finite(x) }) { fail bad("The known latents hold a broken value.") }
+    }
+}
+
+// ---------------------------------------------------------------- this server's limits
+
+/// Holds a request to the limits: the song's length, the sound steps, the score's budget and retries, a replay's length. One past
+/// them is made smaller, not refused, for its visitor has paid the proof of work already. What changed.
+priv fn hold(mut r: Request, l: Limits) -> Vec<str> {
+    let notes: Vec<str> = []
+    if r.duration > l.max_duration.to_f64() {
+        notes.push("This server makes songs of up to ${l.max_duration} s: the length is held there.")
+        r.duration = l.max_duration.to_f64()
+    }
+    if r.steps > l.max_steps.to_f64() {
+        notes.push("This server runs up to ${l.max_steps} sound steps: ${number(r.steps)} asked.")
+        r.steps = l.max_steps.to_f64()
+    }
+    if r.abc_sampling.max_tokens > l.max_score_tokens.to_f64() {
+        notes.push("This server writes scores of up to ${l.max_score_tokens} tokens.")
+        r.abc_sampling.max_tokens = l.max_score_tokens.to_f64()
+        r.abc_sampling.min_tokens = std.num.min(r.abc_sampling.min_tokens, r.abc_sampling.max_tokens)
+    }
+    if r.plan_retries > l.max_plan_retries.to_f64() {
+        notes.push("This server writes a broken score again at most ${l.max_plan_retries} times.")
+        r.plan_retries = l.max_plan_retries.to_f64()
+    }
+    let frames = l.max_duration * 25
+    if r.tokens.len() > frames {
+        notes.push("This server makes songs of up to ${l.max_duration} s: the replay is cut there.")
+        r.tokens.truncate(frames)
+    }
+    notes
+}
+
+/// Refuses a job of the studio that this server would make shorter than its tokens: they are never cut.
+priv fn check_length(s: Spec, l: Limits) fails { Refused } {
+    if s.kind == .Render && s.tokens.len() > l.max_duration * 25 { fail bad("This server makes songs of up to ${l.max_duration} s.") }
+    if s.kind != .Music || s.keep.is_empty() { return }
+    let room = std.num.min(s.request.semantic_sampling.max_tokens, std.f64.floor(s.request.duration * FRAME_RATE))
+    if s.keep.len().to_f64() + 1.0 >= room { fail bad("The ${s.keep.len()} kept frames leave no room for new music in a song of ${number(room)}.") }
+}
+
+/// The job in a body, or why it is not taken.
+pub fn parse_job(body: std.json.Value, l: Limits) -> Spec fails { Refused } {
+    if !body.is_object() { fail bad("The body must be a JSON object.") }
+    let named = if body.get_view("kind") is .Some(k) { k.as_str() ?? "" } else { "" }
+    let kind: Kind = match named {
+        "plan" => .Plan
+        "generate" => .Generate
+        "music" => .Music
+        "render" => .Render
+        _ => fail bad("“kind” must be one of plan, generate, music, render.")
+    }
+    let selection = read_selection(body, l)?
+    let tokens: Vec<i32> = if kind == .Render { ids(body, "tokens", CODEC_SIZE)? } else { [] }
+    let s = Spec { kind, selection, request: read_request(body)?, tokens }
+    if kind == .Music {
+        // the job brings its tokens beside the request
+        s.request.tokens = []
+        if given(body, "keep").is_some() { s.keep = ids(body, "keep", CODEC_SIZE)? }
+        if given(body, "guidance").is_some() {
+            let list = objects(body, "guidance", MAX_SPANS)?
+            for i in 0..list.len() {
+                if list.at_view(i) is .Some(o) { s.guidance.push(Span { from: num(o, "from")?, cfg_scale: num(o, "cfgScale")?, cfg_lyrics: num_or_null(o, "cfgLyrics")? }) }
+            }
+        }
+        if given(body, "emphasis").is_some() {
+            let list = objects(body, "emphasis", MAX_EMPHASIS)?
+            for i in 0..list.len() {
+                if list.at_view(i) is .Some(o) { s.emphasis.push(Emphasis { kind: text(o, "kind", 16)?, text: text(o, "text", MAX_STYLE)?, weight: num(o, "weight")? }) }
+            }
+        }
+    }
+    if kind == .Render {
+        s.request.tokens = []
+        if given(body, "window") is .Some(w) {
+            // a song without frames has no window: it is refused for that below
+            if s.tokens.is_empty() { check_render(s)? }
+            s.window = .Some(read_window(w, s.tokens.len())?)
+        }
+    }
+    if kind != .Plan && given(body, "abcIds").is_some() { s.abc_ids = .Some(ids(body, "abcIds", VOCAB_SIZE)?) }
+    match kind {
+        .Music => check_music(s)?
+        .Render => check_render(s)?
+        _ => check_request(s.request, !s.request.tokens.is_empty())?
+    }
+    if s.request.abc_sampling.max_tokens > CONTEXT.to_f64() || s.request.semantic_sampling.max_tokens > CONTEXT.to_f64() { fail bad("A token budget is larger than the context ($CONTEXT).") }
+    if kind == .Plan && s.request.cot == "off" { fail bad("No score is written in “off” mode.") }
+    s.notes = hold(mut s.request, l)
+    check_length(s, l)?
+    s
+}

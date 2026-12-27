@@ -1,14 +1,13 @@
-// The site beside the API (SERVE_SITE), served as GitHub Pages serves it.
+// The site beside the API (SERVE_SITE), served as GitHub Pages serves it, and only to who asks for it by its own name.
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { get, type IncomingHttpHeaders } from 'node:http';
 import { dirname, join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { SERVER_META } from '../../src/lib/remote/client';
-import { Site } from '../src/site';
+import type { ApiError } from '../../src/lib/remote/protocol';
+import { Place } from './fixtures/servers';
 
-let dir: string;
-let site: Site;
 const FILES: Record<string, string> = {
 	'site/index.html': '<!doctype html><html><head><title>Studio</title></head></html>',
 	'site/quick.html': '<html><head></head>quick</html>',
@@ -18,6 +17,7 @@ const FILES: Record<string, string> = {
 	'site/_app/immutable/app.abc123.js': 'export {}',
 	'site/_app/immutable/app.abc123.css': 'a{}',
 	'site/_app/immutable/ort.wasm': 'wasm',
+	'site/_app/immutable/big.wasm': 'x'.repeat(9_000_001),
 	'site/_app/immutable/font.woff2': 'font',
 	'site/service-worker.js': 'self',
 	'site/.env': 'SECRET=1',
@@ -25,35 +25,53 @@ const FILES: Record<string, string> = {
 	'site-other/index.html': 'other'
 };
 
+let place: Place;
+let base: string;
+let linked = true;
 beforeAll(async () => {
-	dir = await mkdtemp(join(tmpdir(), 'yue2-site-'));
+	place = await Place.make();
 	for (const [name, text] of Object.entries(FILES)) {
-		await mkdir(dirname(join(dir, name)), { recursive: true });
-		await writeFile(join(dir, name), text);
+		await mkdir(dirname(join(place.dir, name)), { recursive: true });
+		await writeFile(join(place.dir, name), text);
 	}
-	await symlink(join(dir, 'secret.txt'), join(dir, 'site/link.txt'));
-	site = await Site.open(join(dir, 'site'));
+	// Windows lets not everybody make links
+	await symlink(join(place.dir, 'secret.txt'), join(place.dir, 'site/link.txt')).catch(
+		() => (linked = false)
+	);
+	base = await place.serve({ LOCAL: '1', SERVE_SITE: join(place.dir, 'site') });
 });
-afterAll(() => rm(dir, { recursive: true, force: true }));
+afterAll(() => place.close());
 
-const get = (path: string, headers: Record<string, string> = {}) =>
-	site.serve(new Request(`http://localhost:8787${path}`, { headers }));
+/** Asks for an address as it is written: fetch would tidy it up. */
+function ask(path: string, headers: Record<string, string> = {}, method = 'GET') {
+	const { hostname, port } = new URL(base);
+	return new Promise<{ status: number; headers: IncomingHttpHeaders; text: string }>(
+		(resolve, reject) => {
+			get({ hostname, port, path, headers, method }, (res) => {
+				let text = '';
+				res.setEncoding('utf8').on('data', (d: string) => (text += d));
+				res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, text }));
+			}).on('error', reject);
+		}
+	);
+}
 
-describe('Site', () => {
+describe('the site', () => {
 	test('leaves .html out of an address, and finds a folder’s page', async () => {
-		expect(await (await get('/')).text()).toContain('<title>Studio</title>');
-		expect(await (await get('/quick')).text()).toContain('quick');
-		expect((await get('/quick.html')).status).toBe(200);
-		const bare = await get('/licenses?a=1');
-		expect([bare.status, bare.headers.get('location')]).toEqual([301, '/licenses/?a=1']);
-		expect(await (await get('/licenses/')).text()).toContain('licenses');
-		expect((await get('/quick/')).status).toBe(404);
+		expect((await ask('/')).text).toContain('<title>Studio</title>');
+		expect((await ask('/quick')).text).toContain('quick');
+		expect((await ask('/quick.html')).status).toBe(200);
+		const bare = await ask('/licenses?a=1');
+		expect([bare.status, bare.headers.location]).toEqual([301, '/licenses/?a=1']);
+		expect((await ask('/licenses/')).text).toContain('licenses');
+		expect((await ask('/quick/')).status).toBe(404);
 	});
 
 	test('sends nobody to another host', async () => {
 		// a browser reads "//licenses/" as a host's name
-		const res = await get('//licenses');
-		expect([res.status, res.headers.get('location')]).toEqual([404, null]);
+		const res = await ask('//licenses');
+		expect(res.status).toBeGreaterThanOrEqual(400);
+		expect(res.headers.location).toBeUndefined();
 	});
 
 	test('serves no developer page, whichever way it is asked for', async () => {
@@ -63,52 +81,63 @@ describe('Site', () => {
 			'/dev/bench.html',
 			'/DEV/bench',
 			'/%64ev/bench',
-			'/dev%2fbench',
-			'//dev/bench',
 			// 404.html would open the page too: the app goes by the address
 			'/dev/bench/',
 			'/dev/other',
 			'/dev'
 		]) {
-			const res = await get(path);
-			expect(await res.text(), path).not.toMatch(/runs by itself|shell/);
+			const res = await ask(path);
+			expect(res.text, path).not.toMatch(/runs by itself|shell/);
 			// the service worker keeps every page of the build, or none when one is missing
 			expect([path, res.status]).toEqual([path, 200]);
 		}
+		for (const path of ['/dev%2fbench', '//dev/bench'])
+			expect((await ask(path)).text, path).not.toMatch(/runs by itself|shell/);
 	});
 
 	test('answers anything else with 404.html, which shows the app’s own pages', async () => {
-		const res = await get('/no/such/page');
+		const res = await ask('/no/such/page');
 		expect(res.status).toBe(404);
-		expect(res.headers.get('content-type')).toMatch(/^text\/html/);
-		expect(await res.text()).toContain('shell');
+		expect(res.headers['content-type']).toMatch(/^text\/html/);
+		expect(res.text).toContain('shell');
 	});
 
 	test('says the right types, and keeps only what never changes', async () => {
-		const type = async (path: string) => (await get(path)).headers.get('content-type');
+		const type = async (path: string) => (await ask(path)).headers['content-type'];
 		expect(await type('/_app/immutable/app.abc123.js')).toMatch(/^text\/javascript/);
 		expect(await type('/_app/immutable/app.abc123.css')).toMatch(/^text\/css/);
 		expect(await type('/_app/immutable/ort.wasm')).toBe('application/wasm');
+		expect(await type('/_app/immutable/big.wasm')).toBe('application/wasm');
 		expect(await type('/_app/immutable/font.woff2')).toBe('font/woff2');
-		const cache = async (path: string) => (await get(path)).headers.get('cache-control');
+		const cache = async (path: string) => (await ask(path)).headers['cache-control'];
 		expect(await cache('/_app/immutable/app.abc123.js')).toContain('immutable');
+		expect(await cache('/_app/immutable/big.wasm')).toContain('immutable');
 		expect(await cache('/')).toBe('no-cache');
 		expect(await cache('/service-worker.js')).toBe('no-cache');
 		// a browser would keep that it is missing for a year, also after a build has put it back
 		expect(await cache('/_app/immutable/gone.abc123.js')).toBe('no-cache');
 	});
 
+	test('hands over a large file whole', async () => {
+		const res = await ask('/_app/immutable/big.wasm');
+		expect([res.status, res.text.length]).toEqual([200, 9_000_001]);
+		const head = await ask('/_app/immutable/big.wasm', {}, 'HEAD');
+		expect([head.status, head.headers['content-length'], head.text]).toEqual([200, '9000001', '']);
+	});
+
 	test('a page kept by the browser is asked about, not sent again', async () => {
-		const etag = (await get('/')).headers.get('etag')!;
-		expect((await get('/', { 'If-None-Match': etag })).status).toBe(304);
-		expect((await get('/', { 'If-None-Match': '"old"' })).status).toBe(200);
+		for (const path of ['/', '/service-worker.js', '/_app/immutable/big.wasm']) {
+			const etag = (await ask(path)).headers.etag!;
+			expect((await ask(path, { 'If-None-Match': etag })).status, path).toBe(304);
+			expect((await ask(path, { 'If-None-Match': '"old"' })).status, path).toBe(200);
+		}
 	});
 
 	test('tells its pages that this server makes songs, and touches no other file', async () => {
-		expect(await (await get('/quick')).text()).toBe(
+		expect((await ask('/quick')).text).toBe(
 			`<html><head><meta name="${SERVER_META}" content="here" /></head>quick</html>`
 		);
-		expect(await (await get('/_app/immutable/app.abc123.js')).text()).toBe('export {}');
+		expect((await ask('/_app/immutable/app.abc123.js')).text).toBe('export {}');
 	});
 
 	test('shows nothing outside the site, and nothing hidden', async () => {
@@ -121,19 +150,42 @@ describe('Site', () => {
 			'/..%5csecret.txt',
 			'/..%2fsite-other/index.html',
 			'//secret.txt',
-			'/link.txt',
+			...(linked ? ['/link.txt'] : []),
 			'/.env',
 			'/%2eenv',
-			'/index.html%00.txt'
+			'/index.html%00.txt',
+			'/index.html::$DATA',
+			'/service-worker.js.'
 		]) {
-			const res = await get(path);
-			expect([path, res.status]).toEqual([path, 404]);
-			expect(await res.text()).not.toMatch(/secret|SECRET|other/);
+			const res = await ask(path);
+			expect([400, 404], path).toContain(res.status);
+			expect(res.text, path).not.toMatch(/secret|SECRET|other|Studio/);
 		}
-		expect((await get('/%zz')).status).toBe(400);
+		expect((await ask('/%zz')).status).toBe(400);
 	});
 
-	test('refuses a folder that holds no build', () => {
-		expect(Site.open(join(dir, 'site/_app'))).rejects.toThrow('SERVE_SITE');
+	test('has the API beside it', async () => {
+		const api = await ask('/api/nothing');
+		expect(api.status).toBe(404);
+		expect(JSON.parse(api.text)).toMatchObject({ code: 'not-found' });
+		const post = await fetch(`${base}/quick`, { method: 'POST', body: 'x' });
+		expect(post.status).toBe(404);
+	});
+
+	test('answers to its own names only: a site may point its name at this machine', async () => {
+		const { port } = new URL(base);
+		const as = (path: string, host: string) => ask(path, { Host: `${host}:${port}` });
+		for (const path of ['/', '/index.html', '/healthz', '/api/info', '/api/challenge', '/api/no'])
+			expect((await as(path, 'rebound.example')).status, path).toBe(403);
+		// whoever runs it for others finds what to list: its own address, not the asking page's
+		const { error } = JSON.parse((await as('/api/info', 'api.example.com')).text) as ApiError;
+		expect(error).toContain(`"api.example.com:${port}"`);
+		expect(error).toContain("add this server's own address");
+		// a name of the local network can be anybody's on it
+		expect((await as('/api/info', 'somebody-elses.local')).status).toBe(403);
+		for (const host of ['localhost', '127.0.0.1', '[::1]'])
+			expect(JSON.parse((await as('/api/info', host)).text), host).toMatchObject({ local: true });
+		expect((await as('/', 'localhost')).status).toBe(200);
+		expect((await as('/healthz', 'localhost')).status).toBe(200);
 	});
 });

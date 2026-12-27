@@ -81,7 +81,7 @@ classes (tested too) and the components.
 | `studio/i18n/`       | the studio's texts, one file per tab with all three languages, loaded with the studio                                                   |
 | `studio/state/`      | one object, `studio`: the open project, every edit by name, the queue, the selection, what plays                                        |
 | `studio/ui/`         | the shell, a folder for each tab, the kit of controls, and what tabs share                                                              |
-| `backend/`, `blood/` | the same two operations on a server: the WebGPU engine on Dawn, or Blood                                                                |
+| `backend/`, `blood/` | the same two operations on a server, by the Blood engine                                                                                |
 
 ### Engine operations
 
@@ -134,8 +134,7 @@ throw what is wrong in words for the person, and free the KV cache when they are
 ### Where it runs
 
 `StudioEngine` has two implementations. The page's worker is shared with the old page: one
-`EngineClient`, one GPU device, one queue. A server is `backend/` with `ENGINE=webgpu` (Dawn, today's)
-or `ENGINE=blood`, which drives `yue2-app engine` (Metal, on a Mac) or `yue2 engine` (Vulkan, on Linux and
+`EngineClient`, one GPU device, one queue. A server is `backend/`, which drives `yue2-app engine` (Metal, on a Mac) or `yue2 engine` (Vulkan, on Linux and
 Windows) over JSON lines. The server on a person's own
 machine serves the built site too, so that the page and it share an origin: no permission prompt in
 Chrome, no mixed content in Safari.
@@ -399,7 +398,7 @@ Blood server has both once the library `yue2-ggml` is built ([blood/README.md](.
 - **Notes:** the worker of `analysis/` asks `POST /api/hear` for what SwiftF0 says of the sound
   (`distantFinder()`), and makes notes of it itself. It is no job: it needs no GPU and waits for none.
 - **The voices that read the words aloud** stay in the browser. They run on its processor, not on WebGPU.
-- Neither is used under `?mock`, nor with a server of the WebGPU engine: there the browser does both.
+- Neither is used under `?mock`, nor with a server without that library: there the browser does both.
 
 ## Working on it
 

@@ -1,0 +1,142 @@
+/// What the page may read of a failure on the server. A job's error goes to its visitor as text; that of a download or a file
+/// names a mirror's URL or a path of this machine, which stay in the server's log.
+namespace server
+
+priv const PLACE: str = "[a server path]"
+
+priv fn is_quote(c: u8) -> bool { c == '"' || c == '\'' }
+/// Space, or the mark before a path that is not in the middle of a word.
+priv fn is_blank(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+priv fn opens(c: u8) -> bool { is_blank(c) || is_quote(c) || c == '`' || c == '(' || c == '[' }
+priv fn is_slash(c: u8) -> bool { c == '/' || c == '\\' }
+priv fn is_letter(c: u8) -> bool { (c | 32) >= 'a' && (c | 32) <= 'z' }
+
+/// How long the beginning of a Windows path at `i` is: a drive's letter, or the two backslashes of another machine.
+priv fn windows_start(s: [u8], i: u64) -> u64 {
+    if i + 2 < s.len() && is_letter(s[i]) && s[i + 1] == ':' && is_slash(s[i + 2]) { return 3 }
+    if i + 1 < s.len() && s[i] == '\\' && s[i + 1] == '\\' { return 2 }
+    0
+}
+
+/// In quotes a path ends where they do, whatever is in it.
+priv fn quoted(s: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if is_quote(s[i]) && i + 1 < s.len() && (s[i + 1] == '/' || windows_start(s, i + 1) > 0) {
+            let end = i + 1
+            while end < s.len() && !is_quote(s[end]) && s[end] != '\r' && s[end] != '\n' { end += 1 }
+            if end < s.len() && s[end] == s[i] {
+                out.push_byte(s[i])
+                out.push_str(PLACE)
+                out.push_byte(s[i])
+                i = end + 1
+                continue
+            }
+        }
+        out.push_byte(s[i])
+        i += 1
+    }
+    out
+}
+
+/// Addresses, of any scheme.
+priv fn urls(s: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let word_before = i > 0 && (is_letter(s[i - 1]) || (s[i - 1] >= '0' && s[i - 1] <= '9') || s[i - 1] == '_')
+        if is_letter(s[i]) && !word_before {
+            let end = i
+            while end < s.len() && (is_letter(s[end]) || (s[end] >= '0' && s[end] <= '9') || s[end] == '+' || s[end] == '.' || s[end] == '-') { end += 1 }
+            let after = end + 3
+            if after < s.len() && s[end] == ':' && s[end + 1] == '/' && s[end + 2] == '/' && !ends_url(s[after]) {
+                while after < s.len() && !ends_url(s[after]) { after += 1 }
+                out.push_str("[a server file]")
+                i = after
+                continue
+            }
+        }
+        out.push_byte(s[i])
+        i += 1
+    }
+    out
+}
+priv fn ends_url(c: u8) -> bool { is_blank(c) || is_quote(c) || c == '`' || c == ')' || c == ']' }
+
+/// Windows paths. Folders may have spaces in their names, as people's own often do; only a file's name ends at one.
+priv fn windows_paths(s: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let start = if i == 0 || opens(s[i - 1]) { windows_start(s, i) } else { 0 }
+        if start == 0 {
+            out.push_byte(s[i])
+            i += 1
+            continue
+        }
+        let end = i + start
+        loop {
+            // a folder: a name, and one slash or more behind it
+            let k = end
+            while k < s.len() && in_name(s[k]) { k += 1 }
+            if k == end || k == s.len() || !is_slash(s[k]) { break }
+            while k < s.len() && is_slash(s[k]) { k += 1 }
+            end = k
+        }
+        while end < s.len() && in_name(s[end]) && !is_blank(s[end]) && s[end] != ',' && s[end] != ';' && s[end] != ')' && s[end] != ']' { end += 1 }
+        out.push_str(PLACE)
+        i = end
+    }
+    out
+}
+priv fn in_name(c: u8) -> bool {
+    !(is_slash(c) || c == ':' || c == '*' || c == '?' || is_quote(c) || c == '`' || c == '<' || c == '>' || c == '|' || c == '\r' || c == '\n')
+}
+
+/// Absolute paths, at the start or after a space, a quote or a bracket (not "5/9" or "and/or").
+priv fn paths(s: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '/' && (i == 0 || opens(s[i - 1])) && i + 1 < s.len() && !ends_path(s[i + 1]) {
+            i += 1
+            while i < s.len() && !ends_path(s[i]) { i += 1 }
+            out.push_str(PLACE)
+            continue
+        }
+        out.push_byte(s[i])
+        i += 1
+    }
+    out
+}
+priv fn ends_path(c: u8) -> bool { ends_url(c) || c == ':' || c == ',' || c == ';' }
+
+pub fn redact(message: str) -> str {
+    let a = quoted(std.bytes.of_str(message))
+    let b = urls(a.view_of())
+    let c = windows_paths(b.view_of())
+    std.text.from_utf8_lossy(paths(c.view_of()).view_of())
+}
+
+/// What a program on this machine says, without paths of it. Behind one that is not in quotes the rest of its part goes too: a
+/// folder's name may have spaces in it, and then nobody can tell where the path ends.
+pub fn without_paths(said: str) -> str {
+    let out: Vec<str> = []
+    for part in said.split("; ") {
+        // what is marked already is no path
+        let safe = redact(part)
+        let from: u64 = 0
+        loop {
+            let at = safe.find_from(PLACE, from) ?? safe.len()
+            if at >= safe.len() { break }
+            if at == 0 || !is_quote(safe.byte(at - 1)) {
+                safe = safe[0..at + PLACE.len()].clone()
+                break
+            }
+            from = at + 1
+        }
+        out.push(move safe)
+    }
+    std.text.join(out, "; ")
+}

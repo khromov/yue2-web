@@ -1,5 +1,5 @@
-// The studio's engine on a server (backend/): the WebGPU engine on the server's GPU, or Blood on
-// the person's own computer. The jobs, their progress and their results are the browser engine's.
+// The studio's engine on a server (backend/), which is Blood: on somebody's server, or on the person's
+// own computer. The jobs, their progress and their results are the browser engine's.
 //
 // Jobs wait here for the one before them: a public server takes one unfinished job per visitor.
 

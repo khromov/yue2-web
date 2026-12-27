@@ -7,6 +7,8 @@
 	"include": [
 		"src",
 		"e2e",
+		"backend/test",
+		"backend/vitest.config.ts",
 		"vite.config.ts",
 		"prettier.config.js",
 		"eslint.config.js",

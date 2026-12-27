@@ -49,13 +49,13 @@ export default defineConfig(
 		extends: [ts.configs.disableTypeChecked]
 	},
 	{
-		// The remote server is a Bun project of its own (backend/: `bun check` types it, with its
-		// own dependencies), and so is the trailer (promo/): lint them without type information too
-		files: ['backend/**/*.ts', 'promo/**/*.ts'],
+		// The trailer is a Bun project of its own, with its own dependencies: lint it without type
+		// information too
+		files: ['promo/**/*.ts'],
 		extends: [ts.configs.disableTypeChecked]
 	},
 	{
 		// the last is what blood/.gitignore leaves out: scratch of the parity runs
-		ignores: ['backend/dist/', 'vendor/', 'blood/parity/.cache/']
+		ignores: ['backend/.blood/', 'backend/out/', 'vendor/', 'blood/parity/.cache/']
 	}
 );

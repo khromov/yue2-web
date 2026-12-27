@@ -1,0 +1,59 @@
+/// Which pages may call the API, and under which names. Browsers say where a page is from (Origin), but not when it asks its
+/// own server for something; what they always say is which server they mean to ask (Host).
+namespace server
+
+/// Who may ask.
+pub struct Access {
+    /// CORS_ORIGINS: origins, "*" for any, "local" for the pages of this machine.
+    pub origins: Vec<str>
+    /// LOCAL: a person's own server.
+    pub local: bool
+    /// The server has pages of its own (SERVE_SITE).
+    pub site: bool
+    /// This machine's name on the local network.
+    pub own_name: str
+}
+
+/// The host in a URL, small, without its port; none when it is no URL of a host.
+pub fn name_in(url: str) -> Option<str> {
+    let .Ok(u) = (try std.url.parse(url)) else { return .None }
+    if u.host.is_empty() { return .None }
+    .Some(lower(u.host))
+}
+
+/// The host and the port in a URL, the port left out where it is the scheme's own.
+priv fn host_and_port(url: str) -> Option<str> {
+    let .Ok(u) = (try std.url.parse(url)) else { return .None }
+    let origin = u.origin()
+    let .Ok(at) = (try origin.find("://")) else { return .None }
+    .Some(origin[at + 3..origin.len()].clone())
+}
+
+/// Whether the request asks for this server by a name of its own. Any site can point its own name at this machine (DNS
+/// rebinding), and is then to the browser a page of this very server. A person's own server must not answer it: it goes by
+/// an address, by this machine's name, or by that of an origin CORS_ORIGINS lists (behind a proxy, for example).
+pub fn host_allowed(a: Asker, access: Access) -> bool {
+    if access.origins.contains("*") || !(access.local || access.origins.contains("local")) { return true }
+    // no browser leaves it out
+    let .Some(host) = a.host else { return true }
+    let .Some(name) = name_in("http://$host") else { return false }
+    name == "localhost" || name == access.own_name || is_address(name)
+        || access.origins.any { o => name_in(o) == .Some(name.clone()) }
+}
+
+priv fn is_address(name: str) -> bool {
+    if name.starts_with("[") || name.contains(":") { return true }
+    for c in name.chars() { if c != 0x2e && (c < 0x30 || c > 0x39) { return false } }
+    true
+}
+
+/// Whether the page that asks may. The page that this server served always may: its origin is the host it asks, which
+/// [[host_allowed]] has looked at.
+pub fn origin_allowed(a: Asker, access: Access) -> bool {
+    let .Some(origin) = a.origin else { return true }
+    if origin.is_empty() || access.origins.contains("*") || access.origins.contains(origin) { return true }
+    if access.origins.contains("local") && is_local_origin(origin) { return true }
+    if !access.site { return false }
+    let .Some(own) = host_and_port(origin) else { return false }
+    a.host == .Some(own)
+}

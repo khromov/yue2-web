@@ -4,7 +4,7 @@
 // hashes: around a second for a page (longer on a slow phone). It doesn't prove a browser (a
 // script can solve it too, faster), it makes every job cost CPU time: with the one-job-per-client
 // rule and the bounded queue, a flood of requests is slow and gains nothing. Shared by the page
-// (solvePow) and the server (backend/src/pow.ts checks it).
+// (solvePow) and the server (backend/src/pow.blood checks it).
 
 import { sha256 } from './sha256';
 

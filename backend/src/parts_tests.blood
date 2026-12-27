@@ -1,0 +1,166 @@
+/// The parts that the TypeScript server's answers (goldens_tests.blood) don't cover.
+namespace server
+
+priv fn solve(challenge: str, bits: u64) -> str {
+    let n: u64 = 0
+    while leading_zero_bits(std.crypto.sha256(std.bytes.of_str("$challenge:$n"))) < bits { n += 1 }
+    "$n"
+}
+
+test "a hash's zero bits are counted, whole and partial bytes" {
+    assert leading_zero_bits([0x80]) == 0 && leading_zero_bits([1]) == 7
+    assert leading_zero_bits([0, 0, 0x10]) == 19 && leading_zero_bits([0, 0]) == 16
+}
+
+/// Why a solution is refused; empty when it is taken.
+priv fn said_of(mut p: Pow, challenge: str, nonce: str, now: u64) -> str { p.redeem(.Some(challenge.clone()), .Some(nonce.clone()), now) ?? "" }
+
+test "a proof of work counts once, for a challenge of this server that has not expired" {
+    let p = Pow.new("secret", 10, 60000)
+    let c = p.issue(1000, [1, 2, 3])
+    let n = solve(c, 10)
+    assert said_of(mut p, c, "nope", 1000) == "The proof of work is wrong."
+    assert said_of(mut p, c, n, 1000) == ""
+    assert said_of(mut p, c, n, 1000) == "The challenge was already used."
+    // spent ones are forgotten once they have expired anyway
+    p.sweep(61001)
+    assert p.used.is_empty() && said_of(mut p, c, n, 61001) == "The challenge expired."
+    let foreign = "The challenge was not issued by this server (it may have restarted)."
+    let other = Pow.new("other", 10, 60000).issue(1000, [1])
+    assert said_of(mut p, other, "0", 1000) == foreign
+    let parts = c.split(".")
+    assert said_of(mut p, "${parts[0]}.1.${parts[2]}.${parts[3]}", "0", 1000) == foreign
+    let weak = Pow.new("secret", 4, 60000).issue(1000, [1])
+    assert said_of(mut p, weak, solve(weak, 4), 1000) == "The challenge is too easy."
+    assert p.redeem(.None, .Some("0"), 1000) == .Some("No proof of work.")
+    for odd in ["a.b", "a.b.c.d.e"] { assert said_of(mut p, odd, "1", 1000) == "The proof of work is malformed." }
+}
+
+test "the models and decoders are all of them, or those that are listed, each once" {
+    for all in ["", "all", "ftw-4.6b:Q6_K,all"] {
+        let m = allowed_models(all)?
+        assert m.get_cloned("ftw-4.6b") == .Some(["Q6_K", "Q8_0"]) && m.get_cloned("yue2-3b") == .Some(["Q6_K", "Q8_0"])
+        assert allowed_decoders(if all == "" { "" } else { "all" })? == ["rs-x3-v2", "map-vae", "rs-x3-v1"]
+    }
+    let some = allowed_models("ftw-4.6b:Q8_0, ftw-4.6b:Q6_K, ftw-4.6b:Q8_0")?
+    assert some.len() == 1 && some.get_cloned("ftw-4.6b") == .Some(["Q8_0", "Q6_K"])
+    assert allowed_decoders("map-vae,map-vae")? == ["map-vae"]
+    for odd in ["ftw-4.6b:Q4_0", "ftw-4.6b", ":map-vae", "a:b:c"] { assert (try allowed_models(odd)).is_err() }
+}
+
+test "a file of settings is read as shells and Bun read one" {
+    let m = read_env_file("# a comment\nPORT=1\nexport A = \"b # c\" \nEMPTY=\r\nQ='x y'\nTAIL=v # said\nno line\nURL=http://h/#a\n")
+    let pairs = [("PORT", "1"), ("A", "b # c"), ("EMPTY", ""), ("Q", "x y"), ("TAIL", "v"), ("URL", "http://h/#a")]
+    for p in pairs { std.test.assert_eq(p.0, m.get_cloned(p.0) ?? "missing", p.1) }
+    assert m.len() == 6
+}
+
+test "the files a server needs, each once" {
+    let models: Map<str, Vec<str>> = Map.new()
+    models.insert("ftw-4.6b", ["Q6_K", "Q6_K"])
+    models.insert("yue2-3b", ["Q6_K"])
+    let l = Limits { models, decoders: ["rs-x3-v1", "map-vae"], max_duration: 1, max_steps: 1, max_score_tokens: 1, max_plan_retries: 0 }
+    let names = [f.path.clone() for f in needed_files(l, true)]
+    assert names == ["YuE2-RS-FTW-4.6B-Q6_K.gguf", "YuE2-3B-Q6_K.gguf", "VAE-RS/YuE2-VAE-RS-x3_v1-F32.gguf", "YuE2-Vae-F32.gguf", "bs_roformer_sw_6stem-F16.gguf"]
+}
+
+test "the engine's reports become the pipeline's events, with its stages, labels and timings" {
+    let p = Progress.new(false)
+    let out: Vec<str> = []
+    let say: Vec<(u64, str)> = [
+        (0, "{\"Begin\":{\"stage\":\"Open\"}}"), (0, "{\"Begin\":{\"stage\":\"Score\"}}"), (10, "{\"Score\":{\"text\":\"X:1\\nbad\",\"fresh\":true}}")
+        (10, "{\"Note\":{\"text\":\"broken\"}}"), (10, "{\"Score\":{\"text\":\"X:1\",\"fresh\":true}}"), (10, "{\"Score\":{\"text\":\"\\nK:C\",\"fresh\":false}}")
+        (10, "{\"Progress\":{\"stage\":\"Score\",\"done\":7,\"total\":90}}"), (40, "{\"Begin\":{\"stage\":\"Music\"}}")
+    ]
+    for s in say { for e in p.take(std.json.decode<Report>(s.1)?, s.0 * 1_000_000) { out.push(std.json.encode(e)) } }
+    assert out == [
+        "{\"type\":\"stage\",\"stage\":\"engine\",\"label\":\"Starting the engine\"}"
+        "{\"type\":\"stage\",\"stage\":\"score\",\"label\":\"Writing the score\"}"
+        "{\"type\":\"score\",\"text\":\"X:1\\nbad\"}"
+        "{\"type\":\"log\",\"message\":\"broken\"}"
+        "{\"type\":\"stage\",\"stage\":\"score\",\"label\":\"Writing the score again (try 2)\"}"
+        "{\"type\":\"score\",\"text\":\"X:1\"}"
+        "{\"type\":\"score\",\"text\":\"X:1\\nK:C\"}"
+        "{\"type\":\"progress\",\"stage\":\"score\",\"done\":7,\"total\":90}"
+        "{\"type\":\"stage\",\"stage\":\"music\",\"label\":\"Writing the musical tokens\"}"
+    ]
+    p.end(45_000_000)
+    assert p.attempts == 2 && std.json.encode(p.timings) == "{\"score\":{\"ms\":40.0,\"units\":7},\"music\":{\"ms\":5.0,\"units\":0}}"
+    let reads = Progress.new(true)
+    let first = reads.take(.Begin { stage: "Music" }, 0)
+    assert std.json.encode(first[0]).contains("Reading the musical tokens")
+}
+
+test "what is no report of the engine is none" {
+    for odd in ["", "warming up", "{}", "null", "3", "{\"Later\":{}}", "\"toString\""] { assert (try std.json.decode<Report>(odd)).is_err() }
+    assert (try std.json.decode<Report>("\"Stopped\"")).is_ok()
+    // fields it may have besides are passed over
+    assert (try std.json.decode<Report>("{\"Song\":{\"made\":{\"score\":\"\",\"truncated\":false,\"peaks\":[1],\"seed\":3}}}")).is_ok()
+}
+
+test "a length is as many frames to the engine as to the page" {
+    // music_budget in blood/core/pipeline.blood: the length as a 32-bit float, times 25
+    let cot = "off"
+    let s = Sampling { temperature: 1.0, top_p: 1.0, top_k: 1.0, repetition_penalty: 1.0, penalty_window: 1.0, min_tokens: 0.0, max_tokens: 1.0 }
+    let r = Request { style: "", lyrics: "", cot, abc: "", duration: 0.0, cfg_scale: 1.0, cfg_lyrics: .None, abc_sampling: s, semantic_sampling: s, steps: 1.0, solver: "euler", lm_seed: 0.0, seed: 0.0, score_guard: false, plan_retries: 0.0, tokens: [], fast: true }
+    for frames in 25..=12000 {
+        r.duration = frames.to_f64() / 25.0
+        let v = std.json.Value.parse(request_file(r))?
+        let asked: f64 = if v.get_view("duration") is .Some(d) { d.as_f64() ?? 0.0 } else { 0.0 }
+        assert (asked.to_f32() * 25.0).to_u64() == std.f64.floor(r.duration * 25.0).to_u64()
+    }
+}
+
+test "a render's sound is filled up to whole frames, each channel at its end" {
+    let raw = std.bytes.Bytes.new()
+    for c in 1u32..=2u32 { for _ in 0u64..1920 - 64 { raw.push_u32_le(c) } }
+    let .Some(whole) = whole_frames(raw.view_of(), 1)? else { fail std.NotFound {} }
+    assert whole.len() == 8 * 1920
+    assert [std.bytes.load_u32_le(whole.view_of(), 4 * i) for i in [0u64, 1855, 1856, 1920, 3775, 3839]] == [1, 1, 0, 2, 2, 0]
+    assert whole_frames(whole.view_of(), 1)?.is_none()
+    for odd in [0u64, 2] { assert (try whole_frames(whole.view_of(), odd)).is_err() }
+}
+
+test "only what this server named is removed at its start" {
+    assert is_job_file("0f8fad5b-d9cb-469f-a165-70867728950e") && is_job_file("0f8fad5b-d9cb-469f-a165-70867728950e.wav")
+    for other in ["", "songs", "0f8fad5b-d9cb-469f-a165-70867728950e.txt", "0f8fad5bd9cb469fa16570867728950e"] { assert !is_job_file(other) }
+}
+
+test "tags are compared as the page compares them" {
+    assert lower("ФОЛК Ünïcøde ŻÓŁĆ ΣΑΞ ҐЇЄІ 😀 I") == "фолк ünïcøde żółć σαξ ґїєі 😀 i"
+    assert js_trim("\u{feff}\u{a0} a b \n\u{2003}") == "a b" && js_length("a😀é") == 4
+}
+
+test "one address has so many connections and no more, and a proxy as many as come" {
+    let s = Sockets.new()
+    for i in 1i32..=64i32 { s.add(i, "203.0.113.7") }
+    assert !s.takes("203.0.113.7") && s.takes("203.0.113.8") && s.takes("127.0.0.1")
+    for i in 100i32..300i32 { s.add(i, "10.0.0.2") }
+    assert s.takes("10.0.0.2")
+    s.end(5)
+    // one that ended makes room, and is told of once, by a number that is not used again
+    assert s.takes("203.0.113.7") && s.take_ended() == [5] && s.take_ended().is_empty()
+    s.add(5, "203.0.113.9")
+    s.current = 5
+    assert s.asking() == (265, "203.0.113.9")
+    s.current = 999
+    assert s.asking().1 == "unknown" && !is_loopback("unknown")
+}
+
+test "what goes wrong with a download names no place on this machine to the page" {
+    provide { std.sys.Host } {
+        // every message of downloads.blood with a path or an address in it, as a job's visitor would get it
+        let source = std.sys.Fs.read_text("src/downloads.blood")?
+        let seen: u64 = 0
+        for line in source.lines() {
+            for start in ["why: \"", ".Some(\""] {
+                let .Ok(at) = (try line.find(start)) else { continue }
+                let from = at + start.len()
+                let said = line[from..line.len()].clone().replace("\\\"", "\"").replace("$$place", "/home/Ann Lee/models/x.gguf").replace("$$folder", "C:\\Users\\Ann Lee\\models").replace("$$url", "http://10.0.0.5/a/x.gguf")
+                seen += 1
+                std.test.assert_eq(said, redact(said).contains("Ann") || redact(said).contains("Lee") || redact(said).contains("10.0.0.5"), false)
+            }
+        }
+        assert seen >= 12
+    }
+}

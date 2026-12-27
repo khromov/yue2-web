@@ -1,0 +1,70 @@
+/// Proof of work (the page's side: src/lib/remote/pow.ts). A challenge is signed and not kept, `<expires>.<bits>.<random>.<hmac>`,
+/// so giving one out costs nothing. Each is accepted once, until it expires.
+namespace server
+
+pub struct Pow {
+    priv secret: str
+    pub bits: u64
+    priv ttl_ms: u64
+    /// Challenges already spent, until they expire.
+    priv used: Map<str, u64>
+}
+
+pub fn Pow.new(secret: str, bits: u64, ttl_ms: u64) -> Pow { Pow { secret: secret.clone(), bits, ttl_ms, used: Map.new() } }
+
+priv fn Pow.sign(p: Pow, body: str) -> str {
+    std.enc.hex_32(std.crypto.hmac_sha256(std.bytes.of_str(p.secret), std.bytes.of_str(body)))[0..32].clone()
+}
+
+/// `now`: ms of the wall clock. `random`: 12 bytes.
+pub fn Pow.issue(p: Pow, now: u64, random: [u8]) -> str {
+    let body = "${now + p.ttl_ms}.${p.bits}.${std.enc.hex_str(random)}"
+    "$body.${p.sign(body)}"
+}
+
+/// How many zero bits a hash begins with.
+priv fn leading_zero_bits(hash: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in hash {
+        if b != 0 {
+            let bit: u8 = 128
+            while b & bit == 0 {
+                n += 1
+                bit = bit >> 1
+            }
+            return n
+        }
+        n += 8
+    }
+    n
+}
+
+/// Checks a solution and spends its challenge. Why it is refused, or none.
+pub fn Pow.redeem(mut p: Pow, challenge: Option<str>, nonce: Option<str>, now: u64) -> Option<str> {
+    let .Some(c) = challenge else { return .Some("No proof of work.") }
+    let .Some(n) = nonce else { return .Some("No proof of work.") }
+    let malformed = "The proof of work is malformed."
+    if c.len() > 200 || n.len() > 32 { return .Some(malformed) }
+    let parts = c.split(".")
+    if parts.len() != 4 { return .Some(malformed) }
+    let want = p.sign("${parts[0]}.${parts[1]}.${parts[2]}")
+    if !std.crypto.ct_eq(std.bytes.of_str(want), std.bytes.of_str(parts[3])) {
+        return .Some("The challenge was not issued by this server (it may have restarted).")
+    }
+    // the server's own numbers: it has signed them
+    let expires = std.num.parse_u64(parts[0]) ?? 0
+    let bits = std.num.parse_u64(parts[1]) ?? 0
+    if expires < now { return .Some("The challenge expired.") }
+    if bits < p.bits { return .Some("The challenge is too easy.") }
+    if p.used.contains(c) { return .Some("The challenge was already used.") }
+    if leading_zero_bits(std.crypto.sha256(std.bytes.of_str("$c:$n"))) < bits { return .Some("The proof of work is wrong.") }
+    p.used.insert(c.clone(), expires)
+    .None
+}
+
+/// Forgets spent challenges that have expired anyway.
+pub fn Pow.sweep(mut p: Pow, now: u64) {
+    for c in p.used.keys() {
+        if (p.used.get_cloned(c) ?? 0) < now { let _ = p.used.remove(c) }
+    }
+}

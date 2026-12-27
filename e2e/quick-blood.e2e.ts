@@ -44,8 +44,8 @@ test('the credit of the Blood engine stands on the page that offers it', async (
 	);
 });
 
-test('and not where another engine makes the songs', async ({ page }) => {
-	await open(page, 'webgpu');
+test('and not where the server doesn’t say that it is that engine', async ({ page }) => {
+	await open(page, undefined);
 	const footer = page.getByRole('contentinfo');
 	await expect(footer.getByText('YuE2-3B')).toBeVisible();
 	await expect(footer.getByText('Based on Ruach Studio')).toHaveCount(0);
