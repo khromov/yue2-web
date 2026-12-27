@@ -1,5 +1,5 @@
 /// The guard over a score the model wrote: whether it is one, how long it lasts, and where it goes
-/// wrong (yue2.cpp `score-guard.h`). Scores are bytes: one cut off by its budget may end inside a
+/// wrong (Ruach Studio's `score-guard.h`). Scores are bytes: one cut off by its budget may end inside a
 /// character.
 namespace yue
 

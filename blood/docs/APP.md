@@ -70,6 +70,10 @@ The page reaches up under the title bar. Its strip holds the window's buttons, t
 nothing to click: a press there moves the window. Hidden windows have no such buttons, so the pictures
 draw them in.
 
+The strip at the foot of the window is Ruach Studio's attribution, which
+[its terms](../LICENSE-ADDITIONAL-TERMS.md) ask for word for word and in plain sight. It stays in both
+modes and at every size.
+
 ## The look
 
 The web app's studio console ([docs/DESIGN.md](../../docs/DESIGN.md), whose Restraint section holds

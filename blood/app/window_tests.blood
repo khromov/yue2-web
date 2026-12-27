@@ -247,3 +247,30 @@ test "the score being written can be scrolled back, and else follows the model" 
         }
     }
 }
+
+test "Ruach Studio's attribution is at the foot of the window, whole, as its terms word it" {
+    provide { std.sys.Host, ui.WindowHost, Mac } {
+        assert std.sys.Fs.read_text(resource("LICENSE-ADDITIONAL-TERMS.md"))?.contains("> $ATTRIBUTION\n")
+        let dir = std.r#test.TempDir.with_prefix("yue2-window")?
+        defer std.r#test.TempDir.close(move dir)?
+        let patch = std.sys.EnvPatch.new().set("YUE2_HOME", dir.path())?
+        provide { std.sys.Env.Overlay(move patch) } {
+            provide { Processes, MacSpeaker, MacClipboard, ui.desktop.Host.Memory } {
+                let g = Rig { r: ui.app.Runner.open_headless<Win, Msg>(), s: State.open() }
+                g.r.set_idle_wait_ms(1)
+                let line = ui.key("root").child("page").child("foot").child("attribution")
+                for pro in [false, true] {
+                    g.s.set.pro = pro
+                    g.r.invalidate_all()
+                    // the smallest the window gets
+                    for _ in 0..3 { turn(mut g, 1000.0, 620.0) }
+                    let at = rect_of(mut g, line)
+                    assert at.w > 400.0 && at.h > 10.0
+                    assert at.x >= 0.0 && at.x + at.w <= 1000.0
+                    assert at.y > 580.0 && at.y + at.h <= 620.0
+                }
+                g.r.close()
+            }
+        }
+    }
+}
