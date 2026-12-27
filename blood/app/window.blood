@@ -9,6 +9,11 @@ priv const PAGE_PAD: f32 = 20.0
 priv const TITLE_BAR: f32 = 52.0
 priv const WINDOW_BUTTONS: f32 = 96.0
 
+/// Word for word: Ruach Studio's additional terms ask every window that offers the work to show it
+/// where it is found without searching (LICENSE-ADDITIONAL-TERMS.md, 1). Never shorten or hide it.
+pub const ATTRIBUTION: str = "Based on Ruach Studio by Viktor Zhuromskyy · https://github.com/igrbible/Ruach_Studio · GNU AGPL v3 or later"
+priv const FOOT: f32 = 28.0
+
 /// The width of the left column.
 priv fn left_width(w: f32) -> f32 { std.num.clamp(w * 0.5, 500.0, 640.0) }
 
@@ -50,6 +55,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 let right = s.w - left - 3.0 * PAGE_PAD
                 v.scroll("right", ui.Box { w: .Fixed { pt: right }, h: .Fill, gap: 14.0, pad: ui.Insets.xy(0.0, 16.0) }) { mut v => stage(s, mut v, right - 2.0 * PANEL_PAD) }
             }
+            rule(mut v, "foot-line")
+            v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: FOOT }, align: .Center, justify: .Center }) { mut v => say(mut v, "attribution", ATTRIBUTION, 11.5, ui.FACE_REGULAR, FAINT) }
         }
         match s.sheet {
             .Songs => songs_sheet(s, mut v)

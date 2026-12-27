@@ -13,6 +13,8 @@ MIT licence.
 
 It includes or is derived from:
 
+- **Ruach Studio**, Copyright 2026 Viktor Zhuromskyy, GNU AGPL v3 or later with the additional terms
+  above (https://github.com/igrbible/Ruach_Studio).
 - **yue2.cpp**, copyright (c) 2023-2026 The yue2.cpp authors, MIT
   (https://github.com/ServeurpersoCom/yue2.cpp).
 - **ggml**, copyright (c) 2023-2026 The ggml authors, MIT: the Metal shaders in
