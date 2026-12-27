@@ -123,7 +123,8 @@ The server talks to it in JSON lines (`src/order.blood`), and downloads its mode
 
 ## Docker (Linux, AMD GPU)
 
-Build from the repository root. The image has the server, the engine and its C++ library, and takes a while the first time:
+Build from the repository root. The image has the server, the engine and its C++ library (0.7 GB). The first build takes some
+minutes and 1.5 GB of memory; `--build-arg JOBS=6` makes it faster where Docker has more than 2 GB:
 
 ```sh
 git submodule update --init vendor/Ruach_Studio

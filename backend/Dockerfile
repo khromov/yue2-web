@@ -45,9 +45,10 @@ RUN cd blood && bun kernels/vulkan/build.ts && blood pkg fetch && mkdir -p out &
 FROM engine AS library
 COPY static/studio/swift-f0 static/studio/swift-f0
 COPY vendor/Ruach_Studio vendor/Ruach_Studio
-# files to compile at once: some take more than a gigabyte of memory, and Docker's machine may have little
-ARG JOBS=4
-RUN bun blood/ggmlengine/build.ts -j "$JOBS" -DGGML_NATIVE=OFF
+# Files to compile at once. Docker's machine may have little memory, and 2 GB are not enough for many. The C++ library's build runs
+# as many shader compilers in each of its jobs as it sees processors: it sees only so many
+ARG JOBS=2
+RUN taskset -c "0-$((JOBS - 1))" bun blood/ggmlengine/build.ts -j "$JOBS" -DGGML_NATIVE=OFF
 
 FROM ubuntu:26.04
 # curl downloads the model files. Vulkan: the loader and Mesa's drivers, RADV for AMD GPUs
