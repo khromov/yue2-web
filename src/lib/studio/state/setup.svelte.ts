@@ -5,7 +5,7 @@ import type { RemoteInfo } from '../../remote/protocol';
 import { RemoteClient } from '../../remote/client';
 import { engineClient, presentClient } from '../../ui/engine-client';
 import { checkWebGPU } from '../../yue2/client';
-import type { Selection } from '../../yue2/pipeline';
+import type { EngineFallback, Selection } from '../../yue2/pipeline';
 import { createBrowserEngine } from '../engine/browser';
 import { runsStudio, ServerEngine } from '../engine/remote';
 import type { PlaceId, StudioEngine } from '../engine/types';
@@ -56,6 +56,8 @@ export class Setup {
 	/** What the server last said of itself; `serverUp` false: it didn't answer; null: not asked. */
 	server = $state.raw<RemoteInfo | null>(null);
 	serverUp = $state<boolean | null>(null);
+	/** Another engine makes the server's songs than its own; null: its own does, or none was made yet. */
+	fallback = $state.raw<EngineFallback | null>(null);
 	/** What the next song needs to have downloaded; null: not known. */
 	downloads = $state.raw<Downloads | null>(null);
 
@@ -142,6 +144,7 @@ export class Setup {
 		try {
 			this.server = await this.onServer().info();
 			this.serverUp = true;
+			this.fallback = this.server.fallback ?? null;
 		} catch {
 			this.serverUp = false;
 		}
@@ -216,6 +219,10 @@ export class Setup {
 
 	private onServer(): ServerEngine {
 		if (!this.serverUrl) throw new Error('This page has no server.');
-		return (this.serverEngine ??= new ServerEngine(new RemoteClient(this.serverUrl)));
+		return (this.serverEngine ??= new ServerEngine(
+			new RemoteClient(this.serverUrl),
+			// the job knows it first: the server is asked again only after a while
+			(fallback) => (this.fallback = fallback)
+		));
 	}
 }

@@ -46,6 +46,9 @@ pub fn Weights.find(w: Weights, name: str) -> Option<Tensor> {
     .Some(Tensor { ty: p.ty, dims: p.dims, bytes: p.bytes, offset: p.offset })
 }
 
+/// Whether the file has a matrix of type `ty`.
+pub fn Weights.has(w: Weights, ty: engine.Type) -> bool { w.header.tensors.values().any { p => p.ty == ty } }
+
 /// The tensor called `name`, which the model must have.
 pub fn Weights.tensor(w: Weights, name: str) -> Tensor fails { Error } {
     if w.find(name) is .Some(t) { return t }

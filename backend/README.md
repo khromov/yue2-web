@@ -121,6 +121,9 @@ server refuses to write a score or a whole song.
 - The page gets the guidance, solver, steps and seeds it asked for: this server says all of them,
   as Blood's own defaults are others.
 - After three minutes with nothing to do the engine gives its memory back.
+- On Linux and Windows its shaders are tested on the GPU before a model is used. Where they don't do, the C++ engine
+  makes the music, if its library is there ([blood/README.md](../blood/README.md#when-the-c-engine-takes-over)): the studio
+  says so in a dialog, and `/api/info` has it as `fallback`.
 - The program is under the AGPL with additional terms ([blood/NOTICE.md](../blood/NOTICE.md)): read them before you
   let other people use such a server.
 

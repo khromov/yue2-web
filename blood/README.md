@@ -67,6 +67,36 @@ blood build vkcli.main -o out/yue2.exe
 `build.ts` also copies the SDK's headers and import library to `vulkan/sdk`, where the build looks for them. The
 rest is as on Linux. [docs/VULKAN.md](docs/VULKAN.md#windows) says what was tested there.
 
+## When the C++ engine takes over
+
+On Linux and Windows `yue2` has shaders of its own for GPUs like AMD's RDNA 3 and 4. When it opens a model it tests them:
+on the GPU at hand they must give the same bits as ggml's. Where they do not, or where the GPU lacks what they need, the
+C++ engine that `yue2` was ported from does the work, and `yue2` says so: with a warning in the terminal, and in the studio
+with a dialog. That is so on NVIDIA's and Intel's GPUs and AMD's older ones. It takes longer.
+
+The C++ engine is a library of its own, `yue2-ggml`, with ggml inside. To build it, with CMake, a C++ compiler and what the
+program itself needs:
+
+```sh
+git submodule update --init vendor/Ruach_Studio
+bun blood/ggmlengine/build.ts
+```
+
+This puts it into `blood/out`, beside the program, where it is looked for; `YUE2_GGML` names another place. `--cuda` builds
+it for NVIDIA's CUDA in place of Vulkan. On Debian and Ubuntu that is `apt install cmake g++ spirv-headers` besides. It
+takes some minutes, and is needed once.
+
+- Songs, scores, and all that the studio asks for work on it: the networks are the C++ engine's, and the rest is the
+  same code as ever.
+- **Without it** a GPU that lacks something is refused. Where only the self-test failed, `yue2` goes on by itself, with
+  a warning as well: ggml's shaders do the parts that differ, but for the decoder's snakes, which have no other shader and
+  then round otherwise.
+- `YUE2_ENGINE=ggml` has the C++ engine do everything, `own` never asks it and skips the test, and `auto` is the default.
+- `YUE2_GPU` picks its GPU too, by the same number. Left out, ggml takes the one it thinks best. If it can use none, it
+  works on the processor, and `yue2` warns of that. `YUE2_GGML_LOG=1` shows what it says.
+- It has no fast mode: `--fast-math` changes nothing there.
+- To see what happens when the test fails: `YUE2_SELF_TEST=fail`.
+
 ## For other programs
 
 `yue2 engine` stays open and takes orders on stdin, a JSON value a line, and reports on stdout: whole songs, scores, music

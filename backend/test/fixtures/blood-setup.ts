@@ -22,7 +22,7 @@ function stubProgram(stub: string): string {
 
 /**
  * Fill `dir`; returns its program, which notes its orders in `dir`/orders, and its models folder
- * (one model, one decoder, the tokenizer).
+ * (one model, two decoders, the tokenizer).
  */
 export async function bloodSetup(dir: string): Promise<{ bloodApp: string; modelsDir: string }> {
 	const bloodApp = join(dir, process.platform === 'win32' ? 'yue2-app.exe' : 'yue2-app');
@@ -36,7 +36,7 @@ export async function bloodSetup(dir: string): Promise<{ bloodApp: string; model
 		await chmod(bloodApp, 0o755);
 	}
 	const modelsDir = join(dir, 'models');
-	for (const f of [GGUF['ftw-4.6b'].Q6_K, GGUF_DECODERS['rs-x3-v2']]) {
+	for (const f of [GGUF['ftw-4.6b'].Q6_K, GGUF_DECODERS['rs-x3-v2'], GGUF_DECODERS['map-vae']]) {
 		const path = join(modelsDir, f.repo, f.path);
 		await mkdir(dirname(path), { recursive: true });
 		await writeFile(path, '');

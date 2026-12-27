@@ -1,0 +1,151 @@
+/// Which engine does the work: the port's own, or where that does not do, the C++ engine it was ported from. The command line
+/// and the process for other programs both ask here, so they fall back alike.
+///
+/// The port's own does not do on a GPU that lacks what its shaders need, nor where the self-test finds that they do not give
+/// ggml's bits ([[vkengine.State.self_test]]).
+namespace vkcli
+
+/// What `$YUE2_ENGINE` asks for.
+@derive(Copy, Eq, Show)
+priv enum Choice {
+    /// The port's own, or the C++ engine where it does not do.
+    Auto
+    Own
+    Ggml
+}
+
+priv fn choice_of(text: str) -> Choice fails { cli2.Error } {
+    match text {
+        "" => .Auto
+        "auto" => .Auto
+        "own" => .Own
+        "ggml" => .Ggml
+        other => fail cli2.Error { message: "YUE2_ENGINE is \"$other\", not auto, own or ggml" }
+    }
+}
+
+/// An engine with a model open: one of the two.
+pub linear struct Engine {
+    pub own: Option<vkengine.State>
+    pub ggml: Option<ggmlengine.Engine>
+    /// What there is to say of the port's own on this GPU ([[vkengine.State.warning]]), or that the C++ engine is on the
+    /// processor, which a [[Fallback]] says too.
+    pub warning: Option<str>
+}
+
+/// Why it is not the port's own, or not as it should be. See [[worker.Report.Fallback]].
+pub struct Fallback { pub why: worker.Unfit, pub detail: str, pub missing: Option<str> }
+
+/// With what else there is to say, for those who are told of the fallback alone.
+priv fn Fallback.with_more(f: Fallback, more: Option<str>) -> Fallback {
+    let out = f.clone()
+    if more is .Some(text) { out.detail = "${f.detail}; $text" }
+    out
+}
+
+/// That, for a terminal.
+pub fn Fallback.told(f: Fallback) -> str {
+    let trouble = match f.why {
+        .SelfTest => "the self-test failed: our shaders do not give the same numbers as ggml's on this GPU (${f.detail})"
+        .Gpu => f.detail.clone()
+    }
+    if f.missing is .Some(where) {
+        return "$trouble. The C++ engine should do the work, but it is not to be had ($where). Our engine goes on by itself, with ggml's shaders for these parts where it has them: the result may differ a little. blood/README.md says how to build the C++ engine"
+    }
+    "$trouble. The C++ engine does the work instead: it takes longer"
+}
+
+/// Opens the model, with the decoder if one is named, on the engine that is to do the work.
+pub fn open_engine(model: str, decoder: Option<str>) -> (Engine, yue.Tokenizer, Option<Fallback>)
+    needs { vulkan.Sys, vkengine.Math, ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process } fails { cli2.Error }
+{
+    let asked = choice_of(std.sys.Env.var("YUE2_ENGINE") ?? "")?
+    if asked == .Ggml {
+        let (e, t) = open_ggml(model, decoder)?
+        return (e, t, .None)
+    }
+    let index = gpu_index()?
+    let opened = try vkengine.State.open(kernels_dir(), model, decoder, index)
+    let state = match move opened {
+        .Ok(s) => s
+        .Err(e) => {
+            // a file that is not there, for example, is no reason to try another engine
+            let detail = if asked == .Own { Option<str>.None } else { vkengine.unfit(index) }
+            let .Some(lack) = detail else { fail cli2.Error { message: e.message } }
+            let (other, t) = open_ggml(model, decoder) catch { cli2.Error { message } => fail cli2.Error { message: "$lack. The C++ engine could do the work, but $message" } }
+            return (other, t, .Some(Fallback { why: .Gpu, detail: lack.clone(), missing: .None }.with_more(other.warning)))
+        }
+    }
+    let wrong = if asked == .Own { Option<str>.None } else if (std.sys.Env.var("YUE2_SELF_TEST") ?? "") == "fail" { Option.Some("YUE2_SELF_TEST has it fail") } else { state.self_test() }
+    let .Some(detail) = wrong else {
+        let t = own_tokenizer(state) catch {
+            e => {
+                vkengine.State.close(move state)
+                fail move e
+            }
+        }
+        return (own_engine(move state), t, .None)
+    }
+    if (try find_library()) is .Err(e) {
+        let missing = e.message.clone()
+        let t = own_tokenizer(state) catch {
+            e => {
+                vkengine.State.close(move state)
+                fail move e
+            }
+        }
+        return (own_engine(move state), t, .Some(Fallback { why: .SelfTest, detail, missing: .Some(missing) }))
+    }
+    // the two do not fit into a small GPU's memory together
+    vkengine.State.close(move state)
+    let (other, t) = open_ggml(model, decoder) catch { cli2.Error { message } => fail cli2.Error { message: "the self-test failed on this GPU ($detail), and $message" } }
+    (other, t, .Some(Fallback { why: .SelfTest, detail, missing: .None }.with_more(other.warning)))
+}
+
+priv fn own_engine(move state: vkengine.State) -> Engine {
+    let warning = state.warning()
+    Engine { own: .Some(move state), ggml: .None, warning }
+}
+
+priv fn own_tokenizer(s: vkengine.State) -> yue.Tokenizer needs { vulkan.Sys } fails { cli2.Error } {
+    s.tokenizer() catch { vkengine.Error { message } => fail cli2.Error { message } }
+}
+
+/// The C++ engine with these files.
+priv fn open_ggml(model: str, decoder: Option<str>) -> (Engine, yue.Tokenizer)
+    needs { vulkan.Sys, ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process } fails { cli2.Error }
+{
+    find_library() catch { cli2.Error { message } => fail cli2.Error { message: "$message (blood/README.md says how to build it)" } }
+    let t = vkengine.read_files(model, decoder) catch { vkengine.Error { message } => fail cli2.Error { message } }
+    // without a wish ggml takes the GPU it thinks best, which need not be the first
+    let gpu: Option<(str, u64)> = .None
+    if !(std.sys.Env.var("YUE2_GPU") ?? "").is_empty() {
+        let index = gpu_index()?
+        let .Some(name) = vkengine.gpu_name(index) else { fail cli2.Error { message: "YUE2_GPU=$index names no GPU of this machine" } }
+        gpu = .Some((name, index))
+    }
+    let e = ggmlengine.Engine.open(model, decoder, gpu) catch { ggmlengine.Error { message } => fail cli2.Error { message } }
+    let warning = e.slow().map { move why => "the C++ engine works on the processor, which takes very long: $why" }
+    (Engine { own: .None, ggml: .Some(move e), warning }, t)
+}
+
+/// Where the C++ engine's library may be: at `named`, a file or its folder, or else beside this program.
+priv fn places(named: str, beside: str) -> Vec<str> {
+    let file = ggmlengine.library_name()
+    if named.is_empty() { return [std.path.join(beside, file)] }
+    if named.ends_with(file) { [named.clone()] } else { [std.path.join(named, file)] }
+}
+
+/// Opens the C++ engine's library, or says where it is not.
+priv fn find_library() needs { ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process } fails { cli2.Error } {
+    let beside = std.path.parent_in(std.path.host_flavor(), std.sys.Process.self_path() ?? "") ?? "."
+    let all = places(std.sys.Env.var("YUE2_GGML") ?? "", beside)
+    for place in all {
+        if std.sys.Fs.exists(place) ?? false {
+            ggmlengine.open_library(place) catch { ggmlengine.Error { message } => fail cli2.Error { message: "its library cannot be used: $message" } }
+            return
+        }
+    }
+    // in quotes, so that whoever takes paths out of messages knows where this one ends
+    fail cli2.Error { message: "its library is not at \"${all[0]}\"" }
+}

@@ -1,0 +1,46 @@
+/// The self-test: every shader of ours that a song needs, against ggml's on the GPU at hand, before there is any work.
+///
+/// Each of them is tried where it is first needed as well, and those trials know what was found here. Where one differed,
+/// ggml's shader could do its part, but then the GPU or its driver is not what the engine was made for, and what else it does
+/// otherwise nobody has looked at: the program leaves the work to the C++ engine (`vkcli/engines.blood`).
+namespace vkengine
+
+/// What does not give ggml's bits on this GPU, in a few words, or nothing.
+pub fn State.self_test(mut s: State) -> Option<str> needs { vulkan.Sys, Math, std.sys.Fs } {
+    let types: Vec<engine.Type> = [ty for ty in [engine.Type.Q8, engine.Type.Q6] if s.weights.has(ty)]
+    let wrong = test_towers(mut s.gpu, s.config, types)
+    if s.decoder_path is .Some(path) {
+        match try snake_exact(s.gpu.device, mut s.gpu.shaders, path) {
+            .Ok(true) => {}
+            .Ok(false) => wrong.push("the decoder's snakes: $ROUNDS")
+            // the file was read a moment ago: it is the GPU that would not
+            .Err(_) => wrong.push("the decoder's snakes: they could not be tried")
+        }
+    }
+    if wrong.is_empty() { .None } else { .Some(std.text.join(wrong, "; ")) }
+}
+
+priv const ROUNDS: str = "ours round differently"
+
+/// The shaders of both towers, for a model of shape `c` with weights of `types`.
+priv fn test_towers(mut g: Gpu, c: engine.Config, types: [engine.Type]) -> Vec<str> needs { vulkan.Sys, std.sys.Fs } {
+    // a driver that has not seen them takes long for them: all are built on the side while the first are tried
+    for ty in types { let _ = try ask_few(mut g, ty) }
+    let _ = try ask_parts(mut g)
+    let _ = try ask_wide(mut g)
+    let wrong: Vec<str> = []
+    for ty in types {
+        if proven(mut g, ty).is_none() { wrong.push("the products of prompts and of the sound: ${products_trouble(g, ty)}") }
+        if !all_few_exact(mut g, ty) { wrong.push("the products of a step: $ROUNDS") }
+    }
+    if suits_wide(g.device.cores, c, LONG) {
+        if !wide_proven(mut g) && g.wide is .Wanting { why } { wrong.push("the attention: $why") }
+        if !heads_proven(mut g) && g.heads is .Wanting { why } { wrong.push("queries and keys: $why") }
+    }
+    if !short_parts(mut g, c, 1) && g.step_parts is .Wanting { why } { wrong.push("the norms of a step: $why") }
+    if (try prove_step(mut g, types)) is .Err(e) { wrong.push("several tokens in a step: ${e.message}") }
+    wrong
+}
+
+/// Tokens of a long prompt.
+priv const LONG: u64 = 4096

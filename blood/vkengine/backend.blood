@@ -42,6 +42,19 @@ pub fn State.open(kernels: str, model: str, decoder: Option<str>, index: u64) ->
     State { gpu, weights, config, decoder_path: decoder.clone(), cache, ar: .None, nar: .None, decoder: .None, fast: false, told: [false; 5] }
 }
 
+/// Checks the model's file, and the decoder's if one is named, as [[State.open]] does but without a GPU, and gives the
+/// model's tokenizer: for another engine that will use them.
+pub fn read_files(model: str, decoder: Option<str>) -> yue.Tokenizer needs { vulkan.Sys, std.sys.Fs } fails { Error } {
+    if decoder is .Some(path) { check_decoder(path)? }
+    let w = Weights.open(model)?
+    let t = try {
+        check_model(w, read_config(w)?)?
+        tokenizer_of(w)?
+    }
+    Weights.close(move w)
+    t?
+}
+
 /// See [[Gpu.warning]].
 pub fn State.warning(s: State) -> Option<str> { s.gpu.warning() }
 
@@ -58,9 +71,11 @@ pub fn State.close(move s: State) needs { vulkan.Sys } {
 }
 
 /// The model's tokenizer, from the vocabulary in its file.
-pub fn State.tokenizer(s: State) -> yue.Tokenizer needs { vulkan.Sys } fails { Error } {
-    let .Some((tokens, count)) = s.weights.text_list("tokenizer.ggml.tokens")? else { fail Error { message: "the model file has no vocabulary" } }
-    let .Some((merges, merge_count)) = s.weights.text_list("tokenizer.ggml.merges")? else { fail Error { message: "the model file has no merges" } }
+pub fn State.tokenizer(s: State) -> yue.Tokenizer needs { vulkan.Sys } fails { Error } { tokenizer_of(s.weights)? }
+
+priv fn tokenizer_of(w: Weights) -> yue.Tokenizer needs { vulkan.Sys } fails { Error } {
+    let .Some((tokens, count)) = w.text_list("tokenizer.ggml.tokens")? else { fail Error { message: "the model file has no vocabulary" } }
+    let .Some((merges, merge_count)) = w.text_list("tokenizer.ggml.merges")? else { fail Error { message: "the model file has no merges" } }
     yue.Tokenizer.from_gguf(tokens, count, merges, merge_count) catch { e => fail Error { message: "the model's vocabulary: ${e.message()}" } }
 }
 

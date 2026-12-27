@@ -68,6 +68,8 @@ export interface BloodReports {
 	/** More of the score, or its beginning when it is `fresh`. */
 	Score: { text: string; fresh: boolean };
 	Note: { text: string };
+	/** Its own shaders don't do on this GPU: the C++ engine works, or is `missing`, with where it isn't. */
+	Fallback: { why: 'SelfTest' | 'Gpu'; detail: string; missing: string | null };
 	Planned: BloodScore;
 	Song: { made: BloodScore & { lm_seed: number; seed: number } };
 	Wrote: { kept: number; lm_seed: number; truncated: boolean };
@@ -86,6 +88,7 @@ const NAMES = new Set<string>([
 	'Progress',
 	'Score',
 	'Note',
+	'Fallback',
 	'Planned',
 	'Song',
 	'Wrote',

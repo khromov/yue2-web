@@ -158,3 +158,15 @@ it('downloads what this browser needs for a job, by the GPU it turns out to have
 	expect(await paths({})).toEqual([splitter]);
 	expect(await paths({ mock: true })).toEqual([]);
 });
+
+it('knows from the server that another engine makes its songs, until its own does', async () => {
+	const fallback = { why: 'gpu', detail: 'no matrix units', engine: 'cpp' } as const;
+	info = { ...INFO, fallback };
+	const s = await started();
+	expect(s.fallback).toEqual(fallback);
+	info = INFO;
+	vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+	await s.askServer();
+	expect(s.fallback).toBeNull();
+	vi.restoreAllMocks();
+});

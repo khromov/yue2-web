@@ -1,0 +1,21 @@
+namespace vkcli
+
+test "the engine is chosen by name, and a misspelt one is told" {
+    assert choice_of("")? == .Auto && choice_of("auto")? == .Auto && choice_of("own")? == .Own && choice_of("ggml")? == .Ggml
+    let wrong = try choice_of("cuda")
+    assert wrong.is_err()
+}
+
+test "the C++ engine is looked for beside the program, or only where it is said to be" {
+    let file = ggmlengine.library_name()
+    assert places("", "/opt/yue2") == [std.path.join("/opt/yue2", file)]
+    assert places("/elsewhere", "/opt/yue2") == [std.path.join("/elsewhere", file)]
+    assert places("/elsewhere/$file", "/opt/yue2") == ["/elsewhere/$file"]
+}
+
+test "a fallback says why, and whether the C++ engine is there to do it" {
+    let f = Fallback { why: .SelfTest, detail: "the attention", missing: .None }
+    assert f.told().contains("self-test failed") && f.told().contains("the attention") && f.told().contains("The C++ engine does the work instead")
+    let alone = Fallback { why: .SelfTest, detail: "the attention", missing: .Some("nowhere") }
+    assert alone.told().contains("nowhere") && !alone.told().contains("does the work instead")
+}

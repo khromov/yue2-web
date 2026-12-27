@@ -39,14 +39,14 @@ validated. What there is for it was written from documents:
   not show that a card does that, and says nothing of speed.
 - **The others assume nothing.** `step_attention` loads and stores whole matrices, as ggml's attention does. The rest of
   ours does without the matrix units.
-- **The trials stand guard there too.** Where a shader of ours gives other bits, ggml's does the work, and the program
-  says so.
+- **The self-test stands guard there too.** Where a shader of ours gives other bits, the C++ engine does the work
+  ([README](../README.md#when-the-c-engine-takes-over)), and the program says so.
 
 To validate it on such a card:
 
 1. `blood test vkengine` and `blood test vulkan` in `blood/`, after `bun kernels/vulkan/build.ts`. The tests try every
    shader of ours against ggml's; the two that imitate the layout are left out there.
-2. Make a song: a `Note:` names whatever fell back on ggml's shaders.
+2. Make a song: a warning names what failed the self-test.
 3. `bun blood/parity/parity.ts` on Linux compares everything with the C++ engine. ggml picks some shaders by the
    generation, and the port follows its choices for RDNA 3 and knows of one difference, the layout: only this suite shows
    whether there are more.
@@ -84,7 +84,9 @@ and cosine).
   thread of its own, and those of all decode steps and of the attention's trial are begun before the weights are read.
 - **Exact is not promised.** `core/platform.blood` gives Windows the arithmetic and the sort order of Linux. The C
   library's functions and the driver's compiler are others, so a song may differ from the one Linux makes. The parity
-  suite does not run there.
+  suite does not run there. The C++ engine, built with Visual Studio 2022, was compared by hand with one song of 10 s for each
+  model (driver 26.12.1): score, tokens and latents have the same bytes. The WAVs do not: of the 3B's, 0.03% of the values
+  are 1 of 32768 apart. The C++ engine decodes partly on the processor.
 - Windows, too, resets a GPU that works for 2 s on one piece.
 
 ## The shaders
@@ -93,7 +95,7 @@ and cosine).
 `--check` compares the result with a build of the reference. `kernels/vulkan/own` holds the port's own. Each
 of these is tried against ggml's when it is first needed, on made-up values that show the differences we know
 of; if a bit differs, ggml's does the work and the program says so. The decoder's have no such stand-in: ggml
-has no shader for what it does there. Its trial covers the snake activation, and it tells of a difference.
+has no shader for what it does there. Its trial covers the snake activation, and is part of the self-test.
 
 | Shader                              | Instead of                                                | Why it is faster                                                          |
 | ----------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------- |

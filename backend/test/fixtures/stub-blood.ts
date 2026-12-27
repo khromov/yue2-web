@@ -4,6 +4,7 @@
 //   stuck    never ends, not even when cancelled         crash   the process dies in the middle
 //   refuse   fails with a message that names a path     slow    takes 300 ms
 //   old      an engine from before it told a score's ids, and from before an emphasis
+//   unfit    the C++ engine does the work, or with "unfit alone" is not there to
 // STUB_LOG: a file that gets every order it reads, a line each. Built as a program of its own (Windows,
 // blood-setup.ts), it writes to `orders` beside itself.
 
@@ -66,6 +67,12 @@ function run(kind: string, job: StubJob) {
 	if (how === 'hang' || how === 'stuck') {
 		hanging = how;
 		return;
+	}
+	if (how.startsWith('unfit')) {
+		const missing = how === 'unfit' ? null : 'its library is not at C:/secret/yue2-ggml.dll';
+		say({
+			Fallback: { why: 'SelfTest', detail: 'the attention: ours round differently', missing }
+		});
 	}
 	if (how === 'slow') {
 		const request = JSON.stringify({ ...req, style: '' });

@@ -83,19 +83,35 @@ priv fn few_exact(mut g: Gpu, f: FewForm) -> bool needs { vulkan.Sys, std.sys.Fs
     g.few[f.place()] == 1
 }
 
+/// The forms of [[step_product]] that steps with weights of type `ty` use.
+priv fn few_forms(g: Gpu, ty: engine.Type) -> Vec<FewForm> {
+    let out: Vec<FewForm> = []
+    for after in 0..3 {
+        for columns in 1..=FEW {
+            for rounded in [false, true] {
+                let f = FewForm { ty, columns, rounded, after }
+                // rounded for all columns together only where ggml does that: for the streams of a guided song, up to
+                // three, and with an emphasis up to eight
+                if f.suits(g) && (!rounded || rounds_input(ty, columns, false)) { out.push(f) }
+            }
+        }
+    }
+    out
+}
+
+/// Whether all of [[few_forms]] give ggml's bits.
+pub fn all_few_exact(mut g: Gpu, ty: engine.Type) -> bool needs { vulkan.Sys, std.sys.Fs } {
+    let all = true
+    for f in few_forms(g, ty) { if !few_exact(mut g, f) { all = false } }
+    all
+}
+
 /// Has the shaders of all decode steps with weights of type `ty` built on the side, and those they are tried
 /// against: a driver that has not seen them before would else stop the first steps for each.
 pub fn ask_few(mut g: Gpu, ty: engine.Type) needs { vulkan.Sys, std.sys.Fs } fails { Error } {
     let _ = few_pipeline(mut g, ty, 1, true)?
-    // guided songs have two streams
-    if rounds_input(ty, 2, false) { let _ = few_pipeline(mut g, ty, 2, false)? }
-    for after in 0..3 {
-        for columns in 1..=FEW {
-            let f = FewForm { ty, columns, rounded: false, after }
-            if f.suits(g) { let _ = f.pipeline(mut g)? }
-        }
-        if rounds_input(ty, 2, false) { let _ = FewForm { ty, columns: 2, rounded: true, after }.pipeline(mut g)? }
-    }
+    for columns in 2..=FEW { if rounds_input(ty, columns, false) { let _ = few_pipeline(mut g, ty, columns, false)? } }
+    for f in few_forms(g, ty) { let _ = f.pipeline(mut g)? }
 }
 
 /// What people should know about how these products run, if anything.

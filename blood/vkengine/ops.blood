@@ -69,6 +69,22 @@ priv fn check_device(d: vulkan.Device) fails { Error } {
     fail Error { message: "the GPU ${d.name} lacks $lacks, which the engine needs. If this machine has another GPU, YUE2_GPU picks it by its number, counted from 0" }
 }
 
+/// The name of GPU number `index`, if it can be opened at all.
+pub fn gpu_name(index: u64) -> Option<str> needs { vulkan.Sys } {
+    let d = vulkan.Device.open(index) catch { vulkan.Error { .. } => return .None }
+    let name = d.name.clone()
+    vulkan.Device.close(move d)
+    .Some(name)
+}
+
+/// Why the engine does not run on GPU number `index`, if it does not: another engine may. A number that no GPU has is
+/// no such reason.
+pub fn unfit(index: u64) -> Option<str> needs { vulkan.Sys } {
+    let d = vulkan.Device.open(index) catch { vulkan.Error { message } => return if index > 0 && message.contains("no such Vulkan GPU") { .None } else { .Some(message) } }
+    defer vulkan.Device.close(move d)
+    (try check_device(d)).err().map { move e => e.message }
+}
+
 /// The GPU and the shader folder `dir`. With `trace` on, the dispatches of every run are also written down
 /// as the traced reference writes them; with `timing`, each is timed by itself, which takes longer, and the driver is
 /// asked what it made of the shaders. `index`

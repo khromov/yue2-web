@@ -161,6 +161,7 @@ function info(req: Request, server: Bun.Server<undefined>): RemoteInfo {
 		engine: config.engine,
 		kinds: ['plan', 'generate', 'music', 'render'],
 		emphasis: true,
+		...(runner.fallback && { fallback: runner.fallback }),
 		local: isOwner(req, server)
 	};
 }

@@ -230,6 +230,56 @@ describe('BloodHost', () => {
 		expect(wav.getUint32(44 + 3, true) & 0xffffff).toBe(0);
 	});
 
+	test('says that another engine does the work, to the job and to who asks later', async () => {
+		const h = start();
+		const events: PipelineEvent[] = [];
+		const plan = (style: string): JobSpec => ({
+			kind: 'plan',
+			selection,
+			request: request({ style })
+		});
+		expect(h.fallback).toBeNull();
+		await h.run('a', plan('unfit'), join(dir, 'a'), (e) => events.push(e));
+		const fallback = {
+			why: 'self-test',
+			detail: 'the attention: ours round differently',
+			engine: 'cpp'
+		} as const;
+		expect(events.filter((e) => e.type === 'fallback')).toEqual([{ type: 'fallback', fallback }]);
+		expect(h.fallback).toEqual(fallback);
+		// where it isn't stays on this machine
+		events.length = 0;
+		await h.run('b', plan('unfit alone'), join(dir, 'b'), (e) => events.push(e));
+		expect(h.fallback).toEqual({ ...fallback, engine: 'own' });
+		expect(JSON.stringify(events)).not.toContain('secret');
+	});
+
+	test('forgets about another engine when a model opens on its own, not before', async () => {
+		const h = start();
+		const run = (id: string, style: string, decoder: 'rs-x3-v2' | 'map-vae' = 'rs-x3-v2') =>
+			h.run(
+				id,
+				{ kind: 'plan', selection: { ...selection, decoder }, request: request({ style }) },
+				join(dir, id),
+				(e) => e.type === 'fallback' && told.push(id)
+			);
+		const told: string[] = [];
+		await run('a', 'unfit');
+		// the same files stay open: the engine doesn't say it again, but this may be another visitor's
+		await run('b', '');
+		expect(told).toEqual(['a', 'b']);
+		expect(h.fallback).toMatchObject({ engine: 'cpp' });
+		await run('c', '', 'map-vae');
+		expect(h.fallback).toBeNull();
+		expect(told).toEqual(['a', 'b']);
+		await run('d', 'unfit');
+		// a fresh process has not opened anything yet: what is known stays until it has
+		await h.release();
+		expect(h.fallback).toMatchObject({ engine: 'cpp' });
+		await run('e', '');
+		expect(h.fallback).toBeNull();
+	});
+
 	test('a refusal reaches the page without the server’s paths, and the next job runs', async () => {
 		const h = start();
 		const bad: JobSpec = { kind: 'plan', selection, request: request({ style: 'refuse' }) };

@@ -43,6 +43,16 @@ export type Stage =
 	| 'load-vae'
 	| 'decode';
 
+/** Why a server's own engine doesn't do on its GPU, and what does the work. */
+export interface EngineFallback {
+	/** Its shaders don't give the numbers they should there, or the GPU lacks what they need. */
+	why: 'self-test' | 'gpu';
+	/** What was found, in English. */
+	detail: string;
+	/** The C++ engine; or, where that isn't installed, its own with plainer shaders for what failed. */
+	engine: 'cpp' | 'own';
+}
+
 export type PipelineEvent =
 	| { type: 'stage'; stage: Stage; label: string }
 	| { type: 'load'; stage: Stage; label: string; loaded: number; total: number }
@@ -50,6 +60,8 @@ export type PipelineEvent =
 	| { type: 'score'; text: string }
 	/** The GPU kernels this run gets (engines that have a choice of them). */
 	| { type: 'kernels'; kernels: KernelReport }
+	/** Another engine than the server's own makes this one (a server with the Blood engine). */
+	| { type: 'fallback'; fallback: EngineFallback }
 	| { type: 'log'; message: string };
 
 export interface Selection {

@@ -32,5 +32,6 @@ export function candidate(given: string | undefined): Candidate {
 			`There is no ${command[0]}. Build the port there, or say where it is: --candidate "path/to/yue2"`
 		);
 	}
-	return { name: command.join(' '), command, env: process.env };
+	// the port and nothing else: where its self-test fails it would leave the work to the C++ engine, which is the reference
+	return { name: command.join(' '), command, env: { YUE2_ENGINE: 'own', ...process.env } };
 }

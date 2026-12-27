@@ -45,7 +45,7 @@ export default defineConfig(
 	{
 		// Scripts under tools/ (Bun, Playwright) and the Blood port's shader build are outside the
 		// TypeScript project: lint them without type information
-		files: ['tools/**/*.mjs', 'tools/**/*.ts', 'blood/kernels/**/*.ts'],
+		files: ['tools/**/*.mjs', 'tools/**/*.ts', 'blood/kernels/**/*.ts', 'blood/ggmlengine/**/*.ts'],
 		extends: [ts.configs.disableTypeChecked]
 	},
 	{

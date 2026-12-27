@@ -19,6 +19,8 @@ It includes or is derived from:
   [kernels/ggml](kernels/ggml) and the Vulkan shaders in [kernels/vulkan/ggml](kernels/vulkan/ggml),
   unmodified, with their licences ([Metal](kernels/ggml/LICENSE), [Vulkan](kernels/vulkan/ggml/LICENSE)). The
   shaders in `kernels/fast` and `kernels/vulkan/own` follow them number for number.
+- The library `yue2-ggml`, if you build it ([ggmlengine](ggmlengine)), has Ruach Studio's engine and ggml themselves inside,
+  unmodified, from `vendor/Ruach_Studio`.
 - **LAME** 3.100, copyright (c) 1999-2017 Mark Taylor and the others its files name, GNU Library General Public License v2 or
   later (https://lame.sourceforge.io): the encoder's source in [lame/csrc](lame/csrc), unmodified, with
   its [licence](lame/csrc/COPYING). `config.h` there is ours.

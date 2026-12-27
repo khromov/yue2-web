@@ -158,10 +158,10 @@ priv fn keep_song(job: Job, r: yue.Request, song: yue.Song) needs { std.sys.Fs }
 }
 
 /// Makes the song, or the score, that the job asks for.
-priv fn make(job: Job, t: yue.Tokenizer) -> Report needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs } fails { yue.Error } {
+priv fn make(job: Job, t: yue.Tokenizer, fast: bool) -> Report needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs } fails { yue.Error } {
     let r = yue.Request.parse(std.bytes.of_str(job.request))?
     r.abc_ids = job.abc_ids.clone() ?? []
-    let options = yue.RunOptions { fast_math: job.fast }
+    let options = yue.RunOptions { fast_math: job.fast && fast }
     if job.plan {
         let p = yue.plan(r, t, options)?
         return .Planned { score: std.text.from_utf8_lossy(p.score), truncated: p.truncated, abc_ids: move p.ids }
@@ -184,7 +184,7 @@ priv fn read_job(request: str, abc_ids: Option<Vec<i32>>) -> yue.Request needs {
 }
 
 /// Writes music: `tokens.json` in the job's folder.
-priv fn write_music(job: MusicJob, emphasis: [Emphasis], t: yue.Tokenizer) -> Report
+priv fn write_music(job: MusicJob, emphasis: [Emphasis], t: yue.Tokenizer, fast: bool) -> Report
     needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Random } fails { yue.Error }
 {
     let r = read_job(job.request, job.abc_ids)?
@@ -192,7 +192,7 @@ priv fn write_music(job: MusicJob, emphasis: [Emphasis], t: yue.Tokenizer) -> Re
     r.keep = job.keep.clone()
     let spans = [yue.GuidanceSpan { from: g.from, cfg_scale: g.cfg_scale.to_f32(), cfg_lyrics: (g.cfg_lyrics ?? -1.0).to_f32() } for g in job.guidance]
     let more = [yue.Emphasis { style: e.style.clone(), lyrics: e.lyrics.clone(), weight: e.weight.to_f32() } for e in emphasis]
-    let music = yue.write_music(r, t, spans, more, yue.RunOptions { fast_math: job.fast })?
+    let music = yue.write_music(r, t, spans, more, yue.RunOptions { fast_math: job.fast && fast })?
     try {
         std.sys.Fs.make_dir_all(job.folder)?
         std.sys.Fs.write_atomic(std.path.join(job.folder, "tokens.json"), std.bytes.of_str(std.json.encode(music.codes)))?
@@ -201,7 +201,7 @@ priv fn write_music(job: MusicJob, emphasis: [Emphasis], t: yue.Tokenizer) -> Re
 }
 
 /// Makes the sound of given music: `audio.f32` and `latents.f32` in the job's folder.
-priv fn render(job: RenderJob, t: yue.Tokenizer) -> Report
+priv fn render(job: RenderJob, t: yue.Tokenizer, fast: bool) -> Report
     needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Random } fails { yue.Error }
 {
     let r = read_job(job.request, job.abc_ids)?
@@ -218,7 +218,7 @@ priv fn render(job: RenderJob, t: yue.Tokenizer) -> Report
         if w.known.is_some() && known.is_empty() { fail yue.Error.BadRequest { why: "The file of the known latents is empty." } }
         window = .Some(yue.Window { from: w.from, to: w.to, margin: w.margin, known: move known })
     }
-    let sound = yue.render(r, t, window, yue.RunOptions { fast_math: job.fast })?
+    let sound = yue.render(r, t, window, yue.RunOptions { fast_math: job.fast && fast })?
     try {
         std.sys.Fs.make_dir_all(job.folder)?
         std.sys.Fs.write_atomic(std.path.join(job.folder, "audio.f32"), pack_floats(sound.audio))?
@@ -228,13 +228,13 @@ priv fn render(job: RenderJob, t: yue.Tokenizer) -> Report
 }
 
 /// Does what an order asks for and reports how it ended.
-priv fn carry_out(order: Order, t: yue.Tokenizer) needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+priv fn carry_out(order: Order, t: yue.Tokenizer, fast: bool) needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     let ended = try {
         match order {
-            .Make { job } => make(job, t)?
-            .Music { job } => write_music(job, [], t)?
-            .Emphasised { job, emphasis } => write_music(job, emphasis, t)?
-            .Render { job } => render(job, t)?
+            .Make { job } => make(job, t, fast)?
+            .Music { job } => write_music(job, [], t, fast)?
+            .Emphasised { job, emphasis } => write_music(job, emphasis, t, fast)?
+            .Render { job } => render(job, t, fast)?
             .Cancel => Report.Stopped
         }
     } catch { e => failure(e) }
@@ -244,11 +244,12 @@ priv fn carry_out(order: Order, t: yue.Tokenizer) needs { yue.Backend, yue.Libm,
 priv fn failure(e: yue.Error) -> Report { if e is .Cancelled { Report.Stopped } else { Report.Failed { why: e.message() } } }
 
 /// Carries `first` out on the engine that is open, with its files, and goes on while the next orders use the same ones. The
-/// order that needs others, or none when nobody is there any more.
-pub fn serve(first: Order, cell: Shared<Mutex<Inbox>>, t: yue.Tokenizer) -> Option<Order> needs { Wire, yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+/// order that needs others, or none when nobody is there any more. Without `fast` the engine has no fast mode, whatever the
+/// orders allow.
+pub fn serve(first: Order, cell: Shared<Mutex<Inbox>>, t: yue.Tokenizer, fast: bool = true) -> Option<Order> needs { Wire, yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     let order = first.clone()
     loop {
-        carry_out(order, t)
+        carry_out(order, t, fast)
         let .Some(next) = wait(cell) else { return .None }
         if next.files() != first.files() { return .Some(next) }
         report(.Begin { stage: .Open })

@@ -87,7 +87,7 @@ priv fn answer_to(order: Order, t: yue.Tokenizer) -> Report
     needs { yue.Backend, yue.Libm, yue.Monitor, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.json.Bad, std.Malformed }
 {
     std.sys.Stdio.Capture.clear_stdout()
-    carry_out(order, t)
+    carry_out(order, t, true)
     std.json.decode<Report>(std.sys.Stdio.Capture.stdout_text()?)?
 }
 
