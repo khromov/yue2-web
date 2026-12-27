@@ -70,7 +70,7 @@ pub fn tools() needs { ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Proc
     let _ = try std.sys.Stdio.write_out("${std.json.encode(Tools { split: there, hear: there, missing })}\n")
 }
 
-/// Opens the splitter that an order needs, and splits for as long as the next orders are for the same one. The order that is
+/// Opens the splitter that an order needs, and splits for as long as that goes well and the next orders are for the same one. The order that is
 /// for something else.
 pub fn with_splitter(first: worker.SplitJob, cell: Shared<Mutex<worker.Inbox>>, gpu: Option<(str, u64)>) -> Option<worker.Order>
     needs { worker.Wire, ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
@@ -84,9 +84,12 @@ pub fn with_splitter(first: worker.SplitJob, cell: Shared<Mutex<worker.Inbox>>, 
     let job = first.clone()
     let next: Option<worker.Order> = .None
     loop {
-        provide { worker.Reporter(cell) } { worker.report(split_one(s, job)) }
+        let end = provide { worker.Reporter(cell) } { split_one(s, job) }
+        // nobody knows what a failure left on the GPU: the next one gets a fresh splitter
+        let failed = end is .Failed { .. }
+        worker.report(end)
         next = worker.wait(cell)
-        if next is .Some(.Split { job: other }) && other.model == job.model {
+        if !failed && next is .Some(.Split { job: other }) && other.model == job.model {
             job = other.clone()
             worker.report(.Begin { stage: .Open })
         } else {

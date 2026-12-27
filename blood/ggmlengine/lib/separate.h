@@ -7,6 +7,7 @@
 #pragma once
 
 #include "fourier.h"
+#include "hands.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,7 +16,6 @@
 #include <future>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace split {
@@ -287,9 +287,9 @@ inline bool separate(const Network & network, int nfft, int hop, int64_t segment
     // gives out all of the sums before `until`, where no later window reaches
     auto give_out = [&](int64_t until) {
         const int64_t done = std::min(segment, until - at), from = std::max<int64_t>(0, -at), to = std::min(done, length - at);
-        std::vector<std::thread> hands;
+        Hands         hands;
         for (size_t s = 0; s < sums.size(); s++) {
-            hands.emplace_back([&, s] {
+            hands.give([&, s] {
                 std::vector<float> & sum = sums[s];
                 if (to > from) {
                     std::vector<float> block(sum.begin() + from, sum.begin() + to);
@@ -302,9 +302,7 @@ inline bool separate(const Network & network, int nfft, int hop, int64_t segment
                 std::fill(sum.end() - done, sum.end(), 0.0f);
             });
         }
-        for (auto & h : hands) {
-            h.join();
-        }
+        hands.join();
         std::copy(weight.begin() + done, weight.end(), weight.begin());
         std::fill(weight.end() - done, weight.end(), 0.0f);
     };
@@ -320,10 +318,10 @@ inline bool separate(const Network & network, int nfft, int hop, int64_t segment
         if (!in.heard) {
             return;
         }
-        std::vector<std::thread> hands;
-        std::vector<char>        broken(made);
+        std::vector<char> broken(made);
+        Hands             hands;
         for (size_t s = 0; s < made; s++) {
-            hands.emplace_back([&, s] {
+            hands.give([&, s] {
                 std::vector<float> l((size_t) segment), r((size_t) segment);
                 spectra.inverse(in.spectra.data(), masks.data() + s * width, width * made, l.data(), r.data());
                 double sum = 0;
@@ -336,9 +334,7 @@ inline bool separate(const Network & network, int nfft, int hop, int64_t segment
                 broken[s] = !std::isfinite(sum);
             });
         }
-        for (auto & h : hands) {
-            h.join();
-        }
+        hands.join();
         if (std::count(broken.begin(), broken.end(), 1)) {
             throw std::runtime_error("the splitter gave broken numbers on this GPU");
         }

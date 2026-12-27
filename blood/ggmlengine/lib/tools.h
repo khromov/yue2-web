@@ -16,11 +16,15 @@ static std::vector<float> floats_in(const char * path) {
     }
     std::vector<float> all;
     std::vector<float> part(1 << 20);
-    for (size_t n; (n = std::fread(part.data(), sizeof(float), part.size(), f.get())) > 0;) {
-        all.insert(all.end(), part.begin(), part.begin() + (std::ptrdiff_t) n);
+    size_t             bytes = 0;
+    for (size_t n; (n = std::fread(part.data(), 1, part.size() * sizeof(float), f.get())) > 0; bytes += n) {
+        all.insert(all.end(), part.begin(), part.begin() + (std::ptrdiff_t) (n / sizeof(float)));
     }
     if (std::ferror(f.get())) {
         throw std::runtime_error(std::string("cannot read ") + path);
+    }
+    if (bytes % sizeof(float)) {
+        throw std::runtime_error(std::string("there are no 32-bit floats in ") + path);
     }
     return all;
 }

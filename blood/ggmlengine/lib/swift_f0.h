@@ -5,6 +5,7 @@
 #pragma once
 
 #include "fourier.h"
+#include "hands.h"
 
 #include <algorithm>
 #include <cmath>
@@ -163,14 +164,12 @@ static Picture convolve(const Arrays & net, const Convolution & k, const Picture
             }
         }
     };
-    std::vector<std::thread> hands;
+    Hands hands;
     for (int t = 1; t < threads; t++) {
-        hands.emplace_back(work, t);
+        hands.give([&work, t] { work(t); });
     }
     work(0);
-    for (auto & h : hands) {
-        h.join();
-    }
+    hands.join();
     return y;
 }
 
@@ -234,25 +233,11 @@ inline void find(const Arrays & net, const float * audio, int64_t n, float lowes
     Picture    seen(3, ROWS, frames);
     const Lens lenses[3] = { { 1024, "v41", "v123", "v124", 1032 }, { 2048, "v161", "v241", "v242", 2036 }, { 512, "v262", "v342", "v343", 539 } };
     {
-        std::vector<std::thread>        hands;
-        std::vector<std::exception_ptr> wrong(3);
+        Hands hands;
         for (int i = 0; i < 3; i++) {
-            hands.emplace_back([&, i] {
-                try {
-                    look(net, lenses[i], audio, n, seen, i);
-                } catch (...) {
-                    wrong[(size_t) i] = std::current_exception();
-                }
-            });
+            hands.give([&, i] { look(net, lenses[i], audio, n, seen, i); });
         }
-        for (auto & h : hands) {
-            h.join();
-        }
-        for (const auto & w : wrong) {
-            if (w) {
-                std::rethrow_exception(w);
-            }
-        }
+        hands.join();
     }
 
     Picture x = convolve(net, { 12, 3, 3, 3, 1, 1, 1, "v353", "v354" }, seen, threads);

@@ -1,5 +1,5 @@
 # The library `yue2-ggml`: the C++ engine's networks for the port, with ggml inside. build.ts beside this folder runs it.
-cmake_minimum_required(VERSION 3.14...3.28)
+cmake_minimum_required(VERSION 3.18...3.28)
 project(yue2-ggml LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)

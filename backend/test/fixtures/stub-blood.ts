@@ -163,8 +163,8 @@ function split({ model, audio, folder }: { model: string; audio: string; folder:
 	say('Stems');
 }
 
-/** What it is asked once, and answers with its end. */
-function answer(args: string[]) {
+/** What it is asked once, and answers with its end; true: with nothing. */
+function answer(args: string[]): boolean {
 	if (args[0] === 'tools') {
 		const said = LOG && join(dirname(LOG), 'tools.json');
 		const tools =
@@ -176,6 +176,7 @@ function answer(args: string[]) {
 	}
 	if (args[0] === 'hear') {
 		const sound = floats(args[args.indexOf('--audio') + 1]!);
+		if (sound[0] === SOUNDS.hang) return true;
 		if (sound[0] === SOUNDS.refuse) {
 			console.error(`yue2: cannot hear ${args[2]}`);
 			process.exit(1);
@@ -185,8 +186,9 @@ function answer(args: string[]) {
 		writeFileSync(args[args.indexOf('--out') + 1]!, new Uint8Array(heard.buffer));
 		process.exit(0);
 	}
+	return false;
 }
-answer(process.argv.slice(2));
+if (answer(process.argv.slice(2))) await new Promise((r) => setTimeout(r, 60_000));
 
 let rest = '';
 for await (const chunk of Bun.stdin.stream()) {

@@ -130,8 +130,10 @@ static void roformer_read(Roformer * m, const char * path) {
     }
     ggml_tensor *        order = m->weight("buffer_freq_indices");
     std::vector<int32_t> place((size_t) ggml_nelements(order));
-    ggml_backend_tensor_get(order, place.data(), 0, ggml_nbytes(order));
-    bool plain = m->width == 4 * (m->nfft / 2 + 1) && (int) place.size() == m->width / 2;
+    bool plain = order->type == GGML_TYPE_I32 && m->width == 4 * (m->nfft / 2 + 1) && (int) place.size() == m->width / 2;
+    if (plain) {
+        ggml_backend_tensor_get(order, place.data(), 0, ggml_nbytes(order));
+    }
     for (size_t i = 0; plain && i < place.size(); i++) {
         plain = place[i] == (int32_t) i;
     }
@@ -140,7 +142,7 @@ static void roformer_read(Roformer * m, const char * path) {
     }
 
     // the gates have a value for each head
-    m->heads = (int) m->weight("blk.0.time_attn_gate.weight")->ne[1];
+    m->heads = std::max(1, (int) m->weight("blk.0.time_attn_gate.weight")->ne[1]);
     m->head  = (int) m->weight("blk.0.time_attn_qkv.weight")->ne[1] / 3 / m->heads;
     while (ggml_get_tensor(m->weights, ("mask_est.0.freq.0.mlp." + std::to_string(2 * m->layers) + ".weight").c_str())) {
         m->layers++;

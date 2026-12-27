@@ -328,8 +328,9 @@ async function splitAgain(order: Extract<Order, { kind: 'split' }>, bench: Bench
 	const song = p.songs.find((s) => s.id === order.songId)!;
 	const made = madeBefore(p, song);
 	if (!made) throw new CodedError('sound-missing');
-	await bench.bring({ selections: [], splitter: order.splitter });
-	const tools = { ...bench.tools, splitModel: order.splitter };
+	const splitModel = order.splitter ?? bench.tools.splitModel;
+	await bench.bring({ selections: [], splitter: splitModel });
+	const tools = { ...bench.tools, splitModel };
 	const split = await splitStems(tools, made, handlers(bench), bench.signal);
 	await bench.land((q) => placeMade(q, split));
 	bench.found({ type: 'song', songId: song.id });

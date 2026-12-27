@@ -8,6 +8,7 @@ import { checkWebGPU } from '../../yue2/client';
 import type { EngineFallback, Selection } from '../../yue2/pipeline';
 import { createBrowserEngine } from '../engine/browser';
 import { runsStudio, ServerEngine } from '../engine/remote';
+import type { FinderServer } from '../analysis/worker';
 import type { SplitterId } from '../separation/catalog';
 import type { Splitter } from '../separation/types';
 import type { PlaceId, StudioEngine } from '../engine/types';
@@ -84,9 +85,15 @@ export class Setup {
 		const { splitter } = this.values;
 		return !there || there.includes(splitter) ? splitter : there[0];
 	});
-	/** The server writes down the notes of a recording, too: its address; null: this browser does. */
-	readonly hearsAt: string | null = $derived(
-		this.place === 'server' && !this.mock && this.server?.hears ? this.serverUrl : null
+	/** The server that writes down the notes of a recording, too; null: this browser does, as it can without one. */
+	readonly hearsAt: FinderServer | null = $derived(
+		this.place === 'server' &&
+			!this.mock &&
+			this.serverUp !== false &&
+			this.server?.hears &&
+			this.serverUrl
+			? { server: this.serverUrl, seconds: this.server.maxDuration }
+			: null
 	);
 	/** A song can be split into stems: in this browser, that takes its GPU. */
 	readonly canSplit = $derived(this.mock || this.splitsThere || this.gpu?.ok !== false);

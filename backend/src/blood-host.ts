@@ -32,7 +32,7 @@ import {
 import type { Config } from './config';
 import { ProcessHost, RunError, type Running, type SoundTools } from './engine-host';
 import { readFloatWav } from './float-wav';
-import { redact } from './redact';
+import { withoutPaths } from './redact';
 import type { SplitSpec } from './request';
 import { AUDIO_F32, LATENTS_F32, SONG_WAV, finishSong, makeFolder } from './results';
 import { localPath } from './storage';
@@ -79,6 +79,8 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 	/** Who waits for a turn to be listened to. */
 	private listening = 0;
 	private listeners: (() => void)[] = [];
+	/** The server stops: those that listen do too. */
+	private ending = new AbortController();
 	private progress: BloodProgress | null = null;
 	/** It has begun with the order it was given last, so it could read it. */
 	private begun = false;
@@ -101,33 +103,57 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 
 	/** A process of its own: it needs no GPU, and waits for no song. */
 	override async hear(from: string, to: string, signal: AbortSignal): Promise<void> {
-		if (this.listening >= LISTENERS) await new Promise<void>((go) => this.listeners.push(go));
-		else this.listening++;
+		await this.listenersTurn(signal);
 		try {
-			signal.throwIfAborted();
 			const proc = Bun.spawn({
 				cmd: [this.cfg.bloodApp, 'hear', '--audio', from, '--out', to],
 				stdin: 'ignore',
 				stdout: 'ignore',
 				stderr: 'pipe',
-				signal: AbortSignal.any([signal, AbortSignal.timeout(HEAR_MS)])
+				signal: AbortSignal.any([signal, this.ending.signal, AbortSignal.timeout(HEAR_MS)])
 			});
 			const said = await new Response(proc.stderr).text();
 			if ((await proc.exited) !== 0)
 				throw new Error(
-					redact(
+					withoutPaths(
 						said
 							.trim()
 							.split('\n')
 							.at(-1)!
-							.replace(/^yue2: /, '') || 'The note finder stopped.'
-					)
+							.replace(/^yue2(-app)?: /, '')
+					) || 'The note finder stopped.'
 				);
 		} finally {
 			const next = this.listeners.shift();
 			if (next) next();
 			else this.listening--;
 		}
+	}
+
+	/** Resolves once there is room to listen; who gives up waits no longer and holds up nobody. */
+	private async listenersTurn(signal: AbortSignal): Promise<void> {
+		signal.throwIfAborted();
+		if (this.listening < LISTENERS) {
+			this.listening++;
+			return;
+		}
+		await new Promise<void>((resolve, reject) => {
+			const go = () => {
+				signal.removeEventListener('abort', leave);
+				resolve();
+			};
+			const leave = () => {
+				this.listeners.splice(this.listeners.indexOf(go), 1);
+				reject(signal.reason as Error);
+			};
+			signal.addEventListener('abort', leave, { once: true });
+			this.listeners.push(go);
+		});
+	}
+
+	override stop() {
+		this.ending.abort();
+		super.stop();
 	}
 
 	protected launch(): Subprocess {
@@ -230,7 +256,7 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 	private whyNot({ spec }: Running<BloodOrder>, why: string): string {
 		return !this.begun && spec.kind === 'music' && emphasisOf(spec).length
 			? 'The Blood program of this server is older than the server and can’t make a style tag stronger. Build it again, or take the strength off the tags.'
-			: redact(why);
+			: withoutPaths(why);
 	}
 
 	protected override over() {

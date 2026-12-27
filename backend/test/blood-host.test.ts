@@ -565,6 +565,29 @@ describe('BloodHost', () => {
 			h.cancel('a');
 			expect(await ended).toMatchObject({ aborted: true });
 		});
+
+		test('who gives up while waiting to be heard goes at once, and at its end all do', async () => {
+			const h = start();
+			const from = join(dir, 'mono.f32');
+			// the stand-in never ends with these
+			await Bun.write(from, Float32Array.of(2));
+			const all = new AbortController();
+			const hear = (signal: AbortSignal) =>
+				h.hear(from, join(dir, 'none.f32'), signal).then(
+					() => 'heard',
+					(e: Error) => e.name
+				);
+			const busy = [hear(all.signal), hear(all.signal)];
+			const abort = new AbortController();
+			const waiting = hear(abort.signal);
+			const next = hear(all.signal);
+			await Bun.sleep(100);
+			abort.abort();
+			expect(await waiting).toBe('AbortError');
+			// the programs themselves are stopped with the server
+			h.stop();
+			expect(await Promise.all([...busy, next])).not.toContain('heard');
+		});
 	});
 
 	test('a program that can’t start is said, and tried again', async () => {

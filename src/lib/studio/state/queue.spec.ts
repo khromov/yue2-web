@@ -150,3 +150,33 @@ it('needs only what is still to be made of a job that is tried again', async () 
 	await idle();
 	expect(job.songIds.length).toBe(3);
 });
+
+it('splits with what the server says it has when the turn comes, not with what was known before', async () => {
+	const { queue, setup } = tab.studio;
+	const song = queue.makeSong({ takes: 1 })!;
+	(await next()).done();
+	await idle();
+	let answered = false;
+	vi.spyOn(setup, 'place', 'get').mockReturnValue('server');
+	vi.spyOn(setup, 'askServer').mockImplementation(async () => void (answered = true));
+	vi.spyOn(setup, 'splitter', 'get').mockImplementation(() =>
+		answered ? 'bs-roformer-sw' : 'htdemucs'
+	);
+	queue.splitAgain(song.songIds[0]);
+	const split = await next(2);
+	expect(split.making).toEqual({ selections: [], splitter: 'bs-roformer-sw' });
+	split.done();
+	await idle();
+});
+
+it('says that the server is away before it is asked to split', async () => {
+	const { queue, setup } = tab.studio;
+	const song = queue.makeSong({ takes: 1 })!;
+	(await next()).done();
+	await idle();
+	const order = { kind: 'split', songId: song.songIds[0] } as const;
+	expect(queue.whyNot(order)).toBeNull();
+	vi.spyOn(setup, 'splitsThere', 'get').mockReturnValue(true);
+	setup.serverUp = false;
+	expect(queue.whyNot(order)).toBe('server-down');
+});

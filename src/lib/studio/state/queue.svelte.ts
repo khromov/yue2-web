@@ -288,6 +288,8 @@ export class Queue {
 		const needsGpu = laneOf(order.kind) === 'gpu';
 		if (needsGpu && order.kind !== 'split' && setup.refusal) return setup.refusal;
 		if (order.kind === 'split' && !setup.canSplit) return 'no-webgpu';
+		if (order.kind === 'split' && setup.splitsThere && setup.serverUp === false)
+			return 'server-down';
 		return refusalOf(doc.project, order, setup.longest);
 	}
 
@@ -371,11 +373,7 @@ export class Queue {
 
 	/** A song into stems, again with another splitter or for the first time. */
 	splitAgain(songId: string, splitter?: SplitterId): StudioJob | null {
-		return this.add({
-			kind: 'split',
-			songId,
-			splitter: splitter ?? this.parts.setup.splitter
-		});
+		return this.add({ kind: 'split', songId, splitter });
 	}
 
 	/** The notes in what a take plays, into Take.notes. */
@@ -551,9 +549,11 @@ export class Queue {
 	private async bench(job: StudioJob): Promise<Bench> {
 		const { setup, analysis, splitter, sounds } = this.parts;
 		let selection = setup.selection;
+		// one that was away may be back; and it says what it does besides songs
+		if (setup.place === 'server') await setup.askServer();
+		if (job.kind === 'split' && setup.splitsThere && setup.serverUp === false)
+			throw new Refused('server-down');
 		if (job.kind !== 'split' && job.lane === 'gpu') {
-			// one that was away may be back
-			if (setup.place === 'server') await setup.askServer();
 			if (setup.refusal) throw new Refused(setup.refusal);
 			const own = await setup.engine().resolve(selection);
 			if (!own) throw new Refused(setup.place === 'server' ? 'server-no-model' : 'no-webgpu');

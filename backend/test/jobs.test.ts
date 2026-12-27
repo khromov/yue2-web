@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { RemoteEvent, RemoteResult } from '../../src/lib/remote/protocol';
 import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
 import { defaultRequest } from '../../src/lib/yue2/request';
@@ -113,6 +116,31 @@ describe('Jobs', () => {
 		expect(runner.cancelled).toEqual([a.id]);
 		expect(a.status).toBe('cancelled');
 		expect(jobs.stats).toEqual({ waiting: 0, running: false });
+	});
+
+	test('keeps a place for a job whose sound is still arriving', () => {
+		const { jobs } = setup();
+		const leave = jobs.expect('ip-a') as () => void;
+		expect(leave).toBeFunction();
+		expect([jobs.expect('ip-a'), jobs.add('ip-a', spec)]).toEqual(['ip-busy', 'ip-busy']);
+		expect(jobs.expect('ip-b')).toBeFunction();
+		// a queue of two: both places are kept
+		expect([jobs.expect(null), jobs.add('ip-c', spec)]).toEqual(['queue-full', 'queue-full']);
+		leave();
+		expect(jobs.add('ip-a', spec)).not.toBeString();
+	});
+
+	test('takes the sound of a waiting job along when that is cancelled', async () => {
+		const resultsDir = await mkdtemp(join(tmpdir(), 'yue2-jobs-'));
+		const { jobs } = setup({ resultsDir });
+		jobs.add(null, spec);
+		await mkdir(join(resultsDir, 'mine'));
+		await Bun.write(join(resultsDir, 'mine', 'mix.f32'), 'x');
+		jobs.add(null, { kind: 'split', splitter: 'bs-roformer-sw', audio: 'x' }, 'mine');
+		expect(jobs.cancel('mine')).toBe(true);
+		for (let i = 0; (await readdir(resultsDir)).length && i < 50; i++) await Bun.sleep(10);
+		expect(await readdir(resultsDir)).toEqual([]);
+		await rm(resultsDir, { recursive: true });
 	});
 
 	test('forgets a finished job when asked, never one under way', async () => {

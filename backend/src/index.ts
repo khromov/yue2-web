@@ -31,7 +31,7 @@ import {
 } from './results';
 import { RunnerHost } from './runner-host';
 import { Site } from './site';
-import { BadSound, receiveSound } from './sounds';
+import { BadSound, Gate, receiveSound } from './sounds';
 
 const SSE_PING_MS = 15_000;
 const MAX_STREAMS_PER_JOB = 4;
@@ -226,11 +226,15 @@ function clientOf(req: Request, server: Bun.Server<undefined>): string | null {
 	return isLocal(req, server) ? null : ipKey(ip);
 }
 
+/** The answer to who has to wait before asking for more. */
+function busy(req: Request, why: 'ip-busy' | 'queue-full'): Response {
+	return why === 'ip-busy'
+		? fail(req, 429, 'ip-busy', 'You already have a song on this server: one at a time.')
+		: fail(req, 503, 'queue-full', 'The queue is full. Try again in a few minutes.');
+}
+
 function queued(req: Request, job: ReturnType<Jobs['add']>): Response {
-	if (job === 'ip-busy')
-		return fail(req, 429, 'ip-busy', 'You already have a song on this server: one at a time.');
-	if (job === 'queue-full')
-		return fail(req, 503, 'queue-full', 'The queue is full. Try again in a few minutes.');
+	if (typeof job === 'string') return busy(req, job);
 	return json(req, { id: job.id, ahead: job.queue.ahead }, 201);
 }
 
@@ -276,16 +280,25 @@ async function createSplit(req: Request, server: Bun.Server<undefined>): Promise
 	if (no) return no;
 	const client = clientOf(req, server);
 	// before a hundred megabytes are sent for nothing
-	const refused = jobs.refuses(client);
-	if (refused) return queued(req, refused);
+	const leave = jobs.expect(client);
+	if (typeof leave === 'string') return busy(req, leave);
 	server.timeout(req, 0);
-	return withSound(req, { most: config.maxSoundBytes, each: 8 }, async (audio, _folder, id) =>
-		queued(req, jobs.add(client, { kind: 'split', splitter, audio }, id))
-	);
+	try {
+		return await withSound(req, { most: config.maxSoundBytes, each: 8 }, async (audio, _, id) => {
+			// nobody would learn the job's id, to stop it
+			if (req.signal.aborted) throw new BadSound('The page has gone.');
+			leave();
+			return queued(req, jobs.add(client, { kind: 'split', splitter, audio }, id));
+		});
+	} finally {
+		leave();
+	}
 }
 
 /** What the note finder hears at, in one channel. */
 const HEAR_RATE = 16_000;
+/** The studio listens to one sound after the other; there may be two people at an address. */
+const hearing = new Gate(2, config.maxQueue);
 
 /** How high a sound is: answered at once, whatever the GPU is at. */
 async function hear(req: Request, server: Bun.Server<undefined>): Promise<Response> {
@@ -293,20 +306,26 @@ async function hear(req: Request, server: Bun.Server<undefined>): Promise<Respon
 		return fail(req, 422, 'not-offered', 'This server doesn’t look for notes.');
 	const no = noProof(req, server);
 	if (no) return no;
+	const leave = hearing.enter(clientOf(req, server));
+	if (typeof leave === 'string') return busy(req, leave);
 	server.timeout(req, 0);
 	const most = (config.maxSoundBytes / (48000 * 2)) * HEAR_RATE;
-	return withSound(req, { most, each: 4 }, async (sound, folder) => {
-		const heard = join(folder, 'heard.f32');
-		await runner.hear(sound, heard, req.signal);
-		// read before the folder goes
-		return new Response(await Bun.file(heard).arrayBuffer(), {
-			headers: {
-				...cors(req),
-				'Content-Type': 'application/octet-stream',
-				'Cache-Control': 'no-store'
-			}
+	try {
+		return await withSound(req, { most, each: 4 }, async (sound, folder) => {
+			const heard = join(folder, 'heard.f32');
+			await runner.hear(sound, heard, req.signal);
+			// read before the folder goes
+			return new Response(await Bun.file(heard).arrayBuffer(), {
+				headers: {
+					...cors(req),
+					'Content-Type': 'application/octet-stream',
+					'Cache-Control': 'no-store'
+				}
+			});
 		});
-	});
+	} finally {
+		leave();
+	}
 }
 
 function events(

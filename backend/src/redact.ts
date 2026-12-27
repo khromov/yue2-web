@@ -13,9 +13,31 @@ const PATH_RE = /(^|[\s'"`([])\/[^\s'"`)\]:,;]+/g;
 const WINDOWS_PATH_RE =
 	/(^|[\s'"`([])(?:[a-z]:[\\/]|\\\\)(?:[^\\/:*?"'`<>|\r\n]+[\\/])*[^\\/:*?"'`<>|\s,;)\]]*/gi;
 
+/** In quotes a path ends where they do, whatever is in it. */
+const QUOTED_RE = /(["'])(?:\/|[a-z]:[\\/]|\\\\)[^"'\r\n]*\1/gi;
+
+const PLACE = '[a server path]';
+
 export function redact(message: string): string {
 	return message
+		.replace(QUOTED_RE, `$1${PLACE}$1`)
 		.replace(URL_RE, '[a server file]')
-		.replace(WINDOWS_PATH_RE, '$1[a server path]')
-		.replace(PATH_RE, '$1[a server path]');
+		.replace(WINDOWS_PATH_RE, `$1${PLACE}`)
+		.replace(PATH_RE, `$1${PLACE}`);
+}
+
+/**
+ * What a program on this machine says, without paths of it. Behind one that is not in quotes the rest of its part
+ * goes too: a folder's name may have spaces in it, and then nobody can tell where the path ends.
+ */
+export function withoutPaths(said: string): string {
+	return said
+		.split('; ')
+		.map((part) => {
+			// what is marked already is no path
+			const safe = redact(part);
+			const at = safe.search(/(?<!["'])\[a server path\]/);
+			return at < 0 ? safe : safe.slice(0, at + PLACE.length);
+		})
+		.join('; ');
 }

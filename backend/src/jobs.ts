@@ -13,6 +13,7 @@ import type { Config } from './config';
 import { RunError, type EngineHost } from './engine-host';
 import type { JobSpec } from './request';
 import { removeFolder, resultFile, type ResultFile, type ResultPart } from './results';
+import { Gate } from './sounds';
 
 const PROGRESS_MS = 250;
 /** How long a failed or cancelled job is kept for a late event stream (nothing to download). */
@@ -164,6 +165,8 @@ export class Jobs {
 	private running: Job | null = null;
 	/** The unfinished job of each client. */
 	private byClient = new Map<string, Job>();
+	/** Those whose sound is still arriving: they have their place already. */
+	private arriving = new Gate(1, Infinity);
 
 	constructor(
 		private engine: EngineHost,
@@ -180,8 +183,13 @@ export class Jobs {
 
 	/** Why a client can't have a job queued now; null: it can. */
 	refuses(ipKey: string | null): 'ip-busy' | 'queue-full' | null {
-		if (ipKey !== null && this.byClient.has(ipKey)) return 'ip-busy';
-		return this.waiting.length >= this.cfg.maxQueue ? 'queue-full' : null;
+		if (ipKey !== null && (this.byClient.has(ipKey) || this.arriving.has(ipKey))) return 'ip-busy';
+		return this.waiting.length + this.arriving.size >= this.cfg.maxQueue ? 'queue-full' : null;
+	}
+
+	/** Keeps a client's place while its job arrives: how to give it back, or why there is none. */
+	expect(ipKey: string | null): (() => void) | 'ip-busy' | 'queue-full' {
+		return this.refuses(ipKey) ?? this.arriving.enter(ipKey);
 	}
 
 	/** Queue a job for client `ipKey` (one unfinished job each; null: a client with no limit). */
@@ -207,6 +215,8 @@ export class Jobs {
 			this.waiting = this.waiting.filter((j) => j !== job);
 			this.end(job, 'cancelled', { type: 'cancelled' });
 			this.places();
+			// a sound it came with
+			void removeFolder(job.folder);
 			return true;
 		}
 		job.cancelRequested = true;

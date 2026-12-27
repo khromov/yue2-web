@@ -41,10 +41,12 @@ test('it offers the server’s splitter alone, and no download of it', async ({ 
 	await expect(splitters(page).getByRole('radio')).toHaveCount(1);
 	await expect(splitters(page)).toContainText('BS-RoFormer');
 	await expect(page.getByText('The server also splits songs into stems')).toBeVisible();
+	await expect(splitters(page)).not.toContainText('Not downloaded yet');
 	expect(errors).toEqual([]);
 });
 
 test('beside a server without one, and in the browser, it is as ever', async ({ page }) => {
 	await open(page, INFO);
 	await expect(splitters(page).getByRole('radio')).toHaveCount(2);
+	await expect(splitters(page)).toContainText('Not downloaded yet');
 });

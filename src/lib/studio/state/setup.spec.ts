@@ -125,12 +125,20 @@ it('leaves splitting and listening to a server that does them, where songs are m
 	const s = await started();
 	// there is no WebGPU here, and none is needed; the server has no other splitter
 	expect([s.canSplit, s.splitsThere, s.splitter]).toEqual([true, true, 'bs-roformer-sw']);
-	expect(s.hearsAt).toBe(FACTS.server);
+	expect(s.hearsAt).toEqual({ server: FACTS.server, seconds: INFO.maxDuration });
 	expect(s.serverSplitter).toBe(s.engine());
 	expect(s.downloads).toEqual({ music: 0, splitter: 0, total: 0 });
 	const making = { selections: [], splitter: 'bs-roformer-sw' } as const;
 	// nothing to fetch, so no worker for it either
 	await s.bring(making, new Set(), () => {}, new AbortController().signal);
+
+	// one that is away can't listen, but this browser can; songs it doesn't split without being told
+	info = null;
+	// its answer is kept for some seconds
+	vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+	await s.askServer();
+	vi.restoreAllMocks();
+	expect([s.place, s.hearsAt, s.splitsThere]).toEqual(['server', null, true]);
 
 	s.set({ place: 'browser' });
 	expect([s.canSplit, s.splitsThere, s.splitter]).toEqual([false, false, 'htdemucs']);

@@ -218,6 +218,9 @@ cancellation. An event stream that drops can reconnect with `?after=<last id>` (
 - **A bounded queue** (`MAX_QUEUE`), a 1 MB body (`MAX_BODY_MB`; a sound as long as the longest song), the app's own request
   validation, the models it runs, four event streams per job. A job's request is dropped once it
   is over; a failed or cancelled job is forgotten after a minute.
+- **Sounds that are sent** (`/api/jobs/split`, `/api/hear`): as long as the longest song and ten seconds more. A split
+  has its place in the queue, and its visitor's one job, from the first byte on. One that stops arriving for 30 s, or takes
+  longer than 15 minutes, is dropped. A client has two sounds listened to at once at most, all together `MAX_QUEUE`.
 - **Nobody listening:** a queued or running job whose page has gone for `ABANDON_S` is cancelled
   (a closing page cancels at once).
 - **Errors:** what a visitor reads of a failure has no internal URL or path of the server (the

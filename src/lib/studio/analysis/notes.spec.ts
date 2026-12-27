@@ -202,7 +202,7 @@ describe('hearNotes', () => {
 });
 
 describe('a finder on a server', () => {
-	it('gives it the whole sound at once, and hears in it what it does here', async () => {
+	it('gives it as long a sound as it takes, and hears in it what it does here', async () => {
 		const x = resample(sing([{ start: 0.5, end: 11, pitch: 57 }], 12), RATE, PITCH_RATE);
 		const asked: number[] = [];
 		const session = await ort.InferenceSession.create(
@@ -217,7 +217,7 @@ describe('a finder on a server', () => {
 				fmax: scalar(2093.75)
 			});
 			return { hz: out.pitch.data as Float32Array, sure: out.confidence.data as Float32Array };
-		});
+		}, 10);
 		for (const range of ['normal', 'low'] as const) {
 			const [a, b] = [await there(x, range), await find(x, range)];
 			expect(a.pitch).toHaveLength(b.pitch.length);
@@ -226,9 +226,9 @@ describe('a finder on a server', () => {
 				expect(a.confidence[f]).toBeCloseTo(b.confidence[f], 2);
 			}
 		}
-		// one run each, of all there is
-		expect(asked).toHaveLength(2);
-		expect(asked[0]).toBeGreaterThan(x.length - 256);
+		// no more at once than the server takes, which is ten seconds more than it says; the low one is half as long
+		expect(asked).toHaveLength(3);
+		for (const samples of asked) expect(samples / PITCH_RATE).toBeLessThan(11);
 	});
 });
 

@@ -61,7 +61,8 @@ export type Order =
 			clean: boolean;
 			use: Use;
 	  }
-	| { kind: 'split'; songId: string; splitter: SplitterId }
+	/** Without a splitter: with the one that is chosen when its turn comes. */
+	| { kind: 'split'; songId: string; splitter?: SplitterId }
 	/** Notes in what a take plays. */
 	| { kind: 'notes'; takeId: string }
 	/** Tempo and key of a file's or a recording's sound. */

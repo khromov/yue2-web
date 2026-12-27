@@ -50,6 +50,12 @@ const client = new RemoteClient(base, async (input, init) => {
 });
 const engine = new ServerEngine(client);
 
+/** A proof of work, as an address has it. */
+async function proofFrom(address: string): Promise<string> {
+	const { challenge, bits } = (await (await fetch(`${address}/api/challenge`)).json()) as Challenge;
+	return new URLSearchParams({ challenge, nonce: await solvePow(challenge, bits) }).toString();
+}
+
 async function answers(address: string) {
 	for (let i = 0; i < 100; i++) {
 		const ok = await fetch(`${address}/healthz`).then(
@@ -99,6 +105,7 @@ beforeAll(async () => {
 		LOCAL: '0',
 		POW_BITS: '8',
 		MAX_DURATION_S: '1',
+		TRUST_PROXY: '1',
 		RESULTS_DIR: join(dir, 'shared')
 	});
 	await Promise.all([answers(base), answers(sharedBase)]);
@@ -286,20 +293,57 @@ describe('a person’s own server with the Blood engine', () => {
 					body: new Uint8Array(bytes)
 				});
 			expect((await send('', 8)).status, path).toBe(403);
-			const { challenge, bits } = (await (
-				await fetch(`${sharedBase}/api/challenge`)
-			).json()) as Challenge;
-			const nonce = await solvePow(challenge, bits);
-			const proof = new URLSearchParams({ challenge, nonce }).toString();
+			const proof = await proofFrom(sharedBase);
 			// 11 s of stereo are 4.2 MB
 			const tooLong = await send(proof, 20_000_000);
 			expect(tooLong.status, path).toBe(413);
 			expect(((await tooLong.json()) as ApiError).error).toContain('longer than this server takes');
+			// the same where its length isn't said
+			const parts = new ReadableStream({
+				start(c) {
+					for (let i = 0; i < 5; i++) c.enqueue(new Uint8Array(1_000_000));
+					c.close();
+				}
+			});
+			const another = await proofFrom(sharedBase);
+			const inParts = await fetch(`${sharedBase}/api/${path}&${another}`, {
+				method: 'POST',
+				body: parts
+			});
+			expect(inParts.status, path).toBe(413);
 			// a proof counts once
 			expect((await send(proof, 8)).status, path).toBe(403);
 		}
 		for (let i = 0; (await folders('shared')).length && i < 50; i++) await Bun.sleep(20);
 		expect(await folders('shared')).toEqual([]);
+	});
+
+	test('one for everybody takes one sound of a visitor at a time, from its first byte on', async () => {
+		// a visitor behind a proxy: this machine itself has no such limit
+		const as = { 'X-Forwarded-For': '203.0.113.7' };
+		const split = async (body: BodyInit, signal?: AbortSignal) =>
+			fetch(`${sharedBase}/api/jobs/split?splitter=bs-roformer-sw&${await proofFrom(sharedBase)}`, {
+				method: 'POST',
+				headers: as,
+				body,
+				signal
+			});
+		const gone = new AbortController();
+		const slow = new ReadableStream({
+			start: (c) => c.enqueue(new Uint8Array(1024)),
+			pull: () => new Promise(() => {})
+		});
+		const first = split(slow, gone.signal).catch((e: Error) => e.name);
+		for (let i = 0; !(await folders('shared')).length && i < 100; i++) await Bun.sleep(20);
+		const second = await split(new Uint8Array(8));
+		expect(second.status).toBe(429);
+		expect(((await second.json()) as ApiError).code).toBe('ip-busy');
+		// it breaks off: nothing of it is left, and the next one is taken
+		gone.abort();
+		expect(await first).toBe('AbortError');
+		for (let i = 0; (await folders('shared')).length && i < 100; i++) await Bun.sleep(20);
+		expect(await folders('shared')).toEqual([]);
+		expect((await split(new Uint8Array(8))).status).toBe(201);
 	});
 
 	test('another site’s page gets nothing from it', async () => {

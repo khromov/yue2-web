@@ -57,8 +57,9 @@ export function swiftF0(ort: typeof OrtNs, session: OrtNs.InferenceSession): Pit
 	}, RUN);
 }
 
-/** The finder on a network that is somewhere else and takes a sound of any length at once. */
-export const distantFinder = (network: Network): PitchFinder => finderOn(network, Infinity);
+/** The finder on a network that is somewhere else, and takes sounds of so many seconds and a little more. */
+export const distantFinder = (network: Network, seconds: number): PitchFinder =>
+	finderOn(network, Math.max(1, Math.floor((seconds * PITCH_RATE) / HOP)));
 
 /** `most`: frames of one run. */
 function finderOn(run: Network, most: number): PitchFinder {

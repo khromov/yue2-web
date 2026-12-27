@@ -16,7 +16,7 @@ import type { Hearing } from './notes';
 import type { PitchRange } from './pitch';
 import type { Sound } from './resample';
 import type { TempoEstimate } from './tempo';
-import type { AnalysisRequest, AnalysisResponse, FinderAt } from './worker';
+import type { AnalysisRequest, AnalysisResponse, FinderAt, FinderServer } from './worker';
 
 export type { FitScore, Hearing, KeyEstimate, Sound, TempoEstimate };
 
@@ -194,20 +194,19 @@ function packed<J extends AnalysisJob>(job: J): J {
 
 /**
  * `mock`: hears notes without the network, for ?mock. All else is the real thing there too. `server`:
- * the address of one that runs the network, asked for before every job; null: it runs here.
+ * one that runs the network, asked for before every job; null: it runs here.
  */
 export function createAnalysis({
 	mock = false,
 	server = () => null
-}: { mock?: boolean; server?: () => string | null } = {}): StudioAnalysis {
+}: { mock?: boolean; server?: () => FinderServer | null } = {}): StudioAnalysis {
 	return new WorkerAnalysis(
 		() => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }),
 		() => {
 			if (mock) return null;
-			const at = server();
-			return at === null
-				? new URL(asset('studio/swift-f0/swift-f0-0.3.0.bin'), document.baseURI).href
-				: { server: at };
+			const file = () =>
+				new URL(asset('studio/swift-f0/swift-f0-0.3.0.bin'), document.baseURI).href;
+			return server() ?? file();
 		}
 	);
 }
