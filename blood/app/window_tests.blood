@@ -187,11 +187,9 @@ test "what is scrolled stays in view when it gets shorter" {
                 wheel(mut g, form, 20000)
                 assert scrolled(mut g, form) > 600.0
                 click(mut g, left.child("head").child("mode").child("Simple"), 10.0, 10.0)
-                // brought back in the next frame, which does not wait for something to happen
-                g.r.set_idle_wait_ms(5000)
-                let from = std.perf.now_ns()
-                turn(mut g, 1240.0, 860.0)
-                assert std.perf.now_ns() - from < 1_000_000_000
+                // brought back in the first frame drawn without them, the last turn of the click: after it
+                // the window may wait for something to happen
+                assert scrolled(mut g, form) < 600.0
                 let (shown, last) = (rect_of(mut g, form), rect_of(mut g, form.child("model")))
                 assert last.y + last.h > shown.y + shown.h - 40.0
                 g.r.close()
