@@ -210,29 +210,34 @@ priv fn ends_early(id: str, since: u64, shop: Shop) -> Option<Ended> needs { std
 /// the job ended over it.
 priv fn file_for(id: str, f: ModelFile, stage: str, label: str, since: u64, shop: Shop) -> Result<str, Ended> needs { std.sys.Clock, std.sys.Fs } {
     let place = f.place(shop.cfg.models.dir)
+    let asked = false
     let told = false
     while !is_here(f, place) {
         if ends_early(id, since, shop) is .Some(e) { return .Err(e) }
+        // asked for once: that takes away a failure from before this job, and the next one is its own
         let going = Shared.with_mutex(shop.downloads) { mut d =>
+            if !asked { d.want(f, place) }
             let g = d.look(place)
-            match g {
-                .Some(.Failed { .. }) if told => d.forget(place)
-                _ => d.want(f, place)
-            }
+            if g is .Some(.Failed { .. }) { d.forget(place) }
             g
         }
-        if going is .Some(.Failed { why }) && told { return .Err(.Failed { why: redact(why) }) }
-        if going is .Some(.Running { loaded }) {
-            if stage.is_empty() {
-                emit(id, .Split { stage: "download", done: loaded, total: f.size }, shop)
-            } else {
-                if !told { emit(id, .Stage { stage: stage.clone(), label: label.clone() }, shop) }
-                let parts = f.path.split("/")
-                emit(id, .Load { stage: stage.clone(), label: parts[parts.len() - 1].clone(), loaded, total: f.size }, shop)
+        asked = true
+        match going {
+            .Some(.Failed { why }) => return .Err(.Failed { why: redact(why) })
+            .Some(.Running { loaded }) => {
+                if stage.is_empty() {
+                    emit(id, .Split { stage: "download", done: loaded, total: f.size }, shop)
+                } else {
+                    if !told { emit(id, .Stage { stage: stage.clone(), label: label.clone() }, shop) }
+                    let parts = f.path.split("/")
+                    emit(id, .Load { stage: stage.clone(), label: parts[parts.len() - 1].clone(), loaded, total: f.size }, shop)
+                }
+                told = true
             }
+            .Some(.Wanted) => {}
+            // nobody is at it any more: it came just now, or it was taken away again
+            .None => if !is_here(f, place) { return .Err(.Failed { why: "The model file ${f.path} did not stay where it was put." }) }
         }
-        // a failure from before this job is not its own: it is tried again
-        told = told || going is .Some(.Running { .. }) || going is .Some(.Wanted)
         std.sys.Clock.sleep(std.time.millis(100))
     }
     .Ok(place)
@@ -409,6 +414,8 @@ priv fn Host.follow(mut h: Host, job: Taken, spec: Option<Spec>, opening: bool, 
             }
             for e in progress.take(report, std.sys.Clock.now()) { emit(job.id, e, shop) }
         }
+        // nothing is waited for then: the process ends with the thread
+        if stops(shop) { return .Cancelled }
         let now = now_ms()
         if !said && now > sent + shop.cfg.silent_ms {
             h.rest(shop)
@@ -425,7 +432,6 @@ priv fn Host.follow(mut h: Host, job: Taken, spec: Option<Spec>, opening: bool, 
                 h.rest(shop)
                 return e
             }
-            if stops(shop) { return .Cancelled }
             h.send(.Cancel)
             asked = .Some(now)
         }

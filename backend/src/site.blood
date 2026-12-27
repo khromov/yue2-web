@@ -87,6 +87,13 @@ priv fn find(root: std.path.OsPath, raw: str, req: http.Request) -> Found needs 
     .None
 }
 
+/// What an address gets that names no file: 404.html, whose app shows the page of the address or that there is none. It is sent each
+/// time, whatever the browser has: a build under way may put the file back, under the same name.
+priv fn missing_page(dir: str) -> http.Response needs { std.sys.Fs } {
+    let .Ok(bytes) = (try std.sys.Fs.read(join(dir, "404.html"))) else { return http.Response.text(404, "Not found") }
+    html(404, marked(std.text.from_utf8_lossy(bytes)))
+}
+
 /// The answer to a GET or a HEAD.
 pub fn serve_page(dir: str, req: http.Request) -> Page needs { std.sys.Fs } {
     let raw = std.text.from_utf8_lossy(req.path())
@@ -96,43 +103,39 @@ pub fn serve_page(dir: str, req: http.Request) -> Page needs { std.sys.Fs } {
     if is_dev(path) { return .Answer { response: html(200, NO_DEV) } }
     let root = std.path.OsPath.from_str(dir)
     let found = if is_decent(path) { find(root, raw, req) } else { Found.None }
-    let missing = found is .None
+    if found is .None { return .Answer { response: missing_page(dir) } }
     let file = match found {
         .At { raw: at } => at.clone()
-        .None => "/404.html"
+        .None => ""
         .Folder => {
             let query = std.text.from_utf8_lossy(req.query())
             let to = if query.is_empty() { "$raw/" } else { "$raw/?$query" }
             return .Answer { response: http.Response.empty(301).with_header("Location", to) }
         }
     }
-    // the content-hashed files never change; the rest is asked about each time, for a new build. So is what isn't there: a build
-    // under way may put it back, under the same name
-    let cache = if !missing && path.starts_with("/_app/immutable/") { "public, max-age=31536000, immutable" } else { "no-cache" }
+    // the content-hashed files never change; the rest is asked about each time, for a new build
+    let cache = if path.starts_with("/_app/immutable/") { "public, max-age=31536000, immutable" } else { "no-cache" }
     let options = http.FileOptions { index: .None, symlinks: .WithinRoot, redirect_trailing_slash: false, cache_control: .Some(cache.clone()) }
     let reply = http.open_static_file(root, file, req, options)
     match move reply {
-        .Reply(r) => {
-            if missing { return .Answer { response: http.Response.text(404, "Not found") } }
-            .Answer { response: r }
-        }
+        .Reply(r) => .Answer { response: r }
         .File { head, file: fd, offset, len } => {
-            let status: u16 = if missing { 404 } else { head.status }
             if head.content_type.starts_with("text/html") {
                 let text = std.text.from_utf8_lossy(std.sys.Fs.read_exact_at(fd, 0, head.total_len) ?? [])
                 std.sys.Fs.close_quiet(move fd)
-                let whole: u16 = if missing { 404 } else { 200 }
-                return .Answer { response: http.Response.bytes(whole, std.bytes.of_str(marked(text))).with_content_type(head.content_type).with_header("Cache-Control", cache).with_header("ETag", head.etag) }
+                return .Answer { response: http.Response.bytes(200, std.bytes.of_str(marked(text))).with_content_type(head.content_type).with_header("Cache-Control", cache).with_header("ETag", head.etag) }
             }
-            if len > WHOLE && !head.is_head && head.range.is_none() {
+            // all of it, also to who asks for a part: that is allowed, and else it would be read as a whole
+            if len > WHOLE && !head.is_head {
                 std.sys.Fs.close_quiet(move fd)
                 let decoded = ""
                 std.url.decode_component(file, mut decoded) ?? ()
-                let out = http.ResponseHead.new(status)
+                let out = http.ResponseHead.new(200)
                 out.headers.set("Content-Type", head.content_type) ?? ()
                 out.headers.set("Cache-Control", cache) ?? ()
                 out.headers.set("ETag", head.etag) ?? ()
-                return .File { head: out, path: join(dir, decoded[1..decoded.len()].clone()), size: len }
+                out.headers.set("X-Content-Type-Options", "nosniff") ?? ()
+                return .File { head: out, path: join(dir, decoded[1..decoded.len()].clone()), size: head.total_len }
             }
             .Answer { response: http.StaticReply.into_response(.File { head, file: move fd, offset, len }, std.u64.MAX) }
         }

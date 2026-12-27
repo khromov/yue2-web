@@ -209,8 +209,9 @@ cancellation. An event stream that drops can reconnect with `?after=<last id>` (
   is over; a failed or cancelled job is forgotten after a minute.
 - **Sounds that are sent** (`/api/jobs/split`, `/api/hear`): as long as the longest song and ten seconds more. A split
   has its place in the queue, and its visitor's one job, from the first byte on; four are on their way at once at most. One that
-  stops arriving for 30 s, or takes longer than 15 minutes, is dropped. A client has two sounds listened to at once at most, all together `MAX_QUEUE`.
-- **Connections:** 64 an address at most, but for a proxy's (a peer on this machine or a private network).
+  stops arriving for 30 s, or takes longer than 15 minutes, is dropped. A client has two sounds listened to at once at most, all together eight.
+- **Connections:** 64 an address at most, but for a proxy's (a peer on this machine or a private network). One on which nothing
+  is asked for a minute is ended (`KEEP_ALIVE_S`).
 - **Nobody listening:** a queued or running job whose page has gone for `ABANDON_S` is cancelled
   (a closing page cancels at once).
 - **Errors:** what a visitor reads of a failure has no internal URL or path of the server (the
@@ -230,8 +231,12 @@ when it was TypeScript: `blood test` holds the Blood one to it, and the web app'
 - One thread answers requests (`src/api.blood`), a few helpers do what takes long, one thread has the engine
   (`src/engine.blood`), and one or two download (`src/downloads.blood`). What they share is in `src/state.blood`.
 - The `http` package holds a request's body in memory until it is whole. So at most four sounds are on their way to
-  `/api/jobs/split` at once, whatever `MAX_QUEUE` says, and a long one is 190 MB.
+  `/api/jobs/split` at once, whatever `MAX_QUEUE` says, and a long one is 190 MB; to `/api/hear` eight, of 31 MB. A body that is too
+  long is refused before it comes, in words a page can read. One that doesn't say its length, or is more than twice as long, gets the
+  package's own bare 413.
 - `HOST` is an IPv4 address: the package listens on no other.
+- What a job leaves to download is sent in pieces, without its length: the page knows that from the job's result.
+- The page gets the ids of a score as the engine says them. One from before December 25, 2026 doesn't: the page then encodes the text.
 
 ## Settings
 
@@ -246,6 +251,7 @@ All from the environment, or from a file `.env` in the folder it is started in.
 | `PORT`, `HOST`     | `8787`, `0.0.0.0`      | where to listen, an IPv4 address (`127.0.0.1` with `LOCAL=1`)                                                                                                                                                                   |
 | `CORS_ORIGINS`     | `*`                    | origins that may use the API, comma-separated (e.g. the site's); `local`, the default with `LOCAL=1`: the pages of this machine; list the server's own address too then, if it has a public one ([why](#on-your-own-mac-or-pc)) |
 | `TRUST_PROXY`      | `0`                    | reverse proxies in front: the client IP is the `X-Forwarded-For` entry that many hops from the end (believed only from a peer on this machine or a private network)                                                             |
+| `KEEP_ALIVE_S`     | `60`                   | end a connection on which nothing is asked for this long                                                                                                                                                                        |
 | `ALLOW_MODELS`     | `all`                  | `model:weights` pairs the server runs (the first of a model is its default); `all`: both models in Q6_K and Q8_0, Q6_K first                                                                                                    |
 | `ALLOW_DECODERS`   | `all`                  | decoders it runs (the first is the default); `all`: `rs-x3-v2`, `map-vae`, `rs-x3-v1`                                                                                                                                           |
 | `MAX_QUEUE`        | `20`                   | waiting jobs at most                                                                                                                                                                                                            |

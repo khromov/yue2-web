@@ -2,9 +2,19 @@
 /// a layer that notes both.
 namespace server
 
+priv struct Socket {
+    /// A number of our own, which is never used again.
+    id: u64
+    peer: str
+    /// When something last went through it, in ms.
+    at: u64
+    /// Nothing came on it since it was opened or answered: it only waits for another request.
+    waits: bool
+}
+
 pub struct Sockets {
-    /// By the system's number of a socket: a number of our own, which is never used again, and the peer's address.
-    priv open: Map<i32, (u64, str)> = Map.new()
+    /// By the system's number of a socket.
+    priv open: Map<i32, Socket> = Map.new()
     priv next: u64 = 1
     /// The one that was read or written last. A request is handled at once after that, on the same thread.
     priv current: i32 = -1
@@ -12,9 +22,10 @@ pub struct Sockets {
     priv ended: Vec<u64> = []
 }
 
-/// Connections that one address may have. An idle one is kept for as long as a sound may take to come: without this one visitor
-/// could have all there are. A page needs a handful.
+/// Connections that one address may have. A page needs a handful.
 priv const MOST_OF_ONE: u64 = 64
+/// Connections refused in one go.
+priv const REFUSED_AT_ONCE: u64 = 16
 
 pub fn Sockets.new() -> Sockets { Sockets {} }
 
@@ -22,49 +33,94 @@ pub fn Sockets.new() -> Sockets { Sockets {} }
 pub fn Sockets.takes(s: Sockets, peer: str) -> bool {
     if is_private(peer) { return true }
     let there: u64 = 0
-    for one in s.open.values_view() { if one.1 == peer { there += 1 } }
+    for one in s.open.values_view() { if one.peer == peer { there += 1 } }
     there < MOST_OF_ONE
 }
 
-pub fn Sockets.add(mut s: Sockets, raw: i32, peer: str) {
-    s.open.insert(raw, (s.next, peer.clone()))
+pub fn Sockets.add(mut s: Sockets, raw: i32, peer: str, now: u64) {
+    s.open.insert(raw, Socket { id: s.next, peer: peer.clone(), at: now, waits: true })
     s.next += 1
 }
 
-pub fn Sockets.end(mut s: Sockets, raw: i32) { if s.open.remove(raw) is .Some(one) { s.ended.push(one.0) } }
+pub fn Sockets.end(mut s: Sockets, raw: i32) { if s.open.remove(raw) is .Some(one) { s.ended.push(one.id) } }
+
+/// Something came on it, or was sent.
+pub fn Sockets.moved(mut s: Sockets, raw: i32, came: bool, now: u64) {
+    if s.open.index_of_opt(raw) is .Some(i) {
+        s.open.with_value_mut(i) { mut one =>
+            one.at = now
+            one.waits = !came
+        }
+    }
+}
+
+/// Those that have waited for another request for `most` ms, each told of once in that time. The http package has one time for
+/// all that a connection may wait for, and a sound needs a quarter of an hour.
+pub fn Sockets.take_idle(mut s: Sockets, now: u64, most: u64) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for raw in s.open.keys() { if s.open.get_view(raw) is .Some(one) && one.waits && now > one.at + most { out.push(raw) } }
+    for raw in out { s.moved(raw, false, now) }
+    out
+}
+
+/// Ends a connection from this side: the reactor sees its end, and closes it.
+pub fn hang_up(raw: i32) needs { std.sys.Net, std.os.Libc } {
+    if std.os.target() is .Windows {
+        let fd = std.os.from_raw(raw)
+        std.sys.Net.shutdown_write(fd) ?? ()
+        let _ = std.os.into_raw(move fd)
+    } else {
+        // both ways: a peer that ignores ours would keep it
+        let _ = try std.os.Libc.shutdown(raw, 2)
+    }
+}
 
 /// The connection of the request that is being handled: its number and the peer's address. An address that can't be told is
 /// nobody's on this machine.
-pub fn Sockets.asking(s: Sockets) -> (u64, str) { s.open.get_cloned(s.current) ?? (0, "unknown") }
+pub fn Sockets.asking(s: Sockets) -> (u64, str) {
+    let .Some(one) = s.open.get_view(s.current) else { return (0, "unknown") }
+    (one.id, one.peer.clone())
+}
 
 /// The connections that ended since the last time.
 pub fn Sockets.take_ended(mut s: Sockets) -> Vec<u64> { std.mem.replace(mut s.ended, []) }
 
 priv fn address(ip: u32) -> str { "${ip >> 24}.${(ip >> 16) & 255}.${(ip >> 8) & 255}.${ip & 255}" }
 
-pub layer Watched(seen: Shared<Mutex<Sockets>>): std.sys.Net needs { std.sys.Net, std.os.Libc } {
+pub layer Watched(seen: Shared<Mutex<Sockets>>): std.sys.Net needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
     fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
-        loop {
+        // the reactor counts how many it takes before it looks after the others: those refused here it doesn't see
+        for _ in 0..REFUSED_AT_ONCE {
             let fd = std.sys.Net.accept_nonblocking(listener)?
             let peer = if (try std.os.peer_addr(fd)) is .Ok(ip) { address(ip) } else { "unknown" }
             let raw = fd.borrow().raw_fd()
+            let now = now_ms()
             let taken = Shared.with_mutex(seen) { mut s =>
                 let yes = s.takes(peer)
-                if yes { s.add(raw, peer) }
+                if yes { s.add(raw, peer, now) }
                 yes
             }
             if taken { return fd }
             std.sys.Net.close_quiet(move fd)
         }
+        // as if there were no more: those that wait are asked for again in the next turn
+        fail std.sys.io(.WouldBlock, "listener")
     }
     fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
         let raw = fd.borrow().raw_fd()
         Shared.with_mutex(seen) { mut s => s.current = raw }
-        std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+        let n = std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+        let now = now_ms()
+        if n > 0 { Shared.with_mutex(seen) { mut s => s.moved(raw, true, now) } }
+        n
     }
     fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
         let raw = fd.borrow().raw_fd()
-        Shared.with_mutex(seen) { mut s => s.current = raw }
+        let now = now_ms()
+        Shared.with_mutex(seen) { mut s =>
+            s.current = raw
+            s.moved(raw, false, now)
+        }
         std.sys.Net.send_from(fd, tx, from)?
     }
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } {

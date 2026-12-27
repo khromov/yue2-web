@@ -2,11 +2,12 @@
 
 import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { get, type IncomingHttpHeaders } from 'node:http';
+import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { SERVER_META } from '../../src/lib/remote/client';
 import type { ApiError } from '../../src/lib/remote/protocol';
-import { Place } from './fixtures/servers';
+import { Place, sleep } from './fixtures/servers';
 
 const FILES: Record<string, string> = {
 	'site/index.html': '<!doctype html><html><head><title>Studio</title></head></html>',
@@ -100,6 +101,10 @@ describe('the site', () => {
 		expect(res.status).toBe(404);
 		expect(res.headers['content-type']).toMatch(/^text\/html/);
 		expect(res.text).toContain('shell');
+		// also to a browser that has it from before
+		expect(res.headers.etag).toBeUndefined();
+		const again = await ask('/no/such/page', { 'If-None-Match': '*' });
+		expect([again.status, again.text]).toEqual([404, res.text]);
 	});
 
 	test('says the right types, and keeps only what never changes', async () => {
@@ -123,6 +128,11 @@ describe('the site', () => {
 		expect([res.status, res.text.length]).toEqual([200, 9_000_001]);
 		const head = await ask('/_app/immutable/big.wasm', {}, 'HEAD');
 		expect([head.status, head.headers['content-length'], head.text]).toEqual([200, '9000001', '']);
+		// a part of it, but not one that is nearly all
+		const part = await ask('/_app/immutable/big.wasm', { Range: 'bytes=5-9' });
+		expect([part.status, part.text]).toEqual([206, 'xxxxx']);
+		const most = await ask('/_app/immutable/big.wasm', { Range: 'bytes=1-' });
+		expect([most.status, most.text.length]).toEqual([200, 9_000_001]);
 	});
 
 	test('a page kept by the browser is asked about, not sent again', async () => {
@@ -162,6 +172,28 @@ describe('the site', () => {
 			expect(res.text, path).not.toMatch(/secret|SECRET|other|Studio/);
 		}
 		expect((await ask('/%zz')).status).toBe(400);
+	});
+
+	test('ends a connection that only waits, and none that is at something', async () => {
+		const own = await place.serve({ LOCAL: '1', KEEP_ALIVE_S: '1' });
+		const open = (text: string) => {
+			let [said, ended] = ['', false];
+			const s = connect(Number(new URL(own).port), '127.0.0.1', () => s.write(text));
+			s.on('data', (d) => (said += d.toString()));
+			s.on('close', () => (ended = true));
+			return { is: () => [ended, said.slice(0, 12)], end: () => s.destroy() };
+		};
+		const silent = open('');
+		const answered = open('GET /api/info HTTP/1.1\r\nHost: localhost\r\n\r\n');
+		// a sound that comes slowly
+		const slow = open(
+			'POST /api/hear HTTP/1.1\r\nHost: localhost\r\nContent-Length: 8\r\n\r\nabcd'
+		);
+		await sleep(2500);
+		expect(silent.is()).toEqual([true, '']);
+		expect(answered.is()).toEqual([true, 'HTTP/1.1 200']);
+		expect(slow.is()).toEqual([false, '']);
+		slow.end();
 	});
 
 	test('has the API beside it', async () => {

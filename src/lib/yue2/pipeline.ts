@@ -734,7 +734,8 @@ async function generateInner(
 	if (cot !== 'off') {
 		if (req.abc.trim()) {
 			score = req.abc;
-			abcIds = opts.abcIds ?? encode(req.abc);
+			// none are the text's own: a server with an older engine can't tell them
+			abcIds = opts.abcIds?.length ? opts.abcIds : encode(req.abc);
 		} else {
 			const plan = await planScoreInner(session, sel, { ...req, lmSeed }, emit, signal);
 			score = plan.score;

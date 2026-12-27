@@ -104,6 +104,7 @@ pub fn finish_song(wav: [u8]) -> std.bytes.Bytes fails { Broken } {
 /// The sound of a render in whole frames. The engine's decoder ends 64 samples short of its last one, as yue2.cpp's does: the end
 /// is filled with silence. None: it is whole already.
 pub fn whole_frames(audio: [u8], frames: u64) -> Option<std.bytes.Bytes> fails { Broken } {
+    if frames > CONTEXT { fail Broken { why: "The Blood engine’s sound is said to have $frames frames." } }
     let want = frames * HOP
     let have = audio.len() / 8
     if audio.len() % 8 != 0 || have > want || want - have >= HOP { fail Broken { why: "The Blood engine’s sound holds $have samples, not $want." } }

@@ -45,10 +45,26 @@ priv struct Caller {
     owner: bool
 }
 
+/// All that a request says under a name, in its order, as one list. The http package gives the first line alone, and none that is
+/// no UTF-8: a visitor could write the first one, before a proxy adds its own.
+priv fn said_under(req: http.Request, name: str) -> Option<str> {
+    let rx = req.rx.view_of()
+    let from = req.head.headers.off.to_u64()
+    let to = std.num.min(rx.len(), from + req.head.headers.len.to_u64())
+    let all: Vec<str> = []
+    for line in std.text.from_utf8_lossy(rx[std.num.min(from, to)..to]).split("\n") {
+        let .Ok(colon) = (try line.find(":")) else { continue }
+        if lower(line[0..colon].clone()) == name { all.push(js_trim(line[colon + 1..line.len()].clone())) }
+    }
+    if all.is_empty() { .None } else { .Some(std.text.join(all, ", ")) }
+}
+
 priv fn asker_of(req: http.Request) -> Asker {
     let proxied = false
-    for name in PROXY_HEADERS { if req.header(name).is_some() { proxied = true } }
-    Asker { origin: req.header("origin"), host: req.header("host"), forwarded_for: req.header("x-forwarded-for"), proxied }
+    for name in PROXY_HEADERS { if said_under(req, name).is_some() { proxied = true } }
+    // a whole address in the first line of a request stands above its Host
+    let host = if req.head.authority.len != 0 { req.header("host") } else { said_under(req, "host") }
+    Asker { origin: said_under(req, "origin"), host, forwarded_for: said_under(req, "x-forwarded-for"), proxied }
 }
 
 priv fn caller_of(req: http.Request, shop: Shop, desk: Desk) -> Caller {
@@ -151,6 +167,8 @@ priv fn admit(meta: http.RequestMeta, req: http.Request, shop: Shop, desk: Desk)
     Shared.with_mutex(shop.state) { mut s => for one in ended { s.hung_up(one) } }
     let who = caller_of(req, shop, desk)
     let route = meta.route_id
+    // a browser asks this before it asks for anything: the answer to the question itself says who may
+    if req.method() is .Options { return .None }
     let away = turn_away(who.asker, route != HEALTH && route != PAGE && route != FRONT, shop, desk)
     if away.is_some() { return away }
     if route == JOBS && length_of(req) > most_of(route, shop.cfg) { return .Some(refuse(413, "bad-request", too_long(route), who.asker, desk.access)) }
@@ -439,8 +457,10 @@ pub layer Api(shop: Shop, desk: Desk): http.Exchange needs { std.sys.Clock, std.
 }
 
 /// What is seen to now and then.
-pub layer Sweeper(shop: Shop, desk: Desk): http.Ticker needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+pub layer Sweeper(shop: Shop, desk: Desk): http.Ticker needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.os.Libc } {
     fn on_tick(now: u64) -> http.TickAction {
+        let idle = Shared.with_mutex(desk.seen) { mut s => s.take_idle(now, shop.cfg.keep_alive_ms) }
+        for raw in idle { hang_up(raw) }
         let ended = Shared.with_mutex(desk.seen) { mut s => s.take_ended() }
         let wall = wall_ms()
         let (folders, left) = Shared.with_mutex(shop.state) { mut s =>
@@ -554,6 +574,7 @@ pub layer Helpers(shop: Shop, access: Access): http.WorkerHandler needs { std.sy
             let heard = join(folder, "heard.f32")
             let failed = listen(request, path, heard, shop)
             let bytes = std.sys.Fs.read(heard) ?? []
+            if failed.is_none() && bytes.is_empty() { failed = .Some("The note finder wrote nothing.") }
             remove_folder(folder)
             Shared.with_mutex(shop.state) { mut s => s.leave(request) }
             if failed is .Some(why) {

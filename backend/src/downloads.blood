@@ -210,7 +210,8 @@ priv fn download(curl: str, f: ModelFile, url: str, place: str, cell: Shared<Mut
     }
     if (try std.sys.Fs.sync(file, .Stable)).is_err() { return .Some("\"$place\" could not be written.") }
     if size_of(place) != .Some(f.size) { return .Some("The download of $url is incomplete.") }
-    std.sys.Fs.remove(marker) ?? ()
+    // with it the file counts as one that is there in part
+    if (try std.sys.Fs.remove(marker)).is_err() { return .Some("\"$marker\" could not be removed.") }
     .None
 }
 

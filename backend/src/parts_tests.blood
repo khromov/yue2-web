@@ -118,7 +118,8 @@ test "a render's sound is filled up to whole frames, each channel at its end" {
     assert whole.len() == 8 * 1920
     assert [std.bytes.load_u32_le(whole.view_of(), 4 * i) for i in [0u64, 1855, 1856, 1920, 3775, 3839]] == [1, 1, 0, 2, 2, 0]
     assert whole_frames(whole.view_of(), 1)?.is_none()
-    for odd in [0u64, 2] { assert (try whole_frames(whole.view_of(), odd)).is_err() }
+    // what the engine says is not multiplied blindly: a number too large would end the server
+    for odd in [0u64, 2, std.u64.MAX, std.u64.MAX / 1920 + 1] { assert (try whole_frames(whole.view_of(), odd)).is_err() }
 }
 
 test "only what this server named is removed at its start" {
@@ -133,14 +134,14 @@ test "tags are compared as the page compares them" {
 
 test "one address has so many connections and no more, and a proxy as many as come" {
     let s = Sockets.new()
-    for i in 1i32..=64i32 { s.add(i, "203.0.113.7") }
+    for i in 1i32..=64i32 { s.add(i, "203.0.113.7", 0) }
     assert !s.takes("203.0.113.7") && s.takes("203.0.113.8") && s.takes("127.0.0.1")
-    for i in 100i32..300i32 { s.add(i, "10.0.0.2") }
+    for i in 100i32..300i32 { s.add(i, "10.0.0.2", 0) }
     assert s.takes("10.0.0.2")
     s.end(5)
     // one that ended makes room, and is told of once, by a number that is not used again
     assert s.takes("203.0.113.7") && s.take_ended() == [5] && s.take_ended().is_empty()
-    s.add(5, "203.0.113.9")
+    s.add(5, "203.0.113.9", 0)
     s.current = 5
     assert s.asking() == (265, "203.0.113.9")
     s.current = 999
@@ -163,4 +164,20 @@ test "what goes wrong with a download names no place on this machine to the page
         }
         assert seen >= 12
     }
+}
+
+test "a connection that only waits is ended after a while, one that is at something is not" {
+    let s = Sockets.new()
+    for raw in 1i32..=3i32 { s.add(raw, "203.0.113.7", 0) }
+    // a request begins to come on the second, and the third is sent something
+    s.moved(2, true, 10)
+    s.moved(3, false, 40000)
+    assert s.take_idle(60000, 60000).is_empty()
+    assert s.take_idle(60001, 60000) == [1]
+    assert s.take_idle(100000, 60000).is_empty() && s.take_idle(100001, 60000) == [3]
+    // the second is waited for until it is answered
+    s.moved(2, false, 200000)
+    s.end(1)
+    s.end(3)
+    assert s.take_idle(260000, 60000).is_empty() && s.take_idle(260001, 60000) == [2]
 }

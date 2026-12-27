@@ -3,8 +3,11 @@
 /// ends.
 namespace server
 
-/// Threads for requests that take long, besides one for every sound that may be listened to at once.
-priv const HELPERS: u64 = 4
+/// Sounds that may be listened to or wait for it, each in memory while it comes.
+priv const HEARD: u64 = 8
+/// Threads for requests that take long: one for each of those, for each sound to split that may be on its way, and some for who
+/// asks for the memory.
+priv const HELPERS: u64 = 16
 /// How often the streams are looked after, in ms.
 priv const TICK: u64 = 50
 /// How long what is on its way has when the server stops, in ms.
@@ -86,7 +89,7 @@ priv fn serve(move cfg: Config) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, 
     let state = State {
         jobs: Jobs.new(cfg.results_dir, cfg.max_queue, cfg.result_ttl_ms, cfg.abandon_ms)
         pow: Pow.new(cfg.pow_secret, cfg.pow_bits, cfg.pow_ttl_ms)
-        hearing: Gate.new(2, cfg.max_queue)
+        hearing: Gate.new(2, std.num.min(cfg.max_queue, HEARD))
         engine: Engine { gpu: .Some("$chip · Blood"), splits: tools.split, hears: tools.hear }
     }
     let access = Access { origins: cfg.origins.clone(), local: cfg.local, site: cfg.site.is_some(), own_name: own_name() }
@@ -96,16 +99,16 @@ priv fn serve(move cfg: Config) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, 
         tick_ms: .Some(TICK)
         drain_ms: DRAIN
         // a sound has a quarter of an hour, if it doesn't stop arriving for half a minute; every address has its own limit of length
-        config: http.Config { max_body: cfg.max_body, idle_ms: 900_000, read_progress_ms: 30_000 }
+        // The last holds for one that doesn't say its length: the longest sound and what its pieces have around them
+        config: http.Config { max_body: cfg.max_body, idle_ms: 900_000, read_progress_ms: 30_000, max_chunked_wire: cfg.max_sound + cfg.max_sound / 16 + 65536 }
     })
     let .Ok((server, handle)) = move bound else { fail BadSetting { why: "The server can't listen on ${cfg.host}:${cfg.port}: is another one running there?" } }
     let models = std.json.encode(cfg.limits.models)
     let at_site = if cfg.site is .Some(dir) { ", site $dir" } else { "" }
     log("yue2 server on http://${cfg.host}:${handle.port()}, models $models, decoders ${std.text.join(cfg.limits.decoders, ", ")}, queue ${cfg.max_queue}, PoW ${cfg.pow_bits} bits, engine blood$at_site")
-    let sounds = std.num.min(cfg.max_queue, 32)
     let desk = Desk { access, seen: Shared.new_mutex(Sockets.new()) }
     let shop = Shop { cfg, state: Shared.new_mutex(state), downloads: Shared.new_mutex(Downloads.new()) }
-    run(shop, desk, move server, sounds + HELPERS, tools.split)
+    run(shop, desk, move server, HELPERS, tools.split)
     handle.release()
     let Shop { state: s, downloads: d, .. } = move shop
     Shared.release_mutex(move s)

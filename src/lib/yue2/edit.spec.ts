@@ -104,6 +104,17 @@ describe('writeMusic', () => {
 			expect(song.tokens.length).toBe(50);
 			expect(r).toMatchObject({ tokens: song.tokens, kept: 0, lmSeed: 7, truncated: false });
 		}
+		// ids that a server could not tell are the text's own, and not those of an empty score
+		const song = await generate(sessionOn(new HashBackend(50)), selection, request(), quiet);
+		const none = await generate(
+			sessionOn(new HashBackend(50)),
+			selection,
+			request(),
+			quiet,
+			undefined,
+			{ abcIds: [] }
+		);
+		expect([none.abcIds, none.tokens]).toEqual([encode(SCORE), song.tokens]);
 		// and stops where generate does
 		const cut = await music({});
 		expect(cut).toMatchObject({ truncated: true });

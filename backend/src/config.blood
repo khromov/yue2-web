@@ -16,6 +16,8 @@ pub struct Config {
     /// Largest sound to take apart: the longest song in 32-bit floats, and what is heard around it.
     pub max_sound: u64
     pub trust_proxy: u64
+    /// A connection on which nothing is asked for so long is ended.
+    pub keep_alive_ms: u64
     pub max_queue: u64
     pub pow_bits: u64
     pub pow_ttl_ms: u64
@@ -164,6 +166,7 @@ pub fn read_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process,
         max_body: s.int("MAX_BODY_MB", 1, 1, 1024)? * 1048576
         max_sound: (max_duration + 10) * 48000 * 2 * 4
         trust_proxy: s.int("TRUST_PROXY", 0, 0, 10)?
+        keep_alive_ms: s.int("KEEP_ALIVE_S", 60, 1, 900)? * 1000
         max_queue: s.int("MAX_QUEUE", 20, 1, 100000)?
         pow_bits: s.int("POW_BITS", 18, 0, 32)?
         pow_ttl_ms: s.int("POW_TTL_S", 300, 10, 1000000)? * 1000

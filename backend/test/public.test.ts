@@ -160,7 +160,7 @@ describe('a server for everybody', () => {
 			expect(tooLong.status, path).toBe(413);
 			expect(((await tooLong.json()) as ApiError).error).toContain('longer than this server takes');
 			expect((await send(once, new Uint8Array(8))).status, path).toBe(403);
-			// the same where its length isn't said
+			// the same where its length isn't said, though without the words: the page always says it
 			const parts = new ReadableStream({
 				start(c) {
 					for (let i = 0; i < 5; i++) c.enqueue(new Uint8Array(long / 5));
@@ -169,7 +169,6 @@ describe('a server for everybody', () => {
 			});
 			const inParts = await send(await inQuery(), parts);
 			expect(inParts.status, path).toBe(413);
-			expect(((await inParts.json()) as ApiError).error).toContain('longer than this server takes');
 		}
 		expect(await sounds()).toEqual([]);
 	});
@@ -220,6 +219,28 @@ describe('a server for everybody', () => {
 		);
 		for (const one of many) expect(one.match(/HTTP\/1\.1 200/g)).toHaveLength(2);
 	});
+});
+
+test('a visitor behind a proxy can’t pass for another, or for the owner', async () => {
+	const own = await place.serve({ LOCAL: '1', TRUST_PROXY: '1' });
+	/** What the server takes one for who sends these lines, as they are. */
+	const local = (lines: string) =>
+		new Promise<boolean>((resolve, reject) => {
+			const head = `GET /api/info HTTP/1.1\r\nHost: localhost\r\n${lines}Connection: close\r\n\r\n`;
+			const s = connect(Number(new URL(own).port), '127.0.0.1', () =>
+				s.write(Buffer.from(head, 'latin1'))
+			);
+			let all = '';
+			s.on('data', (d) => (all += d.toString()));
+			s.on('error', reject);
+			s.on('close', () => resolve((JSON.parse(all.split('\r\n\r\n')[1]) as RemoteInfo).local!));
+		});
+	expect(await local('X-Forwarded-For: 127.0.0.1\r\n')).toBe(true);
+	// a proxy may add a line of its own below the visitor's: the last entry of all is the proxy's
+	const two = 'X-Forwarded-For: 127.0.0.1\r\nx-forwarded-for: 203.0.113.9\r\n';
+	expect(await local(two)).toBe(false);
+	// a header that is no text is there all the same
+	expect(await local('X-Real-IP: \xff\r\n')).toBe(false);
 });
 
 test('without a trusted proxy, one that is there makes a visitor of everybody', async () => {

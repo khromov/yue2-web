@@ -1,9 +1,13 @@
 // The engine's process when it fails, says nothing or has nothing to do.
 
+import { rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { RemoteClient } from '../../src/lib/remote/client';
 import type { RemoteInfo } from '../../src/lib/remote/protocol';
+import { GGUF } from '../../src/lib/yue2/models';
 import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
 import { defaultRequest } from '../../src/lib/yue2/request';
 import { Place, run, sleep, until } from './fixtures/servers';
@@ -65,6 +69,51 @@ describe('the engine’s process', () => {
 		await sleep(1500);
 		expect(await place.lines('starts')).toHaveLength(2);
 	});
+
+	test('a model file that can’t be had fails the job at once, also after it failed before', async () => {
+		const { repo, path } = GGUF['ftw-4.6b'].Q6_K;
+		await rm(join(place.models, repo, path));
+		let asked = 0;
+		const mirror = createServer((_, res) => {
+			asked++;
+			res.writeHead(404).end();
+		});
+		await new Promise<void>((r) => mirror.listen(0, '127.0.0.1', r));
+		const MODELS_BASE = `http://127.0.0.1:${(mirror.address() as AddressInfo).port}`;
+		try {
+			const c = new RemoteClient(await place.serve({ LOCAL: '1', PREFETCH: '1', MODELS_BASE }));
+			await until(() => asked === 1);
+			await sleep(500);
+			for (const times of [2, 3]) {
+				await expect(c.run(job(), quiet)).rejects.toThrow('HTTP 404 for [a server file]');
+				expect(asked).toBe(times);
+			}
+		} finally {
+			mirror.close();
+		}
+	});
+
+	// Windows has no signal that asks another program to end
+	test.skipIf(process.platform === 'win32')(
+		'does not hold up the end of the server, also when it doesn’t stop',
+		async () => {
+			const base = await place.serve({ LOCAL: '1' });
+			const c = new RemoteClient(base);
+			const abort = new AbortController();
+			let begun = false;
+			const stuck = c
+				.run(job('stuck'), { ...quiet, onEvent: () => (begun = true) }, abort.signal)
+				.catch((e: unknown) => e);
+			await until(() => begun);
+			abort.abort();
+			await stuck;
+			await until(async () => (await place.lines('orders')).includes('"Cancel"'));
+			const at = Date.now();
+			// asks it to end, and waits for that
+			await place.close();
+			expect(Date.now() - at).toBeLessThan(5000);
+		}
+	);
 
 	test('ends with the server', async () => {
 		await place.serve({ LOCAL: '1' });
