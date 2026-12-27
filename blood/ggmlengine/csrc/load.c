@@ -13,7 +13,7 @@
 #include <dlfcn.h>
 #endif
 
-#define VERSION 1
+#define VERSION 2
 
 #define CALLS(X) \
 	X(int32_t, version, (void)) \
@@ -34,7 +34,14 @@
 	X(int32_t, velocity, (void *, const float *, int32_t, int32_t, int32_t, float, float *)) \
 	X(int32_t, decode, (void *, const float *, int32_t)) \
 	X(int32_t, decode_wait, (void *, uint32_t, uint32_t *, uint32_t *)) \
-	X(int32_t, decode_take, (void *, float *, uint64_t))
+	X(int32_t, decode_take, (void *, float *, uint64_t)) \
+	X(void *, splitter_open, (const char *, const char *, int32_t)) \
+	X(void, splitter_close, (void *)) \
+	X(void, splitter_slow, (void *, uint8_t *, uint64_t)) \
+	X(int32_t, split, (void *, const char *, const char *)) \
+	X(int32_t, split_wait, (void *, uint32_t, uint32_t *, uint32_t *)) \
+	X(void, split_stop, (void *)) \
+	X(int64_t, hear, (const char *, const char *, float, float))
 
 #define FIELD(type, name, args) type (*name) args;
 static struct { CALLS(FIELD) } lib;
@@ -135,3 +142,10 @@ int32_t yue_ygg_velocity(uint64_t h, const float *x, int32_t frames, int32_t ar_
 int32_t yue_ygg_decode(uint64_t h, const float *latents, int32_t frames) { return lib.decode(engine_of(h), latents, frames); }
 int32_t yue_ygg_decode_wait(uint64_t h, uint32_t ms, uint32_t *begun, uint32_t *tiles) { return lib.decode_wait(engine_of(h), ms, begun, tiles); }
 int32_t yue_ygg_decode_take(uint64_t h, float *audio, uint64_t n) { return lib.decode_take(engine_of(h), audio, n); }
+uint64_t yue_ygg_splitter_open(const char *model, const char *gpu, int32_t index) { return (uint64_t) (uintptr_t) lib.splitter_open(model, gpu, index); }
+void yue_ygg_splitter_close(uint64_t h) { lib.splitter_close(engine_of(h)); }
+void yue_ygg_splitter_slow(uint64_t h, uint8_t *out, uint64_t n) { lib.splitter_slow(engine_of(h), out, n); }
+int32_t yue_ygg_split(uint64_t h, const char *from, const char *to) { return lib.split(engine_of(h), from, to); }
+int32_t yue_ygg_split_wait(uint64_t h, uint32_t ms, uint32_t *windows, uint32_t *of) { return lib.split_wait(engine_of(h), ms, windows, of); }
+void yue_ygg_split_stop(uint64_t h) { lib.split_stop(engine_of(h)); }
+int64_t yue_ygg_hear(const char *from, const char *to, float lowest, float highest) { return lib.hear(from, to, lowest, highest); }

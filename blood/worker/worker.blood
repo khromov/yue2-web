@@ -235,6 +235,8 @@ priv fn carry_out(order: Order, t: yue.Tokenizer, fast: bool) needs { yue.Backen
             .Music { job } => write_music(job, [], t, fast)?
             .Emphasised { job, emphasis } => write_music(job, emphasis, t, fast)?
             .Render { job } => render(job, t, fast)?
+            // it has a program part of its own, which was asked before the model was opened
+            .Split { .. } => Report.Failed { why: "The engine cannot split sounds here." }
             .Cancel => Report.Stopped
         }
     } catch { e => failure(e) }

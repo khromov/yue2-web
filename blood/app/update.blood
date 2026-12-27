@@ -339,6 +339,9 @@ pub fn State.hear(mut s: State, r: worker.Report) needs { std.sys.Env, std.sys.F
         }
         // Metal has no other engine to fall back on
         .Fallback { .. } => {}
+        // the window never asks for stems
+        .Splitting { .. } => {}
+        .Stems => {}
         .Note { text } => s.with_run() { mut run => run.notes.push(text.clone()) }
         .Planned { score, truncated, .. } => {
             let unwanted = if s.run is .Some(run) { run.unwanted } else { false }

@@ -86,7 +86,7 @@ pub fn open_engine(model: str, decoder: Option<str>) -> (Engine, yue.Tokenizer, 
         }
         return (own_engine(move state), t, .None)
     }
-    if (try find_library()) is .Err(e) {
+    if (try sounds.find_library()) is .Err(e) {
         let missing = e.message.clone()
         let t = own_tokenizer(state) catch {
             e => {
@@ -115,37 +115,19 @@ priv fn own_tokenizer(s: vkengine.State) -> yue.Tokenizer needs { vulkan.Sys } f
 priv fn open_ggml(model: str, decoder: Option<str>) -> (Engine, yue.Tokenizer)
     needs { vulkan.Sys, ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process } fails { cli2.Error }
 {
-    find_library() catch { cli2.Error { message } => fail cli2.Error { message: "$message (blood/README.md says how to build it)" } }
+    sounds.need_library()?
     let t = vkengine.read_files(model, decoder) catch { vkengine.Error { message } => fail cli2.Error { message } }
     // without a wish ggml takes the GPU it thinks best, which need not be the first
-    let gpu: Option<(str, u64)> = .None
-    if !(std.sys.Env.var("YUE2_GPU") ?? "").is_empty() {
-        let index = gpu_index()?
-        let .Some(name) = vkengine.gpu_name(index) else { fail cli2.Error { message: "YUE2_GPU=$index names no GPU of this machine" } }
-        gpu = .Some((name, index))
-    }
+    let gpu = wished_gpu()?
     let e = ggmlengine.Engine.open(model, decoder, gpu) catch { ggmlengine.Error { message } => fail cli2.Error { message } }
     let warning = e.slow().map { move why => "the C++ engine works on the processor, which takes very long: $why" }
     (Engine { own: .None, ggml: .Some(move e), warning }, t)
 }
 
-/// Where the C++ engine's library may be: at `named`, a file or its folder, or else beside this program.
-priv fn places(named: str, beside: str) -> Vec<str> {
-    let file = ggmlengine.library_name()
-    if named.is_empty() { return [std.path.join(beside, file)] }
-    if named.ends_with(file) { [named.clone()] } else { [std.path.join(named, file)] }
-}
-
-/// Opens the C++ engine's library, or says where it is not.
-priv fn find_library() needs { ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process } fails { cli2.Error } {
-    let beside = std.path.parent_in(std.path.host_flavor(), std.sys.Process.self_path() ?? "") ?? "."
-    let all = places(std.sys.Env.var("YUE2_GGML") ?? "", beside)
-    for place in all {
-        if std.sys.Fs.exists(place) ?? false {
-            ggmlengine.open_library(place) catch { ggmlengine.Error { message } => fail cli2.Error { message: "its library cannot be used: $message" } }
-            return
-        }
-    }
-    // in quotes, so that whoever takes paths out of messages knows where this one ends
-    fail cli2.Error { message: "its library is not at \"${all[0]}\"" }
+/// The GPU that `$YUE2_GPU` asks the library to work on, or None for its own choice.
+priv fn wished_gpu() -> Option<(str, u64)> needs { vulkan.Sys, std.sys.Env } fails { cli2.Error } {
+    if (std.sys.Env.var("YUE2_GPU") ?? "").is_empty() { return .None }
+    let index = gpu_index()?
+    let .Some(name) = vkengine.gpu_name(index) else { fail cli2.Error { message: "YUE2_GPU=$index names no GPU of this machine" } }
+    .Some((name, index))
 }

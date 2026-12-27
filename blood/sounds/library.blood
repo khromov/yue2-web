@@ -1,0 +1,28 @@
+/// Finds the C++ engine's library, which is built apart from the programs that use it.
+namespace sounds
+
+/// Where the C++ engine's library may be: at `named`, a file or its folder, or else beside this program.
+priv fn places(named: str, beside: str) -> Vec<str> {
+    let file = ggmlengine.library_name()
+    if named.is_empty() { return [std.path.join(beside, file)] }
+    if named.ends_with(file) { [named.clone()] } else { [std.path.join(named, file)] }
+}
+
+/// [[find_library]] for what cannot do without it.
+pub fn need_library() needs { ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process } fails { cli2.Error } {
+    find_library() catch { cli2.Error { message } => fail cli2.Error { message: "$message (blood/README.md says how to build it)" } }
+}
+
+/// Opens the C++ engine's library, or says where it is not.
+pub fn find_library() needs { ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process } fails { cli2.Error } {
+    let beside = std.path.parent_in(std.path.host_flavor(), std.sys.Process.self_path() ?? "") ?? "."
+    let all = places(std.sys.Env.var("YUE2_GGML") ?? "", beside)
+    for place in all {
+        if std.sys.Fs.exists(place) ?? false {
+            ggmlengine.open_library(place) catch { ggmlengine.Error { message } => fail cli2.Error { message: "its library cannot be used: $message" } }
+            return
+        }
+    }
+    // in quotes, so that whoever takes paths out of messages knows where this one ends
+    fail cli2.Error { message: "its library is not at \"${all[0]}\"" }
+}

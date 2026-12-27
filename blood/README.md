@@ -74,17 +74,7 @@ on the GPU at hand they must give the same bits as ggml's. Where they do not, or
 C++ engine that `yue2` was ported from does the work, and `yue2` says so: with a warning in the terminal, and in the studio
 with a dialog. That is so on NVIDIA's and Intel's GPUs and AMD's older ones. It takes longer.
 
-The C++ engine is a library of its own, `yue2-ggml`, with ggml inside. To build it, with CMake, a C++ compiler and what the
-program itself needs:
-
-```sh
-git submodule update --init vendor/Ruach_Studio
-bun blood/ggmlengine/build.ts
-```
-
-This puts it into `blood/out`, beside the program, where it is looked for; `YUE2_GGML` names another place. `--cuda` builds
-it for NVIDIA's CUDA in place of Vulkan. On Debian and Ubuntu that is `apt install cmake g++ spirv-headers` besides. It
-takes some minutes, and is needed once.
+The C++ engine is in [a library of its own](#the-c-library).
 
 - Songs, scores, and all that the studio asks for work on it: the networks are the C++ engine's, and the rest is the
   same code as ever.
@@ -97,10 +87,43 @@ takes some minutes, and is needed once.
 - It has no fast mode: `--fast-math` changes nothing there.
 - To see what happens when the test fails: `YUE2_SELF_TEST=fail`.
 
+## Stems and notes
+
+With the library `yue2-ggml` ([how to build it](#the-c-library)) the programs also listen to sounds:
+
+```sh
+yue2 split --model bs_roformer_sw_6stem-F16.gguf --audio song.f32 --out stems
+yue2 hear  --audio voice.f32 --out pitch.f32
+yue2 tools                                     # what this program can do, as JSON
+```
+
+- **`split`** takes a song apart into `vocals`, `drums`, `bass`, `guitar`, `piano` and `other`, which add up to it, with
+  BS-RoFormer SW on the GPU. Sounds are plain 32-bit floats, planar stereo at 48 kHz. The network's file is
+  [BSRoformer-SW-6Stem-GGUF](https://huggingface.co/studio409/BSRoformer-SW-6Stem-GGUF) (350 MB). On a Radeon 760M a song of
+  3 minutes takes about 80 s.
+- **`hear`** says how high a voice or an instrument is, one channel at 16 kHz: a value in Hz for every 256 samples, then
+  as many for how sure each is. That is SwiftF0, which is in the library, on the processor: 30 s of sound take 0.4 s.
+- `yue2-app` has the same three on a Mac, on Metal. That is written but **was never run there**.
+
+## The C++ library
+
+It is `yue2-ggml`, with ggml inside, for [stems and notes](#stems-and-notes) and for GPUs where Blood's own shaders
+[do not do](#when-the-c-engine-takes-over). To build it, from the root of the repository, with CMake, a C++ compiler and
+what the program itself needs:
+
+```sh
+git submodule update --init vendor/Ruach_Studio
+bun blood/ggmlengine/build.ts
+```
+
+This puts it into `blood/out`, beside the program, where it is looked for; `YUE2_GGML` names another place. `--cuda` builds
+it for NVIDIA's CUDA in place of Vulkan. On Debian and Ubuntu that is `apt install cmake g++ spirv-headers` besides, on a Mac
+`brew install cmake`. It takes some minutes, and is needed once.
+
 ## For other programs
 
 `yue2 engine` stays open and takes orders on stdin, a JSON value a line, and reports on stdout: whole songs, scores, music
-alone and sound alone, with the model kept open between them (`worker/protocol.blood`). The server of the web app uses it
+alone and sound alone, and the stems of a sound, with the model kept open between them (`worker/protocol.blood`). The server of the web app uses it
 ([backend/README.md](../backend/README.md), `ENGINE=blood`), as it uses `yue2-app engine` on a Mac.
 
 ## The app

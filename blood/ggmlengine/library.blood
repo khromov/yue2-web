@@ -23,6 +23,14 @@ pub shareable extern service Library {
     fn ygg_decode(engine: u64, @ptr latents: [f32], frames: i32) -> i32 = "yue_ygg_decode";
     fn ygg_decode_wait(engine: u64, ms: u32, mut begun: u32, mut tiles: u32) -> i32 = "yue_ygg_decode_wait";
     fn ygg_decode_take(engine: u64, @ptr mut audio: [f32], n: u64) -> i32 = "yue_ygg_decode_take";
+    /// A splitter, or 0.
+    fn ygg_splitter_open(model: std.ffi.CStr, gpu: std.ffi.CStr, index: i32) -> u64 = "yue_ygg_splitter_open";
+    fn ygg_splitter_close(splitter: u64) = "yue_ygg_splitter_close";
+    fn ygg_splitter_slow(splitter: u64, mut out: [u8]) = "yue_ygg_splitter_slow";
+    fn ygg_split(splitter: u64, from: std.ffi.CStr, to: std.ffi.CStr) -> i32 = "yue_ygg_split";
+    fn ygg_split_wait(splitter: u64, ms: u32, mut windows: u32, mut of: u32) -> i32 = "yue_ygg_split_wait";
+    fn ygg_split_stop(splitter: u64) = "yue_ygg_split_stop";
+    fn ygg_hear(from: std.ffi.CStr, to: std.ffi.CStr, lowest: f32, highest: f32) -> i64 = "yue_ygg_hear";
 }
 
 /// What went wrong, in words for people.
@@ -43,7 +51,13 @@ priv fn text_of(raw: [u8]) -> str {
 }
 
 /// The file's name on this system.
-pub fn library_name() -> str { if std.os.target() is .Windows { "yue2-ggml.dll" } else { "yue2-ggml.so" } }
+pub fn library_name() -> str {
+    match std.os.target() {
+        .Windows => "yue2-ggml.dll"
+        .MacOs => "yue2-ggml.dylib"
+        _ => "yue2-ggml.so"
+    }
+}
 
 /// Opens the library at `path`, if it was not opened before.
 pub fn open_library(path: str) needs { Library } fails { Error } {

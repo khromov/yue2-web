@@ -21,10 +21,21 @@ priv fn with_model(first: worker.Order, cell: Shared<Mutex<worker.Inbox>>) -> Op
 }
 
 /// Runs the engine's process: `yue2-app engine`.
-pub fn work() -> u8 needs { worker.Wire, metal.Sys, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+pub fn work() -> u8 needs { worker.Wire, metal.Sys, ggmlengine.Library, engine.CMath, engine.TimeMath, engine.SystemMath, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     let cell: Shared<Mutex<worker.Inbox>> = Shared.new_mutex(worker.new_inbox())
     let next = worker.wait(cell)
-    while next is .Some(order) { next = with_model(order, cell) }
+    while next is .Some(order) { next = if order is .Split { job } { sounds.with_splitter(job, cell, .None) } else { with_model(order, cell) } }
     Shared.release_mutex(move cell)
     0
+}
+
+/// `yue2-app split` and `yue2-app hear`, as `yue2` has them on Linux and Windows.
+pub fn listen(args: [str]) -> u8 needs { ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let done = try {
+        let flags = cli2.Flags.parse(args[1..args.len()])?
+        if args[0] == "split" { sounds.split(flags, .None)? } else { sounds.hear(flags)? }
+    }
+    let .Err(e) = done else { return 0 }
+    std.sys.Stdio.eprintln("yue2-app: ${e.message}")
+    1
 }

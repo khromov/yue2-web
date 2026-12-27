@@ -37,7 +37,13 @@ pub fn main() -> u8 {
             if args.len() > 0 && args[0] == "generate" { return finish(try { generate(cli2.Flags.parse(args[1..args.len()])?)? }) }
             if args.len() > 0 && args[0] == "plan" { return finish(try { plan(cli2.Flags.parse(args[1..args.len()])?)? }) }
             if args.len() == 1 && args[0] == "engine" { return finish(try { work()? }) }
-            if args.len() < 2 || args[0] != "probe" { fail cli2.Error { message: cli2.USAGE } }
+            if args.len() > 0 && args[0] == "split" { return finish(try { sounds.split(cli2.Flags.parse(args[1..args.len()])?, wished_gpu()?)? }) }
+            if args.len() > 0 && args[0] == "hear" { return finish(try { sounds.hear(cli2.Flags.parse(args[1..args.len()])?)? }) }
+            if args.len() == 1 && args[0] == "tools" {
+                sounds.tools()
+                return 0
+            }
+            if args.len() < 2 || args[0] != "probe" { fail cli2.Error { message: "${cli2.USAGE}\n${sounds.USAGE}" } }
             let rest = args[2..args.len()]
             match args[1] {
                 "lm" => probe_lm(cli2.Flags.parse(rest)?)?

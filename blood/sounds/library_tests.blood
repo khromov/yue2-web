@@ -1,0 +1,8 @@
+namespace sounds
+
+test "the C++ engine is looked for beside the program, or only where it is said to be" {
+    let file = ggmlengine.library_name()
+    assert places("", "/opt/yue2") == [std.path.join("/opt/yue2", file)]
+    assert places("/elsewhere", "/opt/yue2") == [std.path.join("/elsewhere", file)]
+    assert places("/elsewhere/$file", "/opt/yue2") == ["/elsewhere/$file"]
+}

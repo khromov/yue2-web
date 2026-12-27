@@ -1,4 +1,5 @@
-// The networks of the C++ engine (vendor/Ruach_Studio/build) on ggml, behind the calls that the port's pipeline makes of an
+// Two things for the program `yue2`, in one library with ggml inside. What listens is in tools.h, included at the end. Here are
+// the networks of the C++ engine (vendor/Ruach_Studio/build) on ggml, behind the calls that the port's pipeline makes of an
 // engine (`yue.Backend`, core/backend.blood): a library that `yue2` loads where its own shaders do not do. The forward
 // passes, the cache and the loading are the C++ engine's, from its headers, unchanged. Here are only the names they get.
 //
@@ -51,7 +52,7 @@ static FILE * told() {
 #endif
 
 // What the calls take and give: csrc/load.c asks for this number, so that an older library is told from a broken one.
-static constexpr int32_t VERSION = 1;
+static constexpr int32_t VERSION = 2;
 
 // The C++ engine's own sizes of a decoder's tile (Yue2PipelineParams in its pipeline.h).
 static constexpr int TILE_FRAMES = 512;
@@ -222,6 +223,28 @@ static ggml_backend_dev_t find_device(const char * name, int index) {
     return first;
 }
 
+// Has what is opened next work on that GPU, or on ggml's own choice where `gpu` is empty.
+static bool choose_gpu(const char * gpu, int index) {
+    g_backend_device = nullptr;
+    if (*gpu) {
+        ggml_backend_dev_t dev = find_device(gpu, index);
+        if (!dev) {
+            g_trouble = std::string("ggml cannot use the GPU ") + gpu + ", which YUE2_GPU asks for";
+            return false;
+        }
+        // devices stay, and so do their names
+        g_backend_device = ggml_backend_dev_name(dev);
+    }
+    return true;
+}
+
+// Why the work runs on the processor, or nothing where it runs on a GPU. ggml goes there by itself, without a word that
+// anybody would see, when it finds no GPU or its first kernels fail on the one it takes.
+static void why_slow(const BackendPair & pair, uint8_t * out, uint64_t n) {
+    const std::string why = pair.has_gpu ? "" : g_backend_self_test.empty() ? "ggml found no GPU it can use" : g_backend_self_test;
+    std::snprintf((char *) out, (size_t) n, "%s", why.c_str());
+}
+
 // `decoder` may be empty, for scores and music alone. `gpu` is the name of the GPU to take, which has the number `index` in
 // Vulkan's order, or empty for ggml's choice.
 CALL void * ygg_open(const char * model, const char * decoder, const char * gpu, int32_t index) {
@@ -231,15 +254,8 @@ CALL void * ygg_open(const char * model, const char * decoder, const char * gpu,
         g_engine_fail_throws = true;
         e->model             = model;
         e->decoder           = decoder;
-        g_backend_device = nullptr;
-        if (*gpu) {
-            ggml_backend_dev_t dev = find_device(gpu, index);
-            if (!dev) {
-                g_trouble = std::string("ggml cannot use the GPU ") + gpu + ", which YUE2_GPU asks for";
-                return false;
-            }
-            // devices stay, and so do their names
-            g_backend_device = ggml_backend_dev_name(dev);
+        if (!choose_gpu(gpu, index)) {
+            return false;
         }
         GGUFModel gf;
         if (!gf_load(&gf, model)) {
@@ -265,13 +281,7 @@ CALL void ygg_close(void * h) {
     });
 }
 
-// Why the work runs on the processor, or nothing where it runs on a GPU. ggml goes there by itself, without a word that
-// anybody would see, when it finds no GPU or its first kernels fail on the one it takes.
-CALL void ygg_slow(void * h, uint8_t * out, uint64_t n) {
-    const Engine &    e   = *(Engine *) h;
-    const std::string why = e.pair.has_gpu ? "" : g_backend_self_test.empty() ? "ggml found no GPU it can use" : g_backend_self_test;
-    std::snprintf((char *) out, (size_t) n, "%s", why.c_str());
-}
+CALL void ygg_slow(void * h, uint8_t * out, uint64_t n) { why_slow(((Engine *) h)->pair, out, n); }
 
 // Loads the music tower (0), the sound tower (1) or the decoder (2). The others go, as with the C++ engine's command line.
 CALL int32_t ygg_load(void * h, int32_t which) {
@@ -479,3 +489,5 @@ CALL int32_t ygg_decode_take(void * h, float * audio, uint64_t n) {
     end_decode(e);
     return ok;
 }
+
+#include "tools.h"

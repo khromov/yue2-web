@@ -2,10 +2,11 @@
 //
 //   bun blood/ggmlengine/build.ts [--cuda] [-j N] [-D...]
 //
-// `yue2` works without it: it is for GPUs its own shaders do not do on (blood/README.md, "When the C++ engine takes over").
+// `yue2` makes songs without it, but for GPUs its own shaders do not do on (blood/README.md, "When the C++ engine takes
+// over"). It takes them apart, and finds their notes, only with it ("Stems and notes").
 // It needs CMake and a C++ compiler, which on Windows come with Visual Studio's Build Tools, the C++ engine's source
-// (git submodule update --init vendor/Ruach_Studio), and for Vulkan what the program itself needs. --cuda is for NVIDIA's
-// CUDA in place of Vulkan. What begins with -D goes to CMake.
+// (git submodule update --init vendor/Ruach_Studio), and for Vulkan what the program itself needs. On a Mac it is built for
+// Metal. --cuda is for NVIDIA's CUDA in place of Vulkan. What begins with -D goes to CMake.
 
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
@@ -14,7 +15,8 @@ import { join } from 'node:path';
 const HERE = import.meta.dirname;
 const OUT = join(HERE, '..', 'out');
 const WINDOWS = process.platform === 'win32';
-const NAME = WINDOWS ? 'yue2-ggml.dll' : 'yue2-ggml.so';
+const MAC = process.platform === 'darwin';
+const NAME = `yue2-ggml.${WINDOWS ? 'dll' : MAC ? 'dylib' : 'so'}`;
 
 /** CMake on PATH, or on Windows the one of Visual Studio. */
 function findCmake(): string | null {
@@ -44,7 +46,7 @@ const given = args.filter((a) => a.startsWith('-D'));
 const cmake = findCmake();
 if (!cmake) {
 	console.error(
-		`CMake is missing: install it (${WINDOWS ? 'Visual Studio’s Build Tools have it, with the C++ workload' : 'Debian and Ubuntu: apt install cmake g++ spirv-headers'})`
+		`CMake is missing: install it (${WINDOWS ? 'Visual Studio’s Build Tools have it, with the C++ workload' : MAC ? 'brew install cmake' : 'Debian and Ubuntu: apt install cmake g++ spirv-headers'})`
 	);
 	process.exit(2);
 }
@@ -53,7 +55,8 @@ if (!Number.isInteger(jobs) || jobs < 1) {
 	process.exit(2);
 }
 
-const work = join(OUT, cuda ? 'ggml-cuda' : 'ggml-vulkan');
+const gpu = cuda ? 'cuda' : MAC ? 'metal' : 'vulkan';
+const work = join(OUT, `ggml-${gpu}`);
 function run(...command: string[]) {
 	const { exitCode } = Bun.spawnSync([cmake!, ...command], {
 		stdout: 'inherit',
@@ -64,7 +67,7 @@ function run(...command: string[]) {
 mkdirSync(work, { recursive: true });
 run(
 	...['-S', join(HERE, 'lib'), '-B', work, '-DCMAKE_BUILD_TYPE=Release'],
-	...[cuda ? '-DGGML_CUDA=ON' : '-DGGML_VULKAN=ON', ...given]
+	...[`-DGGML_${gpu.toUpperCase()}=ON`, ...given]
 );
 run('--build', work, '--config', 'Release', '--target', 'yue2-ggml', '--parallel', String(jobs));
 // Visual Studio puts it into a folder of the configuration's name

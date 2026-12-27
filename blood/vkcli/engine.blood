@@ -29,12 +29,23 @@ priv fn with_model(first: worker.Order, cell: Shared<Mutex<worker.Inbox>>) -> Op
     next
 }
 
+/// [[sounds.with_splitter]] on the GPU that is asked for.
+priv fn with_splitter(first: worker.SplitJob, cell: Shared<Mutex<worker.Inbox>>) -> Option<worker.Order>
+    needs { worker.Wire, vulkan.Sys, ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+{
+    let gpu = wished_gpu() catch { cli2.Error { message } => {
+        worker.report(.Failed { why: message })
+        return worker.wait(cell)
+    } }
+    sounds.with_splitter(first, cell, gpu)
+}
+
 /// Takes orders on stdin until it ends.
 pub fn work() needs { worker.Wire, vulkan.Sys, vkengine.Math, ggmlengine.Library, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { cli2.Error } {
     // a wrong number is told at once
     let _ = gpu_index()?
     let cell: Shared<Mutex<worker.Inbox>> = Shared.new_mutex(worker.new_inbox())
     let next = worker.wait(cell)
-    while next is .Some(order) { next = with_model(order, cell) }
+    while next is .Some(order) { next = if order is .Split { job } { with_splitter(job, cell) } else { with_model(order, cell) } }
     Shared.release_mutex(move cell)
 }

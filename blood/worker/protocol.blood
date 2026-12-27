@@ -113,6 +113,18 @@ pub struct RenderJob {
     pub folder: str
 }
 
+/// A sound to take apart into stems. The song's model makes room for the splitter's, and the other way round.
+@derive(Eq, std.Json)
+pub struct SplitJob {
+    /// Path of the splitter's file.
+    pub model: str
+    /// The sound: planar stereo at 48 kHz, 32-bit floats.
+    pub audio: str
+    /// Where the stems go, laid out like the sound: `vocals.f32`, `drums.f32`, `bass.f32`, `guitar.f32`, `piano.f32` and
+    /// `other.f32`.
+    pub folder: str
+}
+
 @derive(Eq, std.Json)
 pub enum Order {
     Make { job: Job }
@@ -122,6 +134,8 @@ pub enum Order {
     /// over a field and make the music without.
     Emphasised { job: MusicJob, emphasis: Vec<Emphasis> }
     Render { job: RenderJob }
+    /// Only for a program that says it can: `yue2 tools`.
+    Split { job: SplitJob }
     Cancel
 }
 
@@ -132,6 +146,7 @@ pub fn Order.files(o: Order) -> (str, str) {
         .Music { job } => (job.model.clone(), job.decoder.clone())
         .Emphasised { job, .. } => (job.model.clone(), job.decoder.clone())
         .Render { job } => (job.model.clone(), job.decoder.clone())
+        .Split { job } => (job.model.clone(), "")
         .Cancel => ("", "")
     }
 }
@@ -179,6 +194,10 @@ pub enum Report {
     /// Answers [[Order.Render]]: the music frame the audio begins at, how many it holds, and the noise's
     /// seed.
     Painted { audio_from: u64, audio_frames: u64, seed: i64 }
+    /// How far an [[Order.Split]] is, in windows of the sound.
+    Splitting { done: u64, total: u64 }
+    /// Answers [[Order.Split]]: all stems are written.
+    Stems
     Failed { why: str }
     Stopped
 }
