@@ -1,5 +1,6 @@
 /// Model files on this machine's disk, laid out as `<repo>/<path>` like a local mirror, so that a folder of files can be used as it
-/// is. A download goes into its file with a `<name>.partial` beside it, and goes on where it stopped after a failure or a restart.
+/// is; a file may also be a link to one. A download goes into its file with a `<name>.partial` beside it, and goes on where it
+/// stopped after a failure or a restart.
 /// One download a file at a time; a job that gives up stops waiting, but the download goes on: the server needs the file anyway.
 ///
 /// curl downloads: Blood's own TLS is not to be relied on yet. It writes to this process, so the two end together.
@@ -54,9 +55,15 @@ priv fn Downloads.begin(mut d: Downloads, place: str) -> bool {
 
 pub fn log(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
 
+/// How long a file is, or the one that a link points to.
 priv fn size_of(path: str) -> Option<u64> needs { std.sys.Fs } {
-    let .Ok(st) = (try std.sys.Fs.stat(path)) else { return .None }
+    let .Ok(st) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) else { return .None }
     .Some(st.len)
+}
+
+priv fn is_link(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(st) = (try std.sys.Fs.lstat(path)) else { return false }
+    st.kind is .Symlink
 }
 
 /// All of it is there.
@@ -171,6 +178,10 @@ priv fn download(curl: str, f: ModelFile, url: str, place: str, cell: Shared<Mut
     let marker = "$place$MARKER"
     let folder = std.path.parent_in(std.path.host_flavor(), place) ?? "."
     if (try std.sys.Fs.make_dir_all(folder)).is_err() { return .Some("\"$folder\" could not be made.") }
+    // what a link points to is somebody else's: the download takes the link's place, and never writes through it
+    if is_link(place) {
+        if (try std.sys.Fs.remove(place)).is_err() { return .Some("\"$place\" can't be written to.") }
+    }
     let have = size_of(place) ?? 0
     let partial = std.sys.Fs.exists(marker) ?? false
     if (try std.sys.Fs.write(marker, [])).is_err() { return .Some("\"$folder\" can't be written to.") }

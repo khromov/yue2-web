@@ -53,6 +53,20 @@ priv fn try_all(from: Source, there: str, asked: Shared<Mutex<Vec<str>>>, cell: 
     let gone = test_file("gone.bin", 10)
     note(fetch_all([gone.clone(), test_file("sub/b.bin", 100), whole.clone()], from, "", cell) == 2, "one that isn't there, and one that is longer than it should be", mut wrong)
     note(is_here(whole, whole.place(here)), "the others are had all the same", mut wrong)
+
+    // Windows makes no links for just anybody
+    let theirs = join(there, "theirs.bin")
+    std.sys.Fs.write(theirs, a)?
+    std.sys.Fs.remove(whole.place(here))?
+    if (try std.sys.Fs.symlink(theirs, whole.place(here))).is_ok() {
+        Shared.with_mutex(asked) { mut all => all.clear() }
+        note(fetch_all([whole.clone()], from, "", cell) == 0 && Shared.with_mutex(asked) { all => all.is_empty() }, "a link to the whole file is as good as the file", mut wrong)
+        let another = some_bytes(500, 9)
+        std.sys.Fs.write(theirs, another)?
+        note(fetch_all([whole.clone()], from, "", cell) == 0 && std.sys.Fs.read(whole.place(here))? == a, "one to another file is downloaded", mut wrong)
+        note(std.sys.Fs.read(theirs)? == another, "what a link points to is left alone", mut wrong)
+    }
+
     let why = Shared.with_mutex(cell) { d => d.look(gone.place(here)) }
     note(why == .Some(.Failed { why: "HTTP 404 for ${from.base ?? ""}/test/repo/gone.bin" }), "why it failed", mut wrong)
     Shared.with_mutex(cell) { mut d => d.want(gone, gone.place(here)) }
