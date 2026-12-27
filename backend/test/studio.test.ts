@@ -64,7 +64,9 @@ async function hang() {
 	return { abort, ended };
 }
 /** The folders of its jobs, and of sounds that are being taken in. */
-const folders = async () => (await readdir(join(place.dir, 'results'))).sort();
+const folders = () => readdir(join(place.dir, 'results'));
+/** Those that weren't there before. One from before may go meanwhile: who left a moment ago is cleaned up after. */
+const newSince = async (before: string[]) => (await folders()).filter((f) => !before.includes(f));
 
 describe('a person’s own server', () => {
 	test('says what it is, and runs a selection with the files it has', async () => {
@@ -213,8 +215,7 @@ describe('a person’s own server', () => {
 		const sum = audio.map((_, i) => stems.reduce((x, s) => x + s.audio[i], 0));
 		expect(sum.every((x, i) => Math.abs(x - audio[i]) < 1e-6)).toBe(true);
 		expect(seen.at(-1)).toEqual({ stage: 'split', done: 2, total: 2 });
-		await until(async () => (await folders()).length === before.length);
-		expect(await folders()).toEqual(before);
+		await until(async () => (await newSince(before)).length === 0);
 	});
 
 	test('a split stops when it is cancelled, and says why it failed', async () => {
@@ -290,7 +291,7 @@ describe('a person’s own server', () => {
 			}
 		});
 		expect(await status('jobs', parts)).toBe(413);
-		expect(await folders()).toEqual(before);
+		expect(await newSince(before)).toEqual([]);
 	});
 
 	test('another site’s page gets nothing from it', async () => {
