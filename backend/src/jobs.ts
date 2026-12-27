@@ -12,7 +12,7 @@ import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
 import type { Config } from './config';
 import { RunError, type EngineHost } from './engine-host';
 import type { JobSpec } from './request';
-import { removeFolder, resultFile, type ResultFile } from './results';
+import { removeFolder, resultFile, type ResultFile, type ResultPart } from './results';
 
 const PROGRESS_MS = 250;
 /** How long a failed or cancelled job is kept for a late event stream (nothing to download). */
@@ -36,11 +36,12 @@ export const isTerminal = (e: RemoteEvent) =>
 function progressKey(e: PipelineEvent): string | null {
 	if (e.type === 'progress' || e.type === 'load') return `${e.type}:${e.stage}`;
 	if (e.type === 'score') return 'score';
+	if (e.type === 'split') return `split:${e.stage}`;
 	return null;
 }
 
 export class Job {
-	readonly id = crypto.randomUUID();
+	readonly id: string;
 	status: JobStatus = 'queued';
 	readonly createdAt = Date.now();
 	startedAt = 0;
@@ -68,15 +69,18 @@ export class Job {
 		/** The client it counts against (one unfinished job each); null: no limit (this machine). */
 		readonly ipKey: string | null,
 		spec: JobSpec,
-		resultsDir: string
+		resultsDir: string,
+		/** Of a job whose folder is there already, with what it is about. */
+		id: string = crypto.randomUUID()
 	) {
+		this.id = id;
 		this.spec = spec;
 		this.kind = spec.kind;
 		this.folder = join(resultsDir, this.id);
 	}
 
 	/** What there is to download of it: null until it is done, and for a kind without any. */
-	file(what: 'audio' | 'latents'): ResultFile | null {
+	file(what: ResultPart): ResultFile | null {
 		return this.status === 'done' ? resultFile(this.kind, what, this.folder) : null;
 	}
 
@@ -174,11 +178,17 @@ export class Jobs {
 		return this.jobs.get(id);
 	}
 
-	/** Queue a job for client `ipKey` (one unfinished job each; null: a client with no limit). */
-	add(ipKey: string | null, spec: JobSpec): Job | 'ip-busy' | 'queue-full' {
+	/** Why a client can't have a job queued now; null: it can. */
+	refuses(ipKey: string | null): 'ip-busy' | 'queue-full' | null {
 		if (ipKey !== null && this.byClient.has(ipKey)) return 'ip-busy';
-		if (this.waiting.length >= this.cfg.maxQueue) return 'queue-full';
-		const job = new Job(ipKey, spec, this.cfg.resultsDir);
+		return this.waiting.length >= this.cfg.maxQueue ? 'queue-full' : null;
+	}
+
+	/** Queue a job for client `ipKey` (one unfinished job each; null: a client with no limit). */
+	add(ipKey: string | null, spec: JobSpec, id?: string): Job | 'ip-busy' | 'queue-full' {
+		const no = this.refuses(ipKey);
+		if (no) return no;
+		const job = new Job(ipKey, spec, this.cfg.resultsDir, id);
 		this.jobs.set(job.id, job);
 		if (ipKey !== null) this.byClient.set(ipKey, job);
 		this.waiting.push(job);
@@ -201,6 +211,15 @@ export class Jobs {
 		}
 		job.cancelRequested = true;
 		this.engine.cancel(id);
+		return true;
+	}
+
+	/** Forget a finished job and its files before their time. False when there is no such one. */
+	forget(id: string): boolean {
+		const job = this.jobs.get(id);
+		if (!job?.finished) return false;
+		this.jobs.delete(id);
+		void removeFolder(job.folder);
 		return true;
 	}
 
@@ -270,10 +289,7 @@ export class Jobs {
 				continue;
 			}
 			const ttl = job.status === 'done' ? this.cfg.resultTtlMs : keepFailed;
-			if (now - job.finishedAt > ttl) {
-				this.jobs.delete(job.id);
-				void removeFolder(job.folder);
-			}
+			if (now - job.finishedAt > ttl) this.forget(job.id);
 		}
 	}
 }

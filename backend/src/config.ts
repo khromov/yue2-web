@@ -115,6 +115,8 @@ export const config = {
 	serveSite: env.SERVE_SITE ? resolve(env.SERVE_SITE) : null,
 	/** Largest request. 1 MB holds every job of the page and the studio with room to spare. */
 	maxBodyBytes: int('MAX_BODY_MB', 1, 1, 1024) * (1 << 20),
+	/** Largest sound to take apart: the longest song in 32-bit floats, and what is heard around it. */
+	maxSoundBytes: (int('MAX_DURATION_S', 480, 1, 3600) + 10) * 48000 * 2 * 4,
 	/** Reverse proxies in front of the server: the client IP is the X-Forwarded-For entry that
 	 *  many hops from the end. 0 = use the TCP peer and ignore the header. */
 	trustProxy: int('TRUST_PROXY', 0, 0, 10),

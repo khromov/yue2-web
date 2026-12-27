@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CancelledError } from '../../yue2/cancelled';
 import { setModelBaseOverride } from '../../yue2/models';
 import { SPLITTERS } from './catalog';
-import { WorkerSplitter, type WorkerLike } from './splitter';
+import { routedSplitter, WorkerSplitter, type Splitter, type WorkerLike } from './splitter';
 import type { SplitterRequest, SplitterResponse } from './worker';
 
 /** The other end of the messages: answers when the test says so. */
@@ -202,5 +202,38 @@ describe('WorkerSplitter', () => {
 		expect(workers[0].asked[0]).toMatchObject({ modelBase: 'http://localhost:8090' });
 		workers[0].answer(stems(1));
 		await work;
+	});
+});
+
+describe('routedSplitter', () => {
+	it('splits where it is told to for each split, and makes nothing here that isn’t needed', async () => {
+		const seen: string[] = [];
+		const splitter = (name: string): Splitter => ({
+			split: async () => {
+				seen.push(name);
+				return { stems: [] };
+			},
+			release: async () => void seen.push(`${name} released`)
+		});
+		let made = 0;
+		let there: Splitter | null = splitter('there');
+		const routed = routedSplitter(
+			() => {
+				made++;
+				return splitter('here');
+			},
+			() => there
+		);
+		const job = { audio, model: 'bs-roformer-sw' } as const;
+		expect(routed.away).toBe(true);
+		await routed.split(job);
+		await routed.release();
+		expect([seen, made]).toEqual([['there'], 0]);
+		there = null;
+		expect(routed.away).toBe(false);
+		await routed.split(job);
+		await routed.split(job);
+		await routed.release();
+		expect([seen, made]).toEqual([['there', 'here', 'here', 'here released'], 1]);
 	});
 });

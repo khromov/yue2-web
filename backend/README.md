@@ -39,7 +39,7 @@ bun run fetch-models   # the model files, as server:models
 bun run dev            # the server, restarted when its code changes
 ```
 
-`fetch-models` downloads the files of `ALLOW_MODELS`, `ALLOW_DECODERS` and the tokenizer into
+`fetch-models` downloads the files of `ALLOW_MODELS`, `ALLOW_DECODERS`, the tokenizer and with `ENGINE=blood` the splitter into
 `MODELS_DIR`, resumes a partial one, checks the size of those already there, and exits non-zero
 when one failed (run it again). It needs no GPU.
 
@@ -79,7 +79,7 @@ LOCAL=1 SERVE_SITE=../build ENGINE=blood bun src/index.ts   # the same with the 
 With `LOCAL=1`:
 
 - a page on this machine needs no proof of work, queues as many jobs as `MAX_QUEUE` takes, and may
-  ask for the GPU's memory back (`POST /api/release`: the studio's splitter needs it). A job that
+  ask for the GPU's memory back (`POST /api/release`: a splitter in the browser needs it). A job that
   still has it, one just cancelled for example, is waited for;
 - the server listens on `127.0.0.1`, unless `HOST` says otherwise;
 - only pages of this machine may call it, unless `CORS_ORIGINS` says otherwise: with `*`, any site
@@ -121,6 +121,10 @@ server refuses to write a score or a whole song.
 - The page gets the guidance, solver, steps and seeds it asked for: this server says all of them,
   as Blood's own defaults are others.
 - After three minutes with nothing to do the engine gives its memory back.
+- It splits songs into stems and finds the notes of recordings, if its library is there
+  ([blood/README.md](../blood/README.md#stems-and-notes)): the server asks the program at start (`yue2 tools`). The
+  splitter's file (350 MB) is fetched with the others, or at the first split. Song and splitter take turns on the GPU, so
+  one makes room for the other.
 - On Linux and Windows its shaders are tested on the GPU before a model is used. Where they don't do, the C++ engine
   makes the music, if its library is there ([blood/README.md](../blood/README.md#when-the-c-engine-takes-over)): the studio
   says so in a dialog, and `/api/info` has it as `fallback`.
@@ -158,21 +162,25 @@ over HTTPS and may not call an `http:` server.
 
 `src/lib/remote/protocol.ts` (shared with the page):
 
-| Method | Path                    | What                                                                             |
-| ------ | ----------------------- | -------------------------------------------------------------------------------- |
-| GET    | `/api/info`             | the queue (`waiting`, `running`), models, decoders, GPU, engine, kinds of job    |
-| GET    | `/api/challenge`        | a proof-of-work puzzle                                                           |
-| POST   | `/api/jobs`             | queue a job: `{ pow, kind, selection, request, … }`                              |
-| GET    | `/api/jobs/:id/events`  | server-sent events: queue place, the pipeline's events, end                      |
-| GET    | `/api/jobs/:id/audio`   | a song's finished WAV (24-bit, 48 kHz stereo), or a render's raw sound (float32) |
-| GET    | `/api/jobs/:id/latents` | a render's latents (float32, 64 a frame)                                         |
-| DELETE | `/api/jobs/:id`         | cancel                                                                           |
-| POST   | `/api/release`          | free the GPU's memory until the next job (`LOCAL=1`, a page on this machine)     |
-| GET    | `/healthz`              | `200` once the GPU process is up (`gpu`, `cpu`, the queue)                       |
+| Method | Path                        | What                                                                                                         |
+| ------ | --------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| GET    | `/api/info`                 | the queue (`waiting`, `running`), models, decoders, GPU, engine, kinds of job                                |
+| GET    | `/api/challenge`            | a proof-of-work puzzle                                                                                       |
+| POST   | `/api/jobs`                 | queue a job: `{ pow, kind, selection, request, … }`                                                          |
+| GET    | `/api/jobs/:id/events`      | server-sent events: queue place, the pipeline's events, end                                                  |
+| GET    | `/api/jobs/:id/audio`       | a song's finished WAV (24-bit, 48 kHz stereo), or a render's raw sound (float32)                             |
+| GET    | `/api/jobs/:id/latents`     | a render's latents (float32, 64 a frame)                                                                     |
+| POST   | `/api/jobs/split`           | queue a sound to split into stems, the body: planar float32 stereo, 48 kHz (`?splitter=&challenge=&nonce=`)  |
+| GET    | `/api/jobs/:id/stems/:kind` | one of its stems, laid out like the sound                                                                    |
+| POST   | `/api/hear`                 | how high a sound is, the body: float32, one channel, 16 kHz (`?challenge=&nonce=`); no job: answered at once |
+| DELETE | `/api/jobs/:id`             | cancel, or drop a finished one and its files                                                                 |
+| POST   | `/api/release`              | free the GPU's memory until the next job (`LOCAL=1`, a page on this machine)                                 |
+| GET    | `/healthz`                  | `200` once the GPU process is up (`gpu`, `cpu`, the queue)                                                   |
 
-The studio splits songs into stems and listens to recordings in the browser, whatever server makes the music.
+`/api/jobs/split` and `/api/hear` are the Blood engine's (`splitters` and `hears` in `/api/info`). With the WebGPU
+engine the studio splits songs and finds notes in the browser, whatever server makes the music.
 
-Four kinds of job:
+Five kinds of job:
 
 - `plan` and `generate`, the old page's: a score, a whole song. The song is finished as the page
   finishes a take (normalised, a 10 ms fade-in).
@@ -181,6 +189,8 @@ Four kinds of job:
   The sound is as the decoder gave it, never normalised or faded: planar float32, little-endian,
   whole frames of 1920 samples, and it may pass 1. A window's known latents travel as base64 in
   its JSON, those of the margins only.
+- `split`: a sound into its stems, each as long as the sound, which together add up to it. The page drops the job as soon
+  as it has them: they take six times the room of the sound.
 
 A job's id is a random UUID only its creator learns; it is the key to its events, audio and
 cancellation. An event stream that drops can reconnect with `?after=<last id>` (or
@@ -205,7 +215,7 @@ cancellation. An event stream that drops can reconnect with `?after=<last id>` (
   (`MAX_PLAN_RETRIES`). A request past them is held to them, not refused (the visitor has paid
   the proof of work already); the run's log says what changed. `JOB_TIMEOUT_S` stops the rest.
   A studio job that would come out shorter than its tokens is refused: they are never cut.
-- **A bounded queue** (`MAX_QUEUE`), a 1 MB body (`MAX_BODY_MB`), the app's own request
+- **A bounded queue** (`MAX_QUEUE`), a 1 MB body (`MAX_BODY_MB`; a sound as long as the longest song), the app's own request
   validation, the models it runs, four event streams per job. A job's request is dropped once it
   is over; a failed or cancelled job is forgotten after a minute.
 - **Nobody listening:** a queued or running job whose page has gone for `ABANDON_S` is cancelled

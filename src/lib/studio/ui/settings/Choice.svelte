@@ -21,6 +21,7 @@
 		bytes,
 		here,
 		shelf,
+		away = false,
 		needed = true,
 		why,
 		beside,
@@ -40,6 +41,8 @@
 		bytes: number;
 		here: Presence | null;
 		shelf: Shelf;
+		/** The file is a server's: whether this browser has it is no matter. */
+		away?: boolean;
 		needed?: boolean;
 		/** Why it can't be chosen. */
 		why?: string | false;
@@ -71,8 +74,8 @@
 		{@render children?.()}
 	</div>
 	<div class="files">
-		<span class="size">{formatBytes(here?.state === 'there' ? here.have : bytes)}</span>
-		<span class="here"><FileState name={file} {here} {shelf} {needed} /></span>
+		<span class="size">{formatBytes(!away && here?.state === 'there' ? here.have : bytes)}</span>
+		{#if !away}<span class="here"><FileState name={file} {here} {shelf} {needed} /></span>{/if}
 	</div>
 </div>
 

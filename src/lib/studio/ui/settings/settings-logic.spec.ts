@@ -166,7 +166,9 @@ describe('the Blood engine', () => {
 	it('builds it as its own instructions say', () => {
 		const readme = read('blood/README.md');
 		for (const system of SYSTEMS)
-			for (const step of START_BLOOD[system][0].match(/(bun kernels|blood )[^;&)]+[^;&) ]/g) ?? [])
+			for (const step of START_BLOOD[system][0].match(
+				/(bun kernels|bun blood|git |(?<!bun )blood )[^;&)]+[^;&) ]/g
+			) ?? [])
 				expect(readme).toContain(`\n${step}\n`);
 	});
 

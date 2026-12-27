@@ -119,6 +119,32 @@ it('counts no splitter for a browser that can’t split', async () => {
 	expect([s.place, s.canSplit, s.downloads?.total]).toEqual(['server', false, 0]);
 });
 
+it('leaves splitting and listening to a server that does them, where songs are made there', async () => {
+	info = { ...INFO, splitters: ['bs-roformer-sw'], hears: true };
+	stored.set(SETTINGS_KEY, JSON.stringify({ splitter: 'htdemucs' }));
+	const s = await started();
+	// there is no WebGPU here, and none is needed; the server has no other splitter
+	expect([s.canSplit, s.splitsThere, s.splitter]).toEqual([true, true, 'bs-roformer-sw']);
+	expect(s.hearsAt).toBe(FACTS.server);
+	expect(s.serverSplitter).toBe(s.engine());
+	expect(s.downloads).toEqual({ music: 0, splitter: 0, total: 0 });
+	const making = { selections: [], splitter: 'bs-roformer-sw' } as const;
+	// nothing to fetch, so no worker for it either
+	await s.bring(making, new Set(), () => {}, new AbortController().signal);
+
+	s.set({ place: 'browser' });
+	expect([s.canSplit, s.splitsThere, s.splitter]).toEqual([false, false, 'htdemucs']);
+	expect([s.hearsAt, s.serverSplitter]).toEqual([null, null]);
+});
+
+it('splits and listens in this browser beside a server that does not', async () => {
+	const s = await started();
+	expect([s.place, s.splitsThere, s.hearsAt]).toEqual(['server', false, null]);
+	info = { ...INFO, splitters: ['bs-roformer-sw'], hears: true, mock: true };
+	const mock = await started({ mock: true });
+	expect([mock.place, mock.splitsThere, mock.hearsAt]).toEqual(['server', false, null]);
+});
+
 it('knows whether the place can make a tag stronger: a server only if it says so', async () => {
 	expect((await started()).strongTags).toBe(false);
 	expect((await started({ own: false })).strongTags).toBe(true);

@@ -54,7 +54,7 @@ export interface SoundStore {
 export interface MakeTools {
 	engine: StudioEngine;
 	analysis: Pick<StudioAnalysis, 'fit' | 'hear'>;
-	splitter: Pick<Splitter, 'split' | 'release'>;
+	splitter: Pick<Splitter, 'split' | 'release' | 'away'>;
 	/** Which of its models splits. */
 	splitModel: SplitterId;
 	sounds: SoundStore;
@@ -432,8 +432,9 @@ export async function splitSound(
 	h: MakeHandlers = {},
 	signal?: AbortSignal
 ): Promise<Stem[]> {
-	// a server on this machine has the page's own GPU; one elsewhere takes no notice
-	await engine.release();
+	// a server on this machine has the page's own GPU, but for its own splitter it sees to that itself; one
+	// elsewhere takes no notice
+	if (!splitter.away) await engine.release();
 	h.onStep?.('split');
 	const lo = Math.max(0, from - AROUND);
 	const length = Math.min(sound.frames, to + AROUND) - lo;

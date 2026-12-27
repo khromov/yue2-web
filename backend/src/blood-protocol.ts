@@ -49,6 +49,8 @@ export type BloodOrder =
 				};
 			};
 	  }
+	/** A sound's stems, each into a file of its name in `folder`: an engine whose `tools` say it can. */
+	| { Split: { job: { model: string; audio: string; folder: string } } }
 	| 'Cancel';
 
 export type BloodStage =
@@ -74,6 +76,9 @@ export interface BloodReports {
 	Song: { made: BloodScore & { lm_seed: number; seed: number } };
 	Wrote: { kept: number; lm_seed: number; truncated: boolean };
 	Painted: { audio_from: number; audio_frames: number; seed: number };
+	/** In windows of the sound. */
+	Splitting: { done: number; total: number };
+	Stems: null;
 	Failed: { why: string };
 	Stopped: null;
 }
@@ -93,6 +98,8 @@ const NAMES = new Set<string>([
 	'Song',
 	'Wrote',
 	'Painted',
+	'Splitting',
+	'Stems',
 	'Failed',
 	'Stopped'
 ] satisfies (keyof BloodReports)[]);

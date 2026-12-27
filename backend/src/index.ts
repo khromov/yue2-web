@@ -11,6 +11,7 @@ import type {
 	RemoteEvent,
 	RemoteInfo
 } from '../../src/lib/remote/protocol';
+import { NATIVE_SPLITTERS } from '../../src/lib/studio/separation/native';
 import { BloodHost } from './blood-host';
 import { config } from './config';
 import type { EngineHost } from './engine-host';
@@ -20,9 +21,17 @@ import { fetchModels, modelFiles, useModelsDir } from './models';
 import { hostAllowed, originAllowed } from './origin';
 import { Pow } from './pow';
 import { parseJob, runsMock } from './request';
-import { isJobFile, openResults, removeFolder } from './results';
+import {
+	MIX_F32,
+	isJobFile,
+	makeFolder,
+	openResults,
+	removeFolder,
+	type ResultPart
+} from './results';
 import { RunnerHost } from './runner-host';
 import { Site } from './site';
+import { BadSound, receiveSound } from './sounds';
 
 const SSE_PING_MS = 15_000;
 const MAX_STREAMS_PER_JOB = 4;
@@ -47,15 +56,19 @@ async function bloodHost(): Promise<EngineHost> {
 			`BLOOD_APP: no program at ${config.bloodApp}. Build it (blood/README.md) or say where it is.`
 		);
 	useModelsDir(config);
+	const host = new BloodHost(config);
+	const splitters = host.tools.splitters.map((s) => NATIVE_SPLITTERS[s]!);
 	if (config.prefetch)
-		void fetchModels(modelFiles(config), (m) => console.log(`prefetch ${m}`)).then((failed) =>
+		void fetchModels([...modelFiles(config), ...splitters], (m) =>
+			console.log(`prefetch ${m}`)
+		).then((failed) =>
 			console.log(
 				failed.length
 					? `prefetch: ${failed.length} file(s) failed; a job needing them downloads them again.`
 					: 'prefetch done: all model files are here'
 			)
 		);
-	return new BloodHost(config);
+	return host;
 }
 
 const runnerPath = join(
@@ -159,17 +172,40 @@ function info(req: Request, server: Bun.Server<undefined>): RemoteInfo {
 		maxDuration: config.maxDuration,
 		maxSteps: config.maxSteps,
 		engine: config.engine,
-		kinds: ['plan', 'generate', 'music', 'render'],
+		kinds: [
+			'plan',
+			'generate',
+			'music',
+			'render',
+			...(runner.tools.splitters.length ? (['split'] as const) : [])
+		],
 		emphasis: true,
+		...(runner.tools.splitters.length && { splitters: runner.tools.splitters }),
+		...(runner.tools.hears && { hears: true }),
 		...(runner.fallback && { fallback: runner.fallback }),
 		local: isOwner(req, server)
 	};
 }
 
+/** The body of a request; null: it has more bytes than `most`. */
+async function textOf(req: Request, most: number): Promise<string | null> {
+	if (Number(req.headers.get('content-length') ?? 0) > most) return null;
+	const parts: Uint8Array[] = [];
+	let bytes = 0;
+	for await (const part of (req.body ?? []) as AsyncIterable<Uint8Array>) {
+		bytes += part.byteLength;
+		if (bytes > most) return null;
+		parts.push(part);
+	}
+	return Buffer.concat(parts).toString();
+}
+
 async function createJob(req: Bun.BunRequest, server: Bun.Server<undefined>): Promise<Response> {
 	let body: unknown;
+	const text = await textOf(req, config.maxBodyBytes);
+	if (text === null) return fail(req, 413, 'bad-request', 'The request is too long.');
 	try {
-		body = await req.json();
+		body = JSON.parse(text);
 	} catch {
 		return fail(req, 400, 'bad-request', 'The body is not JSON.');
 	}
@@ -181,14 +217,96 @@ async function createJob(req: Bun.BunRequest, server: Bun.Server<undefined>): Pr
 	const spec = parseJob(body, config);
 	if ('code' in spec)
 		return fail(req, spec.code === 'not-offered' ? 422 : 400, spec.code, spec.error);
-	// a client on this machine (development) may queue several songs; everyone else one
+	return queued(req, jobs.add(clientOf(req, server), spec));
+}
+
+/** Whom a job counts against: a client on this machine may queue several, everyone else one. */
+function clientOf(req: Request, server: Bun.Server<undefined>): string | null {
 	const ip = clientIp(req, server.requestIP(req)?.address ?? null, config.trustProxy) ?? 'unknown';
-	const job = jobs.add(isLocal(req, server) ? null : ipKey(ip), spec);
+	return isLocal(req, server) ? null : ipKey(ip);
+}
+
+function queued(req: Request, job: ReturnType<Jobs['add']>): Response {
 	if (job === 'ip-busy')
 		return fail(req, 429, 'ip-busy', 'You already have a song on this server: one at a time.');
 	if (job === 'queue-full')
 		return fail(req, 503, 'queue-full', 'The queue is full. Try again in a few minutes.');
 	return json(req, { id: job.id, ahead: job.queue.ahead }, 201);
+}
+
+/** The proof of work of a request whose body is a sound; null: it is there, or not needed. */
+function noProof(req: Request, server: Bun.Server<undefined>): Response | null {
+	if (isOwner(req, server)) return null;
+	const q = new URL(req.url).searchParams;
+	const problem = pow.redeem(q.get('challenge') ?? undefined, q.get('nonce') ?? undefined);
+	return problem ? fail(req, 403, 'pow', problem) : null;
+}
+
+/** Runs `work` in a folder for the sound of a request, which goes when it fails. */
+async function withSound(
+	req: Request,
+	limits: { most: number; each: number },
+	work: (sound: string, folder: string, id: string) => Promise<Response>
+): Promise<Response> {
+	const id = crypto.randomUUID();
+	const folder = join(config.resultsDir, id);
+	let kept = false;
+	try {
+		await makeFolder(folder);
+		const sound = join(folder, MIX_F32);
+		await receiveSound(req, sound, limits);
+		const answer = await work(sound, folder, id);
+		kept = answer.status === 201;
+		return answer;
+	} catch (e) {
+		if (e instanceof BadSound) return fail(req, e.status, 'bad-request', e.message);
+		throw e;
+	} finally {
+		// a job's folder is the job's
+		if (!kept) await removeFolder(folder);
+	}
+}
+
+/** A sound to take apart, as the body of the request. */
+async function createSplit(req: Request, server: Bun.Server<undefined>): Promise<Response> {
+	const asked = new URL(req.url).searchParams.get('splitter');
+	const splitter = runner.tools.splitters.find((s) => s === asked);
+	if (!splitter) return fail(req, 422, 'not-offered', 'This server has no such splitter.');
+	const no = noProof(req, server);
+	if (no) return no;
+	const client = clientOf(req, server);
+	// before a hundred megabytes are sent for nothing
+	const refused = jobs.refuses(client);
+	if (refused) return queued(req, refused);
+	server.timeout(req, 0);
+	return withSound(req, { most: config.maxSoundBytes, each: 8 }, async (audio, _folder, id) =>
+		queued(req, jobs.add(client, { kind: 'split', splitter, audio }, id))
+	);
+}
+
+/** What the note finder hears at, in one channel. */
+const HEAR_RATE = 16_000;
+
+/** How high a sound is: answered at once, whatever the GPU is at. */
+async function hear(req: Request, server: Bun.Server<undefined>): Promise<Response> {
+	if (!runner.tools.hears)
+		return fail(req, 422, 'not-offered', 'This server doesn’t look for notes.');
+	const no = noProof(req, server);
+	if (no) return no;
+	server.timeout(req, 0);
+	const most = (config.maxSoundBytes / (48000 * 2)) * HEAR_RATE;
+	return withSound(req, { most, each: 4 }, async (sound, folder) => {
+		const heard = join(folder, 'heard.f32');
+		await runner.hear(sound, heard, req.signal);
+		// read before the folder goes
+		return new Response(await Bun.file(heard).arrayBuffer(), {
+			headers: {
+				...cors(req),
+				'Content-Type': 'application/octet-stream',
+				'Cache-Control': 'no-store'
+			}
+		});
+	});
 }
 
 function events(
@@ -259,7 +377,7 @@ function events(
 }
 
 /** What a finished job left to download: a song's WAV, a render's raw sound or its latents. */
-function result(req: Bun.BunRequest, id: string, what: 'audio' | 'latents'): Response {
+function result(req: Bun.BunRequest, id: string, what: ResultPart): Response {
 	const file = jobs.find(id)?.file(what);
 	if (!file)
 		return fail(req, 404, 'not-found', 'No such sound (it is not ready, or it has expired).');
@@ -271,7 +389,9 @@ function result(req: Bun.BunRequest, id: string, what: 'audio' | 'latents'): Res
 const server = Bun.serve({
 	port: config.port,
 	hostname: config.host,
-	maxRequestBodySize: config.maxBodyBytes,
+	// every route that reads a body has a limit of its own, and says so. Bun's own would cut in without a word a page
+	// can read, and Chrome then waits for ever
+	maxRequestBodySize: Number.MAX_SAFE_INTEGER,
 	routes: {
 		'/healthz': {
 			GET: (req) =>
@@ -308,11 +428,21 @@ const server = Bun.serve({
 			}
 		}),
 		'/api/jobs': route({ POST: createJob }),
+		'/api/jobs/split': route({ POST: createSplit }),
+		'/api/hear': route({ POST: hear }),
+		'/api/jobs/:id/stems/:kind': route({
+			GET: (req) => {
+				const { id, kind } = (req as Bun.BunRequest<'/api/jobs/:id/stems/:kind'>).params;
+				return result(req, id, kind as ResultPart);
+			}
+		}),
 		'/api/jobs/:id': route({
-			DELETE: (req) =>
-				jobs.cancel((req as Bun.BunRequest<'/api/jobs/:id'>).params.id)
+			DELETE: (req) => {
+				const { id } = (req as Bun.BunRequest<'/api/jobs/:id'>).params;
+				return jobs.cancel(id) || jobs.forget(id)
 					? new Response(null, { status: 204, headers: cors(req) })
-					: fail(req, 404, 'not-found', 'No such unfinished job.')
+					: fail(req, 404, 'not-found', 'No such job.');
+			}
 		}),
 		'/api/jobs/:id/events': route({
 			GET: (req, server) => events(req as Bun.BunRequest<'/api/jobs/:id/events'>, server)

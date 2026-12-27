@@ -101,8 +101,7 @@
 		return () => (gone = true);
 	});
 	const need = $derived(
-		download +
-			bytesFor(p, go, takes, setup.canSplit ? SPLITTERS[setup.values.splitter].stems.length : 0)
+		download + bytesFor(p, go, takes, setup.canSplit ? SPLITTERS[setup.splitter].stems.length : 0)
 	);
 	const tight = $derived(left !== null && left < need);
 

@@ -5,6 +5,7 @@
 
 import { RemoteClient, RemoteError, remoteSelection } from '../../remote/client';
 import type { RemoteInfo } from '../../remote/protocol';
+import type { SplitJob, Stem } from '../separation/types';
 import { CancelledError } from '../../yue2/cancelled';
 import type { MusicJob, MusicResult, RenderJob, RenderResult } from '../../yue2/edit-types';
 import type { EngineFallback, PlanResult, Selection } from '../../yue2/pipeline';
@@ -31,7 +32,10 @@ interface Ticket {
 	onQueue?(ahead: number | null): void;
 }
 
-type Remote = Pick<RemoteClient, 'info' | 'run' | 'music' | 'render' | 'cancel' | 'release'>;
+type Remote = Pick<
+	RemoteClient,
+	'info' | 'run' | 'music' | 'render' | 'split' | 'cancel' | 'release'
+>;
 
 export class ServerEngine implements StudioEngine {
 	readonly place = 'server' as const;
@@ -90,6 +94,19 @@ export class ServerEngine implements StudioEngine {
 
 	render(job: RenderJob, h: EngineHandlers = {}, signal?: AbortSignal): Promise<RenderResult> {
 		return this.inTurn(h, signal, (on, created) => this.client.render(job, on, signal, created));
+	}
+
+	/** Takes a sound apart, as a splitter in the browser would (separation/splitter.ts). */
+	async split({ audio, model, onProgress, signal }: SplitJob): Promise<{ stems: Stem[] }> {
+		const h: EngineHandlers = {
+			onEvent: (e) => {
+				if (e.type === 'split') onProgress?.({ stage: e.stage, done: e.done, total: e.total });
+			}
+		};
+		const stems = await this.inTurn(h, signal, (on, created) =>
+			this.client.split(audio, model, on, signal, created)
+		);
+		return { stems };
 	}
 
 	/**

@@ -30,8 +30,8 @@ export interface Making {
 }
 
 /**
- * The files this browser needs for it, once each. On a server the music's model is the server's; the
- * splitter always runs here, from the file this GPU takes.
+ * The files this browser needs for it, once each. On a server the music's model is the server's; a
+ * splitter that runs here takes the file for this GPU.
  */
 export function filesFor(
 	place: PlaceId,

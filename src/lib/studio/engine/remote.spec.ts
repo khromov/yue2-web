@@ -53,6 +53,7 @@ function setup(over: Partial<Remote> = {}) {
 		info: () => Promise.resolve(info),
 		run: none,
 		render: none,
+		split: none,
 		music,
 		cancel: (id) => void cancelled.push(id),
 		release: async () => void released.push(asked.length),
@@ -75,7 +76,7 @@ describe('ServerEngine', () => {
 		};
 		const none = () => Promise.reject(new Error('not asked for here'));
 		const engine = new ServerEngine(
-			{ info: none, run: none, render: none, music, cancel: () => {}, release: none },
+			{ info: none, run: none, render: none, split: none, music, cancel: () => {}, release: none },
 			(f) => heard.push(f)
 		);
 		const events: string[] = [];
@@ -120,6 +121,37 @@ describe('ServerEngine', () => {
 		runs.get('ccc')!.end();
 		await third;
 		expect(asked).toEqual(['a', 'ccc']);
+	});
+
+	it('takes a sound apart in its turn, and tells how far it is', async () => {
+		const asked: string[] = [];
+		const stems = [{ kind: 'vocals' as const, audio: Float32Array.of(1, 2) }];
+		const split: RemoteClient['split'] = (audio, splitter, h) => {
+			asked.push(`${splitter} ${audio.length}`);
+			h.onStart();
+			h.onEvent({ type: 'split', stage: 'download', done: 5, total: 10 });
+			h.onEvent({ type: 'log', message: 'on the processor' });
+			h.onEvent({ type: 'split', stage: 'split', done: 1, total: 2 });
+			return Promise.resolve(stems);
+		};
+		const { engine, runs } = setup({ split });
+		const before = engine.music(job('a'));
+		const seen: unknown[] = [];
+		const work = engine.split({
+			audio: new Float32Array(4),
+			model: 'bs-roformer-sw',
+			onProgress: (p) => seen.push(p)
+		});
+		await tick();
+		expect(asked).toEqual([]);
+		runs.get('a')!.end();
+		await before;
+		expect(await work).toEqual({ stems });
+		expect(asked).toEqual(['bs-roformer-sw 4']);
+		expect(seen).toEqual([
+			{ stage: 'download', done: 5, total: 10 },
+			{ stage: 'split', done: 1, total: 2 }
+		]);
 	});
 
 	it('goes on after a failure and after a cancel', async () => {

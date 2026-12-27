@@ -2,9 +2,10 @@
 // every kind of job from its order to its result, and a process that fails in every way.
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { NATIVE_SPLITTERS, NATIVE_STEMS } from '../../src/lib/studio/separation/native';
 import { GGUF, TOKENIZER, setModelBaseOverride } from '../../src/lib/yue2/models';
 import type { PipelineEvent } from '../../src/lib/yue2/pipeline';
 import { defaultRequest } from '../../src/lib/yue2/request';
@@ -437,6 +438,133 @@ describe('BloodHost', () => {
 		} finally {
 			void mirror.stop(true);
 		}
+	});
+
+	describe('with sounds', () => {
+		/** A split of a sound that begins with `first`, in a folder of its own as the server makes it. */
+		async function sound(id: string, first = 0.5): Promise<JobSpec> {
+			const audio = join(dir, id, 'mix.f32');
+			await mkdir(join(dir, id));
+			await Bun.write(audio, Float32Array.of(first, 0.25, -0.5, -1.5));
+			return { kind: 'split', splitter: 'bs-roformer-sw', audio };
+		}
+		const model = NATIVE_SPLITTERS['bs-roformer-sw']!;
+
+		test('knows from the program what it can do, an older or incomplete one too', async () => {
+			expect(start().tools).toEqual({ splitters: ['bs-roformer-sw'], hears: true });
+			const says = (text: string) => Bun.write(join(dir, 'tools.json'), text);
+			for (const text of [
+				'',
+				'Usage: yue2',
+				'{"split":false,"hear":false,"missing":"no library"}'
+			]) {
+				await says(text);
+				expect(new BloodHost({ ...paths, modelsBase: null }).tools).toEqual({
+					splitters: [],
+					hears: false
+				});
+			}
+			await says('{"split":false,"hear":true,"missing":null}');
+			const h = new BloodHost({ ...paths, modelsBase: null });
+			expect(h.tools).toEqual({ splitters: [], hears: true });
+			// a program that isn't there can do nothing either
+			const none = new BloodHost({ ...paths, bloodApp: join(dir, 'nowhere'), modelsBase: null });
+			expect(none.tools.hears).toBe(false);
+		});
+
+		test('takes a song apart, and keeps no copy of it', async () => {
+			const events: PipelineEvent[] = [];
+			const spec = await sound('a');
+			const r = await start().run('a', spec, join(dir, 'a'), (e) => events.push(e));
+			expect(r).toEqual({ kind: 'split', result: { stems: [...NATIVE_STEMS], bytes: 16 } });
+			const [order] = await orders();
+			expect(order).toEqual({
+				Split: {
+					job: {
+						model: join(paths.modelsDir, model.repo, model.path),
+						audio: join(dir, 'a', 'mix.f32'),
+						folder: join(dir, 'a')
+					}
+				}
+			});
+			expect(events.filter((e) => e.type === 'split')).toEqual([
+				{ type: 'split', stage: 'load', done: 0, total: 1 },
+				{ type: 'split', stage: 'split', done: 0, total: 2 },
+				{ type: 'split', stage: 'split', done: 2, total: 2 }
+			]);
+			const files = await readdir(join(dir, 'a'));
+			expect(files.sort()).toEqual(NATIVE_STEMS.map((s) => `${s}.f32`).sort());
+		});
+
+		test('stops a split, fails one with its reason, and makes a song next', async () => {
+			const h = start();
+			let begun!: () => void;
+			const running = new Promise<void>((r) => (begun = r));
+			const hung = h
+				.run('a', await sound('a', 2), join(dir, 'a'), (e) => {
+					if (e.type === 'split' && e.stage === 'split') begun();
+				})
+				.catch((e: unknown) => e);
+			await running;
+			h.cancel('a');
+			expect(await hung).toMatchObject({ aborted: true });
+			const why = (e: unknown) => (e as Error).message;
+			const run = async (id: string, first: number) =>
+				h.run(id, await sound(id, first), join(dir, id), noop).catch(why);
+			expect(await run('b', 3)).toBe('cannot read [a server path]');
+			expect(await run('c', 4)).toContain('not as long as the song');
+			const song: JobSpec = { kind: 'plan', selection, request: request() };
+			expect((await h.run('d', song, join(dir, 'd'), noop)).kind).toBe('plan');
+		});
+
+		test('says again which engine makes the songs once one follows a split', async () => {
+			const h = start();
+			const plan = (style: string): JobSpec => ({
+				kind: 'plan',
+				selection,
+				request: request({ style })
+			});
+			await h.run('a', plan('unfit'), join(dir, 'a'), noop);
+			const events: PipelineEvent[] = [];
+			const note = (e: PipelineEvent) => void events.push(e);
+			await h.run('b', await sound('b'), join(dir, 'b'), note);
+			// a split has nothing to do with it, and changes nothing about it
+			expect(events.some((e) => e.type === 'fallback')).toBe(false);
+			expect(h.fallback).toMatchObject({ engine: 'cpp' });
+			await h.run('c', plan(''), join(dir, 'c'), note);
+			expect(h.fallback).toBeNull();
+		});
+
+		test('listens while a song is made, to as many as come', async () => {
+			const h = start();
+			const { ended } = await hang(h, 'a');
+			const from = join(dir, 'mono.f32');
+			await Bun.write(from, new Float32Array(1024).fill(0.5));
+			const signal = new AbortController().signal;
+			const heard = await Promise.all(
+				Array.from({ length: 5 }, async (_, i) => {
+					const to = join(dir, `heard-${i}.f32`);
+					await h.hear(from, to, signal);
+					return [...new Float32Array(await Bun.file(to).arrayBuffer())];
+				})
+			);
+			for (const one of heard) expect(one).toEqual([440, 440, 440, 440, 0.75, 0.75, 0.75, 0.75]);
+			// those that fail, or that nobody waits for any more, hold up nobody
+			await Bun.write(from, Float32Array.of(3));
+			const to = join(dir, 'none.f32');
+			const failed = await Promise.allSettled([
+				...[1, 2, 3].map(() => h.hear(from, to, signal)),
+				h.hear(from, to, AbortSignal.abort())
+			]);
+			const whys = failed.map((f) => (f.status === 'rejected' ? (f.reason as Error).message : ''));
+			expect(whys.slice(0, 3)).toEqual(Array(3).fill('cannot hear [a server path]'));
+			expect(whys[3]).toContain('aborted');
+			await Bun.write(from, Float32Array.of(0.5));
+			await h.hear(from, to, signal);
+			expect(Bun.file(to).size).toBe(8);
+			h.cancel('a');
+			expect(await ended).toMatchObject({ aborted: true });
+		});
 	});
 
 	test('a program that can’t start is said, and tried again', async () => {

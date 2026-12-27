@@ -6,6 +6,7 @@
 import type { Subprocess } from 'bun';
 import type { RemoteResult } from '../../src/lib/remote/protocol';
 import type { EngineFallback, PipelineEvent } from '../../src/lib/yue2/pipeline';
+import type { SplitterId } from '../../src/lib/studio/separation/catalog';
 import { redact } from './redact';
 import type { JobSpec } from './request';
 
@@ -21,12 +22,21 @@ export class RunError extends Error {
 	}
 }
 
+export interface SoundTools {
+	splitters: SplitterId[];
+	hears: boolean;
+}
+
 export interface EngineHost {
 	/** The GPU the engine runs on, and why there is none. */
 	readonly gpu: string | null;
 	readonly gpuError: string | null;
 	/** Another engine works in place of its own, as far as is known. */
 	readonly fallback: EngineFallback | null;
+	/** What it does with sounds besides making them. */
+	readonly tools: SoundTools;
+	/** How high a sound is, from a file to a file (protocol.ts, /api/hear). Not a job: at any time. */
+	hear(from: string, to: string, signal: AbortSignal): Promise<void>;
 	/** The device is a driver running on the CPU (no GPU visible to the process). */
 	readonly cpu: boolean;
 	/** A process is there to take a job. */
@@ -74,6 +84,7 @@ export abstract class ProcessHost<M> implements EngineHost {
 	gpu: string | null = null;
 	gpuError: string | null = null;
 	fallback: EngineFallback | null = null;
+	tools: SoundTools = { splitters: [], hears: false };
 	cpu = false;
 	protected proc: Subprocess | null = null;
 	protected job: Running<M> | null = null;
@@ -99,6 +110,8 @@ export abstract class ProcessHost<M> implements EngineHost {
 	protected abstract free(proc: Subprocess): Promise<void>;
 	/** The job under way is over: drop what was kept for it. */
 	protected over() {}
+
+	abstract hear(from: string, to: string, signal: AbortSignal): Promise<void>;
 
 	get up(): boolean {
 		return this.ready;

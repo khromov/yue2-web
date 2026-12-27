@@ -320,6 +320,25 @@ describe('splitting', () => {
 		}
 	});
 
+	it('takes nothing from a server that splits what it made', async () => {
+		const tools = testTools();
+		const seen: string[] = [];
+		const { engine } = tools;
+		tools.engine = {
+			...engine,
+			release: () => {
+				seen.push('release');
+				return engine.release();
+			}
+		};
+		Object.assign(tools.splitter, { away: true });
+		await makeAll(tools, bandJobs(project(), SELECTION, { takes: 1 }), {
+			onStep: (s) => seen.push(s)
+		}).catch((e: Error) => seen.push(e.message));
+		expect(seen).toContain('split');
+		expect(seen).not.toContain('release');
+	});
+
 	it('can be left out: the mix plays as one stem, until it is split', async () => {
 		const tools = testTools();
 		const p = project();

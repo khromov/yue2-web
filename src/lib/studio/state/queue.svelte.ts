@@ -374,7 +374,7 @@ export class Queue {
 		return this.add({
 			kind: 'split',
 			songId,
-			splitter: splitter ?? this.parts.setup.values.splitter
+			splitter: splitter ?? this.parts.setup.splitter
 		});
 	}
 
@@ -569,7 +569,7 @@ export class Queue {
 				engine: setup.engine(),
 				analysis,
 				splitter: splitter(),
-				splitModel: setup.values.splitter,
+				splitModel: setup.splitter,
 				sounds
 			},
 			analysis,

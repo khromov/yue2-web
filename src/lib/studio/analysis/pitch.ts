@@ -1,6 +1,6 @@
 // The pitch of a voice, or of an instrument playing one note at a time, sixty times a second: by
-// SwiftF0 (MIT; static/studio/swift-f0/), a network of 135 KB, on the CPU. What the track means in
-// notes is the business of notes.ts.
+// SwiftF0 (MIT; static/studio/swift-f0/), a network of 135 KB, on the CPU: this device's, or a
+// server's. What the track means in notes is the business of notes.ts.
 
 import type * as OrtNs from 'onnxruntime-web/wasm';
 import { resample } from './resample';
@@ -40,10 +40,13 @@ const SILENCE = 1e-3;
 /** The network is less sure of very quiet sounds: the loudest sample is brought to this. */
 const PEAK = 0.5;
 
+/** What the network says of a sound: how high it is, and how sure it is of that, for every HOP. */
+type Network = (audio: Float32Array) => Promise<{ hz: Float32Array; sure: Float32Array }>;
+
 /** The finder on a loaded model. */
 export function swiftF0(ort: typeof OrtNs, session: OrtNs.InferenceSession): PitchFinder {
 	const scalar = (x: number) => new ort.Tensor('float32', Float32Array.of(x), []);
-	const run = async (audio: Float32Array) => {
+	return finderOn(async (audio) => {
 		const feeds = {
 			audio: new ort.Tensor('float32', audio, [1, audio.length]),
 			fmin: scalar(LOWEST),
@@ -51,15 +54,22 @@ export function swiftF0(ort: typeof OrtNs, session: OrtNs.InferenceSession): Pit
 		};
 		const { pitch, confidence } = await session.run(feeds);
 		return { hz: pitch.data as Float32Array, sure: confidence.data as Float32Array };
-	};
+	}, RUN);
+}
+
+/** The finder on a network that is somewhere else and takes a sound of any length at once. */
+export const distantFinder = (network: Network): PitchFinder => finderOn(network, Infinity);
+
+/** `most`: frames of one run. */
+function finderOn(run: Network, most: number): PitchFinder {
 	return async (signal, range, onProgress) => {
 		// Every second sample dropped, a bass sounds an octave higher to the network
 		const low = range === 'low';
 		const input = level(low ? resample(signal, PITCH_RATE, PITCH_RATE / 2) : signal);
 		const frames = Math.floor(input.samples.length / HOP);
 		const track = emptyTrack(frames, (PITCH_RATE / HOP) * (low ? 0.5 : 1));
-		for (let from = 0; from < frames; from += RUN) {
-			const to = Math.min(frames, from + RUN);
+		for (let from = 0; from < frames; from += most) {
+			const to = Math.min(frames, from + most);
 			const first = Math.max(0, from - AROUND);
 			const { hz, sure } = await run(input.samples.slice(first * HOP, (to + AROUND) * HOP));
 			for (let f = from; f < to; f++) {

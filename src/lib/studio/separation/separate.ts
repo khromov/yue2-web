@@ -4,6 +4,8 @@
 // The networks run at 44.1 kHz. What they don't see (above about 20 kHz) and what they leave over
 // goes to the stem `other`, which is made as the mix minus all the rest: so the stems always add up
 // to the mix, and the network's own idea of `other` isn't needed.
+//
+// A Blood server does the same in C++ (blood/ggmlengine/lib/separate.h): what changes here changes there.
 
 import type { StemKind } from '../model';
 import type { NetSpec } from './catalog';

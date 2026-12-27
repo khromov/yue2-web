@@ -7,39 +7,11 @@
 
 import { CancelledError } from '../../yue2/cancelled';
 import { getModelBaseOverride } from '../../yue2/models';
-import { SPLITTERS, type SplitterId } from './catalog';
-import type { SplitProgress } from './net';
-import type { Stem } from './separate';
+import { SPLITTERS } from './catalog';
+import type { SplitJob, SplitProgress, Splitter, Stem } from './types';
 import type { SplitterRequest, SplitterResponse } from './worker';
 
-export type { SplitProgress, Stem };
-
-export interface SplitJob {
-	/**
-	 * Planar stereo at 48 kHz: all of the left channel, then all of the right. It is read when its
-	 * turn comes and left as it was. A short stretch of a song splits as it would within the song
-	 * only if the networks hear what is around it: give 2 to 4 s more on both sides and cut them off
-	 * the stems.
-	 */
-	audio: Float32Array;
-	model: SplitterId;
-	onProgress?: (p: SplitProgress) => void;
-	signal?: AbortSignal;
-}
-
-export interface Splitter {
-	/**
-	 * The model's stems, in the order the catalog lists them. Each is as long as the mix and starts
-	 * where it does, and together they add up to it. Splits run one at a time, in the order asked.
-	 * Rejects with CancelledError as soon as the signal fires, and then holds nothing on the GPU.
-	 */
-	split(job: SplitJob): Promise<{ stems: Stem[] }>;
-	/**
-	 * Ends the worker, once the splits asked for so far are done, and gives the GPU's memory back:
-	 * the model stays loaded between splits until then. The next split loads it again.
-	 */
-	release(): Promise<void>;
-}
+export type { SplitJob, SplitProgress, Splitter, Stem };
 
 /** What it uses of a Worker. */
 export interface WorkerLike {
@@ -176,6 +148,22 @@ class MockSplitter extends QueuedSplitter {
 	}
 
 	protected async end(): Promise<void> {}
+}
+
+/** Asks `server` for each split: another splitter for it, or null for the one in this browser. */
+export function routedSplitter(
+	here: () => Splitter,
+	server: () => Pick<Splitter, 'split'> | null
+): Splitter {
+	let made: Splitter | null = null;
+	return {
+		get away() {
+			return server() !== null;
+		},
+		split: (job) => (server() ?? (made ??= here())).split(job),
+		// a server gives its memory back by itself, and when it is asked (engine/remote.ts)
+		release: async () => made?.release()
+	};
 }
 
 /** `mock`: the stand-in of ?mock, which needs no GPU and no download. */

@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { chmod, copyFile, link, mkdir, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { NATIVE_SPLITTERS } from '../../../src/lib/studio/separation/native';
 import { GGUF, GGUF_DECODERS, TOKENIZER } from '../../../src/lib/yue2/models';
 
 const REAL = join(import.meta.dir, '../../models');
@@ -22,7 +23,7 @@ function stubProgram(stub: string): string {
 
 /**
  * Fill `dir`; returns its program, which notes its orders in `dir`/orders, and its models folder
- * (one model, two decoders, the tokenizer).
+ * (one model, two decoders, the splitter, the tokenizer).
  */
 export async function bloodSetup(dir: string): Promise<{ bloodApp: string; modelsDir: string }> {
 	const bloodApp = join(dir, process.platform === 'win32' ? 'yue2-app.exe' : 'yue2-app');
@@ -36,7 +37,12 @@ export async function bloodSetup(dir: string): Promise<{ bloodApp: string; model
 		await chmod(bloodApp, 0o755);
 	}
 	const modelsDir = join(dir, 'models');
-	for (const f of [GGUF['ftw-4.6b'].Q6_K, GGUF_DECODERS['rs-x3-v2'], GGUF_DECODERS['map-vae']]) {
+	for (const f of [
+		GGUF['ftw-4.6b'].Q6_K,
+		GGUF_DECODERS['rs-x3-v2'],
+		GGUF_DECODERS['map-vae'],
+		NATIVE_SPLITTERS['bs-roformer-sw']!
+	]) {
 		const path = join(modelsDir, f.repo, f.path);
 		await mkdir(dirname(path), { recursive: true });
 		await writeFile(path, '');

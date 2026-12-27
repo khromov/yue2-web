@@ -62,6 +62,8 @@ export type PipelineEvent =
 	| { type: 'kernels'; kernels: KernelReport }
 	/** Another engine than the server's own makes this one (a server with the Blood engine). */
 	| { type: 'fallback'; fallback: EngineFallback }
+	/** How far a server is with taking a sound apart: bytes of its file, or windows of the sound. */
+	| { type: 'split'; stage: 'download' | 'load' | 'split'; done: number; total: number }
 	| { type: 'log'; message: string };
 
 export interface Selection {

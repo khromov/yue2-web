@@ -1,6 +1,6 @@
 // Starting the studio with the Blood engine on this computer, and what its licence asks to be shown.
 // The lines are those of backend/README.md ("On your own Mac or PC") and blood/README.md ("The app",
-// "On Linux" and "On Windows").
+// "On Linux", "On Windows" and "The C++ library").
 
 const SOURCE = 'https://github.com/khromov/yue2-web';
 
@@ -9,6 +9,12 @@ export const SYSTEMS = ['mac', 'linux', 'windows'] as const;
 export type System = (typeof SYSTEMS)[number];
 
 const PAGE = 'bun install && bun run build';
+/** It splits the songs and finds the notes, and makes the songs where Blood's own shaders don't do. */
+const LIBRARY = [
+	'git submodule update --init vendor/Ruach_Studio',
+	'bun blood/ggmlengine/build.ts'
+];
+const AND_LIBRARY = LIBRARY.join(' && ');
 const SERVER =
 	'cd backend && bun install && LOCAL=1 PREFETCH=0 SERVE_SITE=../build ENGINE=blood bun src/index.ts';
 
@@ -17,13 +23,16 @@ const SERVER =
  * Those of Windows are for PowerShell, whose older version, the one Windows comes with, has no `&&`.
  */
 export const START_BLOOD: Record<System, readonly [build: string, start: string]> = {
-	mac: [`(cd blood && blood pkg fetch && blood build app.main -o out/yue2-app) && ${PAGE}`, SERVER],
+	mac: [
+		`(cd blood && blood pkg fetch && blood build app.main -o out/yue2-app) && ${AND_LIBRARY} && ${PAGE}`,
+		SERVER
+	],
 	linux: [
-		`(cd blood && bun kernels/vulkan/build.ts && blood pkg fetch && blood build vkcli.main -o out/yue2) && ${PAGE}`,
+		`(cd blood && bun kernels/vulkan/build.ts && blood pkg fetch && blood build vkcli.main -o out/yue2) && ${AND_LIBRARY} && ${PAGE}`,
 		SERVER
 	],
 	windows: [
-		'cd blood; bun kernels/vulkan/build.ts; blood pkg fetch; blood build vkcli.main -o out/yue2.exe; cd ..; bun install; bun run build',
+		`cd blood; bun kernels/vulkan/build.ts; blood pkg fetch; blood build vkcli.main -o out/yue2.exe; cd ..; ${LIBRARY.join('; ')}; bun install; bun run build`,
 		"cd backend; bun install; $env:LOCAL='1'; $env:PREFETCH='0'; $env:SERVE_SITE='../build'; $env:ENGINE='blood'; bun src/index.ts"
 	]
 };

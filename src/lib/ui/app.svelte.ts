@@ -749,6 +749,9 @@ class App {
 			case 'kernels':
 				run.kernels = e.kernels;
 				break;
+			case 'split':
+				// the studio's alone
+				break;
 			case 'fallback':
 				run.log.push(
 					e.fallback.engine === 'cpp'

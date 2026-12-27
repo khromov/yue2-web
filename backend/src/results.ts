@@ -4,6 +4,8 @@
 import { chmod, lstat, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { JobKind } from '../../src/lib/remote/protocol';
+import type { StemKind } from '../../src/lib/studio/model';
+import { NATIVE_STEMS } from '../../src/lib/studio/separation/native';
 import { SAMPLE_RATE } from '../../src/lib/yue2/constants';
 import { encodeWav, normalizeAudio, softStart } from '../../src/lib/yue2/wav';
 
@@ -11,21 +13,25 @@ import { encodeWav, normalizeAudio, softStart } from '../../src/lib/yue2/wav';
 export const SONG_WAV = 'song.wav';
 export const AUDIO_F32 = 'audio.f32';
 export const LATENTS_F32 = 'latents.f32';
+/** The sound a split is of. The stems lie beside it, by their names. */
+export const MIX_F32 = 'mix.f32';
 
 export interface ResultFile {
 	path: string;
 	type: string;
 }
 
+export type ResultPart = 'audio' | 'latents' | StemKind;
+
 /** What a job of this kind leaves to download, once it is done. */
-export function resultFile(
-	kind: JobKind,
-	what: 'audio' | 'latents',
-	folder: string
-): ResultFile | null {
+export function resultFile(kind: JobKind, what: ResultPart, folder: string): ResultFile | null {
+	if (kind === 'split')
+		return NATIVE_STEMS.some((s) => s === what)
+			? { path: join(folder, `${what}.f32`), type: 'application/octet-stream' }
+			: null;
 	if (kind === 'generate' && what === 'audio')
 		return { path: join(folder, SONG_WAV), type: 'audio/wav' };
-	if (kind === 'render')
+	if (kind === 'render' && (what === 'audio' || what === 'latents'))
 		return {
 			path: join(folder, what === 'audio' ? AUDIO_F32 : LATENTS_F32),
 			type: 'application/octet-stream'

@@ -5,10 +5,12 @@
 //   refuse   fails with a message that names a path     slow    takes 300 ms
 //   old      an engine from before it told a score's ids, and from before an emphasis
 //   unfit    the C++ engine does the work, or with "unfit alone" is not there to
+// A sound has no style: its first sample says it (SOUNDS). `tools.json` beside its orders is what it says
+// it can do with sounds; empty: it is a program from before it was asked.
 // STUB_LOG: a file that gets every order it reads, a line each. Built as a program of its own (Windows,
 // blood-setup.ts), it writes to `orders` beside itself.
 
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 const LOG =
@@ -16,6 +18,12 @@ const LOG =
 	(basename(process.execPath).startsWith('yue2-app')
 		? join(dirname(process.execPath), 'orders')
 		: undefined);
+
+/** First samples no real sound has. */
+const SOUNDS = { hang: 2, refuse: 3, short: 4 };
+const STEMS = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'];
+
+const floats = (path: string) => new Float32Array(new Uint8Array(readFileSync(path)).buffer);
 
 interface StubJob {
 	model: string;
@@ -137,6 +145,49 @@ function run(kind: string, job: StubJob) {
 	say({ Painted: { audio_from: from, audio_frames: to - from, seed: req.seed } });
 }
 
+/** The same share of the sound in every stem. */
+function split({ model, audio, folder }: { model: string; audio: string; folder: string }) {
+	begin('Open');
+	const sound = floats(audio);
+	if (sound[0] === SOUNDS.refuse) return say({ Failed: { why: `cannot read ${model}` } });
+	say({ Splitting: { done: 0, total: 2 } });
+	if (sound[0] === SOUNDS.hang) {
+		hanging = 'hang';
+		return;
+	}
+	const stem = sound.map((x) => x / STEMS.length);
+	const length = sound[0] === SOUNDS.short ? 8 : stem.byteLength;
+	for (const name of STEMS)
+		writeFileSync(join(folder, `${name}.f32`), new Uint8Array(stem.buffer, 0, length));
+	say({ Splitting: { done: 2, total: 2 } });
+	say('Stems');
+}
+
+/** What it is asked once, and answers with its end. */
+function answer(args: string[]) {
+	if (args[0] === 'tools') {
+		const said = LOG && join(dirname(LOG), 'tools.json');
+		const tools =
+			said && existsSync(said)
+				? readFileSync(said, 'utf8')
+				: JSON.stringify({ split: true, hear: true, missing: null });
+		if (tools) console.log(tools);
+		process.exit(tools ? 0 : 1);
+	}
+	if (args[0] === 'hear') {
+		const sound = floats(args[args.indexOf('--audio') + 1]!);
+		if (sound[0] === SOUNDS.refuse) {
+			console.error(`yue2: cannot hear ${args[2]}`);
+			process.exit(1);
+		}
+		const frames = Math.max(1, Math.floor(sound.length / 256));
+		const heard = new Float32Array(2 * frames).fill(440, 0, frames).fill(0.75, frames);
+		writeFileSync(args[args.indexOf('--out') + 1]!, new Uint8Array(heard.buffer));
+		process.exit(0);
+	}
+}
+answer(process.argv.slice(2));
+
 let rest = '';
 for await (const chunk of Bun.stdin.stream()) {
 	const lines = (rest + new TextDecoder().decode(chunk)).split('\n');
@@ -150,6 +201,7 @@ for await (const chunk of Bun.stdin.stream()) {
 			continue;
 		}
 		const [kind, body] = Object.entries(order)[0]!;
-		run(kind, body.job);
+		if (kind === 'Split') split(body.job as unknown as Parameters<typeof split>[0]);
+		else run(kind, body.job);
 	}
 }

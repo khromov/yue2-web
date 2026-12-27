@@ -4,10 +4,12 @@
 
 import { runJob, transfers, type AnalysisJob, type AnalysisResults } from './jobs';
 
+/** Where the pitch network is: a file, or a server that runs it; null: the stand-in of ?mock. */
+export type FinderAt = string | { server: string } | null;
+
 export interface AnalysisRequest {
 	job: AnalysisJob;
-	/** Where the pitch network is; null: the stand-in of ?mock. */
-	model: string | null;
+	model: FinderAt;
 }
 
 export type AnalysisResponse =
@@ -22,10 +24,16 @@ function post(msg: AnalysisResponse, transfer: Transferable[] = []) {
 }
 
 scope.onmessage = async ({ data: { job, model } }: MessageEvent<AnalysisRequest>) => {
-	const finder = async () =>
-		model === null
-			? (await import('./stand-in')).plainFinder
-			: (await import('./swift-f0')).loadSwiftF0(model);
+	const finder = async () => {
+		if (model === null) return (await import('./stand-in')).plainFinder;
+		if (typeof model === 'string') return (await import('./swift-f0')).loadSwiftF0(model);
+		const [{ distantFinder }, { RemoteClient }] = await Promise.all([
+			import('./pitch'),
+			import('../../remote/client')
+		]);
+		const server = new RemoteClient(model.server);
+		return distantFinder((audio) => server.hear(audio));
+	};
 	try {
 		const result = await runJob(job, finder, (fraction) => post({ type: 'progress', fraction }));
 		post({ type: 'result', result }, transfers(result));

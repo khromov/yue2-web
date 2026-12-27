@@ -3,7 +3,7 @@ import * as ort from 'onnxruntime-web';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { hearNotes, segment, type Hearing } from './notes';
 import type { PitchFinder, PitchRange } from './pitch';
-import { PITCH_RATE, swiftF0 } from './pitch';
+import { distantFinder, PITCH_RATE, swiftF0 } from './pitch';
 import { resample } from './resample';
 import { plainFinder } from './stand-in';
 import { noise, pluck, RATE, silence, sing, sound, type Sung } from './test-sounds';
@@ -198,6 +198,37 @@ describe('hearNotes', () => {
 			expect(later.pitch[f - 200]).toBeCloseTo(whole.pitch[f], 2);
 			expect(later.confidence[f - 200]).toBeCloseTo(whole.confidence[f], 2);
 		}
+	});
+});
+
+describe('a finder on a server', () => {
+	it('gives it the whole sound at once, and hears in it what it does here', async () => {
+		const x = resample(sing([{ start: 0.5, end: 11, pitch: 57 }], 12), RATE, PITCH_RATE);
+		const asked: number[] = [];
+		const session = await ort.InferenceSession.create(
+			new Uint8Array(readFileSync('static/studio/swift-f0/swift-f0-0.3.0.bin'))
+		);
+		const scalar = (v: number) => new ort.Tensor('float32', Float32Array.of(v), []);
+		const there = distantFinder(async (audio) => {
+			asked.push(audio.length);
+			const out = await session.run({
+				audio: new ort.Tensor('float32', audio, [1, audio.length]),
+				fmin: scalar(46.875),
+				fmax: scalar(2093.75)
+			});
+			return { hz: out.pitch.data as Float32Array, sure: out.confidence.data as Float32Array };
+		});
+		for (const range of ['normal', 'low'] as const) {
+			const [a, b] = [await there(x, range), await find(x, range)];
+			expect(a.pitch).toHaveLength(b.pitch.length);
+			for (let f = 0; f < b.pitch.length; f += 7) {
+				expect(a.pitch[f]).toBeCloseTo(b.pitch[f], 2);
+				expect(a.confidence[f]).toBeCloseTo(b.confidence[f], 2);
+			}
+		}
+		// one run each, of all there is
+		expect(asked).toHaveLength(2);
+		expect(asked[0]).toBeGreaterThan(x.length - 256);
 	});
 });
 

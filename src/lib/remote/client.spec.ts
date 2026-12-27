@@ -33,8 +33,11 @@ function server(opts: {
 	post?: Promise<void>;
 	events?: () => Response;
 	audio?: (() => Response | Promise<Response>)[];
+	/** What /api/hear says. */
+	heard?: number[];
 }) {
 	const deleted: string[] = [];
+	const sounds: { at: string; bytes: number[] }[] = [];
 	const posted: JobBody[] = [];
 	let audioCalls = 0;
 	const fetcher: Fetcher = async (input, init) => {
@@ -44,6 +47,17 @@ function server(opts: {
 		if (path === '/api/jobs' && method === 'POST') {
 			posted.push(JSON.parse(init!.body as string) as JobBody);
 			await opts.post;
+			return Response.json({ id: 'j1', ahead: 0 }, { status: 201 });
+		}
+		if (method === 'POST') {
+			const { search } = new URL(input);
+			sounds.push({
+				at: path + search,
+				bytes: [...new Uint8Array(await (init!.body as Blob).arrayBuffer())]
+			});
+			if (path === '/api/hear') return new Response(Float32Array.from(opts.heard ?? []).buffer);
+			await opts.post;
+			init?.signal?.throwIfAborted();
 			return Response.json({ id: 'j1', ahead: 0 }, { status: 201 });
 		}
 		if (method === 'DELETE') {
@@ -61,9 +75,11 @@ function server(opts: {
 			return answer();
 		}
 		if (path.endsWith('/latents')) return new Response(Float32Array.of(0.5, -0.5).buffer);
+		if (path.endsWith('/stems/vocals')) return new Response(Float32Array.of(0.25, 0.5).buffer);
+		if (path.endsWith('/stems/other')) return new Response(Float32Array.of(-1, 1).buffer);
 		return new Response('no', { status: 404 });
 	};
-	return { client: new RemoteClient('http://server.test', fetcher), deleted, posted };
+	return { client: new RemoteClient('http://server.test', fetcher), deleted, posted, sounds };
 }
 
 describe('RemoteClient', () => {
@@ -147,12 +163,60 @@ describe('RemoteClient, the studio’s jobs', () => {
 		expect([...r.audio]).toEqual([1.5, -2]);
 	});
 
+	const parts: RemoteResult = { kind: 'split', result: { stems: ['vocals', 'other'], bytes: 8 } };
+	const bytesOf = (...x: number[]) => [...new Uint8Array(Float32Array.from(x).buffer)];
+
+	it('has a sound taken apart, fetches the stems, and leaves none of it there', async () => {
+		const { client, sounds, deleted } = server({ events: done(parts) });
+		// no more than the sound when that is part of a larger array
+		const audio = Float32Array.of(9, 1, 2, 9).subarray(1, 3);
+		const stems = await client.split(audio, 'bs-roformer-sw', handlers);
+		expect(stems).toEqual([
+			{ kind: 'vocals', audio: Float32Array.of(0.25, 0.5) },
+			{ kind: 'other', audio: Float32Array.of(-1, 1) }
+		]);
+		expect(sounds).toEqual([
+			{
+				at: expect.stringMatching(
+					/^\/api\/jobs\/split\?splitter=bs-roformer-sw&challenge=c&nonce=.+/
+				) as string,
+				bytes: bytesOf(1, 2)
+			}
+		]);
+		expect(deleted).toEqual(['/api/jobs/j1']);
+	});
+
+	it('stops sending a sound when the visitor cancels', async () => {
+		let queued!: () => void;
+		const { client, sounds, deleted } = server({ post: new Promise((r) => (queued = r)) });
+		const abort = new AbortController();
+		const split = client.split(new Float32Array(2), 'bs-roformer-sw', handlers, abort.signal);
+		await vi.waitFor(() => expect(sounds).toHaveLength(1));
+		abort.abort();
+		queued();
+		await expect(split).rejects.toBeInstanceOf(CancelledError);
+		expect(deleted).toEqual([]);
+	});
+
+	it('asks how high a sound is, and takes no answer about another one', async () => {
+		const { client, sounds } = server({ heard: [220, 221, 0.5, 0.75] });
+		const { hz, sure } = await client.hear(new Float32Array(600));
+		expect([[...hz], [...sure]]).toEqual([
+			[220, 221],
+			[0.5, 0.75]
+		]);
+		expect(sounds[0].at).toMatch(/^\/api\/hear\?challenge=c&nonce=.+/);
+		await expect(client.hear(new Float32Array(900))).rejects.toMatchObject({ code: 'lost' });
+	});
+
 	it('takes no other kind’s result for its own', async () => {
 		const { client } = server({ events: done(painted) });
 		await expect(client.music({ selection, request }, handlers)).rejects.toMatchObject({
 			code: 'lost'
 		});
 		await expect(client.run(job, handlers)).rejects.toMatchObject({ code: 'lost' });
+		const split = client.split(new Float32Array(2), 'bs-roformer-sw', handlers);
+		await expect(split).rejects.toMatchObject({ code: 'lost' });
 	});
 });
 

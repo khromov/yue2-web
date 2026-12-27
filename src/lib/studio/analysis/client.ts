@@ -16,7 +16,7 @@ import type { Hearing } from './notes';
 import type { PitchRange } from './pitch';
 import type { Sound } from './resample';
 import type { TempoEstimate } from './tempo';
-import type { AnalysisRequest, AnalysisResponse } from './worker';
+import type { AnalysisRequest, AnalysisResponse, FinderAt } from './worker';
 
 export type { FitScore, Hearing, KeyEstimate, Sound, TempoEstimate };
 
@@ -76,10 +76,10 @@ export class WorkerAnalysis implements StudioAnalysis {
 	/** Settles, never rejects, when everything asked for so far is done. */
 	private busy: Promise<unknown> = Promise.resolve();
 
-	/** `model`: where the pitch network is; null: the stand-in. */
+	/** `model`: where the pitch network is. */
 	constructor(
 		private readonly spawn: () => WorkerLike,
-		private readonly model: () => string | null
+		private readonly model: () => FinderAt
 	) {}
 
 	fit(sound: Sound, score: FitScore, { reach, ...h }: JobHandlers & FitOptions = {}) {
@@ -192,11 +192,22 @@ function packed<J extends AnalysisJob>(job: J): J {
 	return { ...job, sound: { ...job.sound, channels } };
 }
 
-/** `mock`: hears notes without the network, for ?mock. All else is the real thing there too. */
-export function createAnalysis({ mock = false }: { mock?: boolean } = {}): StudioAnalysis {
+/**
+ * `mock`: hears notes without the network, for ?mock. All else is the real thing there too. `server`:
+ * the address of one that runs the network, asked for before every job; null: it runs here.
+ */
+export function createAnalysis({
+	mock = false,
+	server = () => null
+}: { mock?: boolean; server?: () => string | null } = {}): StudioAnalysis {
 	return new WorkerAnalysis(
 		() => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }),
-		() =>
-			mock ? null : new URL(asset('studio/swift-f0/swift-f0-0.3.0.bin'), document.baseURI).href
+		() => {
+			if (mock) return null;
+			const at = server();
+			return at === null
+				? new URL(asset('studio/swift-f0/swift-f0-0.3.0.bin'), document.baseURI).href
+				: { server: at };
+		}
 	);
 }

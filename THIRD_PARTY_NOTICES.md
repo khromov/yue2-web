@@ -58,7 +58,7 @@ people who use it.
   ([src/lib/studio/voice/ukrainian.ts](src/lib/studio/voice/ukrainian.ts)); no code of liltts is used.
 - **Chord statistics** counted from the McGill Billboard annotations (CC0), cited in
   [src/lib/studio/theory/billboard.ts](src/lib/studio/theory/billboard.ts).
-- **Stem splitters** are not part of the site: the browser fetches them from Hugging Face when a song
-  is first split. The authors of BS-RoFormer SW state no license for its weights, and the author of
+- **Stem splitters** are not part of the site: the browser, or the server that splits in its place, fetches
+  them from Hugging Face when a song is first split. The authors of BS-RoFormer SW state no license for its weights, and the author of
   HTDemucs calls that of its weights unclear
   ([src/lib/studio/separation/catalog.ts](src/lib/studio/separation/catalog.ts)).

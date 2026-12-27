@@ -100,6 +100,12 @@ describe('the remote server', () => {
 		expect(info.models['ftw-4.6b']).toEqual(['Q6_K']);
 		expect(info).toMatchObject({ engine: 'webgpu', emphasis: true, local: false });
 		expect(info.kinds).toEqual(['plan', 'generate', 'music', 'render']);
+		// it only makes sounds: the page takes them apart itself
+		expect([info.splitters, info.hears]).toEqual([undefined, undefined]);
+		for (const path of ['jobs/split?splitter=bs-roformer-sw', 'hear']) {
+			const res = await fetch(`${base}/api/${path}`, { method: 'POST', body: new Uint8Array(8) });
+			expect([path, res.status]).toEqual([path, 422]);
+		}
 	});
 
 	test('answers CORS for its origin only', async () => {

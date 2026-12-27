@@ -8,6 +8,8 @@ import { checkWebGPU } from '../../yue2/client';
 import type { EngineFallback, Selection } from '../../yue2/pipeline';
 import { createBrowserEngine } from '../engine/browser';
 import { runsStudio, ServerEngine } from '../engine/remote';
+import type { SplitterId } from '../separation/catalog';
+import type { Splitter } from '../separation/types';
 import type { PlaceId, StudioEngine } from '../engine/types';
 import { LONGEST_SONG } from '../make/request';
 import {
@@ -50,6 +52,7 @@ export class Setup {
 	mock = $state(false);
 	/** This browser's GPU; null: not looked at yet. */
 	gpu = $state.raw<Gpu | null>(null);
+	private serverUrl = $state.raw<string | null>(null);
 	/** There is a server that can be chosen, and the page came from it: it is this machine's own. */
 	serverOffered = $state(false);
 	serverOwn = $state(false);
@@ -71,8 +74,22 @@ export class Setup {
 	);
 	/** This GPU computes in 16-bit floats: taken for granted until it has said it doesn't. */
 	readonly halfFloats = $derived(this.gpu?.halfFloats !== false);
-	/** A song can be split into stems: that is always done in this browser. */
-	readonly canSplit = $derived(this.mock || this.gpu?.ok !== false);
+	/** Songs are split where they are made: a server with a splitter of its own does it. */
+	readonly splitsThere = $derived(
+		this.place === 'server' && !this.mock && !!this.server?.splitters?.length
+	);
+	/** What splits: the server's choice may be smaller. */
+	readonly splitter: SplitterId = $derived.by(() => {
+		const there = this.splitsThere ? this.server!.splitters! : null;
+		const { splitter } = this.values;
+		return !there || there.includes(splitter) ? splitter : there[0];
+	});
+	/** The server writes down the notes of a recording, too: its address; null: this browser does. */
+	readonly hearsAt: string | null = $derived(
+		this.place === 'server' && !this.mock && this.server?.hears ? this.serverUrl : null
+	);
+	/** A song can be split into stems: in this browser, that takes its GPU. */
+	readonly canSplit = $derived(this.mock || this.splitsThere || this.gpu?.ok !== false);
 	/** Tags of the style can be made stronger there: an older server doesn't say so. */
 	readonly strongTags = $derived(this.place !== 'server' || this.server?.emphasis === true);
 	/** With what: the stand-in under ?mock, whatever was chosen. */
@@ -103,7 +120,6 @@ export class Setup {
 
 	private browserEngine: StudioEngine | null = null;
 	private serverEngine: ServerEngine | null = null;
-	private serverUrl: string | null = null;
 	private looked = 0;
 	private lookingAtGpu: Promise<void> | null = null;
 
@@ -141,6 +157,7 @@ export class Setup {
 	async askServer(): Promise<void> {
 		if (!this.serverUrl) return;
 		const before = this.place;
+		const split = this.splitsThere;
 		try {
 			this.server = await this.onServer().info();
 			this.serverUp = true;
@@ -148,8 +165,8 @@ export class Setup {
 		} catch {
 			this.serverUp = false;
 		}
-		// on a server the music's model is no download of this browser's
-		if (this.place !== before) void this.lookForDownloads();
+		// on a server the music's model is no download of this browser's, and its splitter may not be one
+		if (this.place !== before || this.splitsThere !== split) void this.lookForDownloads();
 	}
 
 	/** Goes on asking while the server is where songs are made: its queue moves, and it may go away. */
@@ -166,7 +183,7 @@ export class Setup {
 		const found = await missingFiles(
 			this.place,
 			this.selection,
-			this.mock || !this.canSplit ? null : this.values.splitter,
+			this.mock || !this.canSplit || this.splitsThere ? null : this.values.splitter,
 			this.halfFloats
 		);
 		// another choice since: its own look counts
@@ -186,7 +203,9 @@ export class Setup {
 		if (this.mock) return;
 		// it decides which of a splitter's files is the one
 		await this.lookingAtGpu;
-		const files = filesFor(this.place, making, this.halfFloats);
+		// what a server splits with is the server's
+		const here = this.splitsThere ? { ...making, splitter: null } : making;
+		const files = filesFor(this.place, here, this.halfFloats);
 		await download(files, awaited, { onProgress, signal });
 		void this.lookForDownloads();
 	}
@@ -195,6 +214,11 @@ export class Setup {
 	engine(place: PlaceId = this.place): StudioEngine {
 		if (place === 'server') return this.onServer();
 		return (this.browserEngine ??= createBrowserEngine(engineClient, presentClient));
+	}
+
+	/** The server's splitter, where that splits; null: this browser does. */
+	get serverSplitter(): Pick<Splitter, 'split'> | null {
+		return this.splitsThere ? this.onServer() : null;
 	}
 
 	/** What the place runs a song's own selection as; null: it can't. */

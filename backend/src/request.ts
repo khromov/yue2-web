@@ -5,6 +5,7 @@
 import { descriptor as mockEngine } from '../../src/lib/engines/mock/descriptor';
 import { unpackWindow } from '../../src/lib/remote/codec';
 import type { ApiError, SongJob } from '../../src/lib/remote/protocol';
+import type { SplitterId } from '../../src/lib/studio/separation/catalog';
 import type { DecoderId, ModelFamily } from '../../src/lib/yue2/backend';
 import { CODEC_SIZE, CONTEXT, FRAME_RATE, VOCAB_SIZE } from '../../src/lib/yue2/constants';
 import type { Emphasis, MusicJob, RenderJob, RenderWindow } from '../../src/lib/yue2/edit-types';
@@ -16,13 +17,23 @@ import type { SamplingParams } from '../../src/lib/yue2/sampling';
 import type { Solver } from '../../src/lib/yue2/solver';
 import type { Config } from './config';
 
-/** What to run, checked, held to this server's limits and unpacked. */
-export type JobSpec = (
+/** What to make, checked, held to this server's limits and unpacked. */
+export type MakeSpec = (
 	SongJob | ({ kind: 'music' } & MusicJob) | ({ kind: 'render' } & RenderJob)
 ) & {
 	/** What the server held to its limits, said in the run's log when it starts. */
 	notes?: string[];
 };
+
+/** A sound to take apart: `audio` is the file it came in, in the job's folder. */
+export interface SplitSpec {
+	kind: 'split';
+	splitter: SplitterId;
+	audio: string;
+	notes?: undefined;
+}
+
+export type JobSpec = MakeSpec | SplitSpec;
 
 const MAX_STYLE = 2_000;
 const MAX_TEXT = 20_000;
@@ -226,7 +237,7 @@ function limit(req: GenerateRequest, cfg: Config): string[] {
 const KINDS = ['plan', 'generate', 'music', 'render'] as const;
 
 /** A studio job this server would make shorter than its tokens: refused, for they are never cut. */
-function tooLong(spec: JobSpec, cfg: Config): string | null {
+function tooLong(spec: MakeSpec, cfg: Config): string | null {
 	if (spec.kind === 'render' && spec.tokens.length > cfg.maxDuration * FRAME_RATE)
 		return `This server makes songs of up to ${cfg.maxDuration} s.`;
 	if (spec.kind !== 'music' || !spec.keep) return null;
@@ -237,7 +248,7 @@ function tooLong(spec: JobSpec, cfg: Config): string | null {
 		: `The ${spec.keep.length} kept frames leave no room for new music in a song of ${room}.`;
 }
 
-export function parseJob(body: unknown, cfg: Config): JobSpec | ApiError {
+export function parseJob(body: unknown, cfg: Config): MakeSpec | ApiError {
 	const bad = (error: string): ApiError => ({ error, code: 'bad-request' });
 	try {
 		if (!isObj(body)) return bad('The body must be a JSON object.');
@@ -245,7 +256,7 @@ export function parseJob(body: unknown, cfg: Config): JobSpec | ApiError {
 		if (!kind) return bad(`“kind” must be one of ${KINDS.join(', ')}.`);
 		const sel = selection(body.selection, cfg);
 		if ('code' in sel) return sel;
-		const spec: JobSpec =
+		const spec: MakeSpec =
 			kind === 'music'
 				? { kind, ...musicJob(body, sel) }
 				: kind === 'render'

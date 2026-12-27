@@ -14,6 +14,8 @@ By the person who asked for it, 25 December 2026:
 
 - Everything works in any browser with WebGPU, the splitting of stems too. The Blood engine is a
   faster place for the same jobs, never one with more features.
+- Where the Blood engine makes the songs, it also splits them and finds the notes: no network is left for the
+  browser's WebGPU (27 December).
 - Stems: the whole band is made and split. Any stem can then be replaced by a take of its own: the
   model playing that instrument alone, a recording, a file or MIDI.
 - A recorded lead becomes an AI stem by its notes: heard, corrected by hand, performed anew.
@@ -156,7 +158,8 @@ mixed logits differ by 0.002 (rms, of a spread of 3.6) and two tokens are as goo
    section that was made again: that sets off by itself, so it has a beat of its own (`Song.openings`),
    and what goes on from it keeps that. `fitAt()` in `make/songs.ts` has the fit for a beat of a song.
    BS-RoFormer SW unless Settings says otherwise: six stems, against the four of HTDemucs, which is
-   quicker and a quarter of the size.
+   quicker and a quarter of the size. A server with the Blood engine splits by itself, always with
+   BS-RoFormer SW ("Who splits and who listens").
 4. Every section gets a clip on every track, whose take points into the stem's sound. Moving a
    section moves its clips. New takes are added; the chosen one changes only for clips that had none
    or were out of date, unless the person asked for the change.
@@ -213,7 +216,7 @@ parts. The rules that keep it simple:
 - Everything a job needs is downloaded before any of it is made (`state/downloads.ts`): one download of all
   files that are missing for the whole job, the smallest first, in a worker of its own
   (`downloads-worker.ts`), as only there a file is written in place. `setup.bring()` knows which files: with
-  a server only the splitter's, and none where nothing can be split. It is the step `fetch`, there only when
+  a server only the splitter's, and none where nothing can be split or the server splits. It is the step `fetch`, there only when
   something is missing. A mirror's files, and those of a browser that keeps none, are read by the engines as
   before, and `?mock` skips it. Whether there is room is found out by taking it for a moment
   (`checkRoomFor()` in `yue2/storage.ts`): Chrome's `storage.estimate()` names a round figure whatever its
@@ -382,6 +385,21 @@ its licence, and the Record tab a level of its own for it in the headphones.
 
 Keys work everywhere but in a field, `?` lists them (`ui/shell/keys.ts`); a tab lists its own with
 `showKeys()` and keeps one by `preventDefault()`.
+
+### Who splits and who listens
+
+`/api/info` says what a server does with sounds: `splitters` and `hears` (`setup.splitsThere`, `setup.hearsAt`). A
+Blood server has both once the library `yue2-ggml` is built ([blood/README.md](../blood/README.md#stems-and-notes)).
+
+- **Splitting** is asked for through `Splitter` either way (`separation/types.ts`): `routedSplitter()` sends each
+  split to the server or to the worker in this browser. The sound goes there and the stems come back as raw
+  floats. BS-RoFormer SW is the same network in both places, in 16-bit floats, and the steps around it are
+  `separate.ts` again in C++ (`blood/ggmlengine/lib/separate.h`): change both. On a Radeon 760M a song of 3 minutes takes about 80 s
+  there, and took about 6 minutes in WebGPU. HTDemucs is only in the browser.
+- **Notes:** the worker of `analysis/` asks `POST /api/hear` for what SwiftF0 says of the sound
+  (`distantFinder()`), and makes notes of it itself. It is no job: it needs no GPU and waits for none.
+- **The voices that read the words aloud** stay in the browser. They run on its processor, not on WebGPU.
+- Neither is used under `?mock`, nor with a server of the WebGPU engine: there the browser does both.
 
 ## Working on it
 

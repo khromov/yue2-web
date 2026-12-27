@@ -35,7 +35,7 @@ import {
 	type StaleReason
 } from '../make/stale';
 import { sectionStarts, type Project, type Song } from '../model';
-import { createSplitter, type Splitter } from '../separation/splitter';
+import { createSplitter, routedSplitter, type Splitter } from '../separation/splitter';
 import * as assets from '../store/assets';
 import { openProject } from '../store/projects';
 import { askToPersist } from '../store/storage-info';
@@ -195,7 +195,9 @@ export class Studio {
 	 */
 	private listener(): StudioAnalysis {
 		const real = () =>
-			(this.madeAnalysis ??= this.parts.analysis ?? createAnalysis({ mock: this.setup.mock }));
+			(this.madeAnalysis ??=
+				this.parts.analysis ??
+				createAnalysis({ mock: this.setup.mock, server: () => this.setup.hearsAt }));
 		return {
 			fit: (...a) => real().fit(...a),
 			applyFit: (...a) => real().applyFit(...a),
@@ -208,7 +210,12 @@ export class Studio {
 	}
 
 	private splitter(): Splitter {
-		return (this.madeSplitter ??= this.parts.splitter ?? createSplitter({ mock: this.setup.mock }));
+		return (this.madeSplitter ??=
+			this.parts.splitter ??
+			routedSplitter(
+				() => createSplitter({ mock: this.setup.mock }),
+				() => this.setup.serverSplitter
+			));
 	}
 
 	// -------------------------------------------------------------------------------- life

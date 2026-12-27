@@ -5,10 +5,13 @@
 //
 // The engine is a program of its own, under the AGPL (blood/): nothing of it is in here.
 
+import { rm } from 'node:fs/promises';
 import { cpus } from 'node:os';
 import { join } from 'node:path';
 import type { Subprocess } from 'bun';
 import type { RemoteResult } from '../../src/lib/remote/protocol';
+import type { SplitterId } from '../../src/lib/studio/separation/catalog';
+import { NATIVE_SPLITTERS, NATIVE_STEMS } from '../../src/lib/studio/separation/native';
 import { HOP, LATENT_DIM } from '../../src/lib/yue2/constants';
 import { WINDOW_MARGIN } from '../../src/lib/yue2/edit-types';
 import { GGUF, GGUF_DECODERS, TOKENIZER, hfUrl, type HFFile } from '../../src/lib/yue2/models';
@@ -27,9 +30,10 @@ import {
 	type BloodScore
 } from './blood-protocol';
 import type { Config } from './config';
-import { ProcessHost, RunError, type Running } from './engine-host';
+import { ProcessHost, RunError, type Running, type SoundTools } from './engine-host';
 import { readFloatWav } from './float-wav';
 import { redact } from './redact';
+import type { SplitSpec } from './request';
 import { AUDIO_F32, LATENTS_F32, SONG_WAV, finishSong, makeFolder } from './results';
 import { localPath } from './storage';
 
@@ -43,11 +47,38 @@ const IDLE_MS = 180_000;
 /** The files an order needs open, as text: the engine keeps a model open while they are the same. */
 function filesOf(order: BloodOrder): string | null {
 	if (order === 'Cancel') return null;
-	const [{ job }] = Object.values(order) as { job: { model: string; decoder: string } }[];
-	return JSON.stringify([job.model, job.decoder]);
+	const [{ job }] = Object.values(order) as { job: { model: string; decoder?: string } }[];
+	return JSON.stringify([job.model, job.decoder ?? null]);
+}
+
+/** Sounds it listens to at once: a fraction of a second each, on all cores. */
+const LISTENERS = 2;
+const HEAR_MS = 60_000;
+const TOOLS_MS = 10_000;
+
+/** What the program says it can do with sounds: nothing if it is an older one, or lacks its library. */
+function readTools(app: string): SoundTools {
+	const none: SoundTools = { splitters: [], hears: false };
+	try {
+		const ran = Bun.spawnSync([app, 'tools'], { timeout: TOOLS_MS, stderr: 'ignore' });
+		if (ran.exitCode !== 0) return none;
+		const said = JSON.parse(ran.stdout.toString()) as Partial<
+			Record<'split' | 'hear', boolean> & { missing: string | null }
+		>;
+		if (said.missing) console.warn(`[blood] it can't split songs or find notes: ${said.missing}`);
+		return {
+			splitters: said.split === true ? (Object.keys(NATIVE_SPLITTERS) as SplitterId[]) : [],
+			hears: said.hear === true
+		};
+	} catch {
+		return none;
+	}
 }
 
 export class BloodHost extends ProcessHost<BloodOrder> {
+	/** Who waits for a turn to be listened to. */
+	private listening = 0;
+	private listeners: (() => void)[] = [];
 	private progress: BloodProgress | null = null;
 	/** It has begun with the order it was given last, so it could read it. */
 	private begun = false;
@@ -65,6 +96,38 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 		private limits: { silentMs?: number; idleMs?: number } = {}
 	) {
 		super('Blood engine');
+		this.tools = readTools(cfg.bloodApp);
+	}
+
+	/** A process of its own: it needs no GPU, and waits for no song. */
+	override async hear(from: string, to: string, signal: AbortSignal): Promise<void> {
+		if (this.listening >= LISTENERS) await new Promise<void>((go) => this.listeners.push(go));
+		else this.listening++;
+		try {
+			signal.throwIfAborted();
+			const proc = Bun.spawn({
+				cmd: [this.cfg.bloodApp, 'hear', '--audio', from, '--out', to],
+				stdin: 'ignore',
+				stdout: 'ignore',
+				stderr: 'pipe',
+				signal: AbortSignal.any([signal, AbortSignal.timeout(HEAR_MS)])
+			});
+			const said = await new Response(proc.stderr).text();
+			if ((await proc.exited) !== 0)
+				throw new Error(
+					redact(
+						said
+							.trim()
+							.split('\n')
+							.at(-1)!
+							.replace(/^yue2: /, '') || 'The note finder stopped.'
+					)
+				);
+		} finally {
+			const next = this.listeners.shift();
+			if (next) next();
+			else this.listening--;
+		}
 	}
 
 	protected launch(): Subprocess {
@@ -138,6 +201,7 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 				progress.take(r);
 				return;
 			case 'Progress':
+			case 'Splitting':
 			case 'Score':
 			case 'Note':
 				progress.take(r);
@@ -207,6 +271,7 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 	protected async prepare(job: Running<BloodOrder>, signal: AbortSignal): Promise<BloodOrder> {
 		clearTimeout(this.idle ?? undefined);
 		const { spec, folder } = job;
+		if (spec.kind === 'split') return this.prepareSplit(spec, job, signal);
 		const { model, weights, decoder } = spec.selection;
 		const files = GGUF[model] as Record<string, HFFile>;
 		// drawn here, so that every kind of result can say which it was
@@ -256,6 +321,23 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 		}
 	}
 
+	private async prepareSplit(
+		{ splitter, audio }: SplitSpec,
+		{ folder, onEvent }: Running<BloodOrder>,
+		signal: AbortSignal
+	): Promise<BloodOrder> {
+		const file = NATIVE_SPLITTERS[splitter];
+		if (!file) throw new Error('This server has no such splitter.');
+		await openSource(hfUrl(file), {
+			size: file.size,
+			signal,
+			onProgress: (done, total) => onEvent({ type: 'split', stage: 'download', done, total })
+		});
+		onEvent({ type: 'split', stage: 'load', done: 0, total: 1 });
+		const model = localPath(this.cfg.modelsDir, hfUrl(file), this.cfg.modelsBase);
+		return { Split: { job: { model, audio, folder } } };
+	}
+
 	private write(proc: Subprocess, order: BloodOrder) {
 		const { stdin } = proc as Subprocess<'pipe', 'pipe', 'inherit'>;
 		// an engine that died a moment ago reads nothing: its end is told by follow()
@@ -270,7 +352,8 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 
 	protected send(proc: Subprocess, order: BloodOrder) {
 		const { spec, onEvent } = this.job!;
-		const reads = spec.kind === 'render' || !!spec.request.semanticTokens?.length;
+		const reads =
+			spec.kind === 'render' || (spec.kind !== 'split' && !!spec.request.semanticTokens?.length);
 		this.progress = new BloodProgress(onEvent, reads);
 		this.used = true;
 		this.begun = false;
@@ -278,7 +361,8 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 		this.opening = files !== this.files;
 		this.files = files;
 		// the engine says it once for all jobs on the same files, and each may be another visitor's
-		if (!this.opening && this.fallback) onEvent({ type: 'fallback', fallback: this.fallback });
+		if (!this.opening && this.fallback && spec.kind !== 'split')
+			onEvent({ type: 'fallback', fallback: this.fallback });
 		this.write(proc, order);
 		this.silence = setTimeout(() => {
 			const job = this.job;
@@ -319,11 +403,27 @@ export class BloodHost extends ProcessHost<BloodOrder> {
 
 	// ---------------------------------------------------------------- after it is done
 
+	/** All stems are there, and each is as long as the sound they are of. */
+	private async collectStems(
+		r: BloodReport,
+		{ audio }: SplitSpec,
+		folder: string
+	): Promise<RemoteResult> {
+		const bytes = Bun.file(audio).size;
+		if (r.type !== 'Stems') throw new Error(`The Blood engine answered a split with “${r.type}”.`);
+		for (const stem of NATIVE_STEMS)
+			if (Bun.file(join(folder, `${stem}.f32`)).size !== bytes)
+				throw new Error(`The Blood engine’s ${stem} are not as long as the song.`);
+		await rm(audio, { force: true });
+		return { kind: 'split', result: { stems: [...NATIVE_STEMS], bytes } };
+	}
+
 	private async collect(
 		{ spec, folder }: Running<BloodOrder>,
-		r: Extract<BloodReport, { type: 'Planned' | 'Song' | 'Wrote' | 'Painted' }>,
+		r: Extract<BloodReport, { type: 'Planned' | 'Song' | 'Wrote' | 'Painted' | 'Stems' }>,
 		{ timings, attempts }: BloodProgress
 	): Promise<RemoteResult> {
+		if (spec.kind === 'split') return this.collectStems(r, spec, folder);
 		const { lmSeed, seed } = spec.request;
 		if (r.type === 'Planned' && spec.kind === 'plan') {
 			const { score, truncated } = r.body;

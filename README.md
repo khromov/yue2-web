@@ -41,7 +41,7 @@ Without one, a site built with a remote server (`VITE_REMOTE_SERVER`) can make t
 the same pipeline and engine run on the server's GPU, queued, with the run's stages shown as for
 a local one. The server, a small Bun service, is in [backend/](backend/README.md). It can also run on
 your own machine and serve the site itself, with the Blood engine on an Apple silicon Mac, or on Linux and Windows with a GPU like AMD's RDNA 3
-([how](backend/README.md#on-your-own-mac-or-pc)); splitting into stems is always done in the browser.
+([how](backend/README.md#on-your-own-mac-or-pc)); the Blood engine splits the songs into stems as well, and nothing is left for the browser's WebGPU.
 
 ## The Mac app
 

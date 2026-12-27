@@ -55,7 +55,9 @@ export const settingsTexts = defineTexts({
 		'place.longest': 'Longest song',
 		'place.asking': 'Asking the server…',
 		'place.splitHere':
-			'Splitting into stems and finding notes always happen in this browser, wherever the songs are made.',
+			'Splitting into stems and finding notes happen in this browser, wherever the songs are made.',
+		'place.splitThere':
+			'The server also splits songs into stems and finds the notes of recordings.',
 		'place.noSplit':
 			'This browser can’t split songs into stems: a song from the server arrives as one stem. A current Chrome, Edge or Safari can.',
 		'place.memory': 'Graphics memory',
@@ -78,9 +80,9 @@ export const settingsTexts = defineTexts({
 		'blood.then':
 			'Then open <address>the studio it serves</address>, which finds the engine by itself. It keeps its own songs and models, so the models are downloaded once more.',
 		'blood.needs.mac':
-			'Needs a Mac with Apple silicon, macOS 15 or later, <code>Bun</code>, <code>Blood 0.0.23</code> and <code>Clang</code>. <help>More in the instructions</help>.',
+			'Needs a Mac with Apple silicon, macOS 15 or later, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>CMake</code> and Xcode’s command line tools. <help>More in the instructions</help>.',
 		'blood.needs.linux':
-			'Needs a graphics card like AMD’s RDNA 3 with Mesa’s driver, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>Clang</code>, Vulkan’s headers and loader, and <code>glslc</code>. <help>More in the instructions</help>.',
+			'Needs a graphics card like AMD’s RDNA 3 with Mesa’s driver, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>Clang</code>, <code>CMake</code>, a C++ compiler, Vulkan’s headers and loader, and <code>glslc</code>. <help>More in the instructions</help>.',
 		'blood.needs.windows':
 			'The lines are for PowerShell. Needs 64-bit Windows 10 or 11, a graphics card like AMD’s RDNA 3, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>LLVM</code>, Visual Studio’s Build Tools for C++ and the Vulkan SDK. <help>More in the instructions</help>.',
 		'blood.modified':
@@ -140,14 +142,19 @@ export const settingsTexts = defineTexts({
 		'stems.splitter': 'Splitter',
 		'stems.splitterText':
 			'Takes a finished song apart into its instruments. Songs that are split already stay as they are.',
+		'stems.splitterThere':
+			'Takes a finished song apart into its instruments, on the server. Songs that are split already stay as they are.',
 		'stems.htdemucs': '4 stems, quick',
 		'stems.htdemucsText': 'Guitar, piano and all the rest stay together in Other.',
 		'stems.bs-roformer-sw': '6 stems, better',
 		'stems.bs-roformer-swText':
 			'Guitar and piano come by themselves. Slower, and four times the download.',
+		'stems.bs-roformer-swThere': 'Guitar and piano come by themselves.',
 		'stems.finder': 'Note finder',
 		'stems.finderText':
 			'Writes down the notes of a recording or a stem, one voice or instrument at a time.',
+		'stems.finderAway':
+			'Writes down the notes of a recording or a stem, one voice or instrument at a time, on the server.',
 		'stems.finderThere': 'Comes with the studio',
 		'stems.finderLicence':
 			'Its author adds that part of what it learned from does not allow commercial use, and that it is not settled whether that binds the model.',
@@ -390,7 +397,8 @@ export const settingsTexts = defineTexts({
 		'place.longest': 'Längsta låten',
 		'place.asking': 'Frågar servern…',
 		'place.splitHere':
-			'Att dela upp i stems och hitta toner görs alltid i den här webbläsaren, var låtarna än görs.',
+			'Att dela upp i stems och hitta toner görs i den här webbläsaren, var låtarna än görs.',
+		'place.splitThere': 'Servern delar också upp låtar i stems och hittar tonerna i inspelningar.',
 		'place.noSplit':
 			'Den här webbläsaren kan inte dela upp låtar i stems: en låt från servern kommer som en enda stem. En aktuell Chrome, Edge eller Safari kan.',
 		'place.memory': 'Grafikminne',
@@ -413,9 +421,9 @@ export const settingsTexts = defineTexts({
 		'blood.then':
 			'Öppna sedan <address>studion som den visar</address>. Den hittar motorn själv. Den har egna låtar och modeller, så modellerna laddas ner en gång till.',
 		'blood.needs.mac':
-			'Kräver en Mac med Apple-krets, macOS 15 eller senare, <code>Bun</code>, <code>Blood 0.0.23</code> och <code>Clang</code>. <help>Mer i anvisningarna</help>.',
+			'Kräver en Mac med Apple-krets, macOS 15 eller senare, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>CMake</code> och Xcodes kommandoradsverktyg. <help>Mer i anvisningarna</help>.',
 		'blood.needs.linux':
-			'Kräver ett grafikkort som AMD:s RDNA 3 med Mesas drivrutin, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>Clang</code>, Vulkans headerfiler och laddare samt <code>glslc</code>. <help>Mer i anvisningarna</help>.',
+			'Kräver ett grafikkort som AMD:s RDNA 3 med Mesas drivrutin, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>Clang</code>, <code>CMake</code>, en C++-kompilator, Vulkans headerfiler och laddare samt <code>glslc</code>. <help>Mer i anvisningarna</help>.',
 		'blood.needs.windows':
 			'Raderna är för PowerShell. Kräver 64-bitars Windows 10 eller 11, ett grafikkort som AMD:s RDNA 3, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>LLVM</code>, Visual Studios Build Tools för C++ och Vulkan SDK. <help>Mer i anvisningarna</help>.',
 		'blood.modified':
@@ -474,14 +482,19 @@ export const settingsTexts = defineTexts({
 		'stems.splitter': 'Uppdelare',
 		'stems.splitterText':
 			'Tar isär en färdig låt i dess instrument. Låtar som redan är uppdelade förblir som de är.',
+		'stems.splitterThere':
+			'Tar isär en färdig låt i dess instrument, på servern. Låtar som redan är uppdelade förblir som de är.',
 		'stems.htdemucs': '4 stems, snabb',
 		'stems.htdemucsText': 'Gitarr, piano och allt annat hamnar tillsammans i Övrigt.',
 		'stems.bs-roformer-sw': '6 stems, bättre',
 		'stems.bs-roformer-swText':
 			'Gitarr och piano kommer för sig. Långsammare, och fyra gånger så mycket att ladda ner.',
+		'stems.bs-roformer-swThere': 'Gitarr och piano kommer för sig.',
 		'stems.finder': 'Tonhittare',
 		'stems.finderText':
 			'Skriver ner tonerna i en inspelning eller en stem, en röst eller ett instrument i taget.',
+		'stems.finderAway':
+			'Skriver ner tonerna i en inspelning eller en stem, en röst eller ett instrument i taget, på servern.',
 		'stems.finderThere': 'Följer med studion',
 		'stems.finderLicence':
 			'Upphovsmannen tillägger att en del av det den har lärt sig av inte får användas kommersiellt, och att det inte är avgjort om det binder modellen.',
@@ -726,7 +739,8 @@ export const settingsTexts = defineTexts({
 		'place.longest': 'Найдовша пісня',
 		'place.asking': 'Запит до сервера…',
 		'place.splitHere':
-			'Поділ на стеми й пошук нот завжди відбуваються в цьому браузері, хоч де створюються пісні.',
+			'Поділ на стеми й пошук нот відбуваються в цьому браузері, хоч де створюються пісні.',
+		'place.splitThere': 'Сервер також ділить пісні на стеми й знаходить ноти в записах.',
 		'place.noSplit':
 			'Цей браузер не може ділити пісні на стеми: пісня із сервера приходить одним стемом. Сучасні Chrome, Edge чи Safari можуть.',
 		'place.memory': 'Памʼять відеокарти',
@@ -749,9 +763,9 @@ export const settingsTexts = defineTexts({
 		'blood.then':
 			'Потім відкрийте <address>студію, яку він показує</address>: вона знайде рушій сама. У неї власні пісні й моделі, тож моделі завантажаться ще раз.',
 		'blood.needs.mac':
-			'Потрібні Mac із процесором Apple, macOS 15 або новіша, <code>Bun</code>, <code>Blood 0.0.23</code> і <code>Clang</code>. <help>Докладніше в інструкції</help>.',
+			'Потрібні Mac із процесором Apple, macOS 15 або новіша, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>CMake</code> і Xcode Command Line Tools. <help>Докладніше в інструкції</help>.',
 		'blood.needs.linux':
-			'Потрібні відеокарта на зразок AMD RDNA 3 із драйвером Mesa, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>Clang</code>, заголовки й завантажувач Vulkan та <code>glslc</code>. <help>Докладніше в інструкції</help>.',
+			'Потрібні відеокарта на зразок AMD RDNA 3 із драйвером Mesa, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>Clang</code>, <code>CMake</code>, компілятор C++, заголовки й завантажувач Vulkan та <code>glslc</code>. <help>Докладніше в інструкції</help>.',
 		'blood.needs.windows':
 			'Рядки призначені для PowerShell. Потрібні 64-розрядна Windows 10 або 11, відеокарта на зразок AMD RDNA 3, <code>Bun</code>, <code>Blood 0.0.23</code>, <code>LLVM</code>, Visual Studio Build Tools для C++ і Vulkan SDK. <help>Докладніше в інструкції</help>.',
 		'blood.modified':
@@ -810,13 +824,18 @@ export const settingsTexts = defineTexts({
 		'stems.splitter': 'Поділ на стеми',
 		'stems.splitterText':
 			'Розбирає готову пісню на інструменти. Уже поділені пісні залишаються такими, як є.',
+		'stems.splitterThere':
+			'Розбирає готову пісню на інструменти на сервері. Уже поділені пісні залишаються такими, як є.',
 		'stems.htdemucs': '4 стеми, швидко',
 		'stems.htdemucsText': 'Гітара, фортепіано й решта залишаються разом у стемі «Інше».',
 		'stems.bs-roformer-sw': '6 стемів, краще',
 		'stems.bs-roformer-swText':
 			'Гітара й фортепіано виходять окремо. Повільніше, і файл учетверо більший.',
+		'stems.bs-roformer-swThere': 'Гітара й фортепіано виходять окремо.',
 		'stems.finder': 'Пошук нот',
 		'stems.finderText': 'Записує ноти із запису або стема: по одному голосу чи інструменту за раз.',
+		'stems.finderAway':
+			'Записує ноти із запису або стема на сервері: по одному голосу чи інструменту за раз.',
 		'stems.finderThere': 'Входить до студії',
 		'stems.finderLicence':
 			'Автор додає, що частина матеріалу, на якому навчено модель, не дозволяє комерційного використання, і ще не вирішено, чи поширюється це на саму модель.',

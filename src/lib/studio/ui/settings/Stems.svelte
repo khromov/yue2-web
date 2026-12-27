@@ -1,9 +1,10 @@
-<!-- What takes a song apart, and what writes down the notes of a recording. -->
+<!-- What takes a song apart, and what writes down the notes of a recording: here, or on the server. -->
 <script lang="ts">
 	import { formatBytes } from '../../../ui/format';
 	import { commonTexts } from '../../i18n/common';
 	import { settingsTexts } from '../../i18n/settings';
 	import { SPLITTER_IDS, SPLITTERS, splitterFile, type SplitterId } from '../../separation/catalog';
+	import { NATIVE_SPLITTERS } from '../../separation/native';
 	import { studio } from '../../state/studio.svelte';
 	import { defaultStudioSettings } from '../../state/settings';
 	import Icon from '../kit/Icon.svelte';
@@ -34,21 +35,25 @@
 >
 	<Row
 		label={t('stems.splitter')}
-		text={t('stems.splitterText')}
+		text={t(setup.splitsThere ? 'stems.splitterThere' : 'stems.splitterText')}
 		words="HTDemucs Demucs BS-RoFormer separation {stems('bs-roformer-sw')}"
 		wide
 	>
 		<div class="list" role="radiogroup" aria-label={t('stems.splitter')}>
-			{#each SPLITTER_IDS as id (id)}
+			{#each setup.splitsThere ? (setup.server?.splitters ?? []) : SPLITTER_IDS as id (id)}
 				{@const model = SPLITTERS[id]}
 				<Choice
 					group="settings-splitter"
 					value={id}
-					chosen={setup.values.splitter === id}
+					chosen={setup.splitter === id}
 					title={t(`stems.${id}`)}
 					file={model.label}
-					text={t(`stems.${id}Text`)}
-					bytes={splitterFile(model, setup.halfFloats).size}
+					text={setup.splitsThere && id === 'bs-roformer-sw'
+						? t('stems.bs-roformer-swThere')
+						: t(`stems.${id}Text`)}
+					bytes={(setup.splitsThere && NATIVE_SPLITTERS[id]?.size) ||
+						splitterFile(model, setup.halfFloats).size}
+					away={setup.splitsThere}
 					here={shelf.of(...splitterFiles(id))}
 					{shelf}
 					onchoose={(splitter: SplitterId) => setup.set({ splitter })}
@@ -65,7 +70,7 @@
 
 	<Row
 		label={t('stems.finder')}
-		text={t('stems.finderText')}
+		text={t(setup.hearsAt === null ? 'stems.finderText' : 'stems.finderAway')}
 		words="SwiftF0 pitch MIDI {t('group.stems')}"
 	>
 		{#snippet more()}

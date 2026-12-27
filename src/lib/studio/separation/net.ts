@@ -5,20 +5,15 @@ import { loadOrt, type OrtSession } from '../../engines/onnx/ort';
 import { readPinnedFile } from '../pinned-file';
 import { splitterFile, type SplitterModel } from './catalog';
 import type { NetInput, NetOutput, StemNet } from './separate';
+import type { SplitProgress } from './types';
+
+export type { SplitProgress };
 
 export interface OpenNet extends StemNet {
 	/** Asks the GPU. False once its device is lost (a crash, a driver reset), which is for good. */
 	alive(): Promise<boolean>;
 	/** Gives the GPU's memory back. */
 	release(): Promise<void>;
-}
-
-export interface SplitProgress {
-	/** Fetching the model's file (once; kept for the next time), readying it, splitting. */
-	stage: 'download' | 'load' | 'split';
-	/** Bytes for the download, windows for the split. */
-	done: number;
-	total: number;
 }
 
 export async function openNet(

@@ -115,6 +115,23 @@ describe('Jobs', () => {
 		expect(jobs.stats).toEqual({ waiting: 0, running: false });
 	});
 
+	test('forgets a finished job when asked, never one under way', async () => {
+		const { runner, jobs } = setup();
+		const a = jobs.add('ip-a', spec) as Job;
+		const b = jobs.add('ip-b', spec) as Job;
+		await tick();
+		expect([jobs.forget(a.id), jobs.forget(b.id), jobs.forget('nope')]).toEqual([
+			false,
+			false,
+			false
+		]);
+		runner.runs.get(a.id)!.resolve(plan);
+		await tick();
+		expect(jobs.forget(a.id)).toBe(true);
+		expect(jobs.find(a.id)).toBeUndefined();
+		expect(b.status).toBe('running');
+	});
+
 	test('a failure ends the job with its message and the queue goes on', async () => {
 		const { runner, jobs } = setup();
 		const a = jobs.add('ip-a', spec) as Job;

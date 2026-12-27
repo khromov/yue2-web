@@ -11,7 +11,11 @@ import type { FromRunner, ToRunner } from './runner-protocol';
 type RunMessage = Extract<ToRunner, { type: 'run' }>;
 
 /** A job as it goes over the IPC, which is JSON: latents as the page sends them. */
-const wireJob = (job: JobSpec): RemoteJob => (job.kind === 'render' ? packRender(job) : job);
+function wireJob(job: JobSpec): RemoteJob {
+	// never asked: this engine says that it has no splitter
+	if (job.kind === 'split') throw new Error('The WebGPU engine splits no songs.');
+	return job.kind === 'render' ? packRender(job) : job;
+}
 
 export class RunnerHost extends ProcessHost<RunMessage> {
 	/** The releases the process has yet to answer, in order. */
@@ -23,6 +27,11 @@ export class RunnerHost extends ProcessHost<RunMessage> {
 		private env: Record<string, string | undefined> = process.env
 	) {
 		super('GPU process');
+	}
+
+	/** Never asked: it says that it doesn't (tools). */
+	override hear(): Promise<void> {
+		return Promise.reject(new Error('The WebGPU engine does not listen.'));
 	}
 
 	protected launch(): Subprocess {

@@ -85,6 +85,7 @@ export class BloodProgress {
 			this.score += r.body.text;
 			this.emit({ type: 'score', text: this.score });
 		} else if (r.type === 'Fallback') this.emit({ type: 'fallback', fallback: fallbackOf(r.body) });
+		else if (r.type === 'Splitting') this.emit({ type: 'split', stage: 'split', ...r.body });
 		else if (r.type === 'Note') this.emit({ type: 'log', message: r.body.text });
 	}
 

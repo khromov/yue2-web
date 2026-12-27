@@ -169,7 +169,13 @@
 	changed={setup.values.place !== 'auto'}
 	onreset={() => setup.set({ place: 'auto' })}
 >
-	<Row label={t('group.place')} {words} text={t('place.splitHere')} wide bare>
+	<Row
+		label={t('group.place')}
+		{words}
+		text={t(setup.splitsThere ? 'place.splitThere' : 'place.splitHere')}
+		wide
+		bare
+	>
 		{#snippet more()}
 			{#if !setup.canSplit}<p class="warn">
 					<Icon name="warning" size={16} />{t('place.noSplit')}

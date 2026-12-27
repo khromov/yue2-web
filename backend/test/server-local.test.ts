@@ -6,8 +6,11 @@ import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RemoteClient, SERVER_META } from '../../src/lib/remote/client';
+import { solvePow } from '../../src/lib/remote/pow';
 import type { ApiError, Challenge } from '../../src/lib/remote/protocol';
 import { ServerEngine } from '../../src/lib/studio/engine/remote';
+import { NATIVE_STEMS } from '../../src/lib/studio/separation/native';
+import type { SplitProgress } from '../../src/lib/studio/separation/types';
 import { CancelledError } from '../../src/lib/yue2/cancelled';
 import { defaultRequest } from '../../src/lib/yue2/request';
 import { bloodSetup } from './fixtures/blood-setup';
@@ -33,6 +36,10 @@ const request = (over: Partial<ReturnType<typeof defaultRequest>> = {}) => ({
 });
 
 let server: Bun.Subprocess;
+/** The same for everybody: a proof of work, and songs of a second at most. */
+let shared: Bun.Subprocess;
+const sharedPort = port < 50_000 ? port + 1 : port - 1;
+const sharedBase = `http://127.0.0.1:${sharedPort}`;
 let dir: string;
 let powSeen = false;
 /** The page's client; it notes whether it was ever asked for a real proof of work. */
@@ -43,36 +50,9 @@ const client = new RemoteClient(base, async (input, init) => {
 });
 const engine = new ServerEngine(client);
 
-beforeAll(async () => {
-	dir = await mkdtemp(join(tmpdir(), 'yue2-local-'));
-	const { bloodApp, modelsDir } = await bloodSetup(dir);
-	const site = join(dir, 'site');
-	await mkdir(site);
-	await writeFile(join(site, 'index.html'), '<!doctype html><html><head></head>studio</html>');
-	server = Bun.spawn({
-		cmd: [process.execPath, join(import.meta.dir, '../src/index.ts')],
-		env: {
-			...process.env,
-			PORT: String(port),
-			LOCAL: '1',
-			ENGINE: 'blood',
-			BLOOD_APP: bloodApp,
-			SERVE_SITE: site,
-			// the mock is the WebGPU process's: Blood has none, whatever this says
-			ALLOW_MOCK: '1',
-			ALLOW_MODELS: 'ftw-4.6b:Q6_K',
-			ALLOW_DECODERS: 'rs-x3-v2',
-			PREFETCH: '0',
-			// a browser could never solve it: the owner isn't asked
-			POW_BITS: '32',
-			MODELS_DIR: modelsDir,
-			RESULTS_DIR: join(dir, 'results')
-		},
-		stdout: 'ignore',
-		stderr: 'inherit'
-	});
+async function answers(address: string) {
 	for (let i = 0; i < 100; i++) {
-		const ok = await fetch(`${base}/healthz`).then(
+		const ok = await fetch(`${address}/healthz`).then(
 			(r) => r.ok,
 			() => false
 		);
@@ -80,11 +60,55 @@ beforeAll(async () => {
 		await Bun.sleep(100);
 	}
 	throw new Error('The server did not start.');
+}
+
+beforeAll(async () => {
+	dir = await mkdtemp(join(tmpdir(), 'yue2-local-'));
+	const { bloodApp, modelsDir } = await bloodSetup(dir);
+	const site = join(dir, 'site');
+	await mkdir(site);
+	await writeFile(join(site, 'index.html'), '<!doctype html><html><head></head>studio</html>');
+	const start = (env: Record<string, string>) =>
+		Bun.spawn({
+			cmd: [process.execPath, join(import.meta.dir, '../src/index.ts')],
+			env: {
+				...process.env,
+				ENGINE: 'blood',
+				BLOOD_APP: bloodApp,
+				ALLOW_MODELS: 'ftw-4.6b:Q6_K',
+				ALLOW_DECODERS: 'rs-x3-v2',
+				PREFETCH: '0',
+				MODELS_DIR: modelsDir,
+				...env
+			},
+			stdout: 'ignore',
+			stderr: 'inherit'
+		});
+	server = start({
+		PORT: String(port),
+		LOCAL: '1',
+		SERVE_SITE: site,
+		// the mock is the WebGPU process's: Blood has none, whatever this says
+		ALLOW_MOCK: '1',
+		// a browser could never solve it: the owner isn't asked
+		POW_BITS: '32',
+		RESULTS_DIR: join(dir, 'results')
+	});
+	shared = start({
+		PORT: String(sharedPort),
+		LOCAL: '0',
+		POW_BITS: '8',
+		MAX_DURATION_S: '1',
+		RESULTS_DIR: join(dir, 'shared')
+	});
+	await Promise.all([answers(base), answers(sharedBase)]);
 });
 
 afterAll(async () => {
-	server.kill();
-	await server.exited;
+	for (const s of [server, shared]) {
+		s.kill();
+		await s.exited;
+	}
 	await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 });
 
@@ -166,12 +190,127 @@ describe('a person’s own server with the Blood engine', () => {
 		expect((await engine.music({ selection: runs, request: request() })).kept).toBe(0);
 	});
 
+	/** The folders of its jobs, and of sounds that are being taken in. */
+	const folders = (where = 'results') => readdir(join(dir, where));
+
+	test('takes a song apart, and keeps nothing of it once the page has it', async () => {
+		expect(await engine.info()).toMatchObject({ splitters: ['bs-roformer-sw'], hears: true });
+		const before = await folders();
+		const audio = Float32Array.from({ length: 96_000 }, (_, i) => Math.sin(i / 50) / 2);
+		const seen: SplitProgress[] = [];
+		const { stems } = await engine.split({
+			audio,
+			model: 'bs-roformer-sw',
+			onProgress: (p) => seen.push(p)
+		});
+		expect(stems.map((s) => s.kind)).toEqual([...NATIVE_STEMS]);
+		const sum = audio.map((_, i) => stems.reduce((x, s) => x + s.audio[i]!, 0));
+		expect(sum.every((x, i) => Math.abs(x - audio[i]!) < 1e-6)).toBe(true);
+		expect(seen.at(-1)).toEqual({ stage: 'split', done: 2, total: 2 });
+		for (let i = 0; (await folders()).length > before.length && i < 50; i++) await Bun.sleep(20);
+		expect((await folders()).sort()).toEqual(before.sort());
+	});
+
+	test('a split stops when it is cancelled, and says why it failed', async () => {
+		const abort = new AbortController();
+		const split = (first: number, onProgress?: (p: SplitProgress) => void) =>
+			engine.split({
+				audio: Float32Array.of(first, 0),
+				model: 'bs-roformer-sw',
+				onProgress,
+				signal: abort.signal
+			});
+		const failed = await split(3).catch((e: unknown) => e as Error);
+		expect((failed as Error).message).toBe('cannot read [a server path]');
+		const stopped = split(2, (p) => p.stage === 'split' && abort.abort());
+		expect(await stopped.catch((e: unknown) => e)).toBeInstanceOf(CancelledError);
+		expect((await engine.music({ selection: runs, request: request() })).kept).toBe(0);
+	});
+
+	test('says how high a sound is, also while it makes a song', async () => {
+		const abort = new AbortController();
+		let begun!: () => void;
+		const running = new Promise<void>((r) => (begun = r));
+		const hang = client
+			.music(
+				{ selection: runs, request: request({ style: 'hang' }) },
+				{ onQueue: () => {}, onStart: () => begun(), onEvent: () => {} },
+				abort.signal
+			)
+			.catch((e: unknown) => e);
+		await running;
+		const { hz, sure } = await client.hear(new Float32Array(600).fill(0.5));
+		expect([[...hz], [...sure]]).toEqual([
+			[440, 440],
+			[0.75, 0.75]
+		]);
+		abort.abort();
+		expect(await hang).toBeInstanceOf(CancelledError);
+	});
+
+	test('takes nothing for a sound that isn’t one, and long bodies only for sounds', async () => {
+		const before = await folders();
+		const send = (path: string, body?: BodyInit) =>
+			fetch(`${base}/api/${path}`, { method: 'POST', body });
+		const status = async (path: string, body?: BodyInit) => (await send(path, body)).status;
+		const split = 'jobs/split?splitter=bs-roformer-sw';
+		expect(await status('hear', new Uint8Array(1024))).toBe(200);
+		expect(await status(split)).toBe(400);
+		expect(await status(split, new Uint8Array(12))).toBe(400);
+		expect(await status('hear', new Uint8Array(6))).toBe(400);
+		expect(await status('jobs/split?splitter=htdemucs', new Uint8Array(8))).toBe(422);
+		expect(await status('jobs/split', new Uint8Array(8))).toBe(422);
+		const long = ' '.repeat(1_100_000);
+		expect(await status('jobs', long)).toBe(413);
+		const parts = new ReadableStream({
+			start(c) {
+				c.enqueue(new TextEncoder().encode(long));
+				c.close();
+			}
+		});
+		expect(await status('jobs', parts)).toBe(413);
+		expect(await folders()).toEqual(before);
+	});
+
+	test('one for everybody asks for a proof of work, and takes no longer sounds than songs', async () => {
+		const visitor = new RemoteClient(sharedBase);
+		const on = { onQueue: () => {}, onStart: () => {}, onEvent: () => {} };
+		const stems = await visitor.split(new Float32Array(8), 'bs-roformer-sw', on);
+		expect(stems).toHaveLength(NATIVE_STEMS.length);
+		expect((await visitor.hear(new Float32Array(256))).hz).toHaveLength(1);
+		const paths = ['jobs/split?splitter=bs-roformer-sw', 'hear?'];
+		for (const path of paths) {
+			const send = (proof: string, bytes: number) =>
+				fetch(`${sharedBase}/api/${path}&${proof}`, {
+					method: 'POST',
+					body: new Uint8Array(bytes)
+				});
+			expect((await send('', 8)).status, path).toBe(403);
+			const { challenge, bits } = (await (
+				await fetch(`${sharedBase}/api/challenge`)
+			).json()) as Challenge;
+			const nonce = await solvePow(challenge, bits);
+			const proof = new URLSearchParams({ challenge, nonce }).toString();
+			// 11 s of stereo are 4.2 MB
+			const tooLong = await send(proof, 20_000_000);
+			expect(tooLong.status, path).toBe(413);
+			expect(((await tooLong.json()) as ApiError).error).toContain('longer than this server takes');
+			// a proof counts once
+			expect((await send(proof, 8)).status, path).toBe(403);
+		}
+		for (let i = 0; (await folders('shared')).length && i < 50; i++) await Bun.sleep(20);
+		expect(await folders('shared')).toEqual([]);
+	});
+
 	test('another site’s page gets nothing from it', async () => {
 		const evil = { Origin: 'https://evil.example' };
 		expect((await fetch(`${base}/api/info`, { headers: evil })).status).toBe(403);
 		const post = { method: 'POST', headers: evil, body: '{}' };
 		expect((await fetch(`${base}/api/jobs`, post)).status).toBe(403);
 		expect((await fetch(`${base}/api/release`, post)).status).toBe(403);
+		expect((await fetch(`${base}/api/hear`, post)).status).toBe(403);
+		const split = `${base}/api/jobs/split?splitter=bs-roformer-sw`;
+		expect((await fetch(split, post)).status).toBe(403);
 		// a page of this machine on another port (the dev server) does
 		const dev = { Origin: 'http://localhost:5173' };
 		const res = await fetch(`${base}/api/info`, { headers: dev });
@@ -206,13 +345,12 @@ describe('a person’s own server with the Blood engine', () => {
 	});
 
 	test('keeps each job’s files in a folder of its own', async () => {
-		const folders = await readdir(join(dir, 'results'));
-		expect(folders.length).toBeGreaterThan(3);
-		expect(folders.every((f) => /^[0-9a-f-]{36}$/.test(f))).toBe(true);
+		const all = await folders();
+		expect(all.length).toBeGreaterThan(3);
+		expect(all.every((f) => /^[0-9a-f-]{36}$/.test(f))).toBe(true);
 		// lyrics and songs are in them, for no other user of this machine to read
 		// (Windows has no such modes: a folder there is as open as the one it is in)
 		if (process.platform !== 'win32')
-			for (const f of folders)
-				expect((await stat(join(dir, 'results', f))).mode & 0o077, f).toBe(0);
+			for (const f of all) expect((await stat(join(dir, 'results', f))).mode & 0o077, f).toBe(0);
 	});
 });
